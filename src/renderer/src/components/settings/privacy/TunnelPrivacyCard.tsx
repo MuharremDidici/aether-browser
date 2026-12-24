@@ -166,7 +166,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
   const tunnelStatusBadge = (() => {
     if (tunnelStatus.state === 'connected') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)]" />
           {t('tunnel.statusConnected')}
         </span>
@@ -174,22 +174,22 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
     }
     if (tunnelStatus.state === 'connecting') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] font-mono text-[11px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)] animate-pulse" />
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] font-mono text-micro font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)] animate-pulse motion-reduce:animate-none" />
           {t('tunnel.statusConnecting')}
         </span>
       );
     }
     if (tunnelStatus.state === 'error') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] font-mono text-[11px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] font-mono text-micro font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-danger-fg)]" />
           {t('tunnel.statusError')}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[11px] font-medium">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-micro font-medium">
         {t('tunnel.statusOff')}
       </span>
     );
@@ -247,7 +247,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
           type="button"
           disabled={tunnelTesting}
           onClick={() => void testTunnelConnection()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-medium text-chrome disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-medium text-chrome disabled:opacity-50"
         >
           {tunnelTesting ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
@@ -273,40 +273,40 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               aria-checked={active}
               disabled={switchingMode}
               onClick={() => void handleSelectTunnelMode(opt.id)}
-              className={`p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-left transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
+              className={`p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-chrome">
+                <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-chrome">
                   {opt.icon}
                   <span>{opt.label}</span>
                 </span>
                 {opt.recommended && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
                     {t('tunnel.recommendedBadge')}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+              <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
             </button>
           );
         })}
       </div>
 
       {tunnelStatus.mode === 'tor' && (
-        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-2">
+        <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[11.5px] flex-wrap">
+            <div className="flex items-center gap-2 text-micro flex-wrap">
               <span className="font-semibold text-chrome">{t('tunnel.torProgressLabel')}</span>
-              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px] font-mono">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro font-mono">
                 {t('tunnel.torEngineLabel')}
               </span>
               {typeof tunnelStatus.torCircuitGeneration === 'number' &&
                 tunnelStatus.torCircuitGeneration > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono tabular-nums">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-mono tabular-nums">
                     {t('tunnel.circuitGen', { gen: tunnelStatus.torCircuitGeneration })}
                   </span>
                 )}
@@ -315,7 +315,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               type="button"
               disabled={rotatingCircuit}
               onClick={() => void handleTorAction()}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11px] font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-micro font-semibold disabled:opacity-50"
             >
               <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin' : ''}`} />
               {tunnelStatus.state === 'error'
@@ -338,7 +338,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                   style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
+              <div className="flex items-center justify-between text-micro text-chrome-muted tabular-nums">
                 <span className="truncate">{tunnelStatus.torStatusText}</span>
                 <span className="font-mono font-semibold text-chrome">{torPercent}%</span>
               </div>
@@ -350,14 +350,14 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       {(tunnelStatus.proxyPort > 0 ||
         (tunnelStatus.dohQueriesTotal ?? 0) > 0 ||
         (tunnelStatus.blockedLeaks ?? 0) > 0) && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 text-micro text-chrome-muted tabular-nums">
           {tunnelStatus.proxyPort > 0 && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest font-mono">
               {t('tunnel.localProxy')}: 127.0.0.1:{tunnelStatus.proxyPort}
             </span>
           )}
           {typeof tunnelStatus.dohQueriesTotal === 'number' && tunnelStatus.mode !== 'off' && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest">
               {t('tunnel.dohQueries')}:{' '}
               <strong className="font-mono text-[var(--aether-tonal-teal)]">
                 {tunnelStatus.dohQueriesTotal}
@@ -370,13 +370,13 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
             </span>
           )}
           {typeof tunnelStatus.blockedLeaks === 'number' && tunnelStatus.blockedLeaks > 0 && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
               <ShieldCheck className="w-3 h-3" />
               {t('tunnel.blockedLeaks')}: {tunnelStatus.blockedLeaks}
             </span>
           )}
           {tunnelStatus.dpiActive && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
               {t('tunnel.dpiActive')}
             </span>
           )}
@@ -385,7 +385,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
 
       {lastTestResult && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11.5px] ${
+          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-xl border text-micro ${
             lastTestResult.ok
               ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
               : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
@@ -399,7 +399,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
             )}
             <span className="truncate font-medium">{lastTestResult.message}</span>
           </div>
-          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums shrink-0">
+          <div className="flex items-center gap-2 font-mono text-micro tabular-nums shrink-0">
             <span>{lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}</span>
             {typeof lastTestResult.latencyMs === 'number' && (
               <span>{lastTestResult.latencyMs} ms</span>
@@ -409,7 +409,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       )}
 
       {tunnelStatus.lastError && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px]">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-micro">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span className="break-words">{tunnelStatus.lastError}</span>
         </div>
@@ -447,13 +447,13 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
 
         {tunnelConfig.dpiSplitSni && (
-          <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 pl-3 border-l-2 border-accent/40 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 pl-3 border-l-2 border-accent/40 text-caption">
             <span className="text-chrome-secondary">
               {t('tunnel.sniChunkSize')}:{' '}
               <strong className="font-mono text-chrome tabular-nums">{chunkSizeDraft} B</strong>
             </span>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-chrome-muted tabular-nums">1</span>
+              <span className="text-micro text-chrome-muted tabular-nums">1</span>
               <input
                 type="range"
                 min={1}
@@ -476,7 +476,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                 }}
                 className="w-32 accent-[var(--aether-accent)]"
               />
-              <span className="text-[11px] text-chrome-muted tabular-nums">32</span>
+              <span className="text-micro text-chrome-muted tabular-nums">32</span>
             </div>
           </div>
         )}
@@ -490,7 +490,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                 .then(() => onSettingSaved?.())
                 .catch(() => showToast(t('common.actionFailed'), 'error'));
             }}
-            className="px-2.5 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
+            className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption text-chrome"
           >
             <option value="">{t('tunnel.exitCountryAuto')}</option>
             {TOR_EXIT_COUNTRIES.map((c) => {
@@ -544,19 +544,19 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                 }}
                 placeholder={t('tunnel.customProxyPlaceholder')}
                 aria-label={t('tunnel.customProxyLabel')}
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
               <button
                 type="submit"
                 disabled={!customProxyDraft.trim() && !tunnelConfig.customProxyUrl}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
               >
                 <Check className="w-3 h-3" />
                 {t('tunnel.saveCustomProxy')}
               </button>
             </form>
             {confirmProxySwitch && (
-              <div className="w-full rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-[11px]">
+              <div className="w-full rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-micro">
                 <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                   {t('tunnel.confirmSwitchToProxy')}
                 </p>
@@ -564,14 +564,14 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmProxySwitch(false)}
-                    className="px-2.5 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome"
+                    className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome"
                   >
                     {t('common.cancel')}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleSaveCustomProxy(true)}
-                    className="px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95"
+                    className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95"
                   >
                     {t('common.confirm')}
                   </button>
@@ -579,10 +579,10 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               </div>
             )}
             {customProxyError && (
-              <span className="text-[11px] text-[var(--aether-danger-fg)]">{customProxyError}</span>
+              <span className="text-micro text-[var(--aether-danger-fg)]">{customProxyError}</span>
             )}
             {tunnelStatus.customProxyDisplay && (
-              <span className="text-[11px] font-mono text-chrome-muted">
+              <span className="text-micro font-mono text-chrome-muted">
                 {tunnelStatus.customProxyDisplay}
               </span>
             )}
@@ -590,7 +590,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
       </div>
 
-      <p className="text-[11px] text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-r-lg px-3.5 py-2.5">
+      <p className="text-micro text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-ae-lg px-3.5 py-2.5">
         {t('tunnel.settingsLiveDohNote')}
       </p>
     </SettingCard>

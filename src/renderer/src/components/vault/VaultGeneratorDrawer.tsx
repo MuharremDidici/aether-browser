@@ -176,18 +176,18 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   };
 
   return (
-    <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3.5 shrink-0">
+    <div className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3.5 shrink-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
-          <Sliders className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+        <div className="flex items-center gap-2 text-body font-semibold text-chrome">
+          <Sliders className="w-4 h-4 text-tonal-teal" />
           <span>{t('vault.generate')}</span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums ${
+            className={`px-2 py-0.5 rounded-full text-micro font-mono font-semibold tabular-nums ${
               genEntropyBits >= 80
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : genEntropyBits >= 55
-                  ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
-                  : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                  ? 'bg-status-warning-bg text-status-warning-fg'
+                  : 'bg-status-danger-bg text-status-danger-fg'
             }`}
           >
             {t('vault.bits', { bits: genEntropyBits })}
@@ -196,14 +196,14 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
 
         <div className="flex items-center gap-2">
           {onChangeMode && (
-            <div className="inline-flex items-center gap-1 p-0.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
               <button
                 type="button"
                 aria-pressed={genMode === 'random'}
                 onClick={() => onChangeMode('random')}
-                className={`px-2.5 py-1 rounded-r-md text-[11px] font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
                   genMode === 'random'
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                    ? 'bg-tonal-indigo text-tonal-on-indigo'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -213,9 +213,9 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
                 type="button"
                 aria-pressed={genMode === 'passphrase'}
                 onClick={() => onChangeMode('passphrase')}
-                className={`px-2.5 py-1 rounded-r-md text-[11px] font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
                   genMode === 'passphrase'
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                    ? 'bg-tonal-indigo text-tonal-on-indigo'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -228,7 +228,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             type="button"
             aria-label={t('common.close')}
             onClick={onClose}
-            className="w-7 h-7 rounded-r-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome flex items-center justify-center"
+            className="btn-ghost w-7 h-7 rounded-ae-md"
           >
             <X className="w-4 h-4" />
           </button>
@@ -236,14 +236,14 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
       </div>
 
       <div className={`flex ${compact ? 'flex-col' : 'flex-wrap items-center'} gap-2`}>
-        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[13.5px] tracking-wide select-all break-all">
+        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest font-mono text-body tracking-wide select-all break-all">
           {generatedPreview ? renderColorizedPassword(generatedPreview) : '—'}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onGenerate(showForm)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[12px] font-semibold shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-caption font-semibold shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t('vault.generate')}
@@ -252,7 +252,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
+              className="aether-btn-primary px-3 py-2 shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {t('common.copy')}
@@ -271,7 +271,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
       )}
 
       {genMode === 'passphrase' ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-[11.5px] text-chrome-muted pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-micro text-chrome-muted pt-0.5">
           <label className="flex items-center gap-2.5">
             <span>
               {t('vault.genWordCount')}:{' '}
@@ -298,10 +298,10 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
                   aria-pressed={genSeparator === opt.value}
                   aria-label={`${t('vault.genSeparator')} ${opt.label}`}
                   onClick={() => onChangeSeparator?.(opt.value)}
-                  className={`w-7 h-6 rounded-[6px] font-mono text-[12px] font-semibold transition-colors ${
+                  className={`w-7 h-6 rounded-ae-sm font-mono text-caption font-semibold transition-colors ${
                     genSeparator === opt.value
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                      : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)]'
+                      ? 'bg-tonal-indigo text-tonal-on-indigo'
+                      : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-ae-rest'
                   }`}
                 >
                   {opt.label}
@@ -322,7 +322,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           />
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11.5px] text-chrome-muted pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-micro text-chrome-muted pt-0.5">
           <label className="flex items-center gap-2.5">
             <span>
               {t('vault.length')}: <strong className="text-chrome tabular-nums">{genLength}</strong>

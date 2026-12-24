@@ -388,7 +388,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           onClick={() => openInternalPage('settings')}
           aria-label={t('settings.title')}
           title={t('settings.title')}
-          className="absolute bottom-4 end-4 btn-ghost w-9 h-9 rounded-full"
+          className="absolute bottom-4 end-4 btn-ghost w-9 h-9 rounded-ae-md"
         >
           <SlidersHorizontal className="w-4 h-4" />
         </button>
@@ -398,7 +398,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
   const stageBackdropClass = isPrivateMode
     ? 'aether-private-ntp text-chrome'
-    : `bg-[var(--aether-tonal-surface-lowest)] text-chrome ${
+    : `bg-tonal-surface-lowest text-chrome ${
         effectiveWallpaperUrl || activeBackdrop.backgroundImage
           ? ''
           : activeBackdrop.id === 'minimal'
@@ -433,8 +433,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 sm:px-10 py-4 sm:py-5">
-        <div className="max-w-5xl w-full mx-auto space-y-7 my-auto py-3">
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-3 sm:py-4">
+        <div className="max-w-[1160px] w-full mx-auto space-y-5 my-auto py-2">
           <NtpHeader
             isPrivateMode={isPrivateMode}
             showClock={widgets.showClock}
@@ -443,7 +443,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             greeting={greeting}
             bentoEditing={bentoEditing}
             onToggleBentoEditing={() => setBentoEditing((v) => !v)}
-            onOpenCustomize={() => setCustomizeOpen(true)}
             t={t}
           />
 
@@ -556,7 +555,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             />
 
             {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
-              <div className="inline-flex items-center gap-1 text-[11px] text-chrome-muted">
+              <div className="inline-flex items-center gap-1 text-micro text-chrome-muted">
                 <button
                   type="button"
                   onClick={() => openInternalPage('settings?section=import')}
@@ -570,7 +569,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                   aria-label={t('common.dismiss')}
                   title={t('common.dismiss')}
                   onClick={dismissImportCta}
-                  className="p-0.5 rounded-r-xs hover:bg-chrome-hover hover:text-chrome"
+                  className="p-0.5 rounded-ae-xs hover:bg-chrome-hover hover:text-chrome"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -585,7 +584,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               title={t('newtab.customize')}
               aria-expanded={customizeOpen}
               onClick={() => setCustomizeOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-md text-[11.5px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors shrink-0"
             >
               <Palette className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t('newtab.customize')}</span>

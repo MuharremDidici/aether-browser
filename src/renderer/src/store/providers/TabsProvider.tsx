@@ -28,7 +28,6 @@ import {
   seedDownloadNotificationSets,
 } from '../../utils/downloads';
 import { isInternalUrl } from '../../utils/format';
-import { normalizeTranslateUrlForMatch } from '../../utils/translate';
 import { consumeInitialSnapshot } from '../bootSnapshot';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import { reconcileTabsPreservingRefs } from '../tabSharing';
@@ -60,50 +59,17 @@ import type {
   WindowStateContextValue,
 } from '../types';
 import { normalizeShellSettings } from './SettingsProvider';
+import {
+  SINGLETON_INTERNAL_HOSTS,
+  applyTranslateStateUpdate,
+  buildNormalizedTabUrlMap,
+  executeSiteSecurityRefresh,
+  getInternalPageHost,
+  pruneTranslateStates,
+  resolveActiveTabForWorkspace,
+} from './tabsProviderHelpers';
 
-/**
- * Refreshes `SiteSecurityInfo` for the active tab/URL, clearing stale security state
- * immediately before IPC dispatch whenever the active tab or URL changes and never
- * retaining a previous tab's security state on lookup failure.
- */
-export async function executeSiteSecurityRefresh(params: {
-  tabId: string | null;
-  url: string | null;
-  lastTargetRef: { current: { tabId: string | null; url: string | null } };
-  nextSeq: () => number;
-  getCurrentSeq: () => number;
-  isMounted: () => boolean;
-  getSiteInfo: (url: string, tabId: string) => Promise<SiteSecurityInfo>;
-  setSiteSecurity: React.Dispatch<React.SetStateAction<SiteSecurityInfo | null>>;
-}): Promise<void> {
-  const { tabId, url, lastTargetRef, nextSeq, getCurrentSeq, isMounted, getSiteInfo, setSiteSecurity } =
-    params;
-  const seq = nextSeq();
-  const prev = lastTargetRef.current;
-  const targetChanged = prev.tabId !== tabId || prev.url !== url;
-  if (targetChanged) {
-    lastTargetRef.current = { tabId, url };
-    setSiteSecurity(null);
-  }
-  if (!tabId || !url) {
-    setSiteSecurity(null);
-    return;
-  }
-  try {
-    const info = await getSiteInfo(url, tabId);
-    if (isMounted() && getCurrentSeq() === seq) {
-      setSiteSecurity(info);
-    }
-  } catch {
-    if (isMounted() && getCurrentSeq() === seq) {
-      if (targetChanged) {
-        setSiteSecurity(null);
-      } else {
-        setSiteSecurity((prevSec) => (prevSec && prevSec.url === url ? prevSec : null));
-      }
-    }
-  }
-}
+export { executeSiteSecurityRefresh } from './tabsProviderHelpers';
 
 export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
   api: apiProp,
@@ -371,27 +337,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
           activeTabIdRef.current = snapshot.activeTabId;
           setTabs(nextTabs);
           setActiveTabId(snapshot.activeTabId);
-          setTranslateStates((prev) => {
-            const keys = Object.keys(prev);
-            if (keys.length === 0) return prev;
-            const openUrls = new Map(nextTabs.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)]));
-            let changed = false;
-            const next: Record<string, TranslateStatePayload> = {};
-            for (const k of keys) {
-              const entry = prev[k];
-              const tabUrl = openUrls.get(k);
-              if (!entry || tabUrl === undefined) {
-                changed = true;
-                continue;
-              }
-              if (entry.url && normalizeTranslateUrlForMatch(entry.url) !== tabUrl) {
-                changed = true;
-                continue;
-              }
-              next[k] = entry;
-            }
-            return changed ? next : prev;
-          });
+          setTranslateStates((prev) => pruneTranslateStates(prev, nextTabs));
         }
         if (groupsEpochRef.current === startGroupsEpoch) {
           setTabGroups(snapshot.tabGroups);
@@ -541,9 +487,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     // Subscribe to push events BEFORE initiating async snapshot fetches so live updates are never lost
     const unsubs = [
       api.on.tabsUpdated((payload) => {
-        const prevTabsById = new Map(
-          tabsRef.current.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)])
-        );
+        const prevTabsById = buildNormalizedTabUrlMap(tabsRef.current);
         tabsEpochRef.current += 1;
         const nextTabs = reconcileTabsPreservingRefs(tabsRef.current, payload.tabs);
         tabsRef.current = nextTabs;
@@ -561,33 +505,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
           workspacesRef.current,
           activeWorkspaceIdRef.current
         );
-        setTranslateStates((prev) => {
-          const keys = Object.keys(prev);
-          if (keys.length === 0) return prev;
-          const openUrls = new Map(
-            nextTabs.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)])
-          );
-          let changed = false;
-          const next: Record<string, TranslateStatePayload> = {};
-          for (const k of keys) {
-            const entry = prev[k];
-            const nextUrl = openUrls.get(k);
-            if (!entry || nextUrl === undefined) {
-              changed = true;
-              continue;
-            }
-            const prevUrl = prevTabsById.get(k);
-            const urlChanged =
-              (prevUrl !== undefined && prevUrl !== nextUrl) ||
-              (Boolean(entry.url) && normalizeTranslateUrlForMatch(entry.url) !== nextUrl);
-            if (urlChanged) {
-              changed = true;
-              continue;
-            }
-            next[k] = entry;
-          }
-          return changed ? next : prev;
-        });
+        setTranslateStates((prev) => pruneTranslateStates(prev, nextTabs, prevTabsById));
       }),
       api.on.groupsUpdated((groups) => {
         groupsEpochRef.current += 1;
@@ -602,15 +520,11 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
         setActiveWorkspaceId(payload.activeWorkspaceId);
         // Keep activeTabId consistent with the newly active workspace (null when empty)
         const currentTabs = tabsRef.current;
-        const prevActiveId = activeTabIdRef.current;
-        const prevStillInWs =
-          prevActiveId &&
-          currentTabs.some(
-            (t) => t.id === prevActiveId && t.workspaceId === payload.activeWorkspaceId
-          );
-        const nextActiveId = prevStillInWs
-          ? prevActiveId
-          : (currentTabs.find((t) => t.workspaceId === payload.activeWorkspaceId)?.id ?? null);
+        const nextActiveId = resolveActiveTabForWorkspace(
+          currentTabs,
+          activeTabIdRef.current,
+          payload.activeWorkspaceId
+        );
         activeTabIdRef.current = nextActiveId;
         setActiveTabId(nextActiveId);
         syncWorkspaceAndPrivateTheme(
@@ -680,27 +594,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       api.on.findInPageResult((r) => setFindResult(r)),
       api.on.translateState((payload) => {
         if (!payload?.tabId) return;
-        setTranslateStates((prev) => {
-          const existing = prev[payload.tabId];
-          if (
-            existing &&
-            typeof existing.revision === 'number' &&
-            typeof payload.revision === 'number' &&
-            payload.revision < existing.revision
-          ) {
-            return prev;
-          }
-          const tab = tabsRef.current.find((t) => t.id === payload.tabId);
-          if (
-            tab &&
-            payload.url &&
-            normalizeTranslateUrlForMatch(payload.url) !==
-              normalizeTranslateUrlForMatch(tab.url)
-          ) {
-            return prev;
-          }
-          return { ...prev, [payload.tabId]: payload };
-        });
+        setTranslateStates((prev) => applyTranslateStateUpdate(prev, payload, tabsRef.current));
       }),
       ...(api.on.foldersUpdated
         ? [
@@ -832,11 +726,28 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     async (page: string) => {
       try {
         const targetUrl = page.startsWith('aether://') ? page : `aether://${page}`;
-        const existing = workspaceTabsRef.current.find((t) => t.url === targetUrl);
-        if (existing) {
-          await api.tabs.activate(existing.id);
-        } else {
+        const targetHost = getInternalPageHost(targetUrl);
+        if (targetHost === 'newtab') {
           await api.tabs.create({ url: targetUrl, activate: true });
+        } else if (targetHost && SINGLETON_INTERNAL_HOSTS.has(targetHost)) {
+          const existing = workspaceTabsRef.current.find(
+            (t) => getInternalPageHost(t.url) === targetHost
+          );
+          if (existing) {
+            if (existing.url !== targetUrl) {
+              await api.tabs.navigate(existing.id, targetUrl);
+            }
+            await api.tabs.activate(existing.id);
+          } else {
+            await api.tabs.create({ url: targetUrl, activate: true });
+          }
+        } else {
+          const existing = workspaceTabsRef.current.find((t) => t.url === targetUrl);
+          if (existing) {
+            await api.tabs.activate(existing.id);
+          } else {
+            await api.tabs.create({ url: targetUrl, activate: true });
+          }
         }
         overlayDispatch.setActivePopover('none');
         overlayDispatch.setCommandPaletteOpen(false);

@@ -48,7 +48,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
             role="tab"
             aria-selected={isChipActive}
             onClick={() => onSelectFilter(chip.id)}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors shrink-0 ${
+            className={`px-2.5 py-1 rounded-full text-micro font-semibold transition-colors shrink-0 ${
               isChipActive
                 ? 'bg-accent text-[var(--aether-accent-fg)]'
                 : 'bg-[var(--aether-tonal-surface-lowest)] text-chrome-secondary hover:text-chrome border border-chrome'
@@ -66,7 +66,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
       className="max-h-96 overflow-y-auto p-1.5 space-y-0.5 scroll-pb-2.5"
     >
       {actions.length === 0 ? (
-        <div className="py-10 text-center text-chrome-muted text-[13px]">
+        <div className="py-10 text-center text-chrome-muted text-body">
           {t('palette.empty')}
         </div>
       ) : (
@@ -76,7 +76,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
           return (
             <React.Fragment key={action.id}>
               {showSectionHeader && (
-                <div className="px-3 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
+                <div className="px-3 pt-2 pb-1 text-micro font-semibold text-chrome-muted">
                   {action.category}
                 </div>
               )}
@@ -90,14 +90,14 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
                 aria-selected={idx === selectedIdx}
                 onClick={() => onExecute(action)}
                 onMouseEnter={() => onHover(idx)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-r-lg text-start transition-colors ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-ae-lg text-start transition-colors ${
                   idx === selectedIdx
                     ? 'bg-accent-soft text-chrome'
                     : 'hover:bg-chrome-hover text-chrome'
                 }`}
               >
                 <span
-                  className={`w-7 h-7 rounded-r-md flex items-center justify-center border shrink-0 ${
+                  className={`w-7 h-7 rounded-ae-md flex items-center justify-center border shrink-0 ${
                     idx === selectedIdx
                       ? 'bg-chrome-surface border-accent/40 text-accent'
                       : 'bg-chrome-bg border-chrome text-chrome-secondary'
@@ -106,13 +106,13 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
                   {action.icon}
                 </span>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium truncate">{action.label}</div>
+                  <div className="text-body font-medium truncate">{action.label}</div>
                   {action.subtitle && (
-                    <div className="text-[11px] text-chrome-muted truncate">{action.subtitle}</div>
+                    <div className="text-micro text-chrome-muted truncate">{action.subtitle}</div>
                   )}
                 </div>
                 {action.category && action.category !== commandPaletteLabel && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
+                  <span className="text-micro px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
                     {action.category}
                   </span>
                 )}
@@ -126,7 +126,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
       )}
     </div>
 
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-[11px] text-chrome-muted">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-micro text-chrome-muted">
       <div className="flex items-center gap-3">
         <span className="inline-flex items-center gap-1">
           <kbd className="aether-kbd">↑↓</kbd>

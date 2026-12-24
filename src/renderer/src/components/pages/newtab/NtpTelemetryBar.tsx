@@ -39,7 +39,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
     tunnelStatus.state === 'connected'
       ? 'bg-[var(--aether-tonal-teal)]'
       : tunnelStatus.state === 'connecting'
-        ? 'bg-[var(--aether-warning-fg)] animate-pulse'
+        ? 'bg-[var(--aether-warning-fg)] animate-pulse motion-reduce:animate-none'
         : tunnelStatus.state === 'error'
           ? 'bg-[var(--aether-danger-fg)]'
           : 'bg-chrome-muted/50';
@@ -71,7 +71,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
           : 'text-chrome-muted';
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-chrome-muted">
+    <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-chrome-muted">
       {showShieldStats && (
         <button
           type="button"

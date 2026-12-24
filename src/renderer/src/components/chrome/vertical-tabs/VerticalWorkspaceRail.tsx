@@ -87,17 +87,17 @@ export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React
                       }
                     : undefined
               }
-              className={`relative rounded-lg border transition-[background-color,border-color,color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`relative rounded-ae-lg border transition-[background-color,border-color,color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 verticalTabsCollapsed
                   ? `w-8 h-7 shrink-0 flex items-center justify-center active:scale-[0.94] ${
                       isSelectedWs
-                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)]'
+                        ? 'bg-tonal-tile shadow-ae-rest'
                         : 'border-transparent text-chrome-muted'
                     }`
                   : isSelectedWs
                     ? `flex-1 ${
                         isNarrowWidth ? 'min-w-[58px] px-1.5 gap-1' : 'min-w-[72px] px-2 gap-1.5'
-                      } h-7 flex items-center justify-start bg-tonal-tile shadow-[var(--aether-shadow-rest)] active:scale-[0.97]`
+                      } h-7 flex items-center justify-start bg-tonal-tile shadow-ae-rest active:scale-[0.97]`
                     : 'w-7 h-7 shrink-0 flex items-center justify-center border-transparent text-chrome-muted active:scale-[0.94]'
               }`}
             >
@@ -109,7 +109,7 @@ export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React
                 {renderWorkspaceIcon(ws.icon, 'w-3.5 h-3.5 shrink-0')}
               </span>
               {!verticalTabsCollapsed && isSelectedWs && (
-                <span className="truncate min-w-0 text-[12px] font-semibold leading-none tracking-[-0.01em] text-chrome">
+                <span className="truncate min-w-0 text-caption font-semibold leading-none tracking-[-0.01em] text-chrome">
                   {wsLabel}
                 </span>
               )}

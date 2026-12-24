@@ -280,24 +280,24 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
   return (
     <div
       data-error-kind={kind}
-      className="h-full w-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome flex items-center justify-center p-6"
+      className="h-full w-full overflow-y-auto bg-tonal-surface-lowest text-chrome flex items-center justify-center p-6"
     >
-      <div className="w-full max-w-xl rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-7 sm:p-8 space-y-6">
+      <div className="w-full max-w-xl rounded-ae-2xl bg-tonal-surface-low p-7 sm:p-8 space-y-6">
         <div className="flex items-start gap-4">
           <div
-            className={`w-14 h-14 rounded-r-xl border flex items-center justify-center shrink-0 ${meta.toneClass}`}
+            className={`w-14 h-14 rounded-ae-xl border flex items-center justify-center shrink-0 ${meta.toneClass}`}
           >
             {meta.icon}
           </div>
           <div className="min-w-0 flex-1 space-y-1.5">
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-[-0.025em] text-chrome">
+            <h1 className="font-display text-heading sm:text-display font-bold tracking-[-0.025em] text-chrome">
               {meta.title}
             </h1>
-            <p className="text-[13px] leading-relaxed text-chrome-secondary">{meta.desc}</p>
+            <p className="text-body leading-relaxed text-chrome-secondary">{meta.desc}</p>
             {targetUrl && (
               <p
                 title={targetUrl.slice(0, 1024)}
-                className="text-[12px] font-mono text-chrome-muted break-all pt-1 max-h-24 overflow-y-auto"
+                className="text-caption font-mono text-chrome-muted break-all pt-1 max-h-24 overflow-y-auto"
               >
                 {targetUrl.length > 512 ? `${targetUrl.slice(0, 512)}…` : targetUrl}
               </p>
@@ -306,25 +306,25 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
         </div>
 
         {kind === 'cert' && (
-          <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] leading-relaxed">
+          <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption leading-relaxed">
             <Lock className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{t('error.certGuidance')}</span>
           </div>
         )}
 
-        {/* Network, Tunnel & DoH Live Diagnostics Card */}
+        {/* Network, Tunnel & DoH Live Diagnostics (flat divider-separated section, <= 1 card depth) */}
         {showNetworkDiagnostics && (
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-4 space-y-2.5 text-[12px]">
+          <div className="border-t border-chrome pt-4 space-y-2.5 text-caption">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-chrome">
-                <Shield className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+                <Shield className="w-4 h-4 text-tonal-teal shrink-0" />
                 <span>{t('tunnel.title')}</span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-mono text-micro font-semibold">
                   {activeTunnelModeLabel}
                 </span>
               </div>
-              <span className="text-[11px] font-mono text-chrome-muted">
-                DoH: <strong className="text-[var(--aether-tonal-teal)]">{dohDisplay}</strong>
+              <span className="text-micro font-mono text-chrome-muted">
+                DoH: <strong className="text-tonal-teal">{dohDisplay}</strong>
               </span>
             </div>
 
@@ -336,14 +336,14 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={torPercent}
-                  className="h-1.5 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
+                  className="h-1.5 rounded-full bg-tonal-surface overflow-hidden"
                 >
                   <div
-                    className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left transition-transform duration-300"
+                    className="h-full w-full bg-tonal-teal origin-left transition-transform duration-300"
                     style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
+                <div className="flex items-center justify-between text-micro text-chrome-muted tabular-nums">
                   <span className="truncate">{tunnelStatus.torStatusText}</span>
                   <span className="font-mono font-semibold text-chrome">{torPercent}%</span>
                 </div>
@@ -351,7 +351,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             )}
 
             {tunnelStatus.lastError && (
-              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px]">
+              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-ae-md bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                 <span className="break-words">{tunnelStatus.lastError}</span>
               </div>
@@ -359,10 +359,10 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
 
             {lastTestResult && (
               <div
-                className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-r-md text-[11px] ${
+                className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md text-micro ${
                   lastTestResult.ok
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                    : 'bg-status-danger-bg text-status-danger-fg'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5 font-medium truncate">
@@ -387,12 +387,12 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                 type="button"
                 disabled={tunnelTesting}
                 onClick={() => void testTunnelConnection()}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11.5px] font-medium text-chrome disabled:opacity-50"
+                className="aether-btn-secondary px-3 py-1 rounded-ae-md text-micro"
               >
                 {tunnelTesting ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-indigo" />
                 ) : (
-                  <Activity className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                  <Activity className="w-3.5 h-3.5 text-tonal-teal" />
                 )}
                 <span>{tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}</span>
               </button>
@@ -402,7 +402,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   type="button"
                   disabled={torBusy}
                   onClick={() => void handleTorAction()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold disabled:opacity-50"
+                  className="aether-btn-primary px-3 py-1 rounded-ae-md text-micro"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${torBusy ? 'animate-spin' : ''}`} />
                   <span>
@@ -421,7 +421,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             type="button"
             onClick={() => void handleRetry()}
             disabled={!canRetry}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[13px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="aether-btn-primary px-4 py-2 text-body"
           >
             <RotateCw className="w-4 h-4" />
             <span>{t('error.retry')}</span>
@@ -431,7 +431,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             type="button"
             onClick={() => void handleGoBack()}
             disabled={!resolvedTabId || !resolvedTab?.canGoBack}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
+            className="aether-btn-secondary px-4 py-2 text-body"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('error.goBack')}</span>
@@ -440,7 +440,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           <button
             type="button"
             onClick={() => void handleGoHome()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[13px] font-medium"
+            className="aether-btn-secondary px-4 py-2 text-body"
           >
             <Home className="w-4 h-4" />
             <span>{t('error.goHome')}</span>
@@ -450,9 +450,9 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             <button
               type="button"
               onClick={() => void handleOpenPrivacySettings()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[13px] font-medium"
+              className="aether-btn-secondary px-4 py-2 text-body"
             >
-              <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+              <Globe className="w-4 h-4 text-tonal-teal" />
               <span>{t('error.tunnelDoh')}</span>
             </button>
           )}
@@ -461,9 +461,9 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             <button
               type="button"
               onClick={() => void handleOpenPrivacySettings()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[13px] font-medium"
+              className="aether-btn-secondary px-4 py-2 text-body"
             >
-              <Shield className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+              <Shield className="w-4 h-4 text-tonal-teal" />
               <span>{t('error.manageShield')}</span>
             </button>
           )}
@@ -473,9 +473,9 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
               <button
                 type="button"
                 onClick={() => void handleOpenPrivacySettings()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[13px] font-medium"
+                className="aether-btn-secondary px-4 py-2 text-body"
               >
-                <ShieldAlert className="w-4 h-4 text-[var(--aether-danger-fg)]" />
+                <ShieldAlert className="w-4 h-4 text-status-danger-fg" />
                 <span>{t('error.securitySettings')}</span>
               </button>
               {isRetryableTargetUrl(targetUrl) && /^https:\/\//i.test(targetUrl) && (
@@ -483,7 +483,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   type="button"
                   onClick={() => setConfirmCertBypass(true)}
                   disabled={!resolvedTabId}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] hover:opacity-90 text-[var(--aether-danger-fg)] text-[13px] font-medium disabled:opacity-50"
+                  className="aether-btn-danger px-4 py-2 text-body font-medium"
                 >
                   <ShieldOff className="w-4 h-4" />
                   <span>{t('error.proceedUnsafe')}</span>
@@ -493,13 +493,13 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           )}
         </div>
 
-        <div className="border-t border-[var(--aether-border)] pt-4">
+        <div className="border-t border-chrome pt-4">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               aria-expanded={detailsOpen}
               onClick={() => setDetailsOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome-muted hover:text-chrome"
+              className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome-muted hover:text-chrome"
             >
               {detailsOpen ? (
                 <ChevronUp className="w-3.5 h-3.5" />
@@ -513,10 +513,10 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
               <button
                 type="button"
                 onClick={() => void handleCopyDiagnostics()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-medium text-chrome-secondary hover:text-chrome"
+                className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
               >
                 {copiedDiag ? (
-                  <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+                  <Check className="w-3 h-3 text-tonal-teal" />
                 ) : (
                   <Copy className="w-3 h-3" />
                 )}
@@ -526,23 +526,23 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           </div>
 
           {detailsOpen && (
-            <div className="mt-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-2 text-[12px]">
+            <div className="mt-3 pt-3 border-t border-chrome space-y-2 text-caption">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-chrome-muted font-medium">{t('error.errorCode')}</span>
-                <code className="font-mono text-chrome px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)]">
+                <code className="font-mono text-chrome px-2 py-0.5 rounded-ae-md bg-tonal-surface">
                   {displayCode}
                 </code>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-chrome-muted font-medium">{t('tunnel.title')}</span>
-                <code className="font-mono text-chrome px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)]">
+                <code className="font-mono text-chrome px-2 py-0.5 rounded-ae-md bg-tonal-surface">
                   {tunnelStatus.mode} ({tunnelStatus.state})
                 </code>
               </div>
               {targetUrl && (
                 <div className="space-y-1">
                   <span className="text-chrome-muted font-medium block">URL</span>
-                  <code className="block font-mono text-[11px] text-chrome break-all bg-[var(--aether-tonal-surface)] rounded-[8px] p-2">
+                  <code className="block font-mono text-micro text-chrome break-all bg-tonal-surface rounded-ae-md p-2">
                     {targetUrl}
                   </code>
                 </div>
@@ -558,23 +558,23 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
         ariaLabel={t('error.certConfirmTitle')}
         title={t('error.certConfirmTitle')}
         subtitle={certHost || undefined}
-        icon={<ShieldAlert className="w-4 h-4 text-[var(--aether-danger-fg)]" />}
+        icon={<ShieldAlert className="w-4 h-4 text-status-danger-fg" />}
         closeLabel={t('common.close')}
         maxWidthClassName="max-w-md"
         scrim
       >
         <div className="p-5 space-y-4">
-          <div className="px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] font-mono text-[12px] text-[var(--aether-danger-fg)] break-all">
+          <div className="px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border font-mono text-caption text-status-danger-fg break-all">
             {certHost}
           </div>
-          <p className="text-[12.5px] leading-relaxed text-chrome">
+          <p className="text-caption leading-relaxed text-chrome">
             {t('error.certConfirmDesc', { host: certHost })}
           </p>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setConfirmCertBypass(false)}
-              className="px-3.5 py-1.5 rounded-xl bg-chrome-elevated hover:bg-chrome-hover text-[12px] font-medium"
+              className="aether-btn-secondary px-3.5 py-1.5"
             >
               {t('common.cancel')}
             </button>
@@ -584,7 +584,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                 setConfirmCertBypass(false);
                 void handleProceedUnsafe();
               }}
-              className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90"
+              className="aether-btn-danger px-3.5 py-1.5"
             >
               {t('error.certConfirmAction', { host: certHost })}
             </button>

@@ -23,7 +23,7 @@ function renderInlineNodes(
         return (
           <code
             key={idx}
-            className="px-1.5 py-0.5 rounded bg-[var(--reader-pill)] border border-[var(--reader-border)] font-mono text-[0.86em]"
+            className="px-1.5 py-0.5 rounded-ae-xs bg-[var(--reader-pill)] border border-[var(--reader-border)] font-mono text-[0.86em]"
           >
             {n.text}
           </code>
@@ -153,7 +153,7 @@ export const ReaderArticleBody: React.FC<{
                 return (
                   <pre
                     key={idx}
-                    className="p-4 rounded-r-lg bg-[var(--reader-pill)] overflow-x-auto text-[0.85em] font-mono leading-snug"
+                    className="p-4 rounded-ae-lg bg-[var(--reader-pill)] overflow-x-auto text-[0.85em] font-mono leading-snug"
                   >
                     <code>{block.plainText}</code>
                   </pre>
@@ -188,10 +188,10 @@ export const ReaderArticleBody: React.FC<{
                       src={block.src}
                       alt={block.alt}
                       loading="lazy"
-                      className="max-w-full max-h-[520px] rounded-r-lg mx-auto object-contain"
+                      className="max-w-full max-h-[520px] rounded-ae-lg mx-auto object-contain"
                     />
                     {block.alt && (
-                      <figcaption className="text-center text-[12px] opacity-70">
+                      <figcaption className="text-center text-caption opacity-70">
                         {block.alt}
                       </figcaption>
                     )}

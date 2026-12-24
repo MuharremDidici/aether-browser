@@ -307,10 +307,10 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             else onClose();
           }
         }}
-        className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px]"
+        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] truncate">
+          <span className="text-caption font-semibold text-chrome truncate">
             {tl('skills.drawerTitle', 'Pilot Skills')}
           </span>
           <div className="flex items-center gap-1 shrink-0">
@@ -318,7 +318,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[8px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold transition-opacity"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
               >
                 <Plus aria-hidden="true" className="w-3 h-3" />
                 <span>{tl('skills.newSkill', 'New Skill')}</span>
@@ -328,7 +328,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               type="button"
               aria-label={tl('common.close', 'Close')}
               onClick={onClose}
-              className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted"
+              className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
             >
               <X aria-hidden="true" className="w-3 h-3" />
             </button>
@@ -342,15 +342,15 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
           onChange={(e) => setGoalInput(e.target.value)}
           placeholder={tl('skills.goalPlaceholder', 'Optional goal for skill run…')}
           aria-label={tl('skills.goalPlaceholder', 'Optional goal for skill run…')}
-          className="w-full px-2 py-1 rounded-[6px] bg-[var(--aether-tonal-surface)] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+          className="w-full px-2 py-1 rounded-ae-sm bg-tonal-surface border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
         />
 
         {formMode !== 'closed' && (
           <form
             onSubmit={(e) => void handleSave(e)}
-            className="p-2 rounded-[8px] bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] space-y-1.5"
+            className="p-2 rounded-ae-md bg-tonal-surface border border-[var(--aether-border)] space-y-1.5"
           >
-            <div className="text-[11px] font-semibold text-chrome">
+            <div className="text-micro font-semibold text-chrome">
               {formMode === 'edit'
                 ? tl('skills.editSkill', 'Edit Skill')
                 : tl('skills.newSkill', 'New Skill')}
@@ -358,7 +358,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-0.5">
-                <span className="text-[11px] text-chrome-muted">{tl('skills.idLabel', 'Skill ID')}</span>
+                <span className="text-micro text-chrome-muted">{tl('skills.idLabel', 'Skill ID')}</span>
                 <input
                   type="text"
                   value={draft.id}
@@ -366,48 +366,48 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                   maxLength={64}
                   placeholder={tl('skills.idPlaceholder', 'e.g. my-research-skill')}
                   onChange={(e) => setDraft((p) => ({ ...p, id: e.target.value }))}
-                  className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] font-mono text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none disabled:opacity-55"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none disabled:opacity-55"
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[11px] text-chrome-muted">{tl('skills.versionLabel', 'Version')}</span>
+                <span className="text-micro text-chrome-muted">{tl('skills.versionLabel', 'Version')}</span>
                 <input
                   type="text"
                   value={draft.version}
                   maxLength={32}
                   onChange={(e) => setDraft((p) => ({ ...p, version: e.target.value }))}
-                  className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] font-mono text-[11px] text-chrome focus-visible:outline-none"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome focus-visible:outline-none"
                 />
               </label>
             </div>
 
             <label className="block space-y-0.5">
-              <span className="text-[11px] text-chrome-muted">{tl('skills.nameLabel', 'Name')}</span>
+              <span className="text-micro text-chrome-muted">{tl('skills.nameLabel', 'Name')}</span>
               <input
                 type="text"
                 value={draft.name}
                 maxLength={120}
                 placeholder={tl('skills.namePlaceholder', 'Skill display name')}
                 onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             <label className="block space-y-0.5">
-              <span className="text-[11px] text-chrome-muted">{tl('skills.descriptionLabel', 'Description')}</span>
+              <span className="text-micro text-chrome-muted">{tl('skills.descriptionLabel', 'Description')}</span>
               <input
                 type="text"
                 value={draft.description}
                 maxLength={500}
                 placeholder={tl('skills.descriptionPlaceholder', 'What does this skill do?')}
                 onChange={(e) => setDraft((p) => ({ ...p, description: e.target.value }))}
-                className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             <div className="grid grid-cols-3 gap-1.5">
               <label className="space-y-0.5">
-                <span className="text-[11px] text-chrome-muted">{tl('skills.maxStepsLabel', 'Max Steps (1–12)')}</span>
+                <span className="text-micro text-chrome-muted">{tl('skills.maxStepsLabel', 'Max Steps (1–12)')}</span>
                 <input
                   type="number"
                   min={1}
@@ -416,11 +416,11 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, maxSteps: Number(e.target.value) }))
                   }
-                  className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] font-mono tabular-nums text-[11px] text-chrome focus-visible:outline-none"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono tabular-nums text-micro text-chrome focus-visible:outline-none"
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[11px] text-chrome-muted">{tl('skills.postureLabel', 'Required Posture')}</span>
+                <span className="text-micro text-chrome-muted">{tl('skills.postureLabel', 'Required Posture')}</span>
                 <select
                   value={draft.requiredPosture}
                   onChange={(e) =>
@@ -429,14 +429,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       requiredPosture: e.target.value === 'pilot' ? 'pilot' : 'assist',
                     }))
                   }
-                  className="w-full px-1.5 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome focus-visible:outline-none"
+                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome focus-visible:outline-none"
                 >
                   <option value="assist">{tl('skills.postureAssist', 'Assist')}</option>
                   <option value="pilot">{tl('skills.posturePilot', 'Pilot')}</option>
                 </select>
               </label>
               <label className="space-y-0.5">
-                <span className="text-[11px] text-chrome-muted">{tl('skills.minTierLabel', 'Min Risk Tier')}</span>
+                <span className="text-micro text-chrome-muted">{tl('skills.minTierLabel', 'Min Risk Tier')}</span>
                 <select
                   value={draft.minTierOverride}
                   onChange={(e) =>
@@ -445,7 +445,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       minTierOverride: e.target.value as SkillDraft['minTierOverride'],
                     }))
                   }
-                  className="w-full px-1.5 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] font-mono text-[11px] text-chrome focus-visible:outline-none"
+                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome focus-visible:outline-none"
                 >
                   <option value="">{tl('skills.minTierDefault', 'Default')}</option>
                   <option value="0">T0</option>
@@ -457,33 +457,33 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             </div>
 
             <div className="space-y-1">
-              <span className="text-[11px] text-chrome-muted">{tl('skills.toolsLabel', 'Allowed Tools')}</span>
+              <span className="text-micro text-chrome-muted">{tl('skills.toolsLabel', 'Allowed Tools')}</span>
               <div className="grid grid-cols-2 gap-1">
                 {CANONICAL_SKILL_TOOLS.map((tool) => (
                   <Checkbox
                     key={tool}
                     checked={draft.allowedTools.includes(tool)}
                     onChange={(checked) => toggleTool(tool, checked)}
-                    label={<span className="font-mono text-[11px] text-chrome">{tool}</span>}
+                    label={<span className="font-mono text-micro text-chrome">{tool}</span>}
                   />
                 ))}
               </div>
             </div>
 
             <label className="block space-y-0.5">
-              <span className="text-[11px] text-chrome-muted">{tl('skills.templateLabel', 'Prompt Template')}</span>
+              <span className="text-micro text-chrome-muted">{tl('skills.templateLabel', 'Prompt Template')}</span>
               <textarea
                 rows={3}
                 value={draft.promptTemplate}
                 maxLength={4000}
                 placeholder={tl('skills.templatePlaceholder', 'Use {{goal}} to inject the user goal…')}
                 onChange={(e) => setDraft((p) => ({ ...p, promptTemplate: e.target.value }))}
-                className="w-full resize-none px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             {formError && (
-              <p role="alert" className="text-[11px] text-[var(--aether-danger-fg)] font-medium">
+              <p role="alert" className="text-micro text-status-danger-fg font-medium">
                 {formError}
               </p>
             )}
@@ -492,14 +492,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-2 py-0.5 rounded-[6px] bg-tonal-tile hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11px] font-medium"
+                className="px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
               >
                 {tl('common.cancel', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
               >
                 {saving && <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />}
                 <span>{tl('skills.save', 'Save Skill')}</span>
@@ -513,7 +513,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
           </div>
         ) : skills.length === 0 ? (
-          <p className="text-[11px] text-chrome-muted py-1">{tl('skills.empty', 'No skills available.')}</p>
+          <p className="text-micro text-chrome-muted py-1">{tl('skills.empty', 'No skills available.')}</p>
         ) : (
           <div className="max-h-52 overflow-y-auto space-y-1.5">
             {skills.map((skill) => {
@@ -522,17 +522,17 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               return (
                 <div
                   key={skill.id}
-                  className="p-2 rounded-[8px] bg-[var(--aether-tonal-surface)] space-y-1.5"
+                  className="p-2 rounded-ae-md bg-tonal-surface space-y-1.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1 flex-wrap">
                         <span className="font-semibold text-chrome truncate">{skill.name}</span>
                         <span
-                          className={`px-1.5 py-0.5 rounded-full text-[11px] font-medium leading-none ${
+                          className={`px-1.5 py-0.5 rounded-ae-sm text-micro font-medium leading-none ${
                             skill.builtIn
                               ? 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'
-                              : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                              : 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                           }`}
                         >
                           {skill.builtIn
@@ -540,9 +540,9 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             : tl('skills.customBadge', 'Custom')}
                         </span>
                         <span
-                          className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold leading-none ${
+                          className={`px-1.5 py-0.5 rounded-ae-sm text-micro font-semibold leading-none ${
                             skill.requiredPosture === 'pilot'
-                              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                              ? 'bg-tonal-indigo text-tonal-on-indigo'
                               : 'bg-tonal-tile text-chrome-secondary border border-[var(--aether-border)]'
                           }`}
                         >
@@ -550,12 +550,12 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             ? tl('skills.posturePilot', 'Pilot')
                             : tl('skills.postureAssist', 'Assist')}
                         </span>
-                        <span className="font-mono tabular-nums text-[11px] text-chrome-muted">
+                        <span className="font-mono tabular-nums text-micro text-chrome-muted">
                           {skill.maxSteps} max
                         </span>
                       </div>
                       {skill.description && (
-                        <p className="text-[11px] text-chrome-secondary leading-snug break-words">
+                        <p className="text-micro text-chrome-secondary leading-snug break-words">
                           {skill.description}
                         </p>
                       )}
@@ -567,7 +567,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             type="button"
                             aria-label={`${tl('skills.editSkill', 'Edit Skill')}: ${skill.name}`}
                             onClick={() => openEdit(skill)}
-                            className="p-1 rounded hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome"
+                            className="p-1 rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome"
                           >
                             <Pencil aria-hidden="true" className="w-3 h-3" />
                           </button>
@@ -575,7 +575,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             type="button"
                             aria-label={`${tl('common.delete', 'Delete')}: ${skill.name}`}
                             onClick={() => setConfirmDeleteId(skill.id)}
-                            className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                           >
                             <Trash2 aria-hidden="true" className="w-3 h-3" />
                           </button>
@@ -589,7 +589,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       {skill.allowedTools.map((tool) => (
                         <span
                           key={tool}
-                          className="px-1.5 py-0.5 rounded-[6px] bg-tonal-tile border border-[var(--aether-border)] font-mono text-[11px] text-chrome-muted leading-none"
+                          className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-[var(--aether-border)] font-mono text-micro text-chrome-muted leading-none"
                         >
                           {tool}
                         </span>
@@ -598,20 +598,20 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
                     {confirmDeleteId === skill.id ? (
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-[11px] text-[var(--aether-danger-fg)] font-medium">
+                        <span className="text-micro text-status-danger-fg font-medium">
                           {tl('skills.deleteConfirm', 'Delete skill?')}
                         </span>
                         <button
                           type="button"
                           onClick={() => void handleDelete(skill.id)}
-                          className="aether-btn-danger py-0.5 px-1.5 text-[11px]"
+                          className="aether-btn-danger py-0.5 px-1.5 text-micro"
                         >
                           {tl('common.delete', 'Delete')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-1.5 py-0.5 rounded-[6px] bg-tonal-tile text-chrome text-[11px]"
+                          className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
                         >
                           {tl('common.cancel', 'Cancel')}
                         </button>
@@ -621,7 +621,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         type="button"
                         disabled={needsPilot || Boolean(runningSkillId)}
                         onClick={() => void handleRun(skill)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
                       >
                         {isRunning ? (
                           <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />

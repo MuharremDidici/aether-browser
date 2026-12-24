@@ -278,7 +278,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             data-quick-links-toggle="true"
             aria-expanded={isOpen}
             onClick={handleToggleFold}
-            className="inline-flex items-center gap-1 min-w-0 rounded-md px-0.5 py-0.5 text-start text-chrome-muted hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex items-center gap-1 min-w-0 rounded-ae-sm px-0.5 py-0.5 text-start text-chrome-muted hover:text-chrome transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {isOpen ? (
               <ChevronDown className="w-3 h-3 shrink-0 opacity-75" strokeWidth={1.75} />
@@ -293,7 +293,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             aria-expanded={addOpen}
             title={t('newtab.addShortcut')}
             onClick={handleToggleAdd}
-            className={`btn-ghost w-5 h-5 rounded-md shrink-0 transition-[background-color,color,transform] active:scale-[0.92] ${
+            className={`btn-ghost w-6 h-6 rounded-ae-sm shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.92] ${
               addOpen
                 ? 'bg-accent-soft text-accent'
                 : 'text-chrome-muted hover:text-chrome'
@@ -321,13 +321,14 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                       if (e.button === 1) e.preventDefault();
                     }}
                     onAuxClick={(e) => handleAuxClickDial(dial, e)}
-                    className="aether-quick-tile w-full h-10 rounded-xl border border-[color-mix(in_srgb,var(--aether-border)_82%,transparent)] bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_72%,transparent)] hover:bg-[var(--aether-tonal-surface-lowest)] hover:border-chrome-strong flex items-center justify-center shadow-[var(--aether-shadow-rest)] active:scale-[0.95] transition-[background-color,border-color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="aether-quick-tile w-full h-10 rounded-ae-xl border border-[color-mix(in_srgb,var(--aether-border)_82%,transparent)] bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_72%,transparent)] hover:bg-tonal-surface-lowest hover:border-chrome-strong flex items-center justify-center shadow-ae-rest active:scale-[0.95] transition-[background-color,border-color,transform] duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <SiteFavicon
                       src={dial.favicon}
                       url={dial.url}
                       title={dial.title}
-                      size="md"
+                      size="lg"
+                      framed
                       reducedMotion={ecoReducedMotion}
                     />
                   </button>
@@ -336,9 +337,9 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                     aria-label={`${t('common.delete')}: ${dial.title}`}
                     title={t('common.delete')}
                     onClick={(e) => handleRemoveDial(dial.id, e)}
-                    className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[var(--aether-elevated)] border border-chrome text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:border-[var(--aether-danger-border)] flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="absolute -top-1.5 -end-1.5 w-6 h-6 rounded-full bg-[var(--aether-elevated)] border border-chrome text-chrome-muted hover:text-status-danger-fg hover:border-status-danger-border flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
-                    <X className="w-2.5 h-2.5" strokeWidth={2} />
+                    <X className="w-3 h-3" strokeWidth={2} />
                   </button>
                 </div>
               );
@@ -357,13 +358,13 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                 setFormError(null);
               }
             }}
-            className="mx-0.5 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
+            className="mx-0.5 p-2 rounded-ae-xl bg-tonal-surface border border-chrome space-y-1.5"
           >
             {canPinActiveSite && activeTab && (
               <button
                 type="button"
                 onClick={handlePinActiveSite}
-                className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[color-mix(in_srgb,var(--aether-accent)_10%,var(--aether-tonal-surface-lowest))] border border-[color-mix(in_srgb,var(--aether-accent)_28%,var(--aether-border))] text-[11px] font-semibold text-accent hover:bg-accent-soft transition-colors text-start"
+                className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-accent)_10%,var(--aether-tonal-surface-lowest))] border border-[color-mix(in_srgb,var(--aether-accent)_28%,var(--aether-border))] text-micro font-semibold text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out text-start"
               >
                 <Pin className="w-3 h-3 shrink-0" strokeWidth={1.75} />
                 <span className="truncate flex-1">{t('quickLinks.pinActive')}</span>
@@ -378,7 +379,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               onChange={(e) => setTitleDraft(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
               aria-label={t('newtab.siteNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-lg bg-chrome-input border border-chrome text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <input
               ref={urlInputRef}
@@ -390,10 +391,10 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               }}
               placeholder={t('quickLinks.urlPlaceholder')}
               aria-label={t('quickLinks.urlPlaceholder')}
-              className="w-full h-7 px-2 rounded-lg bg-chrome-input border border-chrome text-[11.5px] font-mono text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro font-mono text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             {formError && (
-              <p role="alert" className="text-[11px] text-[var(--aether-danger-fg)] px-0.5">
+              <p role="alert" className="text-micro text-status-danger-fg px-0.5">
                 {formError}
               </p>
             )}
@@ -404,13 +405,13 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                   setAddOpen(false);
                   setFormError(null);
                 }}
-                className="btn-ghost px-2 h-6 rounded-md text-[11px] font-medium text-chrome-muted hover:text-chrome"
+                className="btn-ghost px-2 h-6 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
-                className="px-2.5 h-6 rounded-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
+                className="px-2.5 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:bg-tonal-indigo-hover transition-colors duration-ae-micro ease-ae-out"
               >
                 {t('common.add')}
               </button>

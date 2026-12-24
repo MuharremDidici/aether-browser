@@ -86,13 +86,13 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
     healthIssues.includes('old');
 
   return (
-    <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-5">
+    <div className="rounded-ae-2xl bg-tonal-surface-low p-5 space-y-5">
       {/* Hero Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[var(--aether-border)]">
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-chrome">
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <div
             aria-hidden="true"
-            className="w-11 h-11 rounded-r-xl flex items-center justify-center text-[14px] font-bold shrink-0"
+            className="w-11 h-11 rounded-ae-xl flex items-center justify-center text-subhead font-bold shrink-0"
             style={{
               backgroundColor: `${avatarColor}1c`,
               color: avatarColor,
@@ -102,19 +102,19 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
           </div>
           <div className="min-w-0 space-y-1 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-[17px] font-bold text-chrome truncate">{entry.title}</h2>
+              <h2 className="font-display text-title font-bold text-chrome truncate">{entry.title}</h2>
               {entry.hasTotp && (
-                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold">
+                <span className="px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold">
                   {t('vault.totpBadge')}
                 </span>
               )}
               {healthIssues.map((issue) => (
                 <span
                   key={issue}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] font-semibold ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro font-semibold ${
                     issue === 'weak'
-                      ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
-                      : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
+                      ? 'bg-status-danger-bg text-status-danger-fg'
+                      : 'bg-status-warning-bg text-status-warning-fg'
                   }`}
                 >
                   <AlertTriangle className="w-3 h-3" />
@@ -131,7 +131,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               ))}
             </div>
             {entry.origin && (
-              <div className="inline-flex items-center gap-1.5 text-[12px] font-mono text-[var(--aether-tonal-teal)] break-all">
+              <div className="inline-flex items-center gap-1.5 text-caption font-mono text-tonal-teal break-all">
                 <Globe className="w-3.5 h-3.5 shrink-0" />
                 <span>{entry.origin}</span>
               </div>
@@ -148,10 +148,10 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               aria-label={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
               title={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
               onClick={() => onToggleFavorite(entry)}
-              className={`p-2 rounded-r-md shadow-[var(--aether-shadow-rest)] transition-colors ${
+              className={`p-2 rounded-ae-md transition-colors ${
                 entry.favorite
-                  ? 'bg-[var(--aether-warning-bg)] text-amber-400'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-amber-400'
+                  ? 'bg-status-warning-bg text-status-warning-fg'
+                  : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-muted hover:text-status-warning-fg'
               }`}
             >
               <Star className={`w-3.5 h-3.5 ${entry.favorite ? 'fill-current' : ''}`} />
@@ -161,7 +161,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
             <button
               type="button"
               onClick={() => onOpenSite(safeSiteUrl)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
+              className="aether-btn-secondary px-2.5 py-1.5 rounded-ae-md text-tonal-teal"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{t('vault.openSite')}</span>
@@ -170,7 +170,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
           <button
             type="button"
             onClick={() => onEdit(entry.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
+            className="aether-btn-secondary px-3 py-1.5 rounded-ae-md"
           >
             <Edit2 className="w-3.5 h-3.5" />
             <span>{t('common.edit')}</span>
@@ -181,7 +181,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               aria-label={t('vault.duplicateEntry')}
               title={t('vault.duplicateEntry')}
               onClick={() => onDuplicate(entry.id)}
-              className="p-2 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]"
+              className="p-2 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome"
             >
               <CopyPlus className="w-3.5 h-3.5" />
             </button>
@@ -193,14 +193,14 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 onClick={async () => {
                   await onConfirmDelete(entry.id);
                 }}
-                className="px-2.5 py-1.5 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold"
+                className="aether-btn-danger px-2.5 py-1.5 rounded-ae-md"
               >
                 {t('vault.confirmDelete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="px-2.5 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px]"
+                className="aether-btn-secondary px-2.5 py-1.5 rounded-ae-md"
               >
                 {t('common.cancel')}
               </button>
@@ -211,7 +211,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={() => onRequestDelete(entry.id)}
-              className="p-2 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+              className="p-2 rounded-ae-md bg-tonal-surface hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -219,15 +219,15 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         </div>
       </div>
 
-      {/* Credential Fields */}
-      <div className="space-y-3">
+      {/* Credential Fields (flat divider-separated rows inside single tonal container) */}
+      <div className="divide-y divide-[var(--aether-border)]">
         {/* Username */}
-        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
+        <div className="py-3.5 first:pt-0 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div className="text-micro font-medium text-chrome-muted">
               {t('vault.username')}
             </div>
-            <div className="text-[13.5px] font-medium text-chrome truncate mt-0.5 select-text">
+            <div className="text-body font-medium text-chrome truncate mt-0.5 select-text">
               {entry.username}
             </div>
           </div>
@@ -237,10 +237,10 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               const ok = await onCopyUsername(entry.username);
               if (ok) onFlashDetailCopy('user');
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11.5px] font-medium shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0"
           >
             {detailCopied === 'user' ? (
-              <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+              <Check className="w-3.5 h-3.5 text-tonal-teal" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -249,15 +249,15 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         </div>
 
         {/* Password */}
-        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-2.5">
+        <div className="py-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+              <div className="text-micro font-medium text-chrome-muted">
                 {t('vault.password')}
               </div>
-              <div className="font-mono text-[13.5px] text-chrome break-all mt-0.5 select-text">
+              <div className="font-mono text-body text-chrome break-all mt-0.5 select-text">
                 {revealedPassword ? (
-                  <span className="text-[var(--aether-tonal-teal)]">{revealedPassword}</span>
+                  <span className="text-tonal-teal">{revealedPassword}</span>
                 ) : (
                   <span className="tracking-widest text-chrome-muted">••••••••••••••</span>
                 )}
@@ -268,7 +268,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 <button
                   type="button"
                   onClick={() => onRotatePassword(entry.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-semibold hover:opacity-90"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-status-warning-bg text-status-warning-fg text-micro font-semibold hover:opacity-90"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>{t('vault.rotatePasswordHint')}</span>
@@ -280,7 +280,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 aria-pressed={Boolean(revealedPassword)}
                 aria-label={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
                 title={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
-                className="p-2 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome"
+                className="p-2 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome"
               >
                 {revealedPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
@@ -290,7 +290,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                   const ok = await onCopyPassword(entry.id);
                   if (ok) onFlashDetailCopy('pass');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold"
+                className="aether-btn-primary px-3 py-1.5 rounded-ae-md text-micro"
               >
                 {detailCopied === 'pass' ? (
                   <Check className="w-3.5 h-3.5" />
@@ -313,12 +313,12 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         </div>
 
         {/* Live TOTP Authenticator Panel */}
-        {totpSlot}
+        {totpSlot && <div className="py-3.5">{totpSlot}</div>}
 
         {/* Tags */}
         {entry.tags && entry.tags.length > 0 && (
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-2">
-            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
+          <div className="py-3.5 space-y-2">
+            <div className="text-micro font-medium text-chrome-muted flex items-center gap-1.5">
               <Tag className="w-3 h-3" />
               <span>{t('vault.tagsLabel')}</span>
             </div>
@@ -326,7 +326,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               {entry.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-medium"
+                  className="px-2.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium"
                 >
                   {tag}
                 </span>
@@ -337,52 +337,52 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
 
         {/* Multiline Notes */}
         {entry.notes && (
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1">
-            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
+          <div className="py-3.5 space-y-1">
+            <div className="text-micro font-medium text-chrome-muted flex items-center gap-1.5">
               <FileText className="w-3 h-3" />
               <span>{t('notes.title')}</span>
             </div>
-            <p className="text-[12.5px] text-chrome-secondary whitespace-pre-wrap break-words leading-relaxed">
+            <p className="text-caption text-chrome-secondary whitespace-pre-wrap break-words leading-relaxed">
               {entry.notes}
             </p>
           </div>
         )}
 
         {/* Metadata Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-0.5">
-            <div className="flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-chrome-muted">
+        <div className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
               <Calendar className="w-3 h-3" />
               <span>{t('vault.metaCreated')}</span>
             </div>
-            <div className="text-[12px] font-semibold text-chrome tabular-nums">
+            <div className="text-caption font-semibold text-chrome tabular-nums">
               {formatRelativeDays(entry.createdAt, t)}
             </div>
           </div>
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-0.5">
-            <div className="flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-chrome-muted">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
               <Clock className="w-3 h-3" />
               <span>{t('vault.metaUpdated')}</span>
             </div>
-            <div className="text-[12px] font-semibold text-chrome tabular-nums">
+            <div className="text-caption font-semibold text-chrome tabular-nums">
               {formatRelativeDays(entry.updatedAt, t)}
             </div>
           </div>
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-0.5">
-            <div className="flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-chrome-muted">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
               <Globe className="w-3 h-3" />
               <span>{t('vault.metaLastUsed')}</span>
             </div>
-            <div className="text-[12px] font-semibold text-chrome tabular-nums">
+            <div className="text-caption font-semibold text-chrome tabular-nums">
               {formatRelativeDays(entry.lastUsedAt, t)}
             </div>
           </div>
-          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-0.5">
-            <div className="flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-chrome-muted">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
               <RefreshCw className="w-3 h-3" />
               <span>{t('vault.metaPasswordAge')}</span>
             </div>
-            <div className="text-[12px] font-semibold text-chrome tabular-nums">
+            <div className="text-caption font-semibold text-chrome tabular-nums">
               {formatRelativeDays(entry.passwordUpdatedAt ?? entry.updatedAt ?? entry.createdAt, t)}
             </div>
           </div>

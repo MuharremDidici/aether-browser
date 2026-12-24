@@ -1,3 +1,9 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const tokensPath = fileURLToPath(new URL('./src/shared/design-tokens.json', import.meta.url));
+const tokens = JSON.parse(fs.readFileSync(tokensPath, 'utf8'));
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./src/renderer/**/*.{html,ts,tsx,js,jsx}'],
@@ -31,16 +37,35 @@ export default {
           tile: 'var(--aether-tonal-tile, var(--aether-tonal-surface-lowest))',
           indigo: 'var(--aether-tonal-indigo)',
           'indigo-hover': 'var(--aether-tonal-indigo-hover)',
-          'indigo-fg': 'var(--aether-tonal-indigo-fg)',
           'on-indigo': 'var(--aether-tonal-on-indigo)',
           teal: 'var(--aether-tonal-teal)',
           'teal-soft': 'var(--aether-tonal-teal-soft)',
           'on-teal-soft': 'var(--aether-tonal-on-teal-soft)',
         },
+        status: {
+          'danger-fg': 'var(--aether-danger-fg)',
+          'danger-bg': 'var(--aether-danger-bg)',
+          'danger-border': 'var(--aether-danger-border)',
+          'warning-fg': 'var(--aether-warning-fg)',
+          'warning-bg': 'var(--aether-warning-bg)',
+          'warning-border': 'var(--aether-warning-border)',
+          'success-fg': 'var(--aether-success-fg)',
+          'success-bg': 'var(--aether-success-bg)',
+          'success-border': 'var(--aether-success-border)',
+          'info-fg': 'var(--aether-info-fg)',
+          'info-bg': 'var(--aether-info-bg)',
+          'info-border': 'var(--aether-info-border)',
+          'private-fg': 'var(--aether-private-fg)',
+          'private-bg': 'var(--aether-private-bg)',
+          'private-border': 'var(--aether-private-border)',
+        },
       },
       textColor: {
         accent: {
           DEFAULT: 'var(--aether-accent-text, var(--aether-accent))',
+          fg: 'var(--aether-accent-fg)',
+          hover: 'var(--aether-accent-hover)',
+          text: 'var(--aether-accent-text, var(--aether-accent))',
         },
       },
       borderColor: {
@@ -54,19 +79,45 @@ export default {
         sans: ['"Inter Variable"', '"Segoe UI Variable Text"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['"JetBrains Mono Variable"', '"Cascadia Code"', 'Consolas', 'ui-monospace', 'monospace'],
       },
+      fontSize: {
+        micro: [tokens.typography.micro, { lineHeight: '1.35' }],
+        caption: [tokens.typography.caption, { lineHeight: '1.4' }],
+        body: [tokens.typography.body, { lineHeight: '1.45' }],
+        subhead: [tokens.typography.subhead, { lineHeight: '1.35' }],
+        title: [tokens.typography.title, { lineHeight: '1.25' }],
+        heading: [tokens.typography.heading, { lineHeight: '1.2' }],
+        display: [tokens.typography.display, { lineHeight: '1.15' }],
+      },
       borderRadius: {
-        'r-xs': 'var(--r-xs, 4px)',
-        'r-sm': 'var(--r-sm, 6px)',
-        'r-md': 'var(--r-md, 8px)',
-        'r-lg': 'var(--r-lg, 12px)',
-        'r-xl': 'var(--r-xl, 16px)',
-        'r-2xl': 'var(--r-2xl, 18px)',
+        'ae-xs': `var(--r-xs, ${tokens.radius.xs}px)`,
+        'ae-sm': `var(--r-sm, ${tokens.radius.sm}px)`,
+        'ae-md': `var(--r-md, ${tokens.radius.md}px)`,
+        'ae-lg': `var(--r-lg, ${tokens.radius.lg}px)`,
+        'ae-xl': `var(--r-xl, ${tokens.radius.xl}px)`,
+        'ae-2xl': `var(--r-2xl, ${tokens.radius['2xl']}px)`,
+        'ae-pill': `var(--r-pill, ${tokens.radius.pill}px)`,
+      },
+      boxShadow: {
+        'ae-rest': 'var(--aether-shadow-rest)',
+        'ae-raised': 'var(--aether-shadow-raised)',
+        'ae-flyout': 'var(--aether-shadow-flyout)',
+        'ae-modal': 'var(--aether-shadow-modal)',
+        'ae-bento': 'var(--aether-shadow-bento)',
+      },
+      transitionDuration: {
+        'ae-instant': `var(--aether-dur-instant, ${tokens.motion.durInstant})`,
+        'ae-micro': `var(--aether-dur-micro, ${tokens.motion.durMicro})`,
+        'ae-state': `var(--aether-dur-state, ${tokens.motion.durState})`,
+      },
+      transitionTimingFunction: {
+        'ae-out': `var(--aether-ease-out, ${tokens.motion.easeOut})`,
+        'ae-snappy': `var(--aether-ease-snappy, ${tokens.motion.easeSnappy})`,
       },
       zIndex: {
-        popover: 'var(--z-popover, 40)',
-        modal: 'var(--z-modal, 50)',
-        omnibox: 'var(--z-omnibox, 55)',
-        toast: 'var(--z-toast, 60)',
+        popover: `var(--z-popover, ${tokens.zIndex.popover})`,
+        modal: `var(--z-modal, ${tokens.zIndex.modal})`,
+        omnibox: `var(--z-omnibox, ${tokens.zIndex.omnibox})`,
+        toast: `var(--z-toast, ${tokens.zIndex.toast})`,
       },
     },
   },

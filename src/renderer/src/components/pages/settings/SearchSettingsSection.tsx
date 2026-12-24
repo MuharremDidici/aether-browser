@@ -100,7 +100,7 @@ export const SearchSettingsSection: React.FC<{
             return (
               <div
                 key={engine.id}
-                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors ${
                   settings.defaultSearchEngineId === engine.id
                     ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                     : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -114,13 +114,13 @@ export const SearchSettingsSection: React.FC<{
                       api.settings.update({ defaultSearchEngineId: engine.id })
                     )
                   }
-                  className="flex-1 min-w-0 flex items-center justify-between gap-2 text-start cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                  className="flex-1 min-w-0 flex items-center justify-between gap-2 text-start cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-semibold truncate">{engine.name}</div>
-                    <div className="text-[11px] text-chrome-muted truncate">{engine.searchUrl}</div>
+                    <div className="text-body font-semibold truncate">{engine.name}</div>
+                    <div className="text-micro text-chrome-muted truncate">{engine.searchUrl}</div>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] shrink-0">
+                  <span className="text-micro font-mono px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] shrink-0">
                     !{engine.keyword}
                   </span>
                 </button>
@@ -130,14 +130,14 @@ export const SearchSettingsSection: React.FC<{
                       <button
                         type="button"
                         onClick={() => void handleDeleteCustomEngine(engine.id)}
-                        className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                        className="px-2 py-0.5 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
                       >
                         {t('common.confirm')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteEngineId(null)}
-                        className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px]"
+                        className="px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro"
                       >
                         {t('common.cancel')}
                       </button>
@@ -147,7 +147,7 @@ export const SearchSettingsSection: React.FC<{
                       type="button"
                       aria-label={`${t('common.delete')} ${engine.name}`}
                       onClick={() => setConfirmDeleteEngineId(engine.id)}
-                      className="p-1 rounded-[8px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                      className="p-1 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -162,42 +162,42 @@ export const SearchSettingsSection: React.FC<{
         <form onSubmit={handleAddCustomEngine} noValidate className="space-y-3">
           <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">{t('settings.engineName')}</span>
+              <span className="text-micro text-chrome-muted">{t('settings.engineName')}</span>
               <input
                 required
                 aria-label={t('settings.engineName')}
                 value={engName}
                 onChange={(e) => setEngName(e.target.value)}
                 placeholder={t('settings.engineNamePlaceholder')}
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">{t('settings.engineKeyword')}</span>
+              <span className="text-micro text-chrome-muted">{t('settings.engineKeyword')}</span>
               <input
                 required
                 aria-label={t('settings.engineKeyword')}
                 value={engKeyword}
                 onChange={(e) => setEngKeyword(e.target.value)}
                 placeholder="px"
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">{t('settings.engineUrl')}</span>
+              <span className="text-micro text-chrome-muted">{t('settings.engineUrl')}</span>
               <input
                 required
                 aria-label={t('settings.engineUrl')}
                 value={engUrl}
                 onChange={(e) => setEngUrl(e.target.value)}
                 placeholder="https://...?q={query}"
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('settings.addSearchEngine')}

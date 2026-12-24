@@ -573,7 +573,7 @@ describe('Faz 3: Aether Work, Pilot Skills, and Vision Attachments', () => {
     expect(assistActions.some((a) => a.id === 'cmd-work')).toBe(true);
   });
 
-  it('keeps AiAssistantPanel.tsx under 1000 lines with exactly 2 Sparkles occurrences', () => {
+  it('keeps AiAssistantPanel.tsx under 1000 lines with 0 Sparkles occurrences', () => {
     const panelPath = path.resolve(
       __dirname,
       '../src/renderer/src/components/panels/AiAssistantPanel.tsx'
@@ -583,7 +583,7 @@ describe('Faz 3: Aether Work, Pilot Skills, and Vision Attachments', () => {
     const sparklesCount = (src.match(/\bSparkles\b/g) ?? []).length;
 
     expect(lines).toBeLessThan(1000);
-    expect(sparklesCount).toBe(2);
+    expect(sparklesCount).toBe(0);
   });
 
   it('renders clickable product Link column, opens new tabs for distinct product URLs, activates exact matches, and blocks unsafe row URLs', async () => {

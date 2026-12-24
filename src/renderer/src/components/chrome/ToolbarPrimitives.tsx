@@ -67,7 +67,7 @@ export const FocusTimerPill: React.FC = () => {
       onClick={() =>
         setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
       }
-      className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono font-semibold tabular-nums shrink-0 transition-colors"
+      className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest text-micro font-mono font-semibold tabular-nums shrink-0 transition-colors"
     >
       <Timer className="w-3 h-3" />
       {formatCountdown(focusTimer.secondsLeft)}
@@ -124,7 +124,7 @@ export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ c
         aria-expanded={activePopover === 'eco'}
         title={baseTooltip}
         onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
-        className={`app-no-drag btn-ghost relative w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`app-no-drag btn-ghost relative w-8 h-8 rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${
           activePopover === 'eco'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'
@@ -163,7 +163,7 @@ export function renderProfileAvatar(
       parts.length >= 2
         ? `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase()
         : trimmed.slice(0, 2).toUpperCase();
-    return <span className="text-[11px] font-semibold tracking-tight leading-none">{monogram}</span>;
+    return <span className="text-micro font-semibold tracking-tight leading-none">{monogram}</span>;
   }
   return <User className="w-3.5 h-3.5" />;
 }
@@ -171,7 +171,7 @@ export function renderProfileAvatar(
 export const TunnelStatusButton: React.FC<{
   className?: string;
   size?: 'sm' | 'md';
-  compactLabelBreakpoint?: 'lg' | '2xl' | 'never';
+  compactLabelBreakpoint?: 'lg' | 'xl' | '2xl' | 'never';
 }> = ({ className = '', size = 'md', compactLabelBreakpoint = 'lg' }) => {
   const { tunnelStatus } = useTunnel();
   const { settings } = useSettingsCore();
@@ -229,13 +229,13 @@ export const TunnelStatusButton: React.FC<{
           : isDoh
             ? 'border-[var(--aether-info-border)] bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
             : isOpen
-              ? 'border-transparent bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] px-2.5'
-              : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
+              ? 'border-transparent bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest px-2.5'
+              : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-ae-rest hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
 
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
     : isTor
-      ? `bg-[var(--aether-private-accent)] ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`
+      ? `bg-[var(--aether-private-accent)] ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse motion-reduce:animate-none' : ''}`
       : isProxy
         ? 'bg-[var(--aether-warning-fg)]'
         : isFastDpi
@@ -249,7 +249,9 @@ export const TunnelStatusButton: React.FC<{
       ? 'sr-only'
       : compactLabelBreakpoint === '2xl'
         ? 'hidden 2xl:inline tabular-nums leading-none'
-        : 'hidden lg:inline tabular-nums leading-none';
+        : compactLabelBreakpoint === 'xl'
+          ? 'hidden xl:inline tabular-nums leading-none'
+          : 'hidden lg:inline tabular-nums leading-none';
 
   return (
     <button
@@ -258,10 +260,10 @@ export const TunnelStatusButton: React.FC<{
       aria-expanded={isOpen}
       title={tooltip}
       onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
-      className={`app-no-drag inline-flex items-center gap-1.5 ${size === 'sm' ? 'h-6' : 'h-7'} rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,opacity] duration-150 shrink-0 ${pillClasses} ${className}`}
+      className={`app-no-drag inline-flex items-center gap-1.5 ${size === 'sm' ? 'h-6' : 'h-7'} rounded-full border text-micro font-semibold transition-[background-color,border-color,color,opacity] duration-ae-state ease-ae-out shrink-0 ${pillClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
-      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`} />
+      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse motion-reduce:animate-none' : ''}`} />
       {isActive ? (
         <span className={`font-mono ${showLabelClass}`}>{label}</span>
       ) : (
@@ -309,7 +311,7 @@ export const DownloadsBadgeButton: React.FC<{
         clearUnreadDownload();
         setActivePopover(isOpen ? 'none' : 'downloads');
       }}
-      className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-6' : 'h-8'} rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-6' : 'w-8'} ${
+      className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-6' : 'h-8'} rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-6' : 'w-8'} ${
         isOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-secondary hover:text-chrome'
       } ${className}`}
     >
@@ -352,7 +354,7 @@ export const DownloadsBadgeButton: React.FC<{
                 strokeLinecap="round"
                 strokeDasharray={62.83}
                 strokeDashoffset={62.83 - (62.83 * percent) / 100}
-                className="transition-[stroke-dashoffset] duration-200"
+                className="transition-[stroke-dashoffset] duration-ae-state ease-ae-out"
               />
             )}
           </svg>
@@ -360,7 +362,7 @@ export const DownloadsBadgeButton: React.FC<{
         <Download className={`w-4 h-4 ${hasActive ? `${ecoReducedMotion ? '' : 'download-pulse '}text-accent` : ''}`} />
       </span>
       {hasActive && (
-        <span className="text-[11px] font-mono font-semibold tabular-nums text-accent">
+        <span className="text-micro font-mono font-semibold tabular-nums text-accent">
           {isIndeterminate ? activeCount : `${percent}%`}
         </span>
       )}
@@ -383,7 +385,7 @@ export const OverflowItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors ${className}`}
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-md hover:bg-tonal-surface-high text-left transition-colors duration-ae-micro ease-ae-out ${className}`}
   >
     <span className="shrink-0">{icon}</span>
     <span className="truncate">{label}</span>
@@ -441,7 +443,7 @@ export const NavButton: React.FC<{
     onPointerLeave={onPointerLeave}
     onPointerCancel={onPointerCancel}
     onContextMenu={onContextMenu}
-    className={`btn-ghost w-8 h-8 rounded-lg ${className} ${
+    className={`btn-ghost w-8 h-8 rounded-ae-md transition-colors duration-ae-micro ease-ae-out ${className} ${
       disabled
         ? 'opacity-30 cursor-not-allowed'
         : active
@@ -464,7 +466,7 @@ export function getControlCenterDotClass(
   if (!shieldEnabled) return 'bg-[var(--aether-warning-fg)]';
   if (tunnelMode !== 'off') {
     if (tunnelState === 'connecting') {
-      return `bg-[var(--aether-warning-fg)] ${reducedMotion ? '' : 'animate-pulse'}`;
+      return `bg-[var(--aether-warning-fg)] ${reducedMotion ? '' : 'animate-pulse motion-reduce:animate-none'}`;
     }
     return 'bg-[var(--aether-info-fg)]';
   }
@@ -504,15 +506,15 @@ const PinnedExtensionActionButton: React.FC<{
         aria-expanded={menuOpen}
         title={`${ext.name} · ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
         onClick={() => setMenuOpen((v) => !v)}
-        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-md shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-          menuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
+        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-ae-sm shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${
+          menuOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : ''
         } ${!ext.enabled || isPrivateMode ? 'opacity-50' : ''}`}
       >
         {showImg ? (
           <img
             src={ext.iconUrl}
             alt=""
-            className="w-4 h-4 rounded-sm object-contain"
+            className="w-4 h-4 rounded-ae-xs object-contain"
             onError={() => setImgFailed(true)}
           />
         ) : (
@@ -535,15 +537,15 @@ const PinnedExtensionActionButton: React.FC<{
         widthClassName="w-56 max-w-[calc(100vw-16px)]"
         ariaLabel={ext.name}
       >
-        <div className="p-2 space-y-1.5 text-[12px] text-chrome">
+        <div className="p-2 space-y-1.5 text-caption text-chrome">
           <div className="flex items-center justify-between gap-2 px-1.5 py-1 border-b border-chrome">
             <span className="font-semibold truncate">{ext.name}</span>
-            <span className="text-[11px] font-mono text-chrome-muted shrink-0">
+            <span className="text-micro font-mono text-chrome-muted shrink-0">
               {t('extensions.version', { version: ext.version })}
             </span>
           </div>
           {isPrivateMode && (
-            <p className="px-1.5 text-[11px] text-chrome-muted">{t('extensions.privateNotice')}</p>
+            <p className="px-1.5 text-micro text-chrome-muted">{t('extensions.privateNotice')}</p>
           )}
           <OverflowItem
             icon={

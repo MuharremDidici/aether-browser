@@ -65,7 +65,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
         onDragLeave={onDragLeave}
         onDrop={onDrop}
         onDragEnd={onDragEnd}
-        className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-r-lg transition-colors ${
+        className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg transition-colors ${
           isDragOver && !isDragged
             ? 'bg-[var(--aether-tonal-surface)] ring-2 ring-[var(--aether-tonal-indigo)]'
             : isChecked
@@ -92,19 +92,19 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
             <img
               src={bm.favicon}
               alt=""
-              className="w-4 h-4 rounded-sm shrink-0 object-contain"
+              className="w-4 h-4 rounded-ae-xs shrink-0 object-contain"
               onError={onFaviconError}
             />
           ) : (
-            <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+            <BookmarkIcon className="w-4 h-4 text-status-warning-fg shrink-0" />
           )}
           <div className="flex-1 min-w-0">
-            <div className="text-[13px] font-medium truncate">{bm.title}</div>
-            <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
+            <div className="text-body font-medium truncate">{bm.title}</div>
+            <div className="text-micro text-chrome-muted truncate">{bm.url}</div>
           </div>
         </button>
         {!compact && (
-          <span className="font-mono text-[11px] px-2 py-0.5 rounded-r-md bg-tonal-tile text-chrome-muted shadow-[var(--aether-shadow-rest)] shrink-0">
+          <span className="font-mono text-micro px-2 py-0.5 rounded-ae-md bg-tonal-tile text-chrome-muted shadow-ae-rest shrink-0">
             {folderDisplay}
           </span>
         )}
@@ -123,7 +123,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
               e.stopPropagation();
               onOpen(true);
             }}
-            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -135,7 +135,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
               e.stopPropagation();
               onCopyUrl();
             }}
-            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
@@ -147,7 +147,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
               e.stopPropagation();
               onEdit();
             }}
-            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <Edit2 className="w-3.5 h-3.5" />
           </button>
@@ -159,7 +159,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
                   e.stopPropagation();
                   onConfirmDelete();
                 }}
-                className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                className="aether-btn-danger px-2 py-0.5 rounded-ae-sm text-micro"
               >
                 {t('common.confirm')}
               </button>
@@ -169,7 +169,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
                   e.stopPropagation();
                   onCancelDelete();
                 }}
-                className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[11px] hover:text-chrome"
+                className="aether-btn-secondary px-2 py-0.5 rounded-ae-sm text-micro"
               >
                 {t('common.cancel')}
               </button>
@@ -183,7 +183,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
                 e.stopPropagation();
                 onRequestDelete();
               }}
-              className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+              className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>

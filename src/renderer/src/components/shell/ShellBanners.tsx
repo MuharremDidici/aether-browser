@@ -54,7 +54,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {bootstrapError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-[var(--aether-danger-border)] text-[12px] shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-[var(--aether-danger-border)] text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
@@ -67,7 +67,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={() => retryBootstrap?.()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
+                className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-micro"
               >
                 <RotateCcw className="w-3 h-3" />
                 {t('bootstrap.retry')}
@@ -79,7 +79,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {showHungTabBanner && activeTab && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-[12px] shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
@@ -94,14 +94,14 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onDismissHungTab(activeTab.id)}
-                className="px-2.5 py-1 rounded-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-medium hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-chrome text-micro font-medium hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out"
               >
                 {t('tabs.unresponsiveWait')}
               </button>
               <button
                 type="button"
                 onClick={() => void handleKillHungTab(activeTab.id)}
-                className="aether-btn-danger px-2.5 py-1 rounded-lg text-[11px]"
+                className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
               >
                 {t('tabs.unresponsiveKill')}
               </button>
@@ -112,7 +112,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {showCrashBanner && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-[12px] shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
@@ -125,7 +125,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={handleRestoreCrash}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
+                className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-micro"
               >
                 <RotateCcw className="w-3 h-3" />
                 {t('crash.restoreBtn')}
@@ -134,7 +134,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
                 type="button"
                 onClick={dismissCrashBanner}
                 aria-label={t('crash.dismissBtn')}
-                className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="p-1 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

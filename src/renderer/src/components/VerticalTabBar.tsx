@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MoreHorizontal, Search, X } from 'lucide-react';
+import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type { Tab, TabGroup } from '@shared/types';
 import {
   useApi,
@@ -354,11 +355,13 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   return (
     <aside
-      style={!verticalTabsCollapsed ? { width: `${widthPx}px` } : undefined}
+      style={{
+        width: `${verticalTabsCollapsed ? LAYOUT_TOKENS.verticalRailCollapsedWidth : widthPx}px`,
+      }}
       className={`aether-sidebar-surface relative flex flex-col min-h-0 shrink-0 select-none ${
         framedCanvas
-          ? `rounded-xl border border-chrome ${ecoReducedMotion ? 'bg-chrome-bg surface-specular' : 'aether-glass'}`
-          : `${ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass'} border-t border-e border-chrome`
+          ? `rounded-b-ae-xl rounded-t-ae-md border border-t-0 border-chrome ${ecoReducedMotion ? 'bg-tonal-surface-low surface-specular' : 'aether-glass bg-tonal-surface-low'}`
+          : `${ecoReducedMotion ? 'bg-tonal-surface-low' : 'aether-glass bg-tonal-surface-low'} border-e border-chrome`
       } ${verticalTabsCollapsed ? 'w-14' : ''}`}
     >
       <div
@@ -367,7 +370,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           verticalTabsCollapsed ? 'py-1.5 px-1.5 justify-center' : 'h-9'
         } ${
           !verticalTabsCollapsed
-            ? `${isClassicVertical ? 'justify-end' : 'justify-between'} ${isNarrowWidth ? 'px-1.5' : 'px-2'}`
+            ? `${isClassicVertical ? 'justify-end' : 'justify-between'} ${isNarrowWidth ? 'px-1.5' : 'px-2.5'}`
             : ''
         }`}
       >
@@ -402,9 +405,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
       {!verticalTabsCollapsed && (
         <div
-          className={`${isNarrowWidth ? 'px-1.5' : 'px-2'} pt-2 pb-1.5 space-y-1.5 relative z-30 shrink-0`}
+          className={`${isNarrowWidth ? 'px-1.5' : 'px-2.5'} pt-2 pb-1.5 space-y-1.5 relative z-30 shrink-0`}
         >
-          <div className="rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome p-1 flex items-center gap-1">
+          <div className="rounded-ae-lg bg-tonal-surface p-0.5 flex items-center gap-1">
             <VerticalWorkspaceRail
               workspaces={workspaces}
               activeWorkspaceId={activeWorkspaceId}
@@ -423,7 +426,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               onClick={() =>
                 setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
               }
-              className={`w-7 h-7 rounded-lg shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`w-7 h-7 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 activePopover === 'workspace'
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -438,7 +441,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             </div>
           )}
           {(filterOpen || filter.trim().length > 0) && (
-            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
+            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-tonal-tile border border-chrome focus-within:border-accent focus-within:bg-tonal-surface-lowest focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow] duration-ae-micro ease-ae-out">
               <Search className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
               <input
                 ref={filterInputRef}
@@ -453,7 +456,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 }}
                 placeholder={t('tabs.filterTabs')}
                 aria-label={t('tabs.filterTabs')}
-                className="w-full bg-transparent text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted"
+                className="w-full bg-transparent text-micro text-chrome outline-none placeholder:text-chrome-muted"
               />
               <button
                 type="button"
@@ -463,7 +466,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   setFilter('');
                   setFilterOpen(false);
                 }}
-                className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
               >
                 <X className="w-3 h-3" strokeWidth={1.75} />
               </button>
@@ -527,7 +530,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
       {verticalTabsCollapsed && (
         <div className="border-t border-chrome px-1.5 py-1.5 shrink-0 flex flex-col items-center">
-          <div className="w-full rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome p-1 flex flex-col items-center gap-1">
+          <div className="w-full rounded-ae-xl bg-tonal-surface border border-chrome p-1 flex flex-col items-center gap-1">
             <VerticalWorkspaceRail
               workspaces={workspaces}
               activeWorkspaceId={activeWorkspaceId}
@@ -546,7 +549,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               onClick={() =>
                 setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
               }
-              className={`w-8 h-6 rounded-lg shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`w-8 h-6 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 activePopover === 'workspace'
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -590,10 +593,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           }}
           onDoubleClick={() => commitWidth(DEFAULT_VERTICAL_WIDTH)}
           onPointerDown={handleResizePointerDown}
-          className={`absolute top-2 bottom-2 -end-[3px] w-[6px] rounded-full cursor-col-resize z-20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/65 ${
-            isResizing ? 'bg-accent/65' : 'hover:bg-accent/40'
-          }`}
-        />
+          className="group/resize absolute top-2 bottom-2 -end-[5px] w-2.5 flex items-center justify-center cursor-col-resize z-20 focus-visible:outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className={`w-[2px] h-full rounded-full transition-colors duration-ae-micro ease-ae-out group-focus-visible/resize:bg-accent/70 ${
+              isResizing ? 'bg-accent/70' : 'bg-transparent group-hover/resize:bg-accent/45'
+            }`}
+          />
+        </div>
       )}
 
       {hoveredTab && hoverInfo && !dragState && (

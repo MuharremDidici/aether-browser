@@ -134,7 +134,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
   return (
     <SettingCard title={t('tabs.newTab')}>
       <div className="space-y-2.5 pb-3 border-b border-[var(--aether-border)]">
-        <div className="text-[12px] font-medium text-chrome-muted">
+        <div className="text-caption font-medium text-chrome-muted">
           {t('settings.ntpBackdrop')}
         </div>
         <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
@@ -147,7 +147,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onSelectBackdrop(opt.id)}
-                className={`flex flex-col items-center gap-1.5 p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] transition-colors ${
+                className={`flex flex-col items-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro transition-colors ${
                   active
                     ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-indigo)] font-semibold'
                     : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-muted'
@@ -209,7 +209,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <label
             htmlFor="settings-ntp-wallpaper-input"
-            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome"
+            className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome"
           >
             <ImageIcon className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
             {t('ntp.customWallpaper')}
@@ -226,7 +226,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
             <button
               type="button"
               onClick={() => wallpaperFileRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-medium text-chrome"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-medium text-chrome"
             >
               <Upload className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
               {t('newtab.uploadImage')}
@@ -243,7 +243,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
                     ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
                   });
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-medium hover:opacity-90"
               >
                 <Trash2 className="w-3 h-3" />
                 {t('ntp.customWallpaperClear')}
@@ -263,26 +263,26 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
               onWallpaperUploadErrorChange('');
             }}
             placeholder={t('ntp.customWallpaperPlaceholder')}
-            className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           />
           <button
             type="submit"
             disabled={trimmed.length > 0 && !validPreview}
-            className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-40 shrink-0"
+            className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-40 shrink-0"
           >
             {t('ntp.customWallpaperApply')}
           </button>
         </div>
 
         {(showInvalid || wallpaperUploadError) && (
-          <p className="text-[11px] text-[var(--aether-danger-fg)]">
+          <p className="text-micro text-[var(--aether-danger-fg)]">
             {wallpaperUploadError || t('ntp.customWallpaperInvalid')}
           </p>
         )}
 
         {validPreview && (
           <div
-            className="relative h-20 rounded-r-lg shadow-[var(--aether-shadow-rest)] overflow-hidden flex items-center justify-center"
+            className="relative h-20 rounded-ae-lg shadow-ae-rest overflow-hidden flex items-center justify-center"
             style={{
               backgroundImage: toCssBackgroundImageUrl(validPreview),
               backgroundSize: 'cover',
@@ -295,7 +295,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
               className="absolute inset-0 bg-chrome-bg"
               style={{ opacity: highContrast ? 0.85 : 0.65 }}
             />
-            <span className="relative z-10 text-[11px] font-semibold text-chrome">
+            <span className="relative z-10 text-micro font-semibold text-chrome">
               {t('ntp.customWallpaper')}
             </span>
           </div>

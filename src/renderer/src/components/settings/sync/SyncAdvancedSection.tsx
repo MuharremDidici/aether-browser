@@ -37,7 +37,7 @@ export const SyncAdvancedSection: React.FC<{
         aria-expanded={advancedOpen}
         aria-controls="sync-advanced-panel"
         onClick={onToggleOpen}
-        className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-chrome-secondary hover:text-chrome transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-ae-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors"
       >
         <span className="inline-flex items-center gap-2">
           {advancedOpen ? (
@@ -55,7 +55,7 @@ export const SyncAdvancedSection: React.FC<{
             title={t('sync.collectionsCardTitle')}
             description={t('sync.collectionsCardDesc')}
             badge={
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              <span className="text-micro font-mono px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
                 {t('sync.privacyBadge')}
               </span>
             }
@@ -118,7 +118,7 @@ export const SyncAdvancedSection: React.FC<{
 
           <SettingCard title={t('sync.bundleCardTitle')} description={t('sync.bundleCardDesc')}>
             <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium text-chrome-secondary">
+              <span className="text-micro font-medium text-chrome-secondary">
                 {t('sync.bundlePassphraseLabel')}
               </span>
               <input
@@ -127,7 +127,7 @@ export const SyncAdvancedSection: React.FC<{
                 onChange={(e) => onBundlePassphraseChange(e.target.value)}
                 placeholder={t('sync.bundlePassphrasePlaceholder')}
                 aria-label={t('sync.bundlePassphraseLabel')}
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
             <div className="flex flex-wrap gap-2">
@@ -135,7 +135,7 @@ export const SyncAdvancedSection: React.FC<{
                 type="button"
                 onClick={onExportBundle}
                 disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {t('sync.exportBundleBtn')}
@@ -144,7 +144,7 @@ export const SyncAdvancedSection: React.FC<{
                 type="button"
                 onClick={onImportBundle}
                 disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" />
                 {t('sync.importBundleBtn')}

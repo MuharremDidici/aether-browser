@@ -9,7 +9,6 @@ import {
   Loader2,
   ShieldAlert,
   ShieldCheck,
-  Zap,
   X,
 } from 'lucide-react';
 import type {
@@ -186,7 +185,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
       title: t('vault.modeSeamlessTitle'),
       desc: t('vault.modeSeamlessDesc'),
       badge: t('vault.modeSeamlessBadge'),
-      icon: Zap,
+      icon: ShieldCheck,
     },
     {
       id: 'device-hello',
@@ -208,16 +207,16 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
   return (
     <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
       <div className="space-y-0.5">
-        <h2 className="text-[15px] font-semibold text-chrome flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+        <h2 className="text-subhead font-semibold text-chrome flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-tonal-teal" />
           <span>{t('vault.securityTitle')}</span>
         </h2>
-        <p className="text-[12px] text-chrome-muted">{t('vault.securityDesc')}</p>
+        <p className="text-caption text-chrome-muted">{t('vault.securityDesc')}</p>
       </div>
 
       {/* Protection Mode Switcher */}
-      <section className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3.5">
-        <div className="text-[12px] font-mono font-semibold uppercase tracking-wider text-chrome-muted">
+      <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3.5">
+        <div className="text-caption font-medium text-chrome-muted">
           {t('vault.activeProtection')}
         </div>
 
@@ -240,29 +239,29 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                     setPendingMode(card.id);
                   }
                 }}
-                className={`text-start p-4 rounded-r-xl transition-[background-color,box-shadow] space-y-2 shadow-[var(--aether-shadow-rest)] disabled:opacity-45 disabled:cursor-not-allowed ${
+                className={`text-start p-4 rounded-ae-xl transition-[background-color,box-shadow] space-y-2 disabled:opacity-45 disabled:cursor-not-allowed ${
                   isActive
-                    ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-teal)]'
+                    ? 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-teal)] shadow-ae-rest'
                     : isSelected
-                      ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
-                      : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+                      ? 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)] shadow-ae-rest'
+                      : 'bg-tonal-surface hover:bg-tonal-surface-high'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <Icon
                     className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-[var(--aether-tonal-teal)]' : 'text-chrome-secondary'
+                      isActive ? 'text-tonal-teal' : 'text-chrome-secondary'
                     }`}
                   />
                   {isActive && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold">
                       <Check className="w-3 h-3" />
                       <span>{card.badge}</span>
                     </span>
                   )}
                 </div>
-                <div className="text-[13px] font-semibold text-chrome">{card.title}</div>
-                <p className="text-[11.5px] text-chrome-muted leading-snug">{card.desc}</p>
+                <div className="text-body font-semibold text-chrome">{card.title}</div>
+                <p className="text-micro text-chrome-muted leading-snug">{card.desc}</p>
               </button>
             );
           })}
@@ -272,17 +271,17 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
         {pendingMode && (
           <form
             onSubmit={(e) => void handleConfirmSwitch(e)}
-            className="rounded-r-xl bg-tonal-tile border border-[var(--aether-border)] p-4 space-y-3"
+            className="pt-4 border-t border-chrome space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[13px] font-semibold text-chrome">
+              <div className="text-body font-semibold text-chrome">
                 {t('vault.switchModeTitle')}
               </div>
               <button
                 type="button"
                 aria-label={t('common.cancel')}
                 onClick={resetSwitchDraft}
-                className="p-1 rounded-r-md text-chrome-muted hover:text-chrome"
+                className="btn-ghost p-1 rounded-ae-md"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -290,7 +289,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
 
             {currentMode === 'master-password' && (
               <div className="space-y-1">
-                <span className="text-[11px] text-chrome-muted block">
+                <span className="text-micro text-chrome-muted block">
                   {t('vault.switchModeCurrentPassHint')}
                 </span>
                 <div className="relative">
@@ -302,7 +301,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     placeholder={t('vault.currentPassword')}
                     aria-label={t('vault.currentPassword')}
-                    className="w-full h-9 px-3 pe-9 rounded-r-lg bg-[var(--aether-tonal-surface-low)] text-[12.5px] text-chrome outline-none border border-transparent focus:border-[var(--aether-tonal-indigo)]"
+                    className="aether-input h-9 pe-9 text-caption"
                   />
                   <button
                     type="button"
@@ -327,7 +326,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder={t('vault.newPassword')}
                     aria-label={t('vault.newPassword')}
-                    className="w-full h-9 px-3 rounded-r-lg bg-[var(--aether-tonal-surface-low)] text-[12.5px] text-chrome outline-none border border-transparent focus:border-[var(--aether-tonal-indigo)]"
+                    className="aether-input h-9 text-caption"
                   />
                   <input
                     type={showPasswords ? 'text' : 'password'}
@@ -337,7 +336,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                     onChange={(e) => setConfirmNewPassword(e.target.value)}
                     placeholder={t('vault.confirmNewPassword')}
                     aria-label={t('vault.confirmNewPassword')}
-                    className="w-full h-9 px-3 rounded-r-lg bg-[var(--aether-tonal-surface-low)] text-[12.5px] text-chrome outline-none border border-transparent focus:border-[var(--aether-tonal-indigo)]"
+                    className="aether-input h-9 text-caption"
                   />
                 </div>
                 <PasswordStrengthMeter
@@ -357,7 +356,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
             )}
 
             {switchError && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
+              <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg text-status-danger-fg text-caption">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>{switchError}</span>
               </div>
@@ -368,14 +367,14 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                 type="button"
                 disabled={switchBusy}
                 onClick={resetSwitchDraft}
-                className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] text-chrome text-[12px] font-medium"
+                className="aether-btn-secondary px-3.5 py-1.5"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={switchBusy}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+                className="aether-btn-primary px-4 py-1.5"
               >
                 {switchBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{t('vault.switchModeConfirm')}</span>
@@ -386,24 +385,24 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
       </section>
 
       {/* Biometrics, Reveal Verification, Timeouts & Master Password */}
-      <section className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] divide-y divide-[var(--aether-border)] overflow-hidden">
+      <section className="rounded-ae-2xl bg-tonal-surface-low divide-y divide-[var(--aether-border)] overflow-hidden">
         {/* Windows Hello row */}
         {helloStatus && (
           <div className="p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <Fingerprint className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
-                <span className="text-[13px] font-semibold text-chrome">
+                <Fingerprint className="w-4 h-4 text-tonal-teal shrink-0" />
+                <span className="text-body font-semibold text-chrome">
                   {t('vault.helloEnable')}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-tonal-tile text-[11px] font-mono text-chrome-secondary shadow-[var(--aether-shadow-rest)]">
+                <span className="px-2 py-0.5 rounded-full bg-tonal-tile text-micro font-mono text-chrome-secondary shadow-ae-rest">
                   {helloStatus.hardwareBacked
                     ? t('vault.helloHardwareBadge')
                     : t('vault.helloDpapiBadge')}
                 </span>
               </div>
               {!helloStatus.available && (
-                <p className="text-[11px] text-chrome-muted">
+                <p className="text-micro text-chrome-muted">
                   {t('vault.helloUnavailableTooltip')}
                 </p>
               )}
@@ -412,7 +411,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
               type="button"
               disabled={!helloStatus.available || helloBusy || currentMode === 'device-hello'}
               onClick={onToggleHello}
-              className="px-3.5 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-semibold shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
+              className="aether-btn-secondary px-3.5 py-1.5 font-semibold"
             >
               {helloStatus.enabled ? t('vault.helloDisable') : t('vault.helloEnable')}
             </button>
@@ -423,10 +422,10 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
         {currentMode === 'device-seamless' && (
           <div className="p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0 flex-1">
-              <div className="text-[13px] font-semibold text-chrome">
+              <div className="text-body font-semibold text-chrome">
                 {t('vault.requireVerifyOnReveal')}
               </div>
-              <p className="text-[11.5px] text-chrome-muted">
+              <p className="text-micro text-chrome-muted">
                 {t('vault.requireVerifyOnRevealDesc')}
               </p>
             </div>
@@ -444,18 +443,18 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
           <div className="space-y-0.5 min-w-0 flex-1">
             <label
               htmlFor="security-auto-lock-select"
-              className="text-[13px] font-semibold text-chrome block"
+              className="text-body font-semibold text-chrome block"
             >
               {t('vault.autoLock')}
             </label>
-            <p className="text-[11.5px] text-chrome-muted">{t('vault.autoLockBackendNote')}</p>
+            <p className="text-micro text-chrome-muted">{t('vault.autoLockBackendNote')}</p>
           </div>
           <select
             id="security-auto-lock-select"
             aria-label={t('vault.autoLock')}
             value={autoLockMinutes}
             onChange={(e) => onChangeAutoLock(Number(e.target.value))}
-            className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] text-[12px] text-chrome shadow-[var(--aether-shadow-rest)]"
+            className="px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-chrome text-caption text-chrome shadow-ae-rest"
           >
             {AUTO_LOCK_OPTIONS.map((m) => (
               <option key={m} value={m}>
@@ -469,7 +468,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
         <div className="p-4 flex flex-wrap items-center justify-between gap-3">
           <label
             htmlFor="security-clipboard-timeout-select"
-            className="text-[13px] font-semibold text-chrome"
+            className="text-body font-semibold text-chrome"
           >
             {t('vault.clipboardTimeout')}
           </label>
@@ -478,7 +477,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
             aria-label={t('vault.clipboardTimeout')}
             value={clipboardSecs}
             onChange={(e) => handleClipboardSecsChange(Number(e.target.value))}
-            className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] text-[12px] text-chrome shadow-[var(--aether-shadow-rest)]"
+            className="px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-chrome text-caption text-chrome shadow-ae-rest"
           >
             {CLIPBOARD_TIMEOUT_OPTIONS.map((secs) => (
               <option key={secs} value={secs}>
@@ -494,7 +493,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
             <button
               type="button"
               onClick={onOpenChangeMaster}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-semibold shadow-[var(--aether-shadow-rest)]"
+              className="aether-btn-secondary px-3.5 py-2 font-semibold"
             >
               <KeyRound className="w-3.5 h-3.5 text-chrome-secondary" />
               <span>{t('vault.changeMaster')}</span>
@@ -503,22 +502,22 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
           <button
             type="button"
             onClick={onOpenImportExport}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-semibold shadow-[var(--aether-shadow-rest)]"
+            className="aether-btn-secondary px-3.5 py-2 font-semibold"
           >
-            <ArrowDownToLine className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
+            <ArrowDownToLine className="w-3.5 h-3.5 text-tonal-indigo" />
             <span>{t('vault.importExportBtn')}</span>
           </button>
         </div>
       </section>
 
       {/* Never-Save Sites Manager */}
-      <section className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5">
+      <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="space-y-0.5">
-            <div className="text-[13px] font-semibold text-chrome">
+            <div className="text-body font-semibold text-chrome">
               {t('vault.neverSaveTitle')} ({neverSaveOrigins.length})
             </div>
-            <p className="text-[11.5px] text-chrome-muted">{t('vault.neverSaveDesc')}</p>
+            <p className="text-micro text-chrome-muted">{t('vault.neverSaveDesc')}</p>
           </div>
           {neverSaveOrigins.length > 0 && (
             <button
@@ -527,20 +526,20 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                 clearNeverSaveOrigins();
                 onClearedNeverSave();
               }}
-              className="text-[11.5px] font-medium text-[var(--aether-danger-fg)] hover:underline shrink-0"
+              className="text-micro font-medium text-status-danger-fg hover:underline shrink-0"
             >
               {t('common.clear')}
             </button>
           )}
         </div>
         {neverSaveOrigins.length === 0 ? (
-          <p className="text-[12px] text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
+          <p className="text-caption text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {neverSaveOrigins.map((item) => (
               <span
                 key={item}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-mono"
               >
                 <span className="truncate max-w-[240px]" title={item}>
                   {item}
@@ -550,7 +549,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                   aria-label={`${t('vault.neverSaveRemove')}: ${item}`}
                   title={t('vault.neverSaveRemove')}
                   onClick={() => removeNeverSaveOrigin(item)}
-                  className="p-0.5 rounded text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                  className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-status-danger-fg hover:bg-status-danger-bg"
                 >
                   <X className="w-3 h-3" />
                 </button>

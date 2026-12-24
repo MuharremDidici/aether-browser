@@ -1,11 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowDownToLine,
+  CreditCard,
   Fingerprint,
   KeyRound,
   Lock,
+  MapPin,
   MoreHorizontal,
   Plus,
+  Search,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -17,8 +21,9 @@ import type {
   VaultProtectionMode,
 } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
+import { AnchoredPopover } from '../../AnchoredPopover';
+import { PageHeader } from '../../ui/PageHeader';
 import { AUTO_LOCK_OPTIONS, type VaultView } from './vaultTypes';
-import { CreditCard, MapPin, Search, Shield } from 'lucide-react';
 
 export interface VaultHeaderProps {
   /** Optional legacy fields retained for backwards-compatible standalone usage */
@@ -76,25 +81,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
 }) => {
   const { t } = useI18n();
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
-  const vaultMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!vaultMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (vaultMenuRef.current && !vaultMenuRef.current.contains(e.target as Node)) {
-        setVaultMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setVaultMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [vaultMenuOpen]);
+  const vaultMenuBtnRef = useRef<HTMLButtonElement>(null);
 
   const rawSettingsLabel = t('vault.settingsMenu');
   const vaultSettingsLabel =
@@ -111,71 +98,74 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
 
   return (
     <>
-      {/* Top Action Header (3 actions: + Add, Lock, ··· Vault Settings menu) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="space-y-0.5 min-w-0">
-          <h1 className="text-[20px] font-semibold tracking-[-0.02em] flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-[18px] h-[18px]" />
-            </div>
-            <span className="truncate">{t('vault.title')}</span>
-          </h1>
-          <div className="text-[11.5px] font-mono text-chrome-muted tabular-nums ps-0.5 flex items-center gap-2 flex-wrap">
-            <span>
-              AES-256-GCM · {entriesCount} {t('vault.entriesUnit')}
+      <PageHeader
+        icon={<ShieldCheck className="w-[18px] h-[18px]" />}
+        title={t('vault.title')}
+        badge={
+          modeBadgeLabel ? (
+            <span className="px-2 py-0.5 rounded-full bg-tonal-surface-low text-tonal-teal text-micro font-medium font-mono">
+              {modeBadgeLabel}
             </span>
-            {modeBadgeLabel && (
-              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface-low)] text-[var(--aether-tonal-teal)] text-[11px] font-semibold">
-                {modeBadgeLabel}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onAdd}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t('common.add')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setVaultMenuOpen(false);
-              onLock();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>{t('vault.lock')}</span>
-          </button>
-
-          <div ref={vaultMenuRef} className="relative">
+          ) : undefined
+        }
+        subtitle={
+          <span className="font-mono tabular-nums text-micro text-chrome-muted">
+            AES-256-GCM · {entriesCount} {t('vault.entriesUnit')}
+          </span>
+        }
+        actions={
+          <>
             <button
+              type="button"
+              onClick={onAdd}
+              className="aether-btn-primary px-3.5 py-2"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t('common.add')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVaultMenuOpen(false);
+                onLock();
+              }}
+              className="aether-btn-secondary px-3 py-2"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{t('vault.lock')}</span>
+            </button>
+
+            <button
+              ref={vaultMenuBtnRef}
               type="button"
               aria-label={vaultSettingsLabel}
               aria-haspopup="menu"
               aria-expanded={vaultMenuOpen}
               title={vaultSettingsLabel}
               onClick={() => setVaultMenuOpen((v) => !v)}
-              className={`inline-flex items-center justify-center px-2.5 py-2 rounded-r-lg text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors ${
+              className={`inline-flex items-center justify-center px-2.5 py-2 rounded-ae-lg text-caption font-medium transition-colors ${
                 vaultMenuOpen
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo'
+                  : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome shadow-ae-rest'
               }`}
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
 
-            {vaultMenuOpen && (
+            <AnchoredPopover
+              isOpen={vaultMenuOpen}
+              onClose={() => setVaultMenuOpen(false)}
+              ariaLabel={vaultSettingsLabel}
+              anchorRef={vaultMenuBtnRef}
+              align="end"
+              size="sm"
+              bodyClassName="overflow-y-auto flex-1 min-h-0"
+            >
               <div
                 role="menu"
                 aria-label={vaultSettingsLabel}
-                className="surface-popover aether-pop-in absolute end-0 top-11 z-40 w-64 rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-flyout)] divide-y divide-[var(--aether-border)] text-[12px] overflow-hidden"
+                className="divide-y divide-[var(--aether-border)] text-caption"
               >
                 <div className="p-1.5 space-y-0.5">
                   <button
@@ -185,9 +175,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                       setVaultMenuOpen(false);
                       onToggleGenerator();
                     }}
-                    className="aether-menu-item rounded-r-md"
+                    className="aether-menu-item rounded-ae-md"
                   >
-                    <Sliders className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+                    <Sliders className="w-4 h-4 text-tonal-teal shrink-0" />
                     <span className="flex-1 truncate">{t('vault.generate')}</span>
                   </button>
 
@@ -199,9 +189,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                         setVaultMenuOpen(false);
                         onOpenImportExport();
                       }}
-                      className="aether-menu-item rounded-r-md"
+                      className="aether-menu-item rounded-ae-md"
                     >
-                      <ArrowDownToLine className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
+                      <ArrowDownToLine className="w-4 h-4 text-tonal-indigo shrink-0" />
                       <span className="flex-1 truncate">{t('vault.importExportBtn')}</span>
                     </button>
                   )}
@@ -214,9 +204,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                         setVaultMenuOpen(false);
                         onOpenSecurity();
                       }}
-                      className="aether-menu-item rounded-r-md"
+                      className="aether-menu-item rounded-ae-md"
                     >
-                      <ShieldCheck className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+                      <ShieldCheck className="w-4 h-4 text-tonal-teal shrink-0" />
                       <span className="flex-1 truncate">{t('vault.navSecurity')}</span>
                     </button>
                   )}
@@ -229,7 +219,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                         setVaultMenuOpen(false);
                         onOpenChangeMaster();
                       }}
-                      className="aether-menu-item rounded-r-md"
+                      className="aether-menu-item rounded-ae-md"
                     >
                       <KeyRound className="w-4 h-4 text-chrome-muted shrink-0" />
                       <span className="flex-1 truncate">{t('vault.changeMaster')}</span>
@@ -252,12 +242,12 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                         setVaultMenuOpen(false);
                         onToggleHello();
                       }}
-                      className="aether-menu-item rounded-r-md"
+                      className="aether-menu-item rounded-ae-md"
                     >
                       <Fingerprint
                         className={`w-4 h-4 shrink-0 ${
                           helloStatus.available && helloStatus.enabled
-                            ? 'text-[var(--aether-tonal-teal)]'
+                            ? 'text-tonal-teal'
                             : 'text-chrome-muted'
                         }`}
                       />
@@ -272,7 +262,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                   <label
                     htmlFor="vault-auto-lock-select"
                     title={t('vault.autoLockBackendNote')}
-                    className="text-[11.5px] font-medium text-chrome-secondary truncate"
+                    className="text-micro font-medium text-chrome-secondary truncate"
                   >
                     {t('vault.autoLock')}
                   </label>
@@ -281,7 +271,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                     aria-label={t('vault.autoLock')}
                     value={autoLockMinutes}
                     onChange={(e) => onChangeAutoLock(Number(e.target.value))}
-                    className="px-2 py-1 rounded-[8px] bg-tonal-tile border border-[var(--aether-border)] text-[11.5px] text-chrome shadow-[var(--aether-shadow-rest)]"
+                    className="px-2 py-1 rounded-ae-md bg-tonal-tile border border-chrome text-micro text-chrome shadow-ae-rest"
                   >
                     {AUTO_LOCK_OPTIONS.map((m) => (
                       <option key={m} value={m}>
@@ -291,23 +281,23 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                   </select>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
-      </div>
+            </AnchoredPopover>
+          </>
+        }
+      />
 
       {/* Error banner */}
       {actionError && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption shrink-0">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
+            <ShieldAlert className="w-4 h-4 shrink-0 text-status-danger-fg" />
             <span>{actionError}</span>
           </div>
           <button
             type="button"
             aria-label={t('common.close')}
             onClick={onDismissActionError}
-            className="p-0.5 rounded hover:bg-[var(--aether-danger-bg)]"
+            className="p-0.5 rounded-ae-xs hover:bg-status-danger-bg"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -316,14 +306,14 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
       {/* Legacy standalone view switcher (only rendered when caller supplies onSelectView) */}
       {onSelectView && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-r-lg bg-[var(--aether-tonal-surface-low)]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-ae-lg bg-tonal-surface-low">
             <button
               type="button"
               aria-pressed={view === 'entries'}
               onClick={() => onSelectView('entries')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md text-[12px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md text-caption transition-colors ${
                 view === 'entries'
-                  ? 'bg-tonal-tile text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-tile text-tonal-indigo font-semibold shadow-ae-rest'
                   : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
@@ -335,9 +325,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
               type="button"
               aria-pressed={view === 'cards'}
               onClick={() => onSelectView('cards')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md text-[12px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md text-caption transition-colors ${
                 view === 'cards'
-                  ? 'bg-tonal-tile text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-tile text-tonal-indigo font-semibold shadow-ae-rest'
                   : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
@@ -349,9 +339,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
               type="button"
               aria-pressed={view === 'addresses'}
               onClick={() => onSelectView('addresses')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md text-[12px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md text-caption transition-colors ${
                 view === 'addresses'
-                  ? 'bg-tonal-tile text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-tile text-tonal-indigo font-semibold shadow-ae-rest'
                   : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
@@ -363,9 +353,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
               type="button"
               aria-pressed={view === 'health'}
               onClick={() => onSelectView('health')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md text-[12px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md text-caption transition-colors ${
                 view === 'health'
-                  ? 'bg-tonal-tile text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-tile text-tonal-indigo font-semibold shadow-ae-rest'
                   : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
@@ -379,14 +369,14 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
             </button>
           </div>
           {onChangeSearch && (view === 'entries' || view === 'cards' || view === 'addresses') && (
-            <div className="flex items-center gap-2 h-9 px-3 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:border-[var(--aether-tonal-indigo)] flex-1 min-w-[200px] max-w-sm">
+            <div className="flex items-center gap-2 h-9 px-3 rounded-ae-lg bg-tonal-surface-low border border-transparent focus-within:border-accent flex-1 min-w-[200px] max-w-sm">
               <Search className="w-4 h-4 text-chrome-muted shrink-0" />
               <input
                 aria-label={t('vault.searchPlaceholder')}
                 value={search}
                 onChange={(e) => onChangeSearch(e.target.value)}
                 placeholder={t('vault.searchPlaceholder')}
-                className="flex-1 min-w-0 bg-transparent text-[12.5px] outline-none placeholder:text-chrome-muted"
+                className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
               />
             </div>
           )}

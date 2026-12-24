@@ -3,6 +3,7 @@ import { Check, Cloud, FolderOpen, Link2, RefreshCw, Send } from 'lucide-react';
 import type { ByocProvider, SyncTier } from '@shared/types';
 import { useI18n } from '../../../i18n';
 import { useApi, useToast } from '../../../store/useBrowserStore';
+import { Checkbox } from '../../Checkbox';
 import { SettingCard } from '../SettingsPrimitives';
 import {
   BYOC_PROVIDERS,
@@ -316,7 +317,7 @@ export const SyncTierCard: React.FC<{
               type="button"
               aria-pressed={active}
               onClick={() => onSelectTier(tierOpt.id)}
-              className={`flex flex-col gap-1 p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
+              className={`flex flex-col gap-1 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-colors ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -324,7 +325,7 @@ export const SyncTierCard: React.FC<{
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span
-                  className={`text-[12px] font-semibold ${
+                  className={`text-caption font-semibold ${
                     active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
                   }`}
                 >
@@ -334,7 +335,7 @@ export const SyncTierCard: React.FC<{
                   <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                 )}
               </div>
-              <p className="text-[11px] text-chrome-muted leading-snug">{tierOpt.desc}</p>
+              <p className="text-micro text-chrome-muted leading-snug">{tierOpt.desc}</p>
             </button>
           );
         })}
@@ -344,7 +345,7 @@ export const SyncTierCard: React.FC<{
         <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-3">
           <div className="space-y-2">
             <label className="block space-y-1">
-              <span className="text-[11.5px] font-medium text-chrome-secondary">
+              <span className="text-caption font-medium text-chrome-secondary">
                 Relay Server URL (optional — leave empty for offline code pairing)
               </span>
               <div className="flex flex-col sm:flex-row gap-2">
@@ -354,27 +355,23 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setRelayUrl(e.target.value)}
                   placeholder="https://relay.example.com (or http://127.0.0.1:8787)"
                   aria-label="Relay Server URL"
-                  className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="aether-input flex-1 text-caption font-mono"
                 />
                 <button
                   type="button"
                   disabled={effectiveBusy}
                   onClick={() => void handleSaveRelay()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50"
+                  className="aether-btn-secondary shrink-0"
                 >
                   {t('common.save')}
                 </button>
               </div>
             </label>
-            <label className="inline-flex items-center gap-2 text-[11px] text-chrome-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={allowLoopback}
-                onChange={(e) => setAllowLoopback(e.target.checked)}
-                className="rounded border-[var(--aether-border)]"
-              />
-              <span>Allow plaintext HTTP on localhost / 127.0.0.1 (self-hosted testing)</span>
-            </label>
+            <Checkbox
+              checked={allowLoopback}
+              onChange={setAllowLoopback}
+              label="Allow plaintext HTTP on localhost / 127.0.0.1 (self-hosted testing)"
+            />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -383,7 +380,7 @@ export const SyncTierCard: React.FC<{
                 type="button"
                 disabled={effectiveBusy}
                 onClick={() => void handleCreateRelayPairing()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+                className="aether-btn-primary"
               >
                 <Link2 className="w-3.5 h-3.5" />
                 {t('sync.pairCreateBtn')}
@@ -393,7 +390,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy || syncing}
                   onClick={() => void handleRelaySyncNow()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${cardBusy === 'relay-sync' || syncing ? 'animate-spin' : ''}`}
@@ -405,11 +402,11 @@ export const SyncTierCard: React.FC<{
             {displayedCode && (
               <div
                 data-testid="sync-pairing-code"
-                className="inline-flex items-center gap-2 px-3 py-1 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[13px] font-bold tracking-widest"
+                className="inline-flex items-center gap-2 px-3 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
               >
                 <span>{displayedCode}</span>
                 {displayedExpiry && (
-                  <span className="text-[11px] font-normal opacity-80">
+                  <span className="text-micro font-normal opacity-80">
                     {new Date(displayedExpiry).toLocaleTimeString()}
                   </span>
                 )}
@@ -418,7 +415,7 @@ export const SyncTierCard: React.FC<{
           </div>
 
           {(localPairingRoomId || localPairingMode) && (
-            <div className="text-[11px] font-mono text-chrome-muted flex flex-wrap gap-3">
+            <div className="text-micro font-mono text-chrome-muted flex flex-wrap gap-3">
               {localPairingRoomId && <span>Room ID: {localPairingRoomId}</span>}
               {localPairingMode && <span>Mode: {localPairingMode}</span>}
             </div>
@@ -434,7 +431,7 @@ export const SyncTierCard: React.FC<{
               onChange={(e) => setJoinRoomId(e.target.value.trim())}
               placeholder="Room ID (for relay pairing)"
               aria-label="Pairing Room ID"
-              className="sm:w-52 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="aether-input sm:w-52 text-caption font-mono"
             />
             <input
               type="text"
@@ -443,12 +440,12 @@ export const SyncTierCard: React.FC<{
               onChange={(e) => onJoinCodeChange(e.target.value.toUpperCase())}
               placeholder={t('sync.pairJoinPlaceholder')}
               aria-label={t('sync.pairCodeLabel')}
-              className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12.5px] font-mono uppercase tracking-widest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="aether-input flex-1 text-body font-mono uppercase tracking-widest"
             />
             <button
               type="submit"
               disabled={joinCodeInput.trim().length < 6 || effectiveBusy}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50"
+              className="aether-btn-secondary shrink-0"
             >
               <Link2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               {t('sync.pairJoinBtn')}
@@ -457,7 +454,7 @@ export const SyncTierCard: React.FC<{
 
           {relayUrl.trim() && (
             <div className="pt-2 border-t border-[var(--aether-border)] space-y-2">
-              <div className="text-[11.5px] font-medium text-chrome-secondary">
+              <div className="text-caption font-medium text-chrome-secondary">
                 Send Tab via E2EE Relay
               </div>
               <form
@@ -470,7 +467,7 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setSendTabUrl(e.target.value)}
                   placeholder="https://example.com"
                   aria-label="Send Tab URL"
-                  className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono"
+                  className="aether-input flex-1 text-caption font-mono"
                 />
                 <input
                   type="text"
@@ -478,12 +475,12 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setSendTabTitle(e.target.value)}
                   placeholder="Title (optional)"
                   aria-label="Send Tab Title"
-                  className="sm:w-44 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                  className="aether-input sm:w-44 text-caption"
                 />
                 <button
                   type="submit"
                   disabled={effectiveBusy || !sendTabUrl.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-50"
+                  className="aether-btn-primary shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
                   Send Tab
@@ -492,14 +489,14 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy}
                   onClick={() => void handlePollSentTabs()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome disabled:opacity-50"
+                  className="aether-btn-secondary shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${cardBusy === 'poll-tabs' ? 'animate-spin' : ''}`} />
                   Inbox
                 </button>
               </form>
               {sentTabs.length > 0 && (
-                <ul className="space-y-1 text-[11.5px] font-mono text-chrome-secondary">
+                <ul className="space-y-1 text-caption font-mono text-chrome-secondary">
                   {sentTabs.map((item) => (
                     <li key={item.id} className="truncate">
                       {item.title} — {item.url}
@@ -514,7 +511,7 @@ export const SyncTierCard: React.FC<{
 
       {selectedTier === 'tier2-byoc' && (
         <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-2.5">
-          <div className="text-[11.5px] font-medium text-chrome-secondary">
+          <div className="text-caption font-medium text-chrome-secondary">
             {t('sync.byocProviderLabel')}
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -526,7 +523,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   aria-pressed={active}
                   onClick={() => onByocProviderChange(prov.id)}
-                  className={`flex items-center gap-1.5 px-3 py-2 rounded-r-lg text-[12px] font-medium transition-colors shadow-[var(--aether-shadow-rest)] ${
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
                     active
                       ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
                       : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
@@ -551,7 +548,7 @@ export const SyncTierCard: React.FC<{
                   }}
                   placeholder="https://cloud.example.com/remote.php/dav/files/user/Aether"
                   aria-label="WebDAV HTTPS URL"
-                  className="sm:col-span-2 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="aether-input sm:col-span-2 text-caption font-mono"
                 />
                 <input
                   type="text"
@@ -559,7 +556,7 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setWebdavUsername(e.target.value)}
                   placeholder="Username (for Basic auth)"
                   aria-label="WebDAV Username"
-                  className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                  className="aether-input text-caption"
                 />
                 <input
                   type="password"
@@ -567,7 +564,7 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setWebdavPassword(e.target.value)}
                   placeholder={hasWebdavPassword ? 'Password saved (DPAPI)' : 'App password (Basic auth)'}
                   aria-label="WebDAV Password"
-                  className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                  className="aether-input text-caption"
                 />
                 <input
                   type="password"
@@ -575,7 +572,7 @@ export const SyncTierCard: React.FC<{
                   onChange={(e) => setWebdavToken(e.target.value)}
                   placeholder={hasWebdavToken ? 'Bearer token saved (DPAPI)' : 'Bearer token (optional, overrides Basic)'}
                   aria-label="WebDAV Bearer Token"
-                  className="sm:col-span-2 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                  className="aether-input sm:col-span-2 text-caption"
                 />
               </div>
               <div className="flex flex-wrap gap-2">
@@ -583,7 +580,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy}
                   onClick={() => void handleSaveWebDav()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+                  className="aether-btn-primary"
                 >
                   <Cloud className="w-3.5 h-3.5" />
                   {t('common.save')}
@@ -592,7 +589,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy || syncing}
                   onClick={onByocSyncNow}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}
@@ -613,14 +610,14 @@ export const SyncTierCard: React.FC<{
                     : 'C:\\Users\\...\\OneDrive\\Apps\\Aether'
                 }
                 aria-label={t('sync.byocProviderLabel')}
-                className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="aether-input flex-1 text-caption font-mono"
               />
               {byocProvider !== 's3' && (
                 <button
                   type="button"
                   disabled={effectiveBusy}
                   onClick={onPickByocFolder}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome disabled:opacity-50"
+                  className="aether-btn-secondary shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   {t('settings.browseFolder')}
@@ -630,7 +627,7 @@ export const SyncTierCard: React.FC<{
                 type="button"
                 disabled={effectiveBusy}
                 onClick={onApplyByoc}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+                className="aether-btn-primary shrink-0"
               >
                 <Cloud className="w-3.5 h-3.5" />
                 {t('common.save')}
@@ -640,7 +637,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy || syncing}
                   onClick={onByocSyncNow}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Shield, ShieldOff } from 'lucide-react';
 import {
   useApi,
   useBookmarks,
@@ -366,7 +367,7 @@ export const Omnibox: React.FC<{
       ref={omniboxContainerRef}
       className={
         captionInline
-          ? 'relative flex-1 min-w-0 max-w-[460px]'
+          ? 'relative w-full min-w-0 max-w-[560px] mx-auto'
           : compactIsland
             ? 'relative w-full min-w-0'
             : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
@@ -381,7 +382,7 @@ export const Omnibox: React.FC<{
         data-private-mode={isPrivateMode ? 'true' : undefined}
         data-caption-inline={captionInline ? 'true' : undefined}
         data-no-drag={captionInline ? 'true' : undefined}
-        className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
+        className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-ae-state ease-ae-out ${
           captionInline
             ? isCaptionActive
               ? isPrivateMode
@@ -397,7 +398,7 @@ export const Omnibox: React.FC<{
                     : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring),var(--aether-shadow-rest)] bg-tonal-tile'
                   : isPrivateMode
                     ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
-                    : 'bg-tonal-tile border-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-tonal-surface-highest)] shadow-[var(--aether-shadow-rest)]'
+                    : 'bg-tonal-tile border-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-tonal-surface-highest)] shadow-ae-rest'
               }`
         }`}
       >
@@ -419,7 +420,7 @@ export const Omnibox: React.FC<{
           }}
         />
         {isEditing && activeCustomEngine && (
-          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
+          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
             {activeCustomEngine.name}
           </span>
         )}
@@ -438,6 +439,9 @@ export const Omnibox: React.FC<{
             activeTabUrl={activeTab?.url}
             captionIdleText={captionIdleText}
             displayParts={displayParts}
+            balanceRightShield={Boolean(
+              captionInline && !isCaptionActive && !isInternalTab && (activeTab?.blockedCount ?? 0) > 0
+            )}
           />
           <input
             ref={inputRef}
@@ -512,7 +516,7 @@ export const Omnibox: React.FC<{
             className={
               captionInline && !isCaptionActive
                 ? 'absolute inset-0 w-full h-full opacity-0 cursor-text outline-none'
-                : `w-full bg-transparent text-[13px] font-normal outline-none placeholder:text-chrome-muted ${
+                : `w-full bg-transparent text-body font-normal outline-none placeholder:text-chrome-muted ${
                     displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
                   }`
             }
@@ -523,6 +527,55 @@ export const Omnibox: React.FC<{
             <OmniboxClearButton label={t('common.clear')} hasValue={inputValue.length > 0} onClear={handleClearInput} />
           )}
         </div>
+        {captionInline &&
+          !isCaptionActive &&
+          !isInternalTab &&
+          (settings.shield.enabled || (activeTab?.blockedCount ?? 0) > 0) && (
+            <button
+              type="button"
+              data-popover-trigger="shield"
+              aria-label={t('shield.title')}
+              aria-expanded={false}
+              title={`${t('shield.title')} · ${
+                settings.shield.enabled ? t('shell.shieldActive') : t('shield.paused')
+              }${
+                (activeTab?.blockedCount ?? 0) > 0
+                  ? ` · ${t('shell.blockedCount', { count: String(activeTab?.blockedCount ?? 0) })}`
+                  : ''
+              }`}
+              onMouseDown={(e) => {
+                if (e.button === 0) e.preventDefault();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                cancelPendingBlur();
+                setOmniboxDropdownOpen(false);
+                setBookmarkPopoverOpen(false);
+                setPageActionsOpen(false);
+                setActivePopover('shield');
+              }}
+              className={`inline-flex items-center justify-center h-5 rounded-full shrink-0 transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                (activeTab?.blockedCount ?? 0) > 0 ? 'px-1.5 gap-1' : 'w-5'
+              } ${
+                settings.shield.enabled
+                  ? (activeTab?.blockedCount ?? 0) > 0
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90'
+                    : 'text-tonal-teal hover:bg-tonal-surface-high'
+                  : 'text-status-danger-fg hover:bg-status-danger-bg'
+              }`}
+            >
+              {settings.shield.enabled ? (
+                <Shield className="w-3 h-3 text-tonal-teal shrink-0" />
+              ) : (
+                <ShieldOff className="w-3 h-3 text-status-danger-fg shrink-0" />
+              )}
+              {(activeTab?.blockedCount ?? 0) > 0 && (
+                <span className="font-mono text-micro font-semibold tabular-nums leading-none">
+                  {activeTab?.blockedCount}
+                </span>
+              )}
+            </button>
+          )}
         {(!captionInline || isCaptionActive) && (
           <OmniboxActions
             activeTab={activeTab}

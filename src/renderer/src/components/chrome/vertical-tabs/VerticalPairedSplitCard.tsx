@@ -43,8 +43,8 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
     const isSplitShowing = isSplitViewShowingForTab(splitView, activeTabId);
 
     return (
-      <div className="aether-split-card rounded-xl p-1.5 space-y-1">
-        <div className="flex items-center justify-between gap-1 px-1 pb-0.5 text-[11px]">
+      <div className="aether-split-card rounded-ae-xl p-1.5 space-y-1">
+        <div className="flex items-center justify-between gap-1 px-1 pb-0.5 text-micro">
           <span className="inline-flex items-center gap-1.5 font-semibold text-chrome min-w-0">
             <SplitSquareHorizontal
               className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0"
@@ -66,7 +66,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
               </span>
             ) : (
               <span
-                className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold leading-none tabular-nums shrink-0 ${
+                className={`px-1.5 py-0.5 rounded-ae-md text-micro font-semibold leading-none tabular-nums shrink-0 ${
                   isSplitShowing
                     ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                     : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted'
@@ -84,7 +84,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                   .swap()
                   .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
-              className="btn-ghost w-5 h-5 rounded-md text-chrome-muted hover:text-chrome shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
+              className="btn-ghost w-5 h-5 rounded-ae-md text-chrome-muted hover:text-chrome shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
             >
               <ArrowLeftRight className="w-3 h-3" strokeWidth={1.75} />
             </button>
@@ -97,7 +97,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                   .disable()
                   .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
-              className="btn-ghost w-5 h-5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
+              className="btn-ghost w-5 h-5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
             >
               <X className="w-3 h-3" strokeWidth={1.75} />
             </button>
@@ -130,11 +130,11 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                     onHoverStart(paneTab, e.currentTarget.getBoundingClientRect())
                   }
                   onMouseLeave={() => onHoverEnd(paneTab.id)}
-                  className={`relative flex items-center gap-2 min-w-0 w-full h-8 rounded-lg border text-[12px] leading-[1.3] text-start transition-[background-color,border-color,color,transform] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+                  className={`relative flex items-center gap-2 min-w-0 w-full h-8 rounded-ae-lg border text-caption leading-[1.3] text-start transition-[background-color,border-color,color,transform] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
                     isNarrowWidth ? 'ps-3 pe-1.5' : 'ps-3 pe-2'
                   } ${
                     isPaneActive
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-[color-mix(in_srgb,var(--aether-accent)_52%,transparent)] text-chrome font-semibold shadow-[var(--aether-shadow-rest)]'
+                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-[color-mix(in_srgb,var(--aether-accent)_52%,transparent)] text-chrome font-semibold shadow-ae-rest'
                       : 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_42%,transparent)] border-transparent text-chrome-secondary font-medium hover:bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_58%,transparent)] hover:text-chrome'
                   }`}
                 >

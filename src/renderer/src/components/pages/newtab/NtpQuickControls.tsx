@@ -11,10 +11,10 @@ export const NtpQuickControls: React.FC = React.memo(() => {
   const { t } = useI18n();
 
   return (
-    <section className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-3 text-[11.5px]">
-        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
-          <Cpu className="w-3.5 h-3.5" />
+    <section className="rounded-ae-2xl bg-tonal-surface-low px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3 text-micro">
+        <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-chrome-secondary">
+          <Cpu className="w-3.5 h-3.5 text-tonal-teal" />
           {t('newtab.quickControls')}
         </span>
       </div>
@@ -33,9 +33,9 @@ export const NtpQuickControls: React.FC = React.memo(() => {
               showToast(t('common.actionFailed'), 'error');
             }
           }}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-micro font-medium py-1.5 px-3 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome transition-colors"
         >
-          <Moon className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
+          <Moon className="w-3 h-3 text-tonal-indigo" />
           <span>{t('eco.hibernateNow')}</span>
         </button>
         <button
@@ -51,20 +51,20 @@ export const NtpQuickControls: React.FC = React.memo(() => {
               showToast(t('common.actionFailed'), 'error');
             }
           }}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-micro font-medium py-1.5 px-3 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome transition-colors"
         >
-          <Eraser className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+          <Eraser className="w-3 h-3 text-tonal-teal" />
           <span>{t('limiter.trimMemory')}</span>
         </button>
         <button
           type="button"
           onClick={() => setActivePopover('tunnel')}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-micro font-medium py-1.5 px-3 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome transition-colors"
         >
-          <GlobeLock className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+          <GlobeLock className="w-3 h-3 text-tonal-teal" />
           <span>
             {t('tunnel.title')} ·{' '}
-            <span className="font-mono text-[var(--aether-tonal-teal)]">
+            <span className="font-mono text-tonal-teal">
               {tunnelStatus.mode.toUpperCase()}
             </span>
           </span>

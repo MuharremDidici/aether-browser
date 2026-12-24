@@ -418,7 +418,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(block).toContain('--reader-fg:');
   });
 
-  it('3. ShieldPopover Panic Burn confirm button uses high-contrast bg-[#dc2626] text-white', async () => {
+  it('3. ShieldPopover Panic Burn confirm button uses semantic aether-btn-danger styling', async () => {
     await act(async () => {
       render(
         <TestProviders opts={{ overlay: { activePopover: 'shield' } }}>
@@ -432,9 +432,8 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     });
     const buttons = screen.getAllByRole('button', { name: en['panic.button'] });
     const confirmBtn = buttons[buttons.length - 1]!;
-    expect(confirmBtn.className).toContain('bg-[#dc2626]');
-    expect(confirmBtn.className).toContain('text-white');
-    expect(confirmBtn.className).toContain('hover:bg-[#b91c1c]');
+    expect(confirmBtn.className).toContain('aether-btn-danger');
+    expect(confirmBtn.className).not.toContain('bg-[#dc2626]');
   });
 
   it('4. ClearDataModal blocks Escape dismissal while busy via ModalShell escapeDisabled', async () => {

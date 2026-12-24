@@ -64,20 +64,20 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
       scrim
     >
       <div className="p-5 space-y-4">
-        <p className="text-[12.5px] text-chrome-secondary leading-relaxed">
+        <p className="text-caption text-chrome-secondary leading-relaxed">
           {t('vault.recoveryKeyDesc')}
         </p>
 
-        <div className="rounded-r-xl bg-tonal-tile border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] p-4">
+        <div className="rounded-ae-xl bg-tonal-surface border border-chrome p-4">
           <div
             data-testid="recovery-key-value"
-            className="font-mono text-[14px] font-bold tracking-[0.06em] text-[var(--aether-tonal-indigo)] break-all select-all text-center leading-relaxed"
+            className="font-mono text-subhead font-bold tracking-[0.06em] text-tonal-indigo break-all select-all text-center leading-relaxed"
           >
             {recoveryKey}
           </div>
         </div>
 
-        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11.5px] leading-relaxed">
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro leading-relaxed">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{t('vault.recoveryKeyWarning')}</span>
         </div>
@@ -86,10 +86,10 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-semibold shadow-[var(--aether-shadow-rest)] transition-colors"
+            className="aether-btn-secondary px-3.5 py-2 font-semibold"
           >
             {copied ? (
-              <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+              <Check className="w-3.5 h-3.5 text-tonal-teal" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -98,9 +98,9 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-semibold shadow-[var(--aether-shadow-rest)] transition-colors"
+            className="aether-btn-secondary px-3.5 py-2 font-semibold"
           >
-            <Download className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+            <Download className="w-3.5 h-3.5 text-tonal-teal" />
             <span>{t('vault.recoveryKeyDownload')}</span>
           </button>
         </div>
@@ -108,7 +108,7 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
         <button
           type="button"
           onClick={onConfirm}
-          className="w-full flex items-center justify-center gap-2 h-10 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95 transition-opacity"
+          className="aether-btn-primary w-full h-10 text-caption"
         >
           <Check className="w-4 h-4" />
           <span>{t('vault.recoveryKeyConfirmed')}</span>

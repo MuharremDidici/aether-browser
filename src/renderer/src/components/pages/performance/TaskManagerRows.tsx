@@ -12,18 +12,18 @@ export const CoreProcessRow: React.FC<{
     <tr className="hover:bg-chrome-hover/50">
       <td className="px-4 py-2.5 font-medium truncate max-w-[200px] sm:max-w-[260px]">
         {proc.name}{' '}
-        <span className="text-[11px] text-chrome-muted font-mono">
+        <span className="text-micro text-chrome-muted font-mono">
           {t('perf.pidLabel', { pid: proc.pid })}
         </span>
       </td>
       {!compact && (
         <td className="px-3 py-2.5">
-          <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[11px]">{proc.type}</span>
+          <span className="px-2 py-0.5 rounded-ae-sm bg-chrome-elevated text-micro">{proc.type}</span>
         </td>
       )}
       <td className="px-3 py-2.5 text-end tabular-nums">{proc.cpuPercent.toFixed(1)}%</td>
       <td className="px-3 py-2.5 text-end tabular-nums">{formatKB(proc.memoryKB)}</td>
-      <td className="px-4 py-2.5 text-end text-chrome-muted text-[11px]">{t('perf.core')}</td>
+      <td className="px-4 py-2.5 text-end text-chrome-muted text-micro">{t('perf.core')}</td>
     </tr>
   );
 });
@@ -83,7 +83,7 @@ export const TabTaskRow: React.FC<{
               <span className="truncate">{tabLabel}</span>
             </div>
             {pid !== undefined && (
-              <div className="text-[11px] text-chrome-muted font-mono">
+              <div className="text-micro text-chrome-muted font-mono">
                 {t('perf.pidLabel', { pid })}
               </div>
             )}
@@ -92,15 +92,15 @@ export const TabTaskRow: React.FC<{
         {!compact && (
           <td className="px-3 py-2.5">
             {isHibernated ? (
-              <span className="px-2 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+              <span className="px-2 py-0.5 rounded-ae-sm bg-status-warning-bg text-status-warning-fg text-micro font-medium">
                 {t('tabs.hibernated')}
               </span>
             ) : isSuspended ? (
-              <span className="px-2 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
+              <span className="px-2 py-0.5 rounded-ae-sm bg-status-info-bg text-status-info-fg text-micro font-medium">
                 {t('eco.sleeping')}
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-medium">
+              <span className="px-2 py-0.5 rounded-ae-sm bg-status-success-bg text-status-success-fg text-micro font-medium">
                 {t('perf.activeTab')}
               </span>
             )}
@@ -111,9 +111,9 @@ export const TabTaskRow: React.FC<{
           <div className="inline-flex flex-col items-end gap-1">
             <span>{isHibernated ? t('common.lessThanOneMb') : formatKB(memKB)}</span>
             {!isHibernated && memKB > 0 && (
-              <div className="w-16 h-1 rounded-full bg-chrome-bg overflow-hidden">
+              <div className="w-16 h-1 rounded-ae-pill bg-chrome-bg overflow-hidden">
                 <div
-                  className="h-full bg-accent rounded-full"
+                  className="h-full bg-accent rounded-ae-pill"
                   style={{
                     width: `${Math.min(100, Math.max(6, Math.round((memKB / maxTaskMemKB) * 100)))}%`,
                   }}
@@ -129,7 +129,7 @@ export const TabTaskRow: React.FC<{
               aria-label={`${isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
               title={isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
               onClick={() => onToggleHibernate(tabId, isHibernated)}
-              className="p-1 rounded hover:bg-chrome-elevated text-[var(--aether-warning-fg)]"
+              className="p-1 rounded-ae-sm hover:bg-chrome-elevated text-status-warning-fg"
             >
               {isHibernated ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
@@ -140,7 +140,7 @@ export const TabTaskRow: React.FC<{
                     type="button"
                     aria-label={`${t('common.confirm')} ${t('limiter.killTab')}: ${tabLabel}`}
                     onClick={() => onConfirmKill(tabId, tabLabel)}
-                    className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                    className="px-1.5 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro font-semibold"
                   >
                     {t('common.confirm')}
                   </button>
@@ -148,7 +148,7 @@ export const TabTaskRow: React.FC<{
                     type="button"
                     aria-label={t('common.cancel')}
                     onClick={onCancelKill}
-                    className="px-1.5 py-0.5 rounded bg-chrome-surface border border-chrome text-[11px]"
+                    className="px-1.5 py-0.5 rounded-ae-sm bg-chrome-surface border border-chrome text-micro"
                   >
                     {t('common.cancel')}
                   </button>
@@ -159,7 +159,7 @@ export const TabTaskRow: React.FC<{
                   aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
                   title={t('limiter.killTab')}
                   onClick={() => onRequestKill(tabId)}
-                  className="p-1 rounded hover:bg-[var(--aether-warning-bg)] text-chrome-muted hover:text-[var(--aether-warning-fg)]"
+                  className="p-1 rounded-ae-sm hover:bg-status-warning-bg text-chrome-muted hover:text-status-warning-fg"
                 >
                   <Square className="w-3.5 h-3.5" />
                 </button>
@@ -170,7 +170,7 @@ export const TabTaskRow: React.FC<{
                 aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
                 title={t('tabs.closeTab')}
                 onClick={() => onCloseTab(tabId)}
-                className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                className="p-1 rounded-ae-sm hover:bg-status-danger-bg text-status-danger-fg"
               >
                 <XCircle className="w-3.5 h-3.5" />
               </button>

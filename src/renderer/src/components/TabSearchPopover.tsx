@@ -21,7 +21,7 @@ const TabSearchFavicon: React.FC<{
   return (
     <SiteFavicon
       src={src}
-      className="w-3.5 h-3.5 rounded-sm object-contain shrink-0"
+      className="w-3.5 h-3.5 rounded-ae-sm object-contain shrink-0"
       fallback={fallback}
     />
   );
@@ -184,7 +184,7 @@ export const TabSearchPopover: React.FC = () => {
       align="end"
       fallbackTop={46}
       fallbackRight={48}
-      widthClassName="w-96 max-w-[calc(100vw-16px)]"
+      size="lg"
       bodyClassName="flex flex-col flex-1 min-h-0 overflow-hidden"
       initialFocusRef={inputRef}
       closeLabel={t('common.close')}
@@ -221,13 +221,13 @@ export const TabSearchPopover: React.FC = () => {
               }
             }}
             placeholder={`${t('tabs.searchTabs')} (Ctrl+Shift+A)...`}
-            className="flex-1 bg-transparent text-[13px] text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 bg-transparent text-body text-chrome outline-none placeholder:text-chrome-muted"
           />
           <button
             type="button"
             aria-label={t('common.close')}
             onClick={() => setActivePopover('none')}
-            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
+            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -241,11 +241,11 @@ export const TabSearchPopover: React.FC = () => {
         >
           {/* Open Tabs */}
           <div role="group" aria-label={t('tabs.openTabs')} className="space-y-1">
-            <div role="presentation" className="px-2 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div role="presentation" className="px-2 text-micro font-semibold text-chrome-secondary">
               {t('tabs.openTabs')} ({filteredOpen.length})
             </div>
             {filteredOpen.length === 0 ? (
-              <div role="presentation" className="px-2 py-3 text-[12px] text-chrome-muted">
+              <div role="presentation" className="px-2 py-3 text-caption text-chrome-muted">
                 {t('tabs.noMatchingTabs')}
               </div>
             ) : (
@@ -256,9 +256,9 @@ export const TabSearchPopover: React.FC = () => {
                   <div
                     key={tab.id}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-r-lg transition-colors ${
+                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-ae-lg transition-colors ${
                       isSelected
-                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
+                        ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/45'
                         : isActive
                           ? 'bg-[var(--aether-tonal-surface)]/80'
                           : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -276,7 +276,7 @@ export const TabSearchPopover: React.FC = () => {
                       onFocus={() => setSelectedIdx(idx)}
                       onClick={() => void activateSelected(idx)}
                       onKeyDown={(e) => handleOptionKeyDown(e, idx)}
-                      className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+                      className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-lg"
                     >
                       {tab.isHibernated ? (
                         <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
@@ -288,10 +288,10 @@ export const TabSearchPopover: React.FC = () => {
                         />
                       )}
                       <span className="flex-1 min-w-0">
-                        <span className="block text-[12px] font-medium truncate">
+                        <span className="block text-caption font-medium truncate">
                           {tab.title || tab.url}
                         </span>
-                        <span className="text-[11px] text-chrome-muted truncate flex items-center gap-1.5">
+                        <span className="text-micro text-chrome-muted truncate flex items-center gap-1.5">
                           <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
                           <span>•</span>
                           <span className="truncate">{tab.url}</span>
@@ -309,7 +309,7 @@ export const TabSearchPopover: React.FC = () => {
                             showToast(t('common.actionFailed'), 'error')
                           );
                         }}
-                        className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
+                        className={`p-1 rounded-ae-xs hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isAudible || tab.isMuted
                             ? 'opacity-100'
                             : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
@@ -338,7 +338,7 @@ export const TabSearchPopover: React.FC = () => {
                             : api.tabs.hibernate(tab.id);
                           void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                         }}
-                        className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
+                        className={`p-1 rounded-ae-xs hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isHibernated
                             ? 'opacity-100 text-[var(--aether-warning-fg)]'
                             : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-chrome-muted hover:text-chrome'
@@ -361,7 +361,7 @@ export const TabSearchPopover: React.FC = () => {
                               showToast(t('common.actionFailed'), 'error')
                             );
                           }}
-                          className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
+                          className="p-1 rounded-ae-xs opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -375,11 +375,11 @@ export const TabSearchPopover: React.FC = () => {
 
           {/* Recently Closed Tabs */}
           <div role="group" aria-label={t('tabs.recentlyClosed')} className="space-y-1 pt-2 border-t border-[var(--aether-border)]/60">
-            <div role="presentation" className="px-2 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div role="presentation" className="px-2 text-micro font-semibold text-chrome-secondary">
               {t('tabs.recentlyClosed')} ({filteredClosed.length})
             </div>
             {filteredClosed.length === 0 ? (
-              <div role="presentation" className="px-2 py-2 text-[12px] text-chrome-muted">
+              <div role="presentation" className="px-2 py-2 text-caption text-chrome-muted">
                 {t('tabs.noClosedTabs')}
               </div>
             ) : (
@@ -401,9 +401,9 @@ export const TabSearchPopover: React.FC = () => {
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
                     onClick={() => void activateSelected(flatIdx)}
                     onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
-                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-r-lg text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-ae-lg text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       isSelected
-                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
+                        ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/45'
                         : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >
@@ -413,8 +413,8 @@ export const TabSearchPopover: React.FC = () => {
                       fallback={<RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />}
                     />
                     <div className="flex-1 min-w-0">
-                      <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
-                      <div className="text-[11px] text-chrome-muted truncate">
+                      <div className="text-caption font-medium truncate">{entry.title || entry.url}</div>
+                      <div className="text-micro text-chrome-muted truncate">
                         {formatRelativeTime(entry.closedAt, {
                           justNow: t('time.justNow'),
                           minutesAgo: (count) => t('time.minutesAgo', { count }),

@@ -760,7 +760,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       expect(header).toBeTruthy();
       const form = header?.querySelector('form.aether-omnibox[data-caption-inline="true"]');
       expect(form).toBeTruthy();
-      const slotWrapper = form?.closest('div.flex-1')?.parentElement;
+      const slotWrapper = form?.parentElement;
       expect(slotWrapper).toBeTruthy();
       expect(slotWrapper?.getAttribute('data-no-drag')).toBeNull();
       expect(form?.getAttribute('data-no-drag')).toBe('true');
@@ -769,7 +769,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       fireEvent.mouseDown(form!, { button: 0, detail: 2, clientX: 120, clientY: 16 });
       expect(harness.toggleMaximize).not.toHaveBeenCalled();
 
-      // Double-clicking the empty flex-1 caption space outside the Omnibox form MUST toggle maximize
+      // Double-clicking the empty caption grid cell outside the Omnibox form MUST toggle maximize
       fireEvent.mouseDown(slotWrapper!, { button: 0, detail: 2, clientX: 480, clientY: 16 });
       expect(harness.toggleMaximize).toHaveBeenCalledTimes(1);
     });

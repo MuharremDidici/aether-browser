@@ -65,14 +65,14 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color] ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color] ${
           activePopover === 'workspace'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-            : 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
-          className="w-2 h-2 rounded-full shrink-0 shadow-sm"
+          className="w-2 h-2 rounded-full shrink-0 shadow-ae-rest"
           style={{ backgroundColor: workspaceColorHex }}
         />
         <span className="text-chrome-secondary">
@@ -100,7 +100,7 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
         }
-        className={`app-no-drag relative z-10 btn-ghost w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`app-no-drag relative z-10 btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
           activePopover === 'tab-search'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'

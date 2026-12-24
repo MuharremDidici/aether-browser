@@ -52,18 +52,18 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
   onTestRoute,
   t,
 }) => (
-  <div className="rounded-r-lg bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+  <div className="rounded-ae-lg bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
     <button
       type="button"
       aria-expanded={routerExpanded}
       onClick={onToggleExpanded}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-micro font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
     >
       <span className="inline-flex items-center gap-1.5 min-w-0">
         <Route className="w-3.5 h-3.5 text-accent shrink-0" />
         <span className="truncate">{t('router.title')}</span>
         {allRoutingRules.length > 0 && (
-          <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-mono tabular-nums">
+          <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-micro font-mono tabular-nums">
             {allRoutingRules.length}
           </span>
         )}
@@ -77,8 +77,8 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
 
     {routerExpanded && (
       <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
-        <p className="text-[11px] text-chrome-muted leading-snug">{t('router.desc')}</p>
-        <p className="text-[11px] text-[var(--aether-tonal-teal)] leading-snug">
+        <p className="text-micro text-chrome-muted leading-snug">{t('router.desc')}</p>
+        <p className="text-micro text-[var(--aether-tonal-teal)] leading-snug">
           {t('router.oauthGuardNote')}
         </p>
 
@@ -87,11 +87,11 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
             {allRoutingRules.map(({ workspace: ruleWs, rule }) => (
               <div
                 key={rule.id}
-                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-r-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[11px]"
+                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-micro"
               >
                 <div className="min-w-0 flex-1">
                   <div className="font-mono truncate text-chrome">{rule.pattern}</div>
-                  <div className="text-[11px] text-chrome-muted truncate">
+                  <div className="text-micro text-chrome-muted truncate">
                     {getLocalizedWorkspaceName(ruleWs, t)} · {rule.matchType} · {rule.behavior}
                   </div>
                 </div>
@@ -114,7 +114,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
               aria-label={t('workspace.title')}
               value={effectiveRuleWsId}
               onChange={(e) => onRuleTargetWsChange(e.target.value)}
-              className="aether-input px-2 py-1 text-[11px]"
+              className="aether-input px-2 py-1 text-micro"
             >
               {workspaces.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -126,7 +126,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
               aria-label={t('router.matchDomain')}
               value={ruleMatchType}
               onChange={(e) => onRuleMatchTypeChange(e.target.value as SpaceRouteMatchType)}
-              className="aether-input px-2 py-1 text-[11px]"
+              className="aether-input px-2 py-1 text-micro"
             >
               <option value="domain">{t('router.matchDomain')}</option>
               <option value="glob">{t('router.matchGlob')}</option>
@@ -139,13 +139,13 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
               value={rulePattern}
               onChange={(e) => onRulePatternChange(e.target.value)}
               placeholder={t('router.patternPlaceholder')}
-              className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+              className="aether-input flex-1 min-w-0 px-2 py-1 text-micro font-mono"
             />
             <select
               aria-label={t('router.behaviorSwitch')}
               value={ruleBehavior}
               onChange={(e) => onRuleBehaviorChange(e.target.value as SpaceRouteBehavior)}
-              className="aether-input px-2 py-1 text-[11px]"
+              className="aether-input px-2 py-1 text-micro"
             >
               <option value="switch-and-open">{t('router.behaviorSwitch')}</option>
               <option value="open-in-background">{t('router.behaviorBackground')}</option>
@@ -154,7 +154,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
           </div>
           <button
             type="submit"
-            className="aether-btn-secondary w-full py-1 text-[11px] font-semibold"
+            className="aether-btn-secondary w-full py-1 text-micro font-semibold"
           >
             <Plus className="w-3 h-3 text-accent" />
             {t('router.addRule')}
@@ -168,11 +168,11 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
               value={testRouteUrl}
               onChange={(e) => onTestRouteUrlChange(e.target.value)}
               placeholder="https://example.com"
-              className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+              className="aether-input flex-1 min-w-0 px-2 py-1 text-micro font-mono"
             />
             <button
               type="submit"
-              className="px-2.5 py-1 rounded-r-md bg-accent-soft text-accent text-[11px] font-semibold shrink-0 hover:opacity-90"
+              className="px-2.5 py-1 rounded-ae-md bg-accent-soft text-accent text-micro font-semibold shrink-0 hover:opacity-90"
             >
               {t('router.testUrl')}
             </button>
@@ -180,7 +180,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
           {testRouteResult && (
             <div
               data-route-test-result="true"
-              className="px-2 py-1 rounded-r-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[11px] text-chrome-secondary"
+              className="px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-micro text-chrome-secondary"
             >
               {testRouteResult.action === 'no-match'
                 ? t('router.testNoMatch')

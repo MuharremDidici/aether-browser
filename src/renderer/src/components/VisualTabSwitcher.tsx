@@ -60,7 +60,7 @@ const SwitcherCardThumbnail: React.FC<{
   }
 
   return (
-    <div className="mt-2.5 w-full aspect-[16/10] rounded-xl overflow-hidden border border-chrome bg-chrome-surface">
+    <div className="mt-2.5 w-full aspect-[16/10] rounded-ae-lg overflow-hidden border border-chrome bg-chrome-surface">
       <img
         src={thumbnailUrl}
         alt={title}
@@ -369,7 +369,7 @@ export const VisualTabSwitcher: React.FC = () => {
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in w-full max-w-[1080px] max-h-[82vh] flex flex-col rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
+        className="aether-pop-in w-full max-w-[1080px] max-h-[82vh] flex flex-col rounded-ae-2xl bg-tonal-surface-low border border-chrome shadow-ae-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 border-b border-chrome shrink-0">
@@ -377,7 +377,7 @@ export const VisualTabSwitcher: React.FC = () => {
             <Layers className="w-4 h-4 text-accent shrink-0" />
             <div className="min-w-0">
               <div className="text-[14px] font-semibold leading-tight">{t('tabsBoard.title')}</div>
-              <div className="text-[11px] text-chrome-muted tabular-nums whitespace-nowrap">
+              <div className="text-micro text-chrome-muted tabular-nums whitespace-nowrap">
                 {t('tabsBoard.summary', {
                   total: String(filteredTabs.length),
                   groups: String(boardColumns.length),
@@ -387,7 +387,7 @@ export const VisualTabSwitcher: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 min-w-[140px] max-w-[240px] flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome focus-within:border-accent">
+          <div className="flex-1 min-w-[140px] max-w-[240px] flex items-center gap-1.5 h-8 px-2.5 rounded-ae-lg bg-chrome-bg border border-chrome focus-within:border-accent">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               ref={searchInputRef}
@@ -395,14 +395,14 @@ export const VisualTabSwitcher: React.FC = () => {
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder={t('switcher.filterPlaceholder')}
               aria-label={t('switcher.filterPlaceholder')}
-              className="w-full bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+              className="w-full bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
             />
             {filterQuery && (
               <button
                 type="button"
                 aria-label={t('common.clear')}
                 onClick={() => setFilterQuery('')}
-                className="p-0.5 rounded text-chrome-muted hover:text-chrome"
+                className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -413,7 +413,7 @@ export const VisualTabSwitcher: React.FC = () => {
             <div
               role="tablist"
               aria-label={t('tabsBoard.title')}
-              className="inline-flex items-center p-0.5 rounded-lg bg-[var(--aether-tonal-surface)] border border-chrome"
+              className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-surface border border-chrome"
             >
               <button
                 type="button"
@@ -421,9 +421,9 @@ export const VisualTabSwitcher: React.FC = () => {
                 aria-selected={viewMode === 'board'}
                 onClick={() => setViewMode('board')}
                 title={t('tabsBoard.viewBoard')}
-                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
                   viewMode === 'board'
-                    ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                    ? 'bg-tonal-surface-lowest text-chrome shadow-ae-rest'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -436,9 +436,9 @@ export const VisualTabSwitcher: React.FC = () => {
                 aria-selected={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}
                 title={t('tabsBoard.viewGrid')}
-                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
                   viewMode === 'grid'
-                    ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                    ? 'bg-tonal-surface-lowest text-chrome shadow-ae-rest'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -460,7 +460,7 @@ export const VisualTabSwitcher: React.FC = () => {
                   showToast(t('common.actionFailed'), 'error');
                 }
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-opacity"
+              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold whitespace-nowrap shrink-0 transition-opacity duration-ae-micro ease-ae-out"
             >
               <Moon className="w-3 h-3" />
               <span>{t('tabsBoard.sleepIdle')}</span>
@@ -470,7 +470,7 @@ export const VisualTabSwitcher: React.FC = () => {
               type="button"
               disabled={groupingBusy}
               onClick={() => void handleAutoGroup()}
-              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] hover:opacity-95 disabled:opacity-60 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-opacity"
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-accent text-accent-fg hover:opacity-95 disabled:opacity-60 text-micro font-semibold whitespace-nowrap shrink-0 transition-opacity duration-ae-micro ease-ae-out"
             >
               <Wand2 className="w-3 h-3" />
               <span>{t('tabsBoard.autoGroup')}</span>
@@ -493,7 +493,7 @@ export const VisualTabSwitcher: React.FC = () => {
             type="button"
             aria-pressed={scopeFilter === 'all'}
             onClick={() => setScopeFilter('all')}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border shrink-0 transition-colors ${
+            className={`px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
               scopeFilter === 'all'
                 ? 'bg-accent text-[var(--aether-accent-fg)] border-transparent font-semibold'
                 : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
@@ -513,7 +513,7 @@ export const VisualTabSwitcher: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setScopeFilter(ws.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shrink-0 transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
                   active
                     ? 'bg-accent-soft border-accent text-accent font-semibold'
                     : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
@@ -530,7 +530,7 @@ export const VisualTabSwitcher: React.FC = () => {
             type="button"
             aria-pressed={scopeFilter === 'audible'}
             onClick={() => setScopeFilter('audible')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
               scopeFilter === 'audible'
                 ? 'bg-accent-soft border-accent text-accent font-semibold'
                 : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
@@ -544,7 +544,7 @@ export const VisualTabSwitcher: React.FC = () => {
             type="button"
             aria-pressed={scopeFilter === 'sleeping'}
             onClick={() => setScopeFilter('sleeping')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border shrink-0 transition-colors ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
               scopeFilter === 'sleeping'
                 ? 'bg-accent-soft border-accent text-accent font-semibold'
                 : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
@@ -558,7 +558,7 @@ export const VisualTabSwitcher: React.FC = () => {
         {viewMode === 'board' ? (
           <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
             {boardColumns.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-[13px] text-chrome-muted">
+              <div className="col-span-full py-12 text-center text-body text-chrome-muted">
                 {t('switcher.noMatches')}
               </div>
             ) : (
@@ -580,7 +580,7 @@ export const VisualTabSwitcher: React.FC = () => {
                 return (
                   <article
                     key={col.id}
-                    className="rounded-2xl bg-[var(--aether-tonal-surface)] p-4 flex flex-col gap-3 border border-chrome"
+                    className="rounded-ae-xl bg-tonal-surface p-4 flex flex-col gap-3 border border-chrome"
                   >
                     <header className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -588,18 +588,18 @@ export const VisualTabSwitcher: React.FC = () => {
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ backgroundColor: col.colorHex }}
                         />
-                        <h3 className="text-[13.5px] font-semibold text-chrome truncate">
+                        <h3 className="text-body font-semibold text-chrome truncate">
                           {col.title}
                         </h3>
                       </div>
-                      <span className="font-mono text-[11px] tabular-nums px-2 py-0.5 rounded bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
+                      <span className="font-mono text-micro tabular-nums px-2 py-0.5 rounded-ae-xs bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
                         {t('tabsBoard.tabCount', { count: String(col.tabs.length) })}
                       </span>
                     </header>
 
                     {/* Featured Live Preview Card */}
                     <div
-                      className={`rounded-xl bg-[var(--aether-tonal-surface-lowest)] p-3 border shadow-[var(--aether-shadow-bento)] transition-colors space-y-2 ${
+                      className={`rounded-ae-lg bg-tonal-surface-lowest p-3 border shadow-ae-bento transition-colors duration-ae-micro ease-ae-out space-y-2 ${
                         featuredSelected
                           ? 'border-accent'
                           : 'border-chrome hover:border-chrome-strong'
@@ -611,7 +611,7 @@ export const VisualTabSwitcher: React.FC = () => {
                         onClick={() =>
                           void activateTabById(featuredTab.id, featuredTab.workspaceId)
                         }
-                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg space-y-2"
+                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md space-y-2"
                       >
                         <SwitcherCardThumbnail
                           thumbnailUrl={featuredTab.thumbnailUrl}
@@ -627,16 +627,16 @@ export const VisualTabSwitcher: React.FC = () => {
                               framed
                             />
                             <div className="min-w-0">
-                              <div className="text-[12.5px] font-semibold text-chrome truncate">
+                              <div className="text-caption font-semibold text-chrome truncate">
                                 {featuredTitle}
                               </div>
-                              <div className="font-mono text-[11px] text-chrome-muted truncate">
+                              <div className="font-mono text-micro text-chrome-muted truncate">
                                 {featuredHost || featuredTab.url}
                               </div>
                             </div>
                           </div>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0 ${
+                            className={`px-1.5 py-0.5 rounded-ae-xs text-micro font-semibold shrink-0 ${
                               featuredTab.id === activeTabId
                                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                                 : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
@@ -651,7 +651,7 @@ export const VisualTabSwitcher: React.FC = () => {
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-[11px] text-chrome-muted">
+                      <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-micro text-chrome-muted">
                         <span className="font-mono tabular-nums">{featuredMemory ?? ''}</span>
                         <div className="flex items-center gap-0.5">
                           <button
@@ -665,7 +665,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                 .toggleMute(featuredTab.id)
                                 .catch(() => showToast(t('common.actionFailed'), 'error'))
                             }
-                            className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                            className="p-1 rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
                           >
                             {featuredTab.isMuted ? (
                               <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -685,7 +685,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                 : api.tabs.hibernate(featuredTab.id);
                               void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                             }}
-                            className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                            className="p-1 rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                           >
                             <Moon className="w-3 h-3" />
                           </button>
@@ -701,7 +701,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                 showToast(t('common.actionFailed'), 'error');
                               }
                             }}
-                            className="p-1 rounded hover:bg-chrome-surface text-accent"
+                            className="p-1 rounded-ae-xs hover:bg-chrome-surface text-accent"
                           >
                             <Columns2 className="w-3 h-3" />
                           </button>
@@ -715,7 +715,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                   .close(featuredTab.id)
                                   .catch(() => showToast(t('common.actionFailed'), 'error'))
                               }
-                              className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
+                              className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
                             >
                               <X className="w-3 h-3" />
                             </button>
@@ -739,7 +739,7 @@ export const VisualTabSwitcher: React.FC = () => {
                           return (
                             <div
                               key={tab.id}
-                              className={`flex items-center justify-between gap-2 rounded-xl bg-[var(--aether-tonal-surface-lowest)] px-2.5 py-2 border transition-colors ${
+                              className={`flex items-center justify-between gap-2 rounded-ae-lg bg-tonal-surface-lowest px-2.5 py-2 border transition-colors duration-ae-micro ease-ae-out ${
                                 rowSelected
                                   ? 'border-accent'
                                   : 'border-chrome hover:border-chrome-strong'
@@ -749,7 +749,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                 type="button"
                                 tabIndex={rowSelected ? 0 : -1}
                                 onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                                className="flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
+                                className="flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-sm"
                               >
                                 <SiteFavicon
                                   url={tab.url}
@@ -759,10 +759,10 @@ export const VisualTabSwitcher: React.FC = () => {
                                   framed
                                 />
                                 <div className="min-w-0">
-                                  <div className="text-[12px] font-medium text-chrome truncate">
+                                  <div className="text-caption font-medium text-chrome truncate">
                                     {displayTitle}
                                   </div>
-                                  <div className="font-mono text-[11px] text-chrome-muted truncate">
+                                  <div className="font-mono text-micro text-chrome-muted truncate">
                                     {host || tab.url}
                                     {compactMemory ? ` · ${compactMemory}` : ''}
                                   </div>
@@ -777,7 +777,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                       .close(tab.id)
                                       .catch(() => showToast(t('common.actionFailed'), 'error'))
                                   }
-                                  className="w-6 h-6 rounded-md inline-flex items-center justify-center text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                                  className="w-6 h-6 rounded-ae-sm inline-flex items-center justify-center text-chrome-muted hover:text-status-danger-fg hover:bg-status-danger-bg shrink-0"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
@@ -798,7 +798,7 @@ export const VisualTabSwitcher: React.FC = () => {
           className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
         >
           {filteredTabs.length === 0 ? (
-            <div className="col-span-full py-12 text-center text-[13px] text-chrome-muted">
+            <div className="col-span-full py-12 text-center text-body text-chrome-muted">
               {t('switcher.noMatches')}
             </div>
           ) : (
@@ -822,9 +822,9 @@ export const VisualTabSwitcher: React.FC = () => {
                   style={SWITCHER_CARD_CONTAINMENT}
                   onFocus={() => setSelectedIdx(idx)}
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border overflow-hidden transition-[background-color,border-color,box-shadow] ${
+                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-ae-xl border overflow-hidden transition-[background-color,border-color,box-shadow] duration-ae-micro ease-ae-out ${
                     selected
-                      ? 'bg-accent-soft border-accent shadow-sm'
+                      ? 'bg-accent-soft border-accent shadow-ae-rest'
                       : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-elevated/60'
                   } ${tab.isHibernated ? 'opacity-70' : ''}`}
                 >
@@ -841,7 +841,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     type="button"
                     tabIndex={selected ? 0 : -1}
                     onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                    className="w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+                    className="w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md"
                   >
                     <div className="flex items-start gap-2.5 pt-0.5">
                       <SiteFavicon
@@ -852,17 +852,17 @@ export const VisualTabSwitcher: React.FC = () => {
                         framed
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-semibold truncate">
+                        <div className="text-body font-semibold truncate">
                           {displayTitle}
                         </div>
-                        <div className="text-[11px] text-chrome-muted truncate">
+                        <div className="text-micro text-chrome-muted truncate">
                           {host || tab.url}
                         </div>
                       </div>
                       {tab.isPrivate && (
                         <span
                           title={t('tabs.privateBadge')}
-                          className="inline-flex items-center px-1 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
+                          className="inline-flex items-center px-1 py-0.5 rounded-ae-xs bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
                         >
                           <Shield className="w-3 h-3" />
                         </span>
@@ -888,7 +888,7 @@ export const VisualTabSwitcher: React.FC = () => {
                       <div className="mt-3 space-y-1.5">
                         <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
                           <div
-                            className="h-full w-full rounded-full origin-left transition-transform duration-150"
+                            className="h-full w-full rounded-full origin-left transition-transform duration-ae-state ease-ae-out"
                             style={{
                               transform: `scaleX(${(tab.isHibernated ? 4 : memPct) / 100})`,
                               backgroundColor: wsColor,
@@ -900,7 +900,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     )}
                   </button>
 
-                  <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-[11px] text-chrome-muted gap-1">
+                  <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-micro text-chrome-muted gap-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: wsColor }} />
                       <span className="truncate">{getLocalizedWorkspaceName(ws, t)}</span>
@@ -924,7 +924,7 @@ export const VisualTabSwitcher: React.FC = () => {
                               .toggleMute(tab.id)
                               .catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
-                          className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                          className="p-1 rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
                         >
                           {tab.isMuted ? (
                             <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -943,7 +943,7 @@ export const VisualTabSwitcher: React.FC = () => {
                               : api.tabs.hibernate(tab.id);
                             void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
-                          className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                          className="p-1 rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                         >
                           <Moon className="w-3 h-3" />
                         </button>
@@ -960,7 +960,7 @@ export const VisualTabSwitcher: React.FC = () => {
                               showToast(t('common.actionFailed'), 'error');
                             }
                           }}
-                          className="p-1 rounded hover:bg-chrome-surface text-accent"
+                          className="p-1 rounded-ae-xs hover:bg-chrome-surface text-accent"
                         >
                           <Columns2 className="w-3 h-3" />
                         </button>
@@ -975,7 +975,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                 .close(tab.id)
                                 .catch(() => showToast(t('common.actionFailed'), 'error'));
                             }}
-                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
+                            className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
                           >
                             <X className="w-3 h-3" />
                           </button>

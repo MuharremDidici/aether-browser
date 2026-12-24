@@ -70,7 +70,7 @@ export const OmniboxPrivatePill: React.FC<{
     title={label}
     aria-label={label}
     className={`inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] shrink-0 ${
-      compact ? 'w-5 h-5' : 'gap-1 h-5 px-2 text-[11px] font-semibold'
+      compact ? 'w-5 h-5' : 'gap-1 h-5 px-2 text-micro font-semibold'
     }`}
   >
     <EyeOff className="w-3 h-3 text-[var(--aether-private-fg)] shrink-0" />
@@ -85,6 +85,7 @@ export const OmniboxUrlOverlay: React.FC<{
   activeTabUrl?: string;
   captionIdleText: string;
   displayParts: DisplayUrlParts | null;
+  balanceRightShield?: boolean;
 }> = ({
   captionInline,
   isCaptionActive,
@@ -92,6 +93,7 @@ export const OmniboxUrlOverlay: React.FC<{
   activeTabUrl,
   captionIdleText,
   displayParts,
+  balanceRightShield = false,
 }) => {
   if (captionInline && !isCaptionActive) {
     return (
@@ -99,7 +101,9 @@ export const OmniboxUrlOverlay: React.FC<{
         dir="ltr"
         style={{ unicodeBidi: 'isolate' }}
         title={activeTabUrl || undefined}
-        className={`text-[12px] truncate select-none leading-none ${
+        className={`block w-full text-center text-caption truncate select-none leading-none${
+          balanceRightShield ? ' sm:ps-5' : ''
+        } ${
           !isInternalTab ? 'font-medium text-chrome-secondary group-hover:text-chrome' : 'text-chrome-muted'
         }`}
       >
@@ -113,7 +117,7 @@ export const OmniboxUrlOverlay: React.FC<{
       aria-hidden="true"
       dir="ltr"
       style={{ unicodeBidi: 'isolate' }}
-      className="pointer-events-none absolute inset-0 flex items-center text-[13px] truncate select-none"
+      className="pointer-events-none absolute inset-0 flex items-center text-body truncate select-none"
     >
       <span className="text-chrome-muted/65">{displayParts.protocol}</span>
       <span className="font-medium text-chrome">{displayParts.host}</span>

@@ -28,6 +28,7 @@ const fr: TranslationDictionary = {
   "tabs.noClosedTabs": "Aucun onglet fermé récemment.",
   "tabs.filterTabs": "Filtrer les onglets...",
   "tabs.sleepIdle": "Veille inactifs",
+  "tabs.sleepShort": "Veille",
   "tabs.hibernated": "En veille",
   "tabs.duplicate": "Dupliquer l’onglet",
   "tabs.pin": "Épingler l’onglet",
@@ -2042,6 +2043,17 @@ const fr: TranslationDictionary = {
   "voice.stopTooltip": "Arrêter la dictée vocale locale (Whisper, aucun envoi cloud)",
   "voice.transcriptPreview": "Transcription",
   "voice.unavailable": "Le backend vocal Whisper local est indisponible.",
+  "shield.blockedShort": "bloq.",
+  "extensions.pinToToolbar": "Épingler à la barre d’outils",
+  "extensions.unpinFromToolbar": "Détacher de la barre d’outils",
+  "extensions.pinnedBadge": "Épinglée",
+  "extensions.mv3RuntimeNoticeTitle": "Avis d’exécution WebView2 MV3",
+  "extensions.mv3RuntimeNoticeBody": "Aether charge les dossiers MV3 décompressés et les archives .zip / .crx via Windows WebView2. Les installations directes en un clic depuis le Chrome Web Store, les mises à jour automatiques du CWS et les API Chromium non prises en charge (fenêtres contextuelles d’action, chrome.sidePanel et certains hooks d’arrière-plan) ne sont pas disponibles dans WebView2.",
+  "ai.postureAssist": "Assistance",
+  "ai.posturePilot": "Pilote",
+  "ai.workComparisonPrompt": "Comparaison Aether Work entre les onglets ouverts : {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "Aperçu des onglets",
 };
 
 export default fr;

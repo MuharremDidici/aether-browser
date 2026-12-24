@@ -158,7 +158,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   behavior: s.ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              className={`app-no-drag btn-ghost w-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
@@ -183,14 +183,14 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               await s.api.tabs.create({ activate: true });
               s.focusOmnibox();
             }}
-            className={`relative flex min-w-0 flex-1 h-full overflow-x-auto no-scrollbar px-1 rounded-lg transition-colors ${
+            className={`relative flex min-w-0 flex-1 h-full overflow-x-auto no-scrollbar px-1 rounded-ae-lg transition-colors ${
               capsule ? 'items-center gap-1' : 'items-end gap-0.5'
             } ${s.externalDropPreview.active ? 'ring-2 ring-inset ring-accent bg-accent-soft/50' : ''}`}
           >
             {s.externalDropPreview.active && (
               <div
                 aria-hidden="true"
-                className={`pointer-events-none absolute w-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-40 ${
+                className={`pointer-events-none absolute w-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-30 ${
                   capsule ? 'top-1.5 bottom-1.5' : 'top-1 bottom-1'
                 }`}
                 style={{
@@ -250,7 +250,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 aria-label={t('islands.regroupAll')}
                 title={t('islands.regroupAll')}
                 onClick={s.regroupAllIslands}
-                className={`app-no-drag btn-ghost px-1.5 rounded-lg text-[11px] gap-1 shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+                className={`app-no-drag btn-ghost px-1.5 rounded-ae-lg text-micro gap-1 shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                   capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-7px)] mb-[3px]'
                 }`}
               >
@@ -267,7 +267,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 await s.api.tabs.create({ activate: true });
                 s.focusOmnibox();
               }}
-              className={`app-no-drag sticky end-0 z-20 btn-ghost w-7 h-7 rounded-lg bg-[var(--aether-tonal-surface-low)]/95 text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 ${
+              className={`app-no-drag sticky end-0 z-20 btn-ghost w-7 h-7 rounded-ae-lg bg-[var(--aether-tonal-surface-low)]/95 text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 ${
                 capsule ? 'ms-0.5' : 'mb-[3px] ms-1'
               }`}
             >
@@ -283,7 +283,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 onClick={() =>
                   s.setActivePopover(s.activePopover === 'tab-search' ? 'none' : 'tab-search')
                 }
-                className={`app-no-drag btn-ghost w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+                className={`app-no-drag btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                   s.activePopover === 'tab-search'
                     ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                     : 'text-chrome-muted hover:text-chrome'
@@ -304,7 +304,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   behavior: s.ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              className={`app-no-drag btn-ghost w-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >

@@ -99,7 +99,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               ? 'w-5 h-5 p-0'
               : isCompact
                 ? 'w-7 h-7 p-0'
-                : 'gap-1.5 h-6 px-2.5 text-[11px] font-semibold'
+                : 'gap-1.5 h-6 px-2.5 text-micro font-semibold'
           } ${className}`}
         >
           <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" />
@@ -109,7 +109,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               {privateTabCount > 1 && (
                 <span
                   data-private-tab-count="true"
-                  className="px-1.5 py-0.5 rounded-full bg-[var(--aether-private-badge-bg)] text-[var(--aether-private-fg)] text-[11px] font-bold tabular-nums leading-none"
+                  className="px-1.5 py-0.5 rounded-full bg-[var(--aether-private-badge-bg)] text-[var(--aether-private-fg)] text-micro font-bold tabular-nums leading-none"
                 >
                   {privateTabCount}
                 </span>
@@ -128,22 +128,22 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           widthClassName="w-80 max-w-[calc(100vw-16px)]"
           className="border border-[var(--aether-private-border)]"
         >
-          <div className="p-4 space-y-3.5 text-[12px]">
+          <div className="p-4 space-y-3.5 text-caption">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-full bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] flex items-center justify-center shrink-0">
                 <VenetianMask className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[13.5px] font-semibold text-chrome leading-tight">
+                <div className="text-body font-semibold text-chrome leading-tight">
                   {t('newtab.privateBannerTitle')}
                 </div>
-                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] text-[11px] font-semibold tabular-nums">
+                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] text-micro font-semibold tabular-nums">
                   {t('private.tabsCount', { count: displayTabCount })}
                 </div>
               </div>
             </div>
 
-            <p className="text-[12px] text-chrome-secondary leading-relaxed">
+            <p className="text-caption text-chrome-secondary leading-relaxed">
               {t('private.sessionDesc')}
             </p>
 
@@ -151,7 +151,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               <button
                 type="button"
                 onClick={() => void handleNewPrivateTab()}
-                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-[12px] font-semibold transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-ae-xl bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-caption font-semibold transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('private.newPrivateTab')}</span>
@@ -159,7 +159,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               <button
                 type="button"
                 onClick={() => void handleClosePrivateSession()}
-                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-chrome-bg hover:bg-[var(--aether-danger-bg)] border border-chrome hover:border-[var(--aether-danger-border)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] text-[12px] font-medium transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-ae-xl bg-chrome-bg hover:bg-[var(--aether-danger-bg)] border border-chrome hover:border-[var(--aether-danger-border)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] text-caption font-medium transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>{t('private.closePrivateSession')}</span>

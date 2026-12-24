@@ -16,6 +16,7 @@ import {
   applyThemeToDocument,
   computeStudioPaletteTokens,
   getEffectiveSurfaceHex,
+  getGroupColorHex,
   getSavedCustomAccentHex,
   isDarkTheme,
   normalizeHexColor,
@@ -43,12 +44,17 @@ export const ThemeAppearanceSection: React.FC<{
 }> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets, onSettingSaved }) => {
   const api = useApi();
   const { settings, accentId, setAccentId, setCustomAccentHex } = useSettingsCore();
-  const { activeWorkspace } = useTabsCore();
+  const { activeTab, activeWorkspace } = useTabsCore();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
 
   const effectiveCustomHex = settings.customAccentHex || getSavedCustomAccentHex();
   const wsAccentOverride = activeWorkspace?.accentOverride?.trim() ?? '';
+  const workspaceTintHex =
+    !wsAccentOverride && activeWorkspace?.color
+      ? getGroupColorHex(activeWorkspace.color)
+      : undefined;
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const effectivePreviewAccentId = wsAccentOverride
     ? wsAccentOverride.startsWith('#')
       ? 'custom'
@@ -78,8 +84,8 @@ export const ThemeAppearanceSection: React.FC<{
   const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => loadBackdrop());
   const [mods, setMods] = useState<AetherModManifest[]>(() => settings.aetherMods ?? []);
   const [modName, setModName] = useState('');
-  const [modTokenKey, setModTokenKey] = useState('--mod-radius');
-  const [modTokenValue, setModTokenValue] = useState('14px');
+  const [modTokenKey, setModTokenKey] = useState('--mod-radius-scale');
+  const [modTokenValue, setModTokenValue] = useState('1.15');
   const [grainIntensity, setGrainIntensity] = useState<number>(() =>
     settings.studioPalette?.microGrain ? 35 : 0
   );
@@ -171,7 +177,17 @@ export const ThemeAppearanceSection: React.FC<{
     setAccentId(id);
     setCustomAccentHex('');
     if (!wsAccentOverride) {
-      applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
+      applyThemeToDocument({
+        theme: displayedTheme,
+        accentId: id,
+        ecoReducedMotion: ecoReduced,
+        customAccentHex: '',
+        highContrast,
+        workspaceTintHex,
+        isPrivateMode,
+        micaBackdrop: settings.micaBackdrop,
+        studioPalette: settings.studioPalette,
+      });
     }
     updateSetting({ accentId: id, customAccentHex: '' }, () => {
       saveAccentId(prevAccentId);
@@ -179,7 +195,17 @@ export const ThemeAppearanceSection: React.FC<{
       setAccentId(prevAccentId);
       setCustomAccentHex(prevCustomHex);
       if (!wsAccentOverride) {
-        applyThemeToDocument(displayedTheme, prevAccentId, ecoReduced, prevCustomHex, highContrast);
+        applyThemeToDocument({
+          theme: displayedTheme,
+          accentId: prevAccentId,
+          ecoReducedMotion: ecoReduced,
+          customAccentHex: prevCustomHex,
+          highContrast,
+          workspaceTintHex,
+          isPrivateMode,
+          micaBackdrop: settings.micaBackdrop,
+          studioPalette: settings.studioPalette,
+        });
       }
     });
   };
@@ -204,11 +230,31 @@ export const ThemeAppearanceSection: React.FC<{
         colorPickerRafRef.current = null;
       }
       if (immediate) {
-        applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+        applyThemeToDocument({
+          theme: displayedTheme,
+          accentId: 'custom',
+          ecoReducedMotion: ecoReduced,
+          customAccentHex: normalized,
+          highContrast,
+          workspaceTintHex,
+          isPrivateMode,
+          micaBackdrop: settings.micaBackdrop,
+          studioPalette: settings.studioPalette,
+        });
       } else {
         colorPickerRafRef.current = window.requestAnimationFrame(() => {
           colorPickerRafRef.current = null;
-          applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+          applyThemeToDocument({
+            theme: displayedTheme,
+            accentId: 'custom',
+            ecoReducedMotion: ecoReduced,
+            customAccentHex: normalized,
+            highContrast,
+            workspaceTintHex,
+            isPrivateMode,
+            micaBackdrop: settings.micaBackdrop,
+            studioPalette: settings.studioPalette,
+          });
         });
       }
     }
@@ -223,7 +269,17 @@ export const ThemeAppearanceSection: React.FC<{
       setCustomAccentHex(prevCustomHex);
       setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex, darkPolarity).hex);
       if (!wsAccentOverride) {
-        applyThemeToDocument(displayedTheme, prevAccentId, ecoReduced, prevCustomHex, highContrast);
+        applyThemeToDocument({
+          theme: displayedTheme,
+          accentId: prevAccentId,
+          ecoReducedMotion: ecoReduced,
+          customAccentHex: prevCustomHex,
+          highContrast,
+          workspaceTintHex,
+          isPrivateMode,
+          micaBackdrop: settings.micaBackdrop,
+          studioPalette: settings.studioPalette,
+        });
       }
     };
     if (immediate) {
@@ -284,17 +340,17 @@ export const ThemeAppearanceSection: React.FC<{
   const updateStudioPalette = (patch: Partial<StudioPaletteConfig>) => {
     const next: StudioPaletteConfig = { ...studioPalette, ...patch };
     if (!wsAccentOverride) {
-      applyThemeToDocument(
-        displayedTheme,
-        effectivePreviewAccentId,
-        ecoReduced,
-        effectivePreviewCustomHex,
+      applyThemeToDocument({
+        theme: displayedTheme,
+        accentId: effectivePreviewAccentId,
+        ecoReducedMotion: ecoReduced,
+        customAccentHex: effectivePreviewCustomHex,
         highContrast,
-        undefined,
-        undefined,
-        undefined,
-        next
-      );
+        workspaceTintHex,
+        isPrivateMode,
+        micaBackdrop: settings.micaBackdrop,
+        studioPalette: next,
+      });
     }
     updateSetting({ studioPalette: next });
   };
@@ -370,13 +426,13 @@ export const ThemeAppearanceSection: React.FC<{
       <SectionTitle title={t('settings.appearance')} desc={t('settings.appearanceDesc')} />
 
       {hasWsAppearanceOverride && activeWorkspace && (
-        <div className="rounded-r-lg bg-[var(--aether-tonal-teal-soft)] px-4 py-3 text-[12px] text-[var(--aether-tonal-on-teal-soft)] leading-snug">
+        <div className="rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] px-4 py-3 text-caption text-[var(--aether-tonal-on-teal-soft)] leading-snug">
           {t('settings.workspaceThemeOverrideNotice', { workspace: activeWsDisplayName })}
         </div>
       )}
 
       <SettingCard title={t('settings.languageTitle')}>
-        <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'}`}>
+        <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {languages.map((l) => (
             <button
               key={l.code}
@@ -388,7 +444,7 @@ export const ThemeAppearanceSection: React.FC<{
                   showToast(`${translateCached(l.code, 'common.language')}: ${l.nativeName}`, 'success');
                 });
               }}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium transition-colors ${
                 lang === l.code
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
                   : 'text-chrome-secondary hover:bg-[var(--aether-tonal-surface)] hover:text-chrome'
@@ -411,6 +467,8 @@ export const ThemeAppearanceSection: React.FC<{
         effectivePreviewCustomHex={effectivePreviewCustomHex}
         ecoReduced={ecoReduced}
         highContrast={highContrast}
+        workspaceTintHex={workspaceTintHex}
+        isPrivateMode={isPrivateMode}
         wsThemeOverride={wsThemeOverride || undefined}
         activeWsDisplayName={activeWsDisplayName}
         globalAccent={globalAccent}
@@ -455,7 +513,7 @@ export const ThemeAppearanceSection: React.FC<{
       />
 
       <SettingCard title={t('shell.title')} description={t('shell.desc')}>
-        <p className="text-[11px] text-chrome-muted -mt-2">{t('settings.shellArchitectureHint')}</p>
+        <p className="text-micro text-chrome-muted -mt-2">{t('settings.shellArchitectureHint')}</p>
         <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
           {(
             [
@@ -471,19 +529,19 @@ export const ThemeAppearanceSection: React.FC<{
                 type="button"
                 aria-pressed={active}
                 onClick={() => updateSetting({ chromeStyle: opt.id, tabLayout: opt.tabLayout })}
-                className={`flex flex-col gap-1.5 p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-start transition-colors ${
+                className={`flex flex-col gap-1.5 p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                   active
                     ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
                     : 'hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`text-[12.5px] font-semibold ${active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'}`}>
+                  <span className={`text-caption font-semibold ${active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'}`}>
                     {opt.title}
                   </span>
                   {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />}
                 </div>
-                <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+                <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
               </button>
             );
           })}
@@ -491,8 +549,8 @@ export const ThemeAppearanceSection: React.FC<{
 
         <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold">{t('shell.framedCanvas')}</div>
-            <p className="text-[11px] text-chrome-muted mt-0.5">{t('shell.framedCanvasDesc')}</p>
+            <div className="text-body font-semibold">{t('shell.framedCanvas')}</div>
+            <p className="text-micro text-chrome-muted mt-0.5">{t('shell.framedCanvasDesc')}</p>
           </div>
           <ToggleSwitch
             ariaLabel={t('shell.framedCanvas')}
@@ -503,8 +561,8 @@ export const ThemeAppearanceSection: React.FC<{
 
         <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold">{t('settings.micaBackdrop')}</div>
-            <p className="text-[11px] text-chrome-muted mt-0.5">{t('settings.micaBackdropDesc')}</p>
+            <div className="text-body font-semibold">{t('settings.micaBackdrop')}</div>
+            <p className="text-micro text-chrome-muted mt-0.5">{t('settings.micaBackdropDesc')}</p>
           </div>
           <ToggleSwitch
             ariaLabel={t('settings.micaBackdrop')}
@@ -541,7 +599,7 @@ export const ThemeAppearanceSection: React.FC<{
               aria-label={t('settings.defaultZoom')}
               value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
               onChange={(e) => updateSetting({ defaultZoomFactor: Number(e.target.value) })}
-              className="px-2.5 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono tabular-nums"
+              className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono tabular-nums"
             >
               {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
                 <option key={zf} value={zf}>

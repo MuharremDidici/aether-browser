@@ -32,6 +32,7 @@ import {
   isSafeNavigationUrl,
 } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { EmptyState } from '../ui/EmptyState';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
@@ -197,10 +198,10 @@ export const DownloadsPopover: React.FC = () => {
       ariaLabel={t('downloads.title')}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[376px] max-w-[calc(100vw-16px)]"
+      size="lg"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Download className="w-3.5 h-3.5" />
         </div>
       }
@@ -231,7 +232,7 @@ export const DownloadsPopover: React.FC = () => {
         <button
           type="button"
           onClick={() => void openInternalPage('downloads')}
-          className="aether-btn-secondary w-full py-1.5 text-[12px]"
+          className="aether-btn-secondary w-full py-1.5 text-caption"
         >
           <ExternalLink className="w-3.5 h-3.5 text-chrome-muted" />
           <span>
@@ -244,7 +245,7 @@ export const DownloadsPopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-2">
         {hasClearable && confirmClearCompleted && (
-          <div className="p-2.5 rounded-r-lg bg-[var(--aether-danger-bg)] space-y-2 text-[11px] shadow-[var(--aether-shadow-rest)]">
+          <div className="p-2.5 rounded-ae-lg bg-[var(--aether-danger-bg)] space-y-2 text-micro shadow-ae-rest">
             <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
               {t('downloads.confirmClearCompleted')}
             </div>
@@ -255,14 +256,14 @@ export const DownloadsPopover: React.FC = () => {
                   setConfirmClearCompleted(false);
                   runAction(() => api.downloads.clearCompleted());
                 }}
-                className="aether-btn-danger py-1 px-2.5 text-[11px]"
+                className="aether-btn-danger py-1 px-2.5 text-micro"
               >
                 {t('common.confirm')}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmClearCompleted(false)}
-                className="aether-btn-secondary py-1 px-2.5 text-[11px]"
+                className="aether-btn-secondary py-1 px-2.5 text-micro"
               >
                 {t('common.cancel')}
               </button>
@@ -270,13 +271,12 @@ export const DownloadsPopover: React.FC = () => {
           </div>
         )}
         {recentDownloads.length === 0 ? (
-          <div className="text-center py-9 px-3 text-chrome-muted text-[12px] space-y-2">
-            <div className="w-10 h-10 rounded-2xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
-              <Download className="w-5 h-5" />
-            </div>
-            <div className="font-semibold text-chrome">{t('downloads.empty')}</div>
-            <div className="text-[11px] text-chrome-muted leading-snug">{t('downloads.emptyDesc')}</div>
-          </div>
+          <EmptyState
+            compact
+            icon={<Download className="w-5 h-5 text-[var(--aether-tonal-teal)]" />}
+            title={t('downloads.empty')}
+            description={t('downloads.emptyDesc')}
+          />
         ) : (
           recentDownloads.map((dl) => {
             const { hasKnownTotal, percent } = computeItemDownloadProgress(dl);
@@ -289,7 +289,7 @@ export const DownloadsPopover: React.FC = () => {
             return (
               <div
                 key={dl.id}
-                className={`p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2 transition-colors duration-150 ${
+                className={`p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2 transition-colors duration-150 ${
                   dl.isDangerous
                     ? 'ring-1 ring-[var(--aether-warning-border)]'
                     : isFailed
@@ -299,12 +299,12 @@ export const DownloadsPopover: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <span className="w-8 h-8 rounded-r-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
                       {renderDownloadFileIcon(dl.filename, dl.mimeType, 'icon')}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <span className="text-[12px] font-semibold truncate text-chrome" title={dl.filename}>
+                        <span className="text-caption font-semibold truncate text-chrome" title={dl.filename}>
                           {dl.filename}
                         </span>
                         {dl.isDangerous && (
@@ -339,7 +339,7 @@ export const DownloadsPopover: React.FC = () => {
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-chrome-muted tabular-nums mt-0.5">
+                      <div className="flex items-center justify-between gap-2 text-micro font-mono text-chrome-muted tabular-nums mt-0.5">
                         {isActiveOrPaused ? (
                           <>
                             <span className="truncate">
@@ -486,7 +486,7 @@ export const DownloadsPopover: React.FC = () => {
                 </div>
 
                 {confirmDeleteId === dl.id && (
-                  <div className="p-2.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-[11px]">
+                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-micro">
                     <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
                       {t('downloads.confirmRemove')}
                     </div>
@@ -497,14 +497,14 @@ export const DownloadsPopover: React.FC = () => {
                           setConfirmDeleteId(null);
                           void handleDelete(dl.id);
                         }}
-                        className="aether-btn-danger py-1 px-2.5 text-[11px]"
+                        className="aether-btn-danger py-1 px-2.5 text-micro"
                       >
                         {t('common.confirm')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="aether-btn-secondary py-1 px-2.5 text-[11px]"
+                        className="aether-btn-secondary py-1 px-2.5 text-micro"
                       >
                         {t('common.cancel')}
                       </button>
@@ -513,7 +513,7 @@ export const DownloadsPopover: React.FC = () => {
                 )}
 
                 {isConfirmingDangerous && (
-                  <div className="p-2.5 rounded-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-[11px]">
+                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-micro">
                     <div className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                       {t('downloads.confirmDangerous', { name: dl.filename })}
                     </div>
@@ -524,14 +524,14 @@ export const DownloadsPopover: React.FC = () => {
                           setConfirmOpenId(null);
                           runAction(() => api.downloads.open(dl.id, true));
                         }}
-                        className="aether-btn-danger py-1 px-2.5 text-[11px]"
+                        className="aether-btn-danger py-1 px-2.5 text-micro"
                       >
                         {t('downloads.openAnyway')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmOpenId(null)}
-                        className="aether-btn-secondary py-1 px-2.5 text-[11px]"
+                        className="aether-btn-secondary py-1 px-2.5 text-micro"
                       >
                         {t('common.cancel')}
                       </button>

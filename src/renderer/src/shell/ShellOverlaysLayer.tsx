@@ -111,19 +111,19 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
         aria-label={isTr ? 'Space yönlendirme onayı' : 'Switch Space confirmation'}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in fixed bottom-12 right-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] p-3.5 space-y-2.5"
+        className="aether-pop-in fixed bottom-12 right-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
       >
         <div className="flex items-start gap-2.5">
-          <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
+          <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
             <Route className="w-3.5 h-3.5" />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] font-semibold text-chrome leading-snug">
+            <p className="text-caption font-semibold text-chrome leading-snug">
               {isTr
                 ? `${targetName} alanına geçilsin mi?`
                 : `Open in ${targetName}?`}
             </p>
-            <p className="text-[11px] text-chrome-muted mt-0.5 font-mono truncate">
+            <p className="text-micro text-chrome-muted mt-0.5 font-mono truncate">
               {displayHost}
             </p>
           </div>
@@ -142,7 +142,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             type="button"
             disabled={busy}
             onClick={handleStayHere}
-            className="aether-btn-secondary px-2.5 py-1 rounded-r-md text-[11.5px] font-medium"
+            className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro font-medium"
           >
             {isTr ? 'Burada Kal' : 'Stay Here'}
           </button>
@@ -150,7 +150,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             type="button"
             disabled={busy}
             onClick={() => void handleSwitchSpace()}
-            className="inline-flex items-center justify-center px-3 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center justify-center px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {isTr ? 'Alana Geç' : 'Switch Space'}
           </button>
@@ -265,7 +265,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
           <div
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className="fixed top-3 right-3 z-omnibox rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden"
+            className="fixed top-3 right-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden"
           >
             <Suspense fallback={null}>
               <FindBar />

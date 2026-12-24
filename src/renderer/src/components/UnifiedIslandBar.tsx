@@ -166,10 +166,10 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
           activePopover === 'workspace'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-            : 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
@@ -209,14 +209,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               onClick={() =>
                 setActivePopover(activePopover === 'media' ? 'none' : 'media')
               }
-              className={`btn-ghost relative w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              className={`btn-ghost relative w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 activePopover === 'media'
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   : 'text-[var(--aether-tonal-teal)]'
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-micro font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -237,7 +237,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             aria-expanded={overflowMenuOpen}
             title={moreToolsLabel}
             onClick={() => setOverflowMenuOpen((o) => !o)}
-            className={`btn-ghost w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+            className={`btn-ghost w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
               overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
             }`}
           >
@@ -272,7 +272,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('none');
               setProfileMenuOpen((v) => !v);
             }}
-            className={`app-no-drag w-7 h-7 rounded-full border border-chrome flex items-center justify-center text-[11px] font-semibold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
+            className={`app-no-drag w-7 h-7 rounded-full border border-chrome flex items-center justify-center text-micro font-semibold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
               profileMenuOpen
                 ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
                 : 'hover:border-chrome-strong'
@@ -309,7 +309,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
         ariaLabel={moreToolsLabel}
       >
-        <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
+        <div className="p-1.5 space-y-0.5 text-caption text-chrome">
           <OverflowItem
             icon={<Search className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('tabs.searchTabs')}

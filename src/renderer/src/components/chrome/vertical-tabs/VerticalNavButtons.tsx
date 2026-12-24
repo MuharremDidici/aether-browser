@@ -59,7 +59,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={t('toolbar.back')}
               title={t('toolbar.back')}
-              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform]"
+              className="btn-ghost w-7 h-7 rounded-ae-md text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
             >
               <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
@@ -71,7 +71,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={t('toolbar.forward')}
               title={t('toolbar.forward')}
-              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform]"
+              className="btn-ghost w-7 h-7 rounded-ae-md text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
             >
               <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
@@ -84,7 +84,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
               title={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
-              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform]"
+              className="btn-ghost w-7 h-7 rounded-ae-md text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
             >
               {activeTab?.isLoading ? (
                 <X className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -106,9 +106,9 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               data-tab-search-trigger="true"
               aria-label={t('tabs.filterTabs')}
               aria-expanded={filterOpen || filter.trim().length > 0}
-              title={`${t('tabs.filterTabs')} (Ctrl+Shift+A)`}
+              title={t('tabs.filterTabs')}
               onClick={onToggleFilter}
-              className={`btn-ghost w-7 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+              className={`btn-ghost w-7 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
                 filterOpen || filter.trim()
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-secondary hover:text-chrome'
@@ -125,7 +125,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
             }
             aria-expanded={!verticalTabsCollapsed}
             onClick={onToggleCollapse}
-            className={`btn-ghost rounded-lg shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] ${
+            className={`btn-ghost rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
               verticalTabsCollapsed ? 'w-8 h-7' : 'w-7 h-7'
             }`}
           >
@@ -142,7 +142,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-pressed={sidebarAutoHide}
               title={t('compact.autoHideSidebarDesc')}
               onClick={() => void api.settings.update({ sidebarAutoHide: !sidebarAutoHide })}
-              className={`btn-ghost w-7 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+              className={`btn-ghost w-7 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
                 sidebarAutoHide
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-secondary hover:text-chrome'
@@ -159,7 +159,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-expanded={activePopover === 'tab-search'}
               title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
               onClick={onToggleTabSearch}
-              className={`btn-ghost w-8 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+              className={`btn-ghost w-8 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
                 activePopover === 'tab-search'
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-secondary hover:text-chrome'

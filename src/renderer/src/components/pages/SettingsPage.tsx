@@ -12,6 +12,7 @@ import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
 import { ThemeAppearanceSection } from '../settings/ThemeAppearanceSection';
 import { SettingsSearchContext } from '../settings/SettingsPrimitives';
+import { PageHeader } from '../ui/PageHeader';
 import {
   buildSearchableSettings,
   buildSettingsNavItems,
@@ -248,6 +249,7 @@ export const SettingsPage: React.FC<{
 
   const hasPendingUpdate =
     updateState.status === 'available' || updateState.status === 'ready';
+  const activeNavItem = navItems.find((item) => item.id === section) ?? navItems[0]!;
 
   return (
     <div
@@ -272,13 +274,19 @@ export const SettingsPage: React.FC<{
         }}
       />
 
-      {/* Main Content (WinUI 3 max-w-[740px]) */}
+      {/* Main Content (Responsive content column) */}
       <div
         ref={contentScrollRef}
-        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-6 py-6 sm:px-8 sm:py-8'}`}
+        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-5 sm:px-7 sm:py-6'}`}
       >
         <SettingsSearchContext.Provider value={settingsSearchCtxValue}>
-          <div className="max-w-[740px] mx-auto space-y-5 pb-8">
+          <div className="max-w-[920px] mx-auto space-y-5 pb-8">
+            <PageHeader
+              compact={compact}
+              icon={activeNavItem.icon}
+              title={activeNavItem.label}
+              className="pb-1 border-b border-chrome"
+            />
             {settingsSearch.trim().length > 0 && (
               <SettingsSearchResults
                 matchedSettings={matchedSettings}

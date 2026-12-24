@@ -488,7 +488,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     expect(html).toContain(TRANSLATIONS.tr['settings.title']);
     expect(html).not.toContain(`>${TRANSLATIONS.tr['tabs.newTab']}</span><span class="block text-[10px] text-chrome-muted truncate">aether://settings`);
-    expect(html).toContain('rounded-[12px]');
+    expect(html).toContain('rounded-ae-lg');
     expect(html).toContain('var(--aether-danger-fg)');
 
     const drawerSrc = fs.readFileSync(

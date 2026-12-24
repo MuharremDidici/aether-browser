@@ -70,8 +70,8 @@ export const BACKDROPS: BackdropOption[] = [
     label: 'Nebula Mesh',
     className: '',
     backgroundImage:
-      'radial-gradient(ellipse 65% 48% at 22% 8%, rgba(139, 92, 246, 0.24), transparent 70%), radial-gradient(ellipse 55% 42% at 82% 18%, rgba(236, 72, 153, 0.16), transparent 68%), radial-gradient(ellipse 50% 45% at 50% 92%, rgba(56, 189, 248, 0.12), transparent 70%)',
-    swatch: '#a855f7',
+      'radial-gradient(ellipse 72% 48% at 24% 0%, rgba(100, 108, 148, 0.11), transparent 72%), linear-gradient(180deg, rgba(100, 116, 139, 0.05) 0%, transparent 48%)',
+    swatch: '#646b8f',
   },
   {
     id: 'mesh-sunset',
@@ -79,8 +79,8 @@ export const BACKDROPS: BackdropOption[] = [
     label: 'Horizon Mesh',
     className: '',
     backgroundImage:
-      'radial-gradient(ellipse 68% 50% at 78% 10%, rgba(249, 115, 22, 0.22), transparent 70%), radial-gradient(ellipse 52% 40% at 18% 20%, rgba(244, 63, 94, 0.16), transparent 68%), radial-gradient(ellipse 60% 40% at 50% 95%, rgba(99, 102, 241, 0.12), transparent 70%)',
-    swatch: '#f97316',
+      'radial-gradient(ellipse 72% 48% at 76% 0%, rgba(168, 132, 108, 0.11), transparent 72%), linear-gradient(180deg, rgba(120, 113, 108, 0.05) 0%, transparent 48%)',
+    swatch: '#9c7e6a',
   },
   {
     id: 'minimal',

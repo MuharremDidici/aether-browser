@@ -94,10 +94,10 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
         title={tooltip}
         data-testid="ai-voice-indicator"
         onClick={() => void handleToggle()}
-        className={`w-7 h-7 rounded-r-md flex items-center justify-center transition-colors disabled:opacity-45 ${
+        className={`w-7 h-7 rounded-ae-md flex items-center justify-center transition-colors disabled:opacity-45 ${
           capturing
-            ? 'bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
-            : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+            ? 'bg-status-danger-bg border border-status-danger-border text-status-danger-fg'
+            : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface'
         }`}
       >
         {busy ? (

@@ -60,15 +60,15 @@ export const ClearDataModal: React.FC = () => {
       title={t('settings.clearDataTitle')}
     >
       <div className="p-5 space-y-4">
-        <div className="space-y-3 text-[12px]">
-          <label className="block space-y-1.5 rounded-r-lg bg-tonal-tile p-3.5 shadow-[var(--aether-shadow-rest)]">
-            <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+        <div className="space-y-3 text-caption">
+          <label className="block space-y-1.5 rounded-ae-lg bg-tonal-tile p-3.5 shadow-ae-rest">
+            <span className="text-micro font-semibold text-chrome-secondary">
               {t('history.timeRange')}
             </span>
             <select
               value={range}
               onChange={(e) => setRange(e.target.value as typeof range)}
-              className="w-full px-3 py-2 rounded-r-md bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-2 rounded-ae-md bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               <option value="hour">{t('history.lastHour')}</option>
               <option value="day">{t('history.last24Hours')}</option>
@@ -77,7 +77,7 @@ export const ClearDataModal: React.FC = () => {
             </select>
           </label>
 
-          <div className="space-y-2.5 rounded-r-lg bg-tonal-tile p-3.5 shadow-[var(--aether-shadow-rest)]">
+          <div className="space-y-2.5 rounded-ae-lg bg-tonal-tile p-3.5 shadow-ae-rest">
             <Checkbox
               checked={clearHistory}
               onChange={setClearHistory}
@@ -111,7 +111,7 @@ export const ClearDataModal: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => setClearDataModalOpen(false)}
-            className="px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors disabled:opacity-50"
+            className="px-3.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-caption font-medium shadow-ae-rest transition-colors disabled:opacity-50"
           >
             {t('common.cancel')}
           </button>
@@ -119,7 +119,7 @@ export const ClearDataModal: React.FC = () => {
             type="button"
             disabled={!hasAnySelected || busy}
             onClick={() => void handleClear()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 transition-opacity disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90 transition-opacity disabled:opacity-40"
           >
             {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{t('settings.clearDataBtn')}</span>

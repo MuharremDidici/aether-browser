@@ -84,19 +84,19 @@ export const SidebarAppsCard: React.FC<{
 
   return (
     <SettingCard title={t('sidebarApps.title')}>
-      <p className="text-[12px] text-chrome-muted -mt-1">{t('sidebarApps.desc')}</p>
+      <p className="text-caption text-chrome-muted -mt-1">{t('sidebarApps.desc')}</p>
       <div className="space-y-2">
         {sidebarApps.map((app) => (
           <div
             key={app.id}
-            className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
+            className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest"
           >
             <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-semibold truncate flex items-center gap-1.5">
+              <div className="text-caption font-semibold truncate flex items-center gap-1.5">
                 <PanelLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
                 {app.name}
               </div>
-              <div className="text-[11px] text-chrome-muted truncate">{app.url}</div>
+              <div className="text-micro text-chrome-muted truncate">{app.url}</div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {!defaultSidebarIds.has(app.id) && (
@@ -104,7 +104,7 @@ export const SidebarAppsCard: React.FC<{
                   type="button"
                   aria-label={`${t('common.delete')} ${app.name}`}
                   onClick={() => void handleDeleteSidebarApp(app.id)}
-                  className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                  className="p-1 rounded-ae-xs hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -133,7 +133,7 @@ export const SidebarAppsCard: React.FC<{
             }}
             placeholder={t('newtab.siteNamePlaceholder')}
             aria-label={t('newtab.siteNamePlaceholder')}
-            className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           />
           <input
             required
@@ -147,10 +147,10 @@ export const SidebarAppsCard: React.FC<{
             className="aether-input"
           />
         </div>
-        {appError && <p className="text-[11px] text-[var(--aether-danger-fg)]">{appError}</p>}
+        {appError && <p className="text-micro text-[var(--aether-danger-fg)]">{appError}</p>}
         <button
           type="submit"
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
         >
           <Plus className="w-3.5 h-3.5" />
           {t('sidebarApps.addCustom')}

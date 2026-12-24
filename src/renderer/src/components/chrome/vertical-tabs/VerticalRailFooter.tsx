@@ -57,16 +57,16 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
           <button
             type="button"
             data-popover-trigger="shield"
-            aria-label={t('shield.title')}
+            aria-label={shieldTooltip}
             aria-expanded={shieldOpen}
             title={shieldTooltip}
             onClick={onToggleShield}
-            className={`relative btn-ghost w-9 h-7 rounded-lg shrink-0 transition-[background-color,color,transform] active:scale-[0.94] ${
+            className={`relative btn-ghost w-9 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] ${
               shieldOpen
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : shieldEnabled
-                  ? 'text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-teal-soft)]'
-                  : 'text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]'
+                  ? 'text-tonal-teal hover:bg-tonal-teal-soft'
+                  : 'text-status-danger-fg hover:bg-status-danger-bg'
             }`}
           >
             {shieldEnabled ? (
@@ -81,9 +81,9 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             onClick={() => void handleSleepIdle()}
             aria-label={t('tabs.sleepIdle')}
             title={t('eco.hibernateNow')}
-            className="relative btn-ghost w-9 h-7 rounded-lg shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform]"
+            className="relative btn-ghost w-9 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
           >
-            <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" strokeWidth={1.75} />
+            <Moon className="w-3.5 h-3.5 text-status-warning-fg" strokeWidth={1.75} />
             {hibernatedCount > 0 && (
               <span
                 aria-hidden="true"
@@ -97,7 +97,7 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             aria-label={t('menu.settings')}
             title={t('menu.settings')}
             onClick={onOpenSettings}
-            className="btn-ghost w-9 h-7 rounded-lg shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform]"
+            className="btn-ghost w-9 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
           >
             <Settings className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
@@ -107,24 +107,24 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
 
     return (
       <div
-        className={`border-t border-chrome py-1.5 flex items-center justify-between gap-1 shrink-0 ${
-          isNarrowWidth ? 'px-1.5' : 'px-2'
+        className={`border-t border-chrome py-1.5 flex items-center justify-between gap-1 shrink-0 min-w-0 ${
+          isNarrowWidth ? 'px-1.5' : 'px-2.5'
         }`}
       >
-        <div className="flex items-center gap-1 min-w-0 flex-1">
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           <button
             type="button"
             data-popover-trigger="shield"
-            aria-label={t('shield.title')}
+            aria-label={shieldTooltip}
             aria-expanded={shieldOpen}
             title={shieldTooltip}
             onClick={onToggleShield}
-            className={`aether-sidebar-pill h-7 rounded-lg inline-flex items-center gap-1.5 shrink-0 px-2 text-[11px] font-semibold tabular-nums transition-[background-color,border-color,color,transform] active:scale-[0.96] ${
+            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 shrink-0 px-1.5 text-micro font-semibold tabular-nums whitespace-nowrap transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
               shieldOpen
-                ? 'bg-[var(--aether-tonal-teal-soft)] border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-on-teal-soft'
                 : shieldEnabled
-                  ? 'text-[var(--aether-tonal-teal)]'
-                  : 'text-[var(--aether-danger-fg)] bg-[color-mix(in_srgb,var(--aether-danger-bg)_75%,transparent)]'
+                  ? 'text-tonal-teal'
+                  : 'text-status-danger-fg bg-[color-mix(in_srgb,var(--aether-danger-bg)_75%,transparent)]'
             }`}
           >
             {shieldEnabled ? (
@@ -133,6 +133,11 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
               <ShieldOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
             )}
             <span className="font-mono tabular-nums">{totalBlocked}</span>
+            {!isNarrowWidth && (
+              <span className="font-sans font-medium opacity-85">
+                {t('shield.blockedShort')}
+              </span>
+            )}
           </button>
 
           <button
@@ -140,17 +145,17 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             onClick={() => void handleSleepIdle()}
             aria-label={t('tabs.sleepIdle')}
             title={t('eco.hibernateNow')}
-            className={`aether-sidebar-pill h-7 rounded-lg inline-flex items-center gap-1.5 min-w-0 px-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome transition-[background-color,border-color,color,transform] active:scale-[0.96] ${
-              isNarrowWidth ? 'shrink-0' : 'max-w-full'
+            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-1.5 text-micro font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
+              isNarrowWidth ? 'shrink-0' : 'flex-1 max-w-fit'
             }`}
           >
             <Moon
-              className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0"
+              className="w-3.5 h-3.5 text-status-warning-fg shrink-0"
               strokeWidth={1.75}
             />
             {isNarrowWidth ? (
               hibernatedCount > 0 ? (
-                <span className="font-mono tabular-nums text-[11px] text-chrome-muted">
+                <span className="font-mono tabular-nums text-micro text-chrome-muted">
                   {hibernatedCount}
                 </span>
               ) : (
@@ -158,9 +163,9 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
               )
             ) : (
               <>
-                <span className="truncate">{t('tabs.sleepIdle')}</span>
+                <span className="truncate min-w-0">{t('tabs.sleepShort')}</span>
                 {hibernatedCount > 0 && (
-                  <span className="font-mono tabular-nums text-[11px] px-1 rounded bg-[var(--aether-tonal-surface)] text-chrome-muted shrink-0">
+                  <span className="font-mono tabular-nums text-micro px-1 rounded-ae-xs bg-tonal-surface text-chrome-muted shrink-0">
                     {hibernatedCount}
                   </span>
                 )}
@@ -174,7 +179,7 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
           aria-label={t('menu.settings')}
           title={t('menu.settings')}
           onClick={onOpenSettings}
-          className="btn-ghost w-7 h-7 rounded-lg shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform]"
+          className="btn-ghost w-7 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
         >
           <Settings className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>

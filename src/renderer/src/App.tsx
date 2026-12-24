@@ -494,7 +494,7 @@ const BrowserShell: React.FC = () => {
       {/* Unified shell tree: <main> / viewportRef stay mounted across layout, fullscreen, and Zen transitions */}
       <div
         className={`flex flex-1 min-h-0 overflow-hidden ${
-          useVerticalAura && useFramedCanvas ? 'p-2 gap-2' : ''
+          useVerticalAura && useFramedCanvas ? 'gap-2' : ''
         }`}
       >
         {useVerticalAura && (
@@ -525,7 +525,7 @@ const BrowserShell: React.FC = () => {
                       setAutoHideRevealed(false);
                     }
                   }}
-                  className={`fixed start-0 z-40 flex rounded-xl transition-opacity duration-150 ${
+                  className={`fixed start-0 z-popover flex rounded-ae-xl transition-opacity duration-ae-state ease-ae-out ${
                     useFramedCanvas ? 'top-2 bottom-2 ps-2' : 'top-1 bottom-1 ps-1'
                   } ${
                     autoHideRevealed
@@ -539,9 +539,11 @@ const BrowserShell: React.FC = () => {
                 </div>
               </>
             ) : (
-              <Suspense fallback={null}>
-                <VerticalTabBar />
-              </Suspense>
+              <div className={useFramedCanvas ? 'pt-0 pb-2 ps-2 h-full flex shrink-0' : 'contents'}>
+                <Suspense fallback={null}>
+                  <VerticalTabBar />
+                </Suspense>
+              </div>
             )}
           </div>
         )}
@@ -592,7 +594,7 @@ const BrowserShell: React.FC = () => {
           <div
             className={`flex flex-1 min-h-0 overflow-hidden ${
               useVerticalAura && useFramedCanvas
-                ? 'gap-2'
+                ? `${autoHideActive ? 'ps-2 ' : ''}pe-2 pb-2 gap-2`
                 : !useVerticalAura && useFramedCanvas
                   ? 'px-2 pb-2 pt-1 gap-2'
                   : ''

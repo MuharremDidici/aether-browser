@@ -329,10 +329,10 @@ export const BoostPopover: React.FC = () => {
       ariaLabel={t('boost.title')}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[336px] max-w-[calc(100vw-16px)]"
+      size="sm"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Wand2 className="w-3.5 h-3.5" />
         </div>
       }
@@ -343,7 +343,7 @@ export const BoostPopover: React.FC = () => {
           type="button"
           disabled={isDisabled}
           onClick={() => void handleReset()}
-          className="aether-btn-secondary w-full py-1.5 text-[11.5px] rounded-r-md"
+          className="aether-btn-secondary w-full py-1.5 text-micro rounded-ae-md"
         >
           <RotateCcw className="w-3.5 h-3.5 text-chrome-muted" />
           {t('boost.reset')}
@@ -352,7 +352,7 @@ export const BoostPopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-2.5">
         {isDisabled && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-muted">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
             <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
             <span>{t('siteInfo.internal')}</span>
           </div>
@@ -366,7 +366,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('dark')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
                 current.forceDark && !current.sepiaTint
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -379,7 +379,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('warm')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
                 current.sepiaTint && !current.forceDark
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -392,7 +392,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('focus')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
                 current.grayscale && current.hideImages
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -406,7 +406,7 @@ export const BoostPopover: React.FC = () => {
 
         {/* Visual Toggles */}
         <div
-          className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-2.5 text-[12px] transition-opacity ${
+          className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2.5 text-caption transition-opacity ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
@@ -469,11 +469,11 @@ export const BoostPopover: React.FC = () => {
 
         {/* Font Size Scale & Font Family */}
         <div
-          className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-2.5 ${
+          className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2.5 ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
-          <div className="flex items-center justify-between text-[12px]">
+          <div className="flex items-center justify-between text-caption">
             <span className="flex items-center gap-1.5 text-chrome-secondary font-medium">
               <Type className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               {t('boost.fontScale')}
@@ -500,7 +500,7 @@ export const BoostPopover: React.FC = () => {
             className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
           />
           <label className="block space-y-1 pt-1 border-t border-[var(--aether-border)]">
-            <span className="text-[11px] font-medium text-chrome-secondary block">
+            <span className="text-micro font-medium text-chrome-secondary block">
               {t('boost.fontFamily')}
             </span>
             <select
@@ -508,7 +508,7 @@ export const BoostPopover: React.FC = () => {
               disabled={isDisabled}
               value={current.fontFamily ?? ''}
               onChange={(e) => handleFontFamilyChange(e.target.value)}
-              className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+              className="aether-input w-full px-2.5 py-1.5 text-micro"
             >
               {BOOST_FONT_OPTIONS.map((opt) => (
                 <option key={opt.value || 'default'} value={opt.value}>
@@ -521,7 +521,7 @@ export const BoostPopover: React.FC = () => {
 
         {/* Element Zapper & Hidden Selectors */}
         <div
-          className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-2 ${
+          className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2 ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
@@ -531,7 +531,7 @@ export const BoostPopover: React.FC = () => {
               disabled={isDisabled}
               aria-pressed={zapperActive}
               onClick={handleToggleZapper}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-md text-[11.5px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-colors ${
                 zapperActive
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-[var(--aether-tonal-surface)] text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
@@ -540,14 +540,14 @@ export const BoostPopover: React.FC = () => {
               <Crosshair className="w-3.5 h-3.5 shrink-0" />
               <span>{t('boost.elementZapper')}</span>
             </button>
-            <span className="text-[11px] font-mono text-chrome-muted">
+            <span className="text-micro font-mono text-chrome-muted">
               {t('boost.hiddenElementsCount', { count: hiddenSelectors.length })}
             </span>
           </div>
 
           {zapperActive && (
             <div className="space-y-1.5">
-              <p className="text-[11px] text-[var(--aether-tonal-teal)]">
+              <p className="text-micro text-[var(--aether-tonal-teal)]">
                 {t('boost.elementZapperActive')}
               </p>
               <div className="flex items-center gap-1.5">
@@ -563,14 +563,14 @@ export const BoostPopover: React.FC = () => {
                     }
                   }}
                   placeholder=".ad-banner, #cookie-wall"
-                  className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+                  className="aether-input flex-1 min-w-0 px-2 py-1 text-micro font-mono"
                 />
                 <button
                   type="button"
                   disabled={!selectorInput.trim()}
                   aria-label={t('common.add')}
                   onClick={() => handleAddHiddenSelector(selectorInput)}
-                  className="px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45"
+                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -584,7 +584,7 @@ export const BoostPopover: React.FC = () => {
                 {hiddenSelectors.map((sel) => (
                   <div
                     key={sel}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-surface)] text-[11px]"
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro"
                   >
                     <code className="font-mono text-chrome-secondary truncate flex-1 min-w-0">
                       {sel}
@@ -593,7 +593,7 @@ export const BoostPopover: React.FC = () => {
                       type="button"
                       aria-label={`${t('common.undo')}: ${sel}`}
                       onClick={() => handleRemoveHiddenSelector(sel)}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] text-chrome font-medium shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome font-medium shrink-0"
                     >
                       <Undo2 className="w-3 h-3" />
                       <span>{t('common.undo')}</span>
@@ -604,7 +604,7 @@ export const BoostPopover: React.FC = () => {
               <button
                 type="button"
                 onClick={handleClearHiddenSelectors}
-                className="text-[11px] font-medium text-[var(--aether-tonal-indigo)] hover:underline"
+                className="text-micro font-medium text-[var(--aether-tonal-indigo)] hover:underline"
               >
                 {t('boost.clearZapped')}
               </button>
@@ -615,7 +615,7 @@ export const BoostPopover: React.FC = () => {
         {/* Gated AI Boost Generator (hidden when aiPosture === 'pure') */}
         {aiBoostEnabled && (
           <div
-            className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-1.5 ${
+            className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-1.5 ${
               isDisabled ? 'opacity-45 pointer-events-none' : ''
             }`}
           >
@@ -637,14 +637,14 @@ export const BoostPopover: React.FC = () => {
                   }
                 }}
                 placeholder={t('boost.aiPromptPlaceholder')}
-                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px]"
+                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro"
               />
               <button
                 type="button"
                 disabled={isDisabled || generatingAi || !aiPrompt.trim()}
                 aria-label={t('boost.generateAi')}
                 onClick={() => void handleGenerateAiBoost()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45 shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45 shrink-0"
               >
                 {generatingAi ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -680,7 +680,7 @@ export const BoostPopover: React.FC = () => {
                 title="Export .aetherboost"
                 aria-label="Export .aetherboost"
                 onClick={handleExportBoost}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-chrome-secondary"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
               >
                 <Download className="w-3 h-3" />
                 <span>.aetherboost</span>
@@ -691,7 +691,7 @@ export const BoostPopover: React.FC = () => {
                 title="Import .aetherboost"
                 aria-label="Import .aetherboost"
                 onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-chrome-secondary"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
               >
                 <Upload className="w-3 h-3" />
                 <span>{t('importer.importBtn')}</span>
@@ -706,7 +706,7 @@ export const BoostPopover: React.FC = () => {
             value={cssDraft}
             onChange={(e) => handleCssChange(e.target.value)}
             placeholder="body { max-width: 900px; margin: auto; }"
-            className="aether-input w-full p-2.5 text-[11.5px] font-mono resize-none select-text disabled:cursor-not-allowed"
+            className="aether-input w-full p-2.5 text-micro font-mono resize-none select-text disabled:cursor-not-allowed"
           />
         </div>
       </div>

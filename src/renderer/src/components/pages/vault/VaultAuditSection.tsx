@@ -56,13 +56,13 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
           onEditEntry={onEditEntry}
         />
         {neverSaveOrigins.length > 0 && (
-          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5">
+          <div className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="space-y-0.5">
-                <div className="text-[12.5px] font-semibold text-chrome">
+                <div className="text-caption font-semibold text-chrome">
                   {t('vault.neverSaveTitle')} ({neverSaveOrigins.length})
                 </div>
-                <p className="text-[11px] text-chrome-muted">{t('vault.neverSaveDesc')}</p>
+                <p className="text-micro text-chrome-muted">{t('vault.neverSaveDesc')}</p>
               </div>
               <button
                 type="button"
@@ -70,7 +70,7 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
                   clearNeverSaveOrigins();
                   onClearedNeverSave();
                 }}
-                className="text-[11px] font-medium text-[var(--aether-danger-fg)] hover:underline shrink-0"
+                className="text-micro font-medium text-status-danger-fg hover:underline shrink-0"
               >
                 {t('common.clear')}
               </button>
@@ -79,7 +79,7 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
               {neverSaveOrigins.map((item) => (
                 <span
                   key={item}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-mono"
                 >
                   <span className="truncate max-w-[240px]" title={item}>
                     {item}
@@ -89,7 +89,7 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
                     aria-label={`${t('vault.neverSaveRemove')}: ${item}`}
                     title={t('vault.neverSaveRemove')}
                     onClick={() => removeNeverSaveOrigin(item)}
-                    className="p-0.5 rounded text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                    className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-status-danger-fg hover:bg-status-danger-bg"
                   >
                     <X className="w-3 h-3" />
                   </button>

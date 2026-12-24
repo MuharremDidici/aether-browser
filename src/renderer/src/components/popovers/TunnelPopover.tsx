@@ -376,19 +376,17 @@ export const TunnelPopover: React.FC = () => {
       ariaLabel={t('tunnel.title')}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
+      size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className={`w-8 h-8 rounded-r-md flex items-center justify-center ${headerIconClass}`}>
-          <GlobeLock className="w-4 h-4" />
+        <div className={`w-7 h-7 rounded-ae-md flex items-center justify-center ${headerIconClass}`}>
+          <GlobeLock className="w-3.5 h-3.5" />
         </div>
       }
       title={
         <span className="flex items-center gap-1.5 min-w-0">
           <span className="truncate">{t('tunnel.title')}</span>
-          <span
-            className={`inline-flex items-center px-1.5 py-0.5 rounded-[6px] text-[11px] font-semibold shrink-0 ${statusBadge.cls}`}
-          >
+          <span className={`aether-badge shrink-0 ${statusBadge.cls}`}>
             {statusBadge.label}
           </span>
         </span>
@@ -406,14 +404,14 @@ export const TunnelPopover: React.FC = () => {
       }
       footer={
         <div className="space-y-2">
-          <div className="text-center text-[11px] text-chrome-muted truncate">
+          <div className="text-center text-micro text-chrome-muted truncate">
             {t('tunnel.trustLoopback')} · {t('tunnel.trustNoAdmin')} · {t('tunnel.trustFailClosed')}
           </div>
 
           <button
             type="button"
             onClick={() => void openInternalPage('settings?section=privacy')}
-            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-[6px] text-[11px] font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
           >
             <SlidersHorizontal className="w-3 h-3" />
             <span>{t('tunnel.openSettings')}</span>
@@ -424,7 +422,7 @@ export const TunnelPopover: React.FC = () => {
       <div className="p-3.5 space-y-2.5">
         {/* Actionable Error Banner */}
         {isError && sanitizedLastError && (
-          <div className="p-3 rounded-r-lg bg-[var(--aether-danger-bg)] text-[11px] text-[var(--aether-danger-fg)] space-y-2 shadow-[var(--aether-shadow-rest)]">
+          <div className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] text-micro text-[var(--aether-danger-fg)] space-y-2 shadow-ae-rest">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span className="break-words leading-snug">{sanitizedLastError}</span>
@@ -434,7 +432,7 @@ export const TunnelPopover: React.FC = () => {
                 type="button"
                 disabled={switchingMode !== null}
                 onClick={() => void handleSelectMode('tor')}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-tonal-tile text-[var(--aether-danger-fg)] text-[11px] font-semibold shadow-[var(--aether-shadow-rest)] hover:opacity-90 disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile text-[var(--aether-danger-fg)] text-micro font-semibold shadow-ae-rest hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin' : ''}`} />
                 {t('tunnel.torRetry')}
@@ -501,7 +499,7 @@ export const TunnelPopover: React.FC = () => {
                 onClick={() => {
                   void handleSelectMode(card.mode);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-left transition-colors disabled:opacity-60 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-left transition-colors disabled:opacity-60 ${
                   selected
                     ? card.activeClass
                     : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -510,7 +508,7 @@ export const TunnelPopover: React.FC = () => {
                 <span className="shrink-0">{card.icon}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[12px] font-semibold text-chrome truncate">
+                    <span className="text-caption font-semibold text-chrome truncate">
                       {card.title}
                     </span>
                     {card.badge && (
@@ -519,7 +517,7 @@ export const TunnelPopover: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-chrome-muted truncate mt-0.5">
+                  <div className="text-micro text-chrome-muted truncate mt-0.5">
                     {card.desc}
                   </div>
                 </div>
@@ -537,17 +535,17 @@ export const TunnelPopover: React.FC = () => {
         </div>
 
         {/* Compact Custom Proxy Toggle + Inline Editor */}
-        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
+        <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setProxyExpanded((v) => !v)}
-              className="flex items-center gap-2 min-w-0 text-left text-[12px] font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
+              className="flex items-center gap-2 min-w-0 text-left text-caption font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
             >
               <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
               <span className="truncate">{t('tunnel.modeProxy')}</span>
               {tunnelStatus.customProxyDisplay && (
-                <span className="text-[11px] font-mono tabular-nums text-chrome-muted truncate max-w-[120px]">
+                <span className="text-micro font-mono tabular-nums text-chrome-muted truncate max-w-[120px]">
                   {tunnelStatus.customProxyDisplay}
                 </span>
               )}
@@ -583,23 +581,23 @@ export const TunnelPopover: React.FC = () => {
                   }}
                   placeholder={t('tunnel.customProxyPlaceholder')}
                   aria-label={t('tunnel.customProxyLabel')}
-                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono"
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro font-mono"
                 />
                 <button
                   type="submit"
                   disabled={savingCustomProxy || !customProxyDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomProxy')}
                 </button>
               </div>
               {customProxyError && (
-                <p className="text-[11px] text-[var(--aether-danger-fg)] leading-snug">
+                <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
                   {customProxyError}
                 </p>
               )}
-              <p className="text-[11px] text-chrome-muted leading-snug">
+              <p className="text-micro text-chrome-muted leading-snug">
                 {t('tunnel.customProxyHint')}
               </p>
             </form>
@@ -608,8 +606,8 @@ export const TunnelPopover: React.FC = () => {
 
         {/* Live Tor Bootstrap Progress + Circuit Action + Collapsible Advanced Tor Settings */}
         {isTor && (
-          <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-micro">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-semibold text-[var(--aether-tonal-indigo)] truncate">
                   {t('tunnel.torProgressLabel')}
@@ -638,7 +636,7 @@ export const TunnelPopover: React.FC = () => {
             </div>
 
             {(sanitizedTorStatusText || torCircuitGen > 0) && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted">
+              <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
                 <span className="truncate">{sanitizedTorStatusText}</span>
                 {torCircuitGen > 0 && (
                   <span className="font-mono shrink-0 tabular-nums text-chrome-secondary">
@@ -654,7 +652,7 @@ export const TunnelPopover: React.FC = () => {
               onClick={() => {
                 void handleNewCircuit();
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold disabled:opacity-50 transition-opacity"
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-caption font-semibold disabled:opacity-50 transition-opacity"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
               {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
@@ -666,7 +664,7 @@ export const TunnelPopover: React.FC = () => {
                 type="button"
                 aria-expanded={torAdvancedOpen}
                 onClick={() => setTorAdvancedOpen((v) => !v)}
-                className="w-full flex items-center justify-between py-1.5 text-[11.5px] font-semibold text-chrome-secondary hover:text-chrome transition-colors"
+                className="w-full flex items-center justify-between py-1.5 text-caption font-semibold text-chrome-secondary hover:text-chrome transition-colors"
               >
                 <span>{trFallback('tunnel.advancedTor', 'Advanced Tor Settings')}</span>
                 {torAdvancedOpen ? (
@@ -681,7 +679,7 @@ export const TunnelPopover: React.FC = () => {
                   <div className="space-y-1.5">
                     <label
                       htmlFor="tunnel-tor-exit-country"
-                      className="block text-[11px] font-semibold text-chrome"
+                      className="block text-micro font-semibold text-chrome"
                     >
                       {t('tunnel.exitCountry')}
                     </label>
@@ -699,7 +697,7 @@ export const TunnelPopover: React.FC = () => {
                           })
                           .catch(() => showToast(t('common.actionFailed'), 'error'));
                       }}
-                      className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+                      className="aether-input w-full px-2.5 py-1.5 text-caption"
                     >
                       <option value="">{t('tunnel.exitCountryAuto')}</option>
                       {TOR_EXIT_COUNTRIES.map((c) => {
@@ -718,10 +716,10 @@ export const TunnelPopover: React.FC = () => {
                         );
                       })}
                     </select>
-                    <p className="text-[11px] text-chrome-muted leading-snug">
+                    <p className="text-micro text-chrome-muted leading-snug">
                       {t('tunnel.exitCountryHint')}
                     </p>
-                    <p className="text-[11px] text-[var(--aether-warning-fg)] leading-snug">
+                    <p className="text-micro text-[var(--aether-warning-fg)] leading-snug">
                       {t('tunnel.torCloudflareHint')}
                     </p>
                   </div>
@@ -729,10 +727,10 @@ export const TunnelPopover: React.FC = () => {
                   {/* Ephemeral Private Isolation in Tor */}
                   <div className="pt-2 border-t border-[var(--aether-border)]/70 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-chrome">
+                      <div className="text-micro font-semibold text-chrome">
                         {t('tunnel.torEphemeralPrivate')}
                       </div>
-                      <p className="text-[11px] text-chrome-muted leading-snug">
+                      <p className="text-micro text-chrome-muted leading-snug">
                         {t('tunnel.torEphemeralPrivateDesc')}
                       </p>
                     </div>
@@ -755,7 +753,7 @@ export const TunnelPopover: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="tunnel-tor-bridges"
-                        className="text-[11px] font-semibold text-chrome"
+                        className="text-micro font-semibold text-chrome"
                       >
                         {t('tunnel.torBridgesLabel')}
                       </label>
@@ -763,7 +761,7 @@ export const TunnelPopover: React.FC = () => {
                         type="button"
                         disabled={savingBridges}
                         onClick={() => void handleSaveBridges()}
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                       >
                         <Check className="w-3 h-3" />
                         {t('common.save')}
@@ -776,15 +774,15 @@ export const TunnelPopover: React.FC = () => {
                       value={bridgesDraft}
                       onChange={(e) => setBridgesDraft(e.target.value)}
                       placeholder={t('tunnel.torBridgesPlaceholder')}
-                      className="aether-input w-full px-2.5 py-1.5 text-[11px] font-mono resize-y"
+                      className="aether-input w-full px-2.5 py-1.5 text-micro font-mono resize-y"
                     />
-                    <p className="text-[11px] text-chrome-muted leading-snug">
+                    <p className="text-micro text-chrome-muted leading-snug">
                       {t('tunnel.torBridgesHint')}
                     </p>
                   </div>
 
                   {/* Tor & .onion notices tucked inside disclosure */}
-                  <div className="space-y-1.5 pt-2 border-t border-[var(--aether-border)]/70 text-[11px] text-chrome-muted leading-snug">
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--aether-border)]/70 text-micro text-chrome-muted leading-snug">
                     <p>{t('tunnel.torNotice')}</p>
                     {extTunnelStatus.onionSupported ? (
                       <p className="text-[var(--aether-tonal-teal)] flex items-center gap-1 font-medium">
@@ -805,11 +803,11 @@ export const TunnelPopover: React.FC = () => {
         )}
 
         {/* Compact DoH Provider Selector */}
-        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
+        <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="tunnel-doh-provider"
-              className="text-[11.5px] font-semibold text-chrome flex items-center gap-1.5 min-w-0"
+              className="text-caption font-semibold text-chrome flex items-center gap-1.5 min-w-0"
             >
               <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
               <span className="truncate">{t('tunnel.dohQuickLabel')}</span>
@@ -817,7 +815,7 @@ export const TunnelPopover: React.FC = () => {
             <div className="flex items-center gap-1.5 shrink-0">
               {typeof tunnelStatus.dohLastLatencyMs === 'number' &&
                 tunnelStatus.dohLastLatencyMs > 0 && (
-                  <span className="text-[11px] font-mono text-[var(--aether-tonal-teal)] tabular-nums">
+                  <span className="text-micro font-mono text-[var(--aether-tonal-teal)] tabular-nums">
                     {tunnelStatus.dohLastLatencyMs} ms
                   </span>
                 )}
@@ -840,7 +838,7 @@ export const TunnelPopover: React.FC = () => {
             onChange={(e) => {
               void handleDohProviderChange(e.target.value);
             }}
-            className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+            className="aether-input w-full px-2.5 py-1.5 text-caption"
           >
             {DOH_PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -861,19 +859,19 @@ export const TunnelPopover: React.FC = () => {
                   }}
                   placeholder={t('doh.customUrlPlaceholder')}
                   aria-label={t('tunnel.customDohLabel')}
-                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono"
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro font-mono"
                 />
                 <button
                   type="submit"
                   disabled={savingCustomDoh || !customDohDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomDoh')}
                 </button>
               </div>
               {customDohError && (
-                <p className="text-[11px] text-[var(--aether-danger-fg)] leading-snug">
+                <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
                   {customDohError}
                 </p>
               )}
@@ -885,35 +883,35 @@ export const TunnelPopover: React.FC = () => {
         <div className="space-y-2">
           {hasTelemetry && (
             <div className="grid grid-cols-3 gap-1.5 text-center">
-              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
-                <div className="text-[11.5px] font-mono font-semibold text-chrome tabular-nums truncate">
+              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
+                <div className="text-caption font-mono font-semibold text-chrome tabular-nums truncate">
                   :{tunnelStatus.proxyPort}
                 </div>
-                <div className="text-[11px] text-chrome-muted truncate">
+                <div className="text-micro text-chrome-muted truncate">
                   {t('tunnel.localProxy')}
                 </div>
               </div>
-              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
-                <div className="text-[11.5px] font-mono font-semibold text-chrome tabular-nums truncate">
+              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
+                <div className="text-caption font-mono font-semibold text-chrome tabular-nums truncate">
                   {dohQueriesTotal > 0
                     ? formatNumber(dohQueriesTotal, lang)
                     : formatBytes(tunnelStatus.bytesProxied)}
                 </div>
-                <div className="text-[11px] text-chrome-muted truncate">
+                <div className="text-micro text-chrome-muted truncate">
                   {dohQueriesTotal > 0
                     ? t('tunnel.dohQueries')
                     : t('tunnel.activeConns', { count: tunnelStatus.activeConnections })}
                 </div>
               </div>
-              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
-                <div className="text-[11.5px] font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums truncate">
+              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
+                <div className="text-caption font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums truncate">
                   {isTor || blockedLeaks > 0
                     ? formatNumber(blockedLeaks, lang)
                     : tunnelStatus.dpiActive
                       ? 'SNI'
                       : 'DoH'}
                 </div>
-                <div className="text-[11px] text-chrome-muted truncate">
+                <div className="text-micro text-chrome-muted truncate">
                   {isTor || blockedLeaks > 0
                     ? t('tunnel.blockedLeaks')
                     : tunnelStatus.dpiActive
@@ -930,15 +928,15 @@ export const TunnelPopover: React.FC = () => {
             onClick={() => {
               void testTunnelConnection();
             }}
-            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50 transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-50 transition-colors"
           >
-            <Activity className={`w-3.5 h-3.5 ${tunnelTesting ? 'animate-pulse text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-tonal-teal)]'}`} />
+            <Activity className={`w-3.5 h-3.5 ${tunnelTesting ? 'animate-pulse motion-reduce:animate-none text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-tonal-teal)]'}`} />
             {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
           </button>
 
           {lastTestResult && (
             <div
-              className={`rounded-r-lg px-3 py-2 text-[11px] space-y-0.5 shadow-[var(--aether-shadow-rest)] ${
+              className={`rounded-ae-lg px-3 py-2 text-micro space-y-0.5 shadow-ae-rest ${
                 lastTestResult.ok
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
@@ -959,12 +957,12 @@ export const TunnelPopover: React.FC = () => {
                       : t('tunnel.testFailed')}
                   </span>
                 </span>
-                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-[6px] bg-tonal-tile text-chrome shrink-0">
+                <span className="aether-badge font-mono bg-tonal-tile text-chrome shrink-0">
                   {lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}
                 </span>
               </div>
               {lastTestResult.message && !lastTestResult.message.includes('(preview)') && (
-                <div className="text-[11px] opacity-90 break-words leading-snug">
+                <div className="text-micro opacity-90 break-words leading-snug">
                   {lastTestResult.message}
                 </div>
               )}

@@ -328,10 +328,10 @@ export const WorkspacePopover: React.FC = () => {
       ariaLabel={t('workspace.title')}
       anchorRect={anchorRect}
       align="start"
-      widthClassName="w-[388px] max-w-[calc(100vw-16px)]"
+      size="lg"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Layers className="w-3.5 h-3.5" />
         </div>
       }
@@ -344,7 +344,7 @@ export const WorkspacePopover: React.FC = () => {
               setEditingId(null);
               setCreating(true);
             }}
-            className="aether-btn-secondary w-full py-1.5 text-[12px]"
+            className="aether-btn-secondary w-full py-1.5 text-caption"
           >
             <Plus className="w-3.5 h-3.5 text-accent" />
             {t('workspace.new')}
@@ -372,7 +372,7 @@ export const WorkspacePopover: React.FC = () => {
             setTabMode(nextMode);
             e.currentTarget.querySelector<HTMLButtonElement>(`#aether-ws-tab-${nextMode}`)?.focus();
           }}
-          className="flex items-stretch gap-1 p-1 rounded-r-lg bg-[var(--aether-tonal-surface-high)]"
+          className="flex items-stretch gap-1 p-1 rounded-ae-lg bg-[var(--aether-tonal-surface-high)]"
         >
           <button
             id="aether-ws-tab-workspaces"
@@ -382,14 +382,14 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'workspaces'}
             aria-controls="aether-ws-tabpanel-workspaces"
             onClick={() => setTabMode('workspaces')}
-            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-r-md text-[11.5px] font-semibold leading-tight text-center transition-colors ${
+            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-ae-md text-micro font-semibold leading-tight text-center transition-colors ${
               tabMode === 'workspaces'
-                ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
+                ? 'bg-tonal-tile text-chrome shadow-ae-rest'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
             <span className="min-w-0 break-words">{t('containers.title')}</span>
-            <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-chrome-muted">
+            <span className="shrink-0 font-mono text-micro font-medium tabular-nums text-chrome-muted">
               ({workspaces.length})
             </span>
           </button>
@@ -401,14 +401,14 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'sessions'}
             aria-controls="aether-ws-tabpanel-sessions"
             onClick={() => setTabMode('sessions')}
-            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-r-md text-[11.5px] font-semibold leading-tight text-center transition-colors ${
+            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-ae-md text-micro font-semibold leading-tight text-center transition-colors ${
               tabMode === 'sessions'
-                ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
+                ? 'bg-tonal-tile text-chrome shadow-ae-rest'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
             <span className="min-w-0 break-words">{t('sessions.title')}</span>
-            <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-chrome-muted">
+            <span className="shrink-0 font-mono text-micro font-medium tabular-nums text-chrome-muted">
               ({sessions.length})
             </span>
           </button>
@@ -504,19 +504,19 @@ export const WorkspacePopover: React.FC = () => {
               />
             )}
 
-            <div className="p-2.5 rounded-r-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-1.5">
+            <div className="p-2.5 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-chrome">{t('spaces.stripScopeLabel')}</span>
+                <span className="text-micro font-semibold text-chrome">{t('spaces.stripScopeLabel')}</span>
                 <div
                   role="group"
                   aria-label={t('spaces.stripScopeLabel')}
-                  className="inline-flex items-center rounded-r-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
+                  className="inline-flex items-center rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
                 >
                   <button
                     type="button"
                     aria-pressed={currentStripScope === 'workspace'}
                     onClick={() => void api.settings.update({ tabStripScope: 'workspace' })}
-                    className={`px-2 py-0.5 rounded-r-sm text-[11px] font-medium transition-colors ${
+                    className={`px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors ${
                       currentStripScope === 'workspace'
                         ? 'bg-accent-soft text-accent font-semibold'
                         : 'text-chrome-muted hover:text-chrome'
@@ -528,7 +528,7 @@ export const WorkspacePopover: React.FC = () => {
                     type="button"
                     aria-pressed={currentStripScope === 'unified'}
                     onClick={() => void api.settings.update({ tabStripScope: 'unified' })}
-                    className={`px-2 py-0.5 rounded-r-sm text-[11px] font-medium transition-colors ${
+                    className={`px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors ${
                       currentStripScope === 'unified'
                         ? 'bg-accent-soft text-accent font-semibold'
                         : 'text-chrome-muted hover:text-chrome'
@@ -538,13 +538,13 @@ export const WorkspacePopover: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <p className="text-[11px] text-chrome-muted leading-snug">{t('spaces.unifiedPrivacyNote')}</p>
+              <p className="text-micro text-chrome-muted leading-snug">{t('spaces.unifiedPrivacyNote')}</p>
             </div>
 
             {activeWorkspace && (
-              <div className="p-2.5 rounded-r-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-2">
+              <div className="p-2.5 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome">
+                  <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome">
                     <Network className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span>{t('spaces.routeModeLabel')}</span>
                   </span>
@@ -556,7 +556,7 @@ export const WorkspacePopover: React.FC = () => {
                         routeMode: e.target.value as WorkspaceRouteMode,
                       })
                     }
-                    className="aether-input px-2 py-1 text-[11px]"
+                    className="aether-input px-2 py-1 text-micro"
                   >
                     {ROUTE_MODES.map((rm) => (
                       <option key={rm.id} value={rm.id}>
@@ -566,7 +566,7 @@ export const WorkspacePopover: React.FC = () => {
                   </select>
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome min-w-0">
                     <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span className="truncate">
                       {tOr(
@@ -593,7 +593,7 @@ export const WorkspacePopover: React.FC = () => {
                         })
                         .catch(() => showToast(t('common.actionFailed'), 'error'))
                     }
-                    className="aether-input px-2 py-1 text-[11px] disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
+                    className="aether-input px-2 py-1 text-micro disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
                   >
                     {agentPolicies.map((pol) => (
                       <option key={pol.id} value={pol.id}>
@@ -607,7 +607,7 @@ export const WorkspacePopover: React.FC = () => {
                     type="button"
                     aria-pressed={Boolean(activeWorkspace.lockedByBiometric)}
                     onClick={() => void handleToggleBiometricLock(activeWorkspace)}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-chrome hover:text-accent"
+                    className="inline-flex items-center gap-1.5 text-micro font-medium text-chrome hover:text-accent"
                   >
                     <Fingerprint className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span>

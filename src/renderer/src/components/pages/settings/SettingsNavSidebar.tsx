@@ -40,21 +40,21 @@ export const SettingsNavSidebar: React.FC<{
       className={`${
         compact
           ? 'p-3 bg-[var(--aether-tonal-surface-low)] space-y-2.5 shrink-0'
-          : 'w-full md:w-[244px] p-3.5 bg-[var(--aether-tonal-surface-low)] space-y-3 shrink-0 overflow-y-auto'
+          : 'w-full md:w-[244px] md:border-e md:border-chrome p-3.5 bg-[var(--aether-tonal-surface-low)] space-y-3 shrink-0 overflow-y-auto'
       }`}
     >
       {!compact && (
         <div className="hidden md:flex items-center justify-between gap-2 px-2 pb-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
               <Settings className="w-4 h-4" />
             </div>
-            <span className="font-display text-[15px] font-bold tracking-[-0.02em] truncate">
+            <span className="font-display text-subhead font-bold tracking-[-0.02em] truncate">
               {t('settings.title')}
             </span>
           </div>
           {justSaved && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold shrink-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold shrink-0">
               <Check className="w-3 h-3" />
               {t('notes.saved')}
             </span>
@@ -63,7 +63,7 @@ export const SettingsNavSidebar: React.FC<{
       )}
 
       {/* Settings Fuzzy Search Bar */}
-      <div className="flex items-center gap-2 h-9 px-3 rounded-r-lg bg-tonal-tile border border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/50 shadow-[var(--aether-shadow-rest)]">
+      <div className="flex items-center gap-2 h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/50 shadow-ae-rest">
         <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
         <input
           type="text"
@@ -78,7 +78,7 @@ export const SettingsNavSidebar: React.FC<{
           }}
           placeholder={t('settings.searchPlaceholder')}
           aria-label={t('settings.searchPlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+          className="flex-1 min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
         />
         {settingsSearch && (
           <button
@@ -101,7 +101,7 @@ export const SettingsNavSidebar: React.FC<{
         }
       >
         {filteredNavItems.length === 0 ? (
-          <div className="px-2 py-2 text-[11px] text-chrome-muted">{t('settings.noResults')}</div>
+          <div className="px-2 py-2 text-micro text-chrome-muted">{t('settings.noResults')}</div>
         ) : (
           filteredNavItems.map((item) => {
             const active = section === item.id;
@@ -111,13 +111,13 @@ export const SettingsNavSidebar: React.FC<{
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelectSection(item.id)}
-                className={`relative flex items-center gap-2.5 px-3 py-2 rounded-r-lg text-[12.5px] font-medium shrink-0 transition-colors ${
+                className={`relative flex items-center gap-2.5 px-3 py-2 rounded-ae-lg text-caption font-medium shrink-0 transition-colors ${
                   compact
                     ? 'whitespace-nowrap'
                     : 'whitespace-nowrap md:whitespace-normal md:w-full md:text-start'
                 } ${
                   active
-                    ? 'bg-tonal-tile text-chrome font-semibold shadow-[var(--aether-shadow-rest)]'
+                    ? 'bg-tonal-tile text-chrome font-semibold shadow-ae-rest'
                     : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
@@ -134,7 +134,7 @@ export const SettingsNavSidebar: React.FC<{
                   {item.label}
                 </span>
                 {settingsSearch.trim().length > 0 && (sectionMatchCounts.get(item.id) ?? 0) > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold tabular-nums shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold tabular-nums shrink-0">
                     {sectionMatchCounts.get(item.id)}
                   </span>
                 )}

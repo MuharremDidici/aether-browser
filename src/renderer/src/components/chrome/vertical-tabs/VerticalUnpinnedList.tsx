@@ -87,7 +87,7 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
                 key={entry.key}
                 data-group-drop-id={group.id}
                 style={cardStyle}
-                className={`aether-group-card rounded-xl border transition-[background-color,border-color,box-shadow] ${
+                className={`aether-group-card rounded-ae-xl border transition-[background-color,border-color,box-shadow] ${
                   verticalTabsCollapsed ? 'p-0.5 space-y-1' : 'p-1 space-y-1'
                 } ${isDropTarget ? 'aether-group-drop-active ring-2' : ''}`}
               >
@@ -174,7 +174,7 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
           return (
             <div
               key={entry.key}
-              className={`space-y-1 rounded-xl border ${
+              className={`space-y-1 rounded-ae-xl border ${
                 verticalTabsCollapsed ? 'p-0.5' : 'p-1'
               }`}
               style={{

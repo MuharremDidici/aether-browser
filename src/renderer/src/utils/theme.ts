@@ -6,7 +6,45 @@ import type {
   TabGroupColor,
   ThemeMode,
 } from '@shared/types';
-import { DEFAULT_STUDIO_PALETTE, TAB_GROUP_COLORS } from '@shared/constants';
+import { TAB_GROUP_COLORS } from '@shared/constants';
+import {
+  ACCENT_PRESET_TOKENS,
+  THEME_ELEVATED_HEX,
+  THEME_SURFACE_HEX,
+} from '@shared/generatedTokens';
+import {
+  computeAccentHover,
+  computeAccessibleAccentText,
+  computeStudioPaletteTokens,
+  getContrastRatio,
+  getContrastTextColor,
+  hexToOklch,
+  hexToRgb,
+  mixHex,
+  normalizeHexColor,
+  oklchToHex,
+  relativeLuminance,
+  rgbToHex,
+  shiftHueHex,
+  type StudioPaletteTokens,
+} from './colorMath';
+
+export {
+  computeAccentHover,
+  computeAccessibleAccentText,
+  computeStudioPaletteTokens,
+  getContrastRatio,
+  getContrastTextColor,
+  hexToOklch,
+  hexToRgb,
+  mixHex,
+  normalizeHexColor,
+  oklchToHex,
+  relativeLuminance,
+  rgbToHex,
+  shiftHueHex,
+  type StudioPaletteTokens,
+};
 
 export const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
   'dark',
@@ -142,24 +180,9 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
   },
 ];
 
-export const ACCENT_PRESETS: AccentPreset[] = [
-  {
-    id: 'cobalt',
-    label: 'Cobalt',
-    hex: '#5b8def',
-    lightHex: '#2563eb',
-    hover: '#7ca5f5',
-    soft: 'rgba(91, 141, 239, 0.16)',
-  },
-  { id: 'indigo', label: 'Indigo', hex: '#6366f1', lightHex: '#181c50', hover: '#818cf8', soft: 'rgba(99, 102, 241, 0.18)' },
-  { id: 'emerald', label: 'Emerald', hex: '#10b981', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.18)' },
-  { id: 'cyan', label: 'Cyan', hex: '#06b6d4', hover: '#22d3ee', soft: 'rgba(6, 182, 212, 0.18)' },
-  { id: 'violet', label: 'Violet', hex: '#8b5cf6', hover: '#a78bfa', soft: 'rgba(139, 92, 246, 0.18)' },
-  { id: 'rose', label: 'Rose', hex: '#f43f5e', hover: '#fb7185', soft: 'rgba(244, 63, 94, 0.18)' },
-  { id: 'amber', label: 'Amber', hex: '#f59e0b', hover: '#fbbf24', soft: 'rgba(245, 158, 11, 0.18)' },
-  { id: 'sky', label: 'Sky', hex: '#0ea5e9', hover: '#38bdf8', soft: 'rgba(14, 165, 233, 0.18)' },
-  { id: 'teal', label: 'Teal', hex: '#14b8a6', lightHex: '#0f766e', hover: '#2dd4bf', soft: 'rgba(20, 184, 166, 0.18)' },
-];
+export const ACCENT_PRESETS: AccentPreset[] = ACCENT_PRESET_TOKENS.map((preset) => ({
+  ...preset,
+}));
 
 const ACCENT_STORAGE_KEY = 'aether.accent';
 const CUSTOM_ACCENT_STORAGE_KEY = 'aether.customAccentHex';
@@ -173,341 +196,13 @@ const THEME_CLASS_LIST = [
   'theme-paper',
 ] as const;
 
-const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = {
-  light: '#ffffff',
-  paper: '#fdfaf3',
-  dark: '#191c1f',
-  midnight: '#0b0d13',
-  nord: '#2e3440',
-  'rose-pine': '#1f1d2e',
-  forest: '#122019',
-};
+const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = THEME_SURFACE_HEX;
 
-const EFFECTIVE_ELEVATED_HEX: Record<Exclude<ThemeMode, 'system'>, string> = {
-  light: '#edeef2',
-  paper: '#e8dfcc',
-  dark: '#272a2d',
-  midnight: '#141822',
-  nord: '#3b4252',
-  'rose-pine': '#28253d',
-  forest: '#1a2d23',
-};
+const EFFECTIVE_ELEVATED_HEX: Record<Exclude<ThemeMode, 'system'>, string> = THEME_ELEVATED_HEX;
 
 export function getGroupColorHex(color?: TabGroupColor | string | null): string {
   if (!color) return '#6366f1';
   return (TAB_GROUP_COLORS as Record<string, { hex: string }>)[color]?.hex ?? '#6366f1';
-}
-
-export function normalizeHexColor(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().replace(/^#/, '');
-  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
-    return `#${cleaned[0]}${cleaned[0]}${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}`.toLowerCase();
-  }
-  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
-    return `#${cleaned.toLowerCase()}`;
-  }
-  return null;
-}
-
-export function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const normalized = normalizeHexColor(hex) ?? '#6366f1';
-  const intVal = parseInt(normalized.slice(1), 16);
-  return {
-    r: (intVal >> 16) & 255,
-    g: (intVal >> 8) & 255,
-    b: intVal & 255,
-  };
-}
-
-export function rgbToHex(r: number, g: number, b: number): string {
-  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return (
-    '#' +
-    [clamp(r), clamp(g), clamp(b)]
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('')
-  );
-}
-
-export function mixHex(hexA: string, hexB: string, t: number): string {
-  const a = hexToRgb(hexA);
-  const b = hexToRgb(hexB);
-  const ratio = Math.max(0, Math.min(1, t));
-  return rgbToHex(
-    a.r + (b.r - a.r) * ratio,
-    a.g + (b.g - a.g) * ratio,
-    a.b + (b.b - a.b) * ratio
-  );
-}
-
-export function relativeLuminance(hex: string): number {
-  const { r, g, b } = hexToRgb(hex);
-  const toLinear = (c: number) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-}
-
-export function getContrastRatio(hexA: string, hexB: string): number {
-  const l1 = relativeLuminance(hexA);
-  const l2 = relativeLuminance(hexB);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-/**
- * Pick high-contrast foreground (#0f172a or #ffffff) for elements filled with bgHex.
- */
-export function getContrastTextColor(bgHex: string): '#0f172a' | '#ffffff' {
-  const darkContrast = getContrastRatio(bgHex, '#0f172a');
-  const whiteContrast = getContrastRatio(bgHex, '#ffffff');
-  return darkContrast >= whiteContrast ? '#0f172a' : '#ffffff';
-}
-
-export function computeAccentHover(accentHex: string, darkPolarity: boolean): string {
-  return darkPolarity ? mixHex(accentHex, '#ffffff', 0.22) : mixHex(accentHex, '#0f172a', 0.18);
-}
-
-export function shiftHueHex(hex: string, degrees: number): string {
-  const { r: rRaw, g: gRaw, b: bRaw } = hexToRgb(hex);
-  const r = rRaw / 255;
-  const g = gRaw / 255;
-  const b = bRaw / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  let h = 0;
-  let s = 0;
-  if (max !== min) {
-    const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    switch (max) {
-      case r:
-        h = (g - b) / d + (g < b ? 6 : 0);
-        break;
-      case g:
-        h = (b - r) / d + 2;
-        break;
-      default:
-        h = (r - g) / d + 4;
-        break;
-    }
-    h *= 60;
-  }
-  if (s < 0.08) {
-    return normalizeHexColor(hex) ?? '#2563eb';
-  }
-  h = (h + degrees + 360) % 360;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r1 = 0;
-  let g1 = 0;
-  let b1 = 0;
-  if (h < 60) {
-    r1 = c;
-    g1 = x;
-  } else if (h < 120) {
-    r1 = x;
-    g1 = c;
-  } else if (h < 180) {
-    g1 = c;
-    b1 = x;
-  } else if (h < 240) {
-    g1 = x;
-    b1 = c;
-  } else if (h < 300) {
-    r1 = x;
-    b1 = c;
-  } else {
-    r1 = c;
-    b1 = x;
-  }
-  return rgbToHex((r1 + m) * 255, (g1 + m) * 255, (b1 + m) * 255);
-}
-
-/**
- * Guarantee >= minContrast (default 4.5:1 WCAG AA, 7.0:1 for AAA) for accent-colored text
- * against surfaceHex (and optionally elevatedHex so text on elevated cards/pills also passes).
- */
-export function computeAccessibleAccentText(
-  accentHex: string,
-  darkPolarity: boolean,
-  surfaceHex: string,
-  minContrast = 4.5,
-  elevatedHex?: string
-): string {
-  const normalized = normalizeHexColor(accentHex) ?? '#2563eb';
-  const meets = (candidate: string, threshold: number): boolean =>
-    getContrastRatio(candidate, surfaceHex) >= threshold &&
-    (!elevatedHex || getContrastRatio(candidate, elevatedHex) >= threshold);
-  if (meets(normalized, minContrast)) {
-    return normalized;
-  }
-  const target = darkPolarity ? '#ffffff' : minContrast >= 7.0 ? '#000000' : '#0f172a';
-  const targetRatio = minContrast + 0.05;
-  for (let step = 1; step <= 40; step++) {
-    const candidate = mixHex(normalized, target, step / 40);
-    if (meets(candidate, targetRatio)) {
-      return candidate;
-    }
-  }
-  return target;
-}
-
-function linearToSrgbChannel(c: number): number {
-  const clamped = Math.max(0, Math.min(1, c));
-  return clamped <= 0.0031308
-    ? 12.92 * clamped
-    : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-}
-
-function srgbToLinearChannel(c: number): number {
-  const s = Math.max(0, Math.min(1, c / 255));
-  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-}
-
-function oklabToLinearSrgb(L: number, a: number, b: number): { r: number; g: number; b: number } {
-  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
-
-  const l = l_ * l_ * l_;
-  const m = m_ * m_ * m_;
-  const s = s_ * s_ * s_;
-
-  return {
-    r: +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    b: -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
-  };
-}
-
-function isInLinearSrgbGamut(rgb: { r: number; g: number; b: number }): boolean {
-  const eps = 1e-4;
-  return (
-    rgb.r >= -eps &&
-    rgb.r <= 1 + eps &&
-    rgb.g >= -eps &&
-    rgb.g <= 1 + eps &&
-    rgb.b >= -eps &&
-    rgb.b <= 1 + eps
-  );
-}
-
-/**
- * Converts OKLCH `(L in [0..1], C in [0..0.4], H in [0..360))` to `#rrggbb`,
- * gamut-mapping chroma smoothly via binary search so saturated hues never clip harshly.
- */
-export function oklchToHex(luminance: number, chroma: number, hueDeg: number): string {
-  const L = Number.isFinite(luminance) ? Math.max(0, Math.min(1, luminance)) : 0.58;
-  const C = Number.isFinite(chroma) ? Math.max(0, Math.min(0.4, chroma)) : 0.14;
-  const hRad = (((Number.isFinite(hueDeg) ? hueDeg : 260) % 360) + 360) % 360 * (Math.PI / 180);
-  const cosH = Math.cos(hRad);
-  const sinH = Math.sin(hRad);
-
-  let rgb = oklabToLinearSrgb(L, C * cosH, C * sinH);
-  if (!isInLinearSrgbGamut(rgb)) {
-    let low = 0;
-    let high = C;
-    for (let i = 0; i < 16; i++) {
-      const mid = (low + high) * 0.5;
-      const cand = oklabToLinearSrgb(L, mid * cosH, mid * sinH);
-      if (isInLinearSrgbGamut(cand)) {
-        low = mid;
-        rgb = cand;
-      } else {
-        high = mid;
-      }
-    }
-  }
-
-  return rgbToHex(
-    linearToSrgbChannel(rgb.r) * 255,
-    linearToSrgbChannel(rgb.g) * 255,
-    linearToSrgbChannel(rgb.b) * 255
-  );
-}
-
-/**
- * Converts `#rrggbb` to approximate `{ l, c, h }` in OKLCH space.
- */
-export function hexToOklch(hex: string): { l: number; c: number; h: number } {
-  const { r, g, b } = hexToRgb(hex);
-  const lr = srgbToLinearChannel(r);
-  const lg = srgbToLinearChannel(g);
-  const lb = srgbToLinearChannel(b);
-
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-
-  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-  const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-  const okb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-
-  const c = Math.sqrt(a * a + okb * okb);
-  let h = (Math.atan2(okb, a) * 180) / Math.PI;
-  if (h < 0) h += 360;
-  return {
-    l: Number(L.toFixed(4)),
-    c: Number(c.toFixed(4)),
-    h: Number(h.toFixed(2)),
-  };
-}
-
-export interface StudioPaletteTokens {
-  accentHex: string;
-  accentHover: string;
-  accentFg: '#0f172a' | '#ffffff';
-  accentText: string;
-  accentSoft: string;
-  accentSoft30: string;
-  accentRing: string;
-  workspaceTint: string;
-  ambient: string;
-  wcagRatio: number;
-  wcagLevel: 'AA' | 'AAA';
-  microGrain: boolean;
-}
-
-/**
- * Computes OKLCH Studio Palette tokens with guaranteed WCAG AA (>=4.5:1) or AAA (>=7.0:1)
- * accent text contrast on `surfaceHex`.
- */
-export function computeStudioPaletteTokens(
-  config: StudioPaletteConfig = DEFAULT_STUDIO_PALETTE,
-  darkPolarity = true,
-  surfaceHex = darkPolarity ? '#191c1f' : '#ffffff'
-): StudioPaletteTokens {
-  const accentHex = oklchToHex(config.luminance, config.chroma, config.hue);
-  const { r, g, b } = hexToRgb(accentHex);
-  const wcagLevel = config.wcagLevel === 'AAA' ? 'AAA' : 'AA';
-  const minContrast = wcagLevel === 'AAA' ? 7.0 : 4.5;
-  const accentText = computeAccessibleAccentText(accentHex, darkPolarity, surfaceHex, minContrast);
-  const accentHover = computeAccentHover(accentHex, darkPolarity);
-  const accentFg = getContrastTextColor(accentHex);
-  const softAlpha = darkPolarity ? 0.16 : 0.11;
-  const ringAlpha = darkPolarity ? 0.34 : 0.26;
-  const tintAlpha = darkPolarity ? 0.065 : 0.05;
-
-  return {
-    accentHex,
-    accentHover,
-    accentFg,
-    accentText,
-    accentSoft: `rgba(${r}, ${g}, ${b}, ${softAlpha})`,
-    accentSoft30: `rgba(${r}, ${g}, ${b}, 0.28)`,
-    accentRing: `rgba(${r}, ${g}, ${b}, ${ringAlpha})`,
-    workspaceTint: `rgba(${r}, ${g}, ${b}, ${tintAlpha})`,
-    ambient: `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.045), transparent 72%)`,
-    wcagRatio: getContrastRatio(accentText, surfaceHex),
-    wcagLevel,
-    microGrain: Boolean(config.microGrain),
-  };
 }
 
 const RTL_LANG_CODES = new Set(['ar', 'he', 'fa', 'iw']);
@@ -796,10 +491,34 @@ export function applyMicaBackdrop(enabled: boolean): void {
   }
 }
 
+export interface ApplyThemeOptions {
+  theme: ThemeMode;
+  accentId: string;
+  ecoReducedMotion: boolean;
+  customAccentHex?: string;
+  highContrast?: boolean;
+  workspaceTintHex?: string;
+  isPrivateMode?: boolean;
+  micaBackdrop?: boolean;
+  studioPalette?: StudioPaletteConfig;
+}
+
+export function applyThemeToDocument(options: ApplyThemeOptions): void;
 export function applyThemeToDocument(
   theme: ThemeMode,
   accentId: string,
   ecoReducedMotion: boolean,
+  customAccentHex?: string,
+  highContrast?: boolean,
+  workspaceTintHex?: string,
+  isPrivateMode?: boolean,
+  micaBackdrop?: boolean,
+  studioPalette?: StudioPaletteConfig
+): void;
+export function applyThemeToDocument(
+  themeOrOptions: ThemeMode | ApplyThemeOptions,
+  accentId?: string,
+  ecoReducedMotion?: boolean,
   customAccentHex?: string,
   highContrast = false,
   workspaceTintHex?: string,
@@ -808,17 +527,42 @@ export function applyThemeToDocument(
   studioPalette?: StudioPaletteConfig
 ): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
+  const resolved: ApplyThemeOptions =
+    typeof themeOrOptions === 'object' && themeOrOptions !== null
+      ? themeOrOptions
+      : {
+          theme: themeOrOptions,
+          accentId: accentId ?? 'cobalt',
+          ecoReducedMotion: Boolean(ecoReducedMotion),
+          customAccentHex,
+          highContrast,
+          workspaceTintHex,
+          isPrivateMode,
+          micaBackdrop,
+          studioPalette,
+        };
+  const {
+    theme,
+    accentId: resolvedAccentId,
+    ecoReducedMotion: resolvedEcoReducedMotion,
+    customAccentHex: resolvedCustomAccentHex,
+    highContrast: resolvedHighContrast = false,
+    workspaceTintHex: resolvedWorkspaceTintHex,
+    isPrivateMode: resolvedIsPrivateMode,
+    micaBackdrop: resolvedMicaBackdrop,
+    studioPalette: resolvedStudioPalette,
+  } = resolved;
   const root = document.documentElement;
-  if (micaBackdrop !== undefined) {
-    applyMicaBackdrop(micaBackdrop);
+  if (resolvedMicaBackdrop !== undefined) {
+    applyMicaBackdrop(resolvedMicaBackdrop);
   }
   const effectivePrivate =
-    isPrivateMode !== undefined
-      ? isPrivateMode
+    resolvedIsPrivateMode !== undefined
+      ? resolvedIsPrivateMode
       : root.classList.contains('aether-private-mode');
-  if (isPrivateMode !== undefined) {
-    root.classList.toggle('aether-private-mode', isPrivateMode);
-    if (isPrivateMode) {
+  if (resolvedIsPrivateMode !== undefined) {
+    root.classList.toggle('aether-private-mode', resolvedIsPrivateMode);
+    if (resolvedIsPrivateMode) {
       root.setAttribute('data-private-mode', 'true');
     } else {
       root.removeAttribute('data-private-mode');
@@ -837,28 +581,30 @@ export function applyThemeToDocument(
   if (!effectivePrivate && effective !== 'dark' && effective !== 'light') {
     root.classList.add(`theme-${effective}`);
   }
-  if (highContrast) {
+  if (resolvedHighContrast) {
     root.classList.add('high-contrast');
   } else {
     root.classList.remove('high-contrast');
   }
 
-  const grainActive = Boolean(studioPalette?.microGrain && !highContrast && !ecoReducedMotion);
+  const grainActive = Boolean(
+    resolvedStudioPalette?.microGrain && !resolvedHighContrast && !resolvedEcoReducedMotion
+  );
   root.classList.toggle('aether-grain-surface', grainActive);
   root.style.setProperty('--aether-grain-opacity', grainActive ? '0.035' : '0');
 
   const surfaceHex = effectivePrivate
-    ? highContrast
+    ? resolvedHighContrast
       ? '#120e1f'
       : '#1b1823'
-    : getEffectiveSurfaceHex(theme, highContrast);
+    : getEffectiveSurfaceHex(theme, resolvedHighContrast);
 
-  const useStudioOklch = Boolean(!effectivePrivate && studioPalette?.customOklch);
+  const useStudioOklch = Boolean(!effectivePrivate && resolvedStudioPalette?.customOklch);
   const studioTokens = useStudioOklch
     ? computeStudioPaletteTokens(
         {
-          ...studioPalette!,
-          wcagLevel: highContrast ? 'AAA' : studioPalette!.wcagLevel,
+          ...resolvedStudioPalette!,
+          wcagLevel: resolvedHighContrast ? 'AAA' : resolvedStudioPalette!.wcagLevel,
         },
         darkPolarity,
         surfaceHex
@@ -866,31 +612,31 @@ export function applyThemeToDocument(
     : null;
 
   const effectiveCustomHex =
-    customAccentHex !== undefined
-      ? customAccentHex
-      : accentId === 'custom'
+    resolvedCustomAccentHex !== undefined
+      ? resolvedCustomAccentHex
+      : resolvedAccentId === 'custom'
         ? getSavedCustomAccentHex()
         : undefined;
   const activeAccent = effectivePrivate
-    ? { id: 'private', hex: highContrast ? '#c4b5fd' : '#a78bfa', isCustom: false }
+    ? { id: 'private', hex: resolvedHighContrast ? '#c4b5fd' : '#a78bfa', isCustom: false }
     : studioTokens
       ? { id: 'studio-oklch', hex: studioTokens.accentHex, isCustom: true }
-      : resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
+      : resolveActiveAccent(resolvedAccentId, effectiveCustomHex, darkPolarity);
   const elevatedHex = effectivePrivate
-    ? highContrast
+    ? resolvedHighContrast
       ? '#1c1630'
       : '#282334'
-    : getEffectiveElevatedHex(theme, highContrast);
-  const minContrast = highContrast ? 7.0 : 4.5;
-  const resolvedAccentHex = highContrast
+    : getEffectiveElevatedHex(theme, resolvedHighContrast);
+  const minContrast = resolvedHighContrast ? 7.0 : 4.5;
+  const resolvedAccentHex = resolvedHighContrast
     ? computeAccessibleAccentText(activeAccent.hex, darkPolarity, surfaceHex, 7.0, elevatedHex)
     : activeAccent.hex;
   const { r, g, b } = hexToRgb(resolvedAccentHex);
   const accentHover =
-    !highContrast && studioTokens?.accentHover
+    !resolvedHighContrast && studioTokens?.accentHover
       ? studioTokens.accentHover
       : computeAccentHover(resolvedAccentHex, darkPolarity);
-  const accentFg = highContrast
+  const accentFg = resolvedHighContrast
     ? darkPolarity
       ? '#000000'
       : '#ffffff'
@@ -898,10 +644,10 @@ export function applyThemeToDocument(
       ? '#0f0a1a'
       : studioTokens?.accentFg ?? getContrastTextColor(resolvedAccentHex);
   const accentText = effectivePrivate
-    ? highContrast
+    ? resolvedHighContrast
       ? '#ede9fe'
       : '#ddd6fe'
-    : (!highContrast && studioTokens?.accentText) ||
+    : (!resolvedHighContrast && studioTokens?.accentText) ||
       computeAccessibleAccentText(
         resolvedAccentHex,
         darkPolarity,
@@ -922,29 +668,35 @@ export function applyThemeToDocument(
     elevatedHex
   );
   const tonalPrimaryHover = computeAccentHover(tonalPrimary, darkPolarity);
-  const tonalPrimaryFg = highContrast
+  const tonalPrimaryFg = resolvedHighContrast
     ? darkPolarity
       ? '#000000'
       : '#ffffff'
     : getContrastTextColor(tonalPrimary);
   // Keep semantic `--aether-tonal-teal` cool teal/slate-teal across light/paper/dark
   // (avoid shifting warm accents -24° into rust-brown); preserve private-mode plum.
-  let semanticTealSeed = highContrast ? '#00574e' : '#0f766e';
-  if (effectivePrivate) semanticTealSeed = highContrast ? '#a5b4fc' : '#c4b5fd';
+  let semanticTealSeed = resolvedHighContrast ? '#00574e' : '#0f766e';
+  if (effectivePrivate) semanticTealSeed = resolvedHighContrast ? '#a5b4fc' : '#c4b5fd';
   else if (effective === 'rose-pine') semanticTealSeed = '#9ccfd8';
   else if (effective === 'forest') semanticTealSeed = '#5eead4';
-  else if (darkPolarity) semanticTealSeed = highContrast ? '#5eead4' : '#4fd1c5';
-  else if (effective === 'paper') semanticTealSeed = highContrast ? '#00574e' : '#0b655e';
+  else if (darkPolarity) semanticTealSeed = resolvedHighContrast ? '#5eead4' : '#4fd1c5';
+  else if (effective === 'paper') semanticTealSeed = resolvedHighContrast ? '#00574e' : '#0b655e';
   const tonalSecondary = computeAccessibleAccentText(semanticTealSeed, darkPolarity, surfaceHex, minContrast, elevatedHex);
-  const softMix = darkPolarity ? (highContrast ? 0.78 : 0.80) : highContrast ? 0.88 : 0.86;
-  const tonalSecondarySoft = effectivePrivate ? (highContrast ? '#241b45' : '#312548') : mixHex(tonalSecondary, surfaceHex, softMix);
+  const softMix = darkPolarity ? (resolvedHighContrast ? 0.78 : 0.80) : resolvedHighContrast ? 0.88 : 0.86;
+  const tonalSecondarySoft = effectivePrivate ? (resolvedHighContrast ? '#241b45' : '#312548') : mixHex(tonalSecondary, surfaceHex, softMix);
   const tonalOnSecondarySoft = effectivePrivate ? '#ede9fe' : computeAccessibleAccentText(tonalSecondary, darkPolarity, tonalSecondarySoft, minContrast);
 
   const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.15) : 0.1;
   const ringAlpha = darkPolarity ? 0.34 : 0.26;
-  const tintColor = normalizeHexColor(workspaceTintHex) ?? resolvedAccentHex;
+  const tintColor = normalizeHexColor(resolvedWorkspaceTintHex) ?? resolvedAccentHex;
   const tintRgb = hexToRgb(tintColor);
-  const tintAlpha = workspaceTintHex ? (darkPolarity ? 0.08 : 0.05) : darkPolarity ? 0.065 : 0.05;
+  const tintAlpha = resolvedWorkspaceTintHex
+    ? darkPolarity
+      ? 0.08
+      : 0.05
+    : darkPolarity
+      ? 0.065
+      : 0.05;
 
   root.style.setProperty('--aether-accent', resolvedAccentHex);
   root.style.setProperty('--aether-accent-rgb', `${r} ${g} ${b}`);
@@ -965,7 +717,6 @@ export function applyThemeToDocument(
   root.style.setProperty('--aether-accent-text', accentText);
   root.style.setProperty('--aether-tonal-indigo', tonalPrimary);
   root.style.setProperty('--aether-tonal-indigo-hover', tonalPrimaryHover);
-  root.style.setProperty('--aether-tonal-indigo-fg', tonalPrimaryFg);
   root.style.setProperty('--aether-tonal-on-indigo', tonalPrimaryFg);
   root.style.setProperty('--aether-tonal-teal', tonalSecondary);
   root.style.setProperty('--aether-tonal-teal-soft', tonalSecondarySoft);
@@ -980,6 +731,6 @@ export function applyThemeToDocument(
     `rgba(${tintRgb.r}, ${tintRgb.g}, ${tintRgb.b}, ${tintAlpha})`
   );
 
-  root.classList.toggle('eco-reduced-motion', ecoReducedMotion);
-  root.classList.toggle('aether-eco', ecoReducedMotion);
+  root.classList.toggle('eco-reduced-motion', resolvedEcoReducedMotion);
+  root.classList.toggle('aether-eco', resolvedEcoReducedMotion);
 }

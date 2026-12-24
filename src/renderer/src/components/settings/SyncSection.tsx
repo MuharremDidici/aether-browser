@@ -22,7 +22,7 @@ export const SyncSection: React.FC<{
         title={t('sync.title')}
         desc={t('sync.desc')}
         action={
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-micro font-mono font-semibold bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
             <Lock className="w-3 h-3" />
             {t('sync.privacyBadge')}
           </span>

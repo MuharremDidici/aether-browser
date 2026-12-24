@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { POPOVER_WIDTHS } from '@shared/generatedTokens';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
@@ -22,6 +23,8 @@ export interface AnchorRectLike {
   height: number;
 }
 
+export type PopoverSize = keyof typeof POPOVER_WIDTHS;
+
 export interface AnchoredPopoverProps {
   isOpen: boolean;
   onClose: () => void;
@@ -33,6 +36,7 @@ export interface AnchoredPopoverProps {
   offset?: number;
   fallbackTop?: number;
   fallbackRight?: number;
+  size?: PopoverSize;
   widthClassName?: string;
   className?: string;
   bodyClassName?: string;
@@ -49,13 +53,19 @@ export interface AnchoredPopoverProps {
 
 const VIEWPORT_MARGIN = 8;
 
-function estimatePanelWidth(widthClassName: string): number {
+const POPOVER_SIZE_WIDTH_CLASS: Record<PopoverSize, string> = {
+  sm: 'w-[320px] max-w-[calc(100vw-16px)]',
+  md: 'w-[356px] max-w-[calc(100vw-16px)]',
+  lg: 'w-[384px] max-w-[calc(100vw-16px)]',
+};
+
+function estimatePanelWidth(widthClassName: string, size: PopoverSize): number {
   const match = widthClassName.match(/\bw-\[(\d+)px\]/);
   if (match) {
     const parsed = Number(match[1]);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return 320;
+  return POPOVER_WIDTHS[size];
 }
 
 function computeInitialCoords(params: {
@@ -147,7 +157,8 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   offset = 6,
   fallbackTop = 84,
   fallbackRight = 12,
-  widthClassName = 'w-[320px] max-w-[calc(100vw-16px)]',
+  size = 'sm',
+  widthClassName,
   className = '',
   bodyClassName = 'overflow-y-auto flex-1 min-h-0',
   title,
@@ -160,6 +171,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   autoFocus = true,
   children,
 }) => {
+  const resolvedWidthClassName = widthClassName ?? POPOVER_SIZE_WIDTH_CLASS[size];
   const defaultCloseLabel = useOptionalCloseLabel();
   const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
   const panelRef = useRef<HTMLDivElement>(null);
@@ -220,7 +232,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     const commitFallbackCoords = (panel: HTMLElement | null) => {
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 800;
-      const panelW = panel?.offsetWidth || 320;
+      const panelW = panel?.offsetWidth || POPOVER_WIDTHS[size];
       const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
       commitCoords({
         top: Math.round(clampedFallbackTop),
@@ -261,7 +273,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       const panelRect = panel.getBoundingClientRect();
       const next = computeAnchoredPosition({
         anchor: rect,
-        panelWidth: panelRect.width || 320,
+        panelWidth: panelRect.width || POPOVER_WIDTHS[size],
         panelHeight: panelRect.height || 240,
         viewportWidth: vw,
         viewportHeight: vh,
@@ -306,6 +318,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     offset,
     fallbackTop,
     fallbackRight,
+    size,
   ]);
 
   useEffect(() => {
@@ -325,7 +338,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     coords ??
     computeInitialCoords({
       anchor: syncAnchor,
-      panelWidth: estimatePanelWidth(widthClassName),
+      panelWidth: estimatePanelWidth(resolvedWidthClassName, size),
       align,
       side,
       offset,
@@ -364,7 +377,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-flyout focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${resolvedWidthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
@@ -374,12 +387,12 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
               )}
               <div className="min-w-0">
                 {title !== undefined && (
-                  <div className="text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-chrome truncate">
+                  <div className="text-subhead font-semibold leading-tight tracking-[-0.01em] text-chrome truncate">
                     {title}
                   </div>
                 )}
                 {subtitle !== undefined && (
-                  <div className="text-[11px] text-chrome-muted truncate mt-0.5">{subtitle}</div>
+                  <div className="text-micro text-chrome-muted truncate mt-0.5">{subtitle}</div>
                 )}
               </div>
             </div>
@@ -389,7 +402,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 type="button"
                 aria-label={resolvedCloseLabel}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7 rounded-lg"
+                className="btn-ghost w-7 h-7 rounded-ae-md"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

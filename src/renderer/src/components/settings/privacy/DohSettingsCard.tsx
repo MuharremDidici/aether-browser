@@ -50,7 +50,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
 
   return (
     <SettingCard title={t('doh.title')} description={t('doh.desc')}>
-      <p className="text-[11px] text-chrome-muted bg-tonal-tile shadow-[var(--aether-shadow-rest)] rounded-r-lg px-3.5 py-2.5 leading-snug">
+      <p className="text-micro text-chrome-muted bg-tonal-tile shadow-ae-rest rounded-ae-lg px-3.5 py-2.5 leading-snug">
         {t('tunnel.dohScopeNote')}
       </p>
       <SettingRow label={t('doh.title')}>
@@ -67,7 +67,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
               aria-label={t('doh.provider')}
               value={shield.dohProvider || 'cloudflare'}
               onChange={(e) => void onUpdateShield({ dohProvider: e.target.value })}
-              className="px-2.5 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
+              className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption text-chrome"
             >
               <option value="cloudflare">{t('doh.cloudflare')}</option>
               <option value="quad9">{t('doh.quad9')}</option>
@@ -86,7 +86,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
               }}
               className="space-y-1.5"
             >
-              <label className="block text-[11px] text-chrome-muted">
+              <label className="block text-micro text-chrome-muted">
                 {t('tunnel.customDohLabel')}
               </label>
               <div className="flex gap-2">
@@ -98,17 +98,17 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
                   }}
                   placeholder={t('doh.customUrlPlaceholder')}
                   aria-label={t('doh.custom')}
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 />
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
+                  className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 shrink-0"
                 >
                   {t('common.save')}
                 </button>
               </div>
               {dohError && (
-                <p className="text-[11px] text-[var(--aether-danger-fg)]">{dohError}</p>
+                <p className="text-micro text-[var(--aether-danger-fg)]">{dohError}</p>
               )}
             </form>
           )}

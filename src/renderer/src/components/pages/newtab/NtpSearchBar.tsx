@@ -92,7 +92,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
     <div className={isPrivateMode ? 'max-w-xl mx-auto' : 'w-full'}>
       <form onSubmit={onSubmit} className="relative">
         <div
-          className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-full border transition-[border-color,box-shadow,background-color] ${
+          className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-ae-pill border transition-[border-color,box-shadow,background-color] ${
             isPrivateMode
               ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
               : 'border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
@@ -105,7 +105,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               aria-expanded={engineMenuOpen}
               title={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
               onClick={() => onEngineMenuOpenChange((v) => !v)}
-              className="inline-flex items-center gap-1 h-7 px-2 rounded-r-md text-[11.5px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
               <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
@@ -115,7 +115,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               <div
                 role="menu"
                 aria-label={t('settings.defaultSearch')}
-                className="surface-popover aether-pop-in absolute start-0 top-9 z-popover w-44 rounded-r-md bg-chrome-elevated border border-chrome-strong py-1 text-[12px]"
+                className="surface-popover aether-pop-in absolute start-0 top-9 z-popover w-44 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-caption"
               >
                 {allSearchEngines.map((eng) => {
                   const selected = eng.id === activeEngine.id;
@@ -137,7 +137,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
                       }`}
                     >
                       <span className="truncate">{eng.name}</span>
-                      <span className="text-[11px] font-mono text-chrome-muted">
+                      <span className="text-micro font-mono text-chrome-muted">
                         !{eng.keyword}
                       </span>
                     </button>
@@ -192,7 +192,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               }
             }}
             placeholder={searchPlaceholder}
-            className="flex-1 min-w-0 bg-transparent text-[13.5px] text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body text-chrome outline-none placeholder:text-chrome-muted"
           />
 
           {query.length > 0 && (
@@ -212,7 +212,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               type="submit"
               aria-label={t('common.go')}
               title={t('common.go')}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-r-md bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-ae-md bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
             >
               <ArrowRight className="w-3.5 h-3.5" />
             </button>

@@ -563,7 +563,7 @@ export const FindBar: React.FC = () => {
       className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-[var(--aether-tonal-surface-low)] border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
     >
       <div
-        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-[box-shadow] ${
+        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-ae-xl bg-tonal-tile shadow-ae-rest transition-[box-shadow] ${
           hasNoMatches
             ? 'ring-1 ring-[var(--aether-danger-border)] focus-within:ring-2 focus-within:ring-[var(--aether-danger-fg)]'
             : 'focus-within:ring-2 focus-within:ring-[var(--aether-tonal-indigo)]'
@@ -584,7 +584,7 @@ export const FindBar: React.FC = () => {
           }}
           placeholder={t('find.placeholder')}
           aria-label={t('find.placeholder')}
-          className="w-36 sm:w-56 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+          className="w-36 sm:w-56 min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
         />
         <span
           aria-live="polite"
@@ -592,7 +592,7 @@ export const FindBar: React.FC = () => {
           title={hasNoMatches ? t('find.noMatches') : undefined}
           className={
             countText
-              ? `text-[11px] font-mono px-1 tabular-nums ${
+              ? `text-micro font-mono px-1 tabular-nums ${
                   hasNoMatches ? 'text-[var(--aether-danger-fg)] font-semibold' : 'text-chrome-muted'
                 }`
               : 'sr-only'
@@ -609,7 +609,7 @@ export const FindBar: React.FC = () => {
         aria-pressed={matchCase}
         title={t('find.matchCase')}
         onClick={() => setMatchCase((v) => !v)}
-        className={`h-7 px-2 rounded-lg text-[11px] font-mono font-bold transition-colors ${
+        className={`h-7 px-2 rounded-ae-lg text-micro font-mono font-bold transition-colors ${
           matchCase
             ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
             : 'btn-ghost hover:bg-[var(--aether-tonal-surface-high)]'
@@ -624,7 +624,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.prevMatch')}
         title={t('find.prevMatch')}
         onClick={() => findNext(false)}
-        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
@@ -635,7 +635,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.nextMatch')}
         title={t('find.nextMatch')}
         onClick={() => findNext(true)}
-        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -644,7 +644,7 @@ export const FindBar: React.FC = () => {
         type="button"
         aria-label={t('common.close')}
         onClick={handleClose}
-        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <X className="w-3.5 h-3.5" />
       </button>

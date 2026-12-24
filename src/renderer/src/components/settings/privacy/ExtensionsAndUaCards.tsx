@@ -57,7 +57,7 @@ export const ExtensionsAndUaCards: React.FC<ExtensionsAndUaCardsProps> = ({
           />
         </SettingRow>
         <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-3">
-          <span className="text-[11.5px] text-chrome-muted">{t('extensions.subtitle')}</span>
+          <span className="text-micro text-chrome-muted">{t('extensions.subtitle')}</span>
           <button
             type="button"
             onClick={() => {
@@ -67,7 +67,7 @@ export const ExtensionsAndUaCards: React.FC<ExtensionsAndUaCardsProps> = ({
                 void api.tabs.create({ url: INTERNAL_EXTENSIONS_URL, activate: true });
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome shrink-0"
           >
             <Puzzle className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
             <span>{t('extensions.title')}</span>
@@ -94,7 +94,7 @@ export const ExtensionsAndUaCards: React.FC<ExtensionsAndUaCardsProps> = ({
                   );
                 }
               }}
-              className={`py-2.5 px-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] font-medium transition-colors ${
+              className={`py-2.5 px-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium transition-colors ${
                 userAgentPreset === ua.id
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
                   : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'

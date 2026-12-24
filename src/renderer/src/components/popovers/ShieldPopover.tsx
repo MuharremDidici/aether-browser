@@ -208,7 +208,7 @@ export const ShieldPopover: React.FC = () => {
           setActivePopover('none');
           void openInternalPage('settings?section=privacy');
         }}
-        className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
+        className="aether-btn-secondary py-1.5 px-2.5 text-micro"
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-chrome-muted" />
         <span className="truncate">{t('settings.privacy')}</span>
@@ -216,19 +216,19 @@ export const ShieldPopover: React.FC = () => {
       <button
         type="button"
         onClick={() => setConfirmBurn(true)}
-        className="aether-btn-danger py-1.5 px-2.5 text-[11.5px]"
+        className="aether-btn-danger py-1.5 px-2.5 text-micro"
       >
         <Flame className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate">{t('panic.button')}</span>
       </button>
     </div>
   ) : (
-    <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2">
-      <div className="text-[11.5px] font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
+    <div className="p-2.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2">
+      <div className="text-micro font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
         <Flame className="w-3.5 h-3.5 shrink-0" />
         <span>{t('panic.title')}</span>
       </div>
-      <div className="text-[11px] text-[var(--aether-danger-fg)] leading-snug opacity-95">
+      <div className="text-micro text-[var(--aether-danger-fg)] leading-snug opacity-95">
         {t('panic.confirmDesc')}
       </div>
       <div className="flex gap-1.5">
@@ -236,7 +236,7 @@ export const ShieldPopover: React.FC = () => {
           type="button"
           disabled={burning}
           onClick={() => void handlePanicBurn()}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[#dc2626] text-white text-[11.5px] font-semibold hover:bg-[#b91c1c] disabled:opacity-50 transition-colors"
+          className="aether-btn-danger flex-1 py-1.5 px-2.5 text-caption"
         >
           <Flame className="w-3.5 h-3.5" />
           {burning ? t('panic.burning') : t('panic.button')}
@@ -244,7 +244,7 @@ export const ShieldPopover: React.FC = () => {
         <button
           type="button"
           onClick={() => setConfirmBurn(false)}
-          className="aether-btn-secondary py-1.5 px-3 text-[11.5px]"
+          className="aether-btn-secondary py-1.5 px-3 text-micro"
         >
           {t('common.cancel')}
         </button>
@@ -259,20 +259,20 @@ export const ShieldPopover: React.FC = () => {
       ariaLabel={t('shield.title')}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
+      size="md"
       closeLabel={t('common.close')}
       icon={
         <div
-          className={`w-8 h-8 rounded-r-md flex items-center justify-center ${
+          className={`w-7 h-7 rounded-ae-md flex items-center justify-center ${
             shield.enabled
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
           }`}
         >
           {shield.enabled ? (
-            <ShieldCheck className="w-4 h-4" />
+            <ShieldCheck className="w-3.5 h-3.5" />
           ) : (
-            <ShieldOff className="w-4 h-4" />
+            <ShieldOff className="w-3.5 h-3.5" />
           )}
         </div>
       }
@@ -293,7 +293,7 @@ export const ShieldPopover: React.FC = () => {
         {/* Brave Shields-Grade Current Site Section */}
         {!isInternal && host && (
           <div
-            className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden transition-opacity ${
+            className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest overflow-hidden transition-opacity ${
               siteActive ? '' : 'opacity-80'
             } ${!shield.enabled ? 'opacity-50' : ''}`}
           >
@@ -305,12 +305,12 @@ export const ShieldPopover: React.FC = () => {
                       siteActive ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-danger-fg)]'
                     }`}
                   />
-                  <span className="text-[12.5px] font-semibold text-chrome truncate font-mono">
+                  <span className="text-caption font-semibold text-chrome truncate font-mono">
                     {host}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] text-chrome-secondary">
+                  <span className="text-micro text-chrome-secondary">
                     {siteActive ? t('shield.siteActive') : t('shield.sitePaused')}
                   </span>
                   {siteOverride && (
@@ -331,10 +331,10 @@ export const ShieldPopover: React.FC = () => {
             {/* Per-site Blocked Hero Metric Strip */}
             <div className="px-3.5 py-2.5 bg-[var(--aether-tonal-surface)]/55 flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2 min-w-0">
-                <span className="text-[20px] font-mono font-bold leading-none tabular-nums text-[var(--aether-tonal-indigo)]">
+                <span className="text-title font-mono font-bold leading-none tabular-nums text-[var(--aether-tonal-indigo)]">
                   {formatNumber(blockedOnSite, lang)}
                 </span>
-                <span className="text-[11px] text-chrome-muted truncate">
+                <span className="text-micro text-chrome-muted truncate">
                   {t('shield.blockedThisSite')}
                 </span>
               </div>
@@ -367,7 +367,7 @@ export const ShieldPopover: React.FC = () => {
                 disabled={!siteActive}
                 aria-expanded={showSiteControls}
                 onClick={() => setShowSiteControls((v) => !v)}
-                className="w-full flex items-center justify-between px-3.5 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-45 transition-colors"
+                className="w-full flex items-center justify-between px-3.5 py-2 text-micro font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-45 transition-colors"
               >
                 <span>{t('shield.siteOverrideTitle')}</span>
                 {showSiteControls ? (
@@ -429,7 +429,7 @@ export const ShieldPopover: React.FC = () => {
                       type="button"
                       disabled={!siteActive}
                       onClick={() => void handleResetSiteOverride()}
-                      className="aether-btn-secondary w-full py-1.5 text-[11px] disabled:opacity-50"
+                      className="aether-btn-secondary w-full py-1.5 text-micro disabled:opacity-50"
                     >
                       <RotateCcw className="w-3 h-3" />
                       {t('shield.siteOverrideReset')}
@@ -465,7 +465,7 @@ export const ShieldPopover: React.FC = () => {
               value={formatNumber(shieldStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted">
+          <div className="flex items-center justify-between px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
             <span className="truncate">
               {t('shield.paramsStrippedLabel')}{' '}
               <strong className="text-chrome font-mono font-semibold tabular-nums">
@@ -482,12 +482,12 @@ export const ShieldPopover: React.FC = () => {
         </div>
 
         {/* Collapsible Global Protections, Blocked Log & Filter Lists */}
-        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden">
+        <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest overflow-hidden">
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
             aria-expanded={showAdvanced}
-            className="w-full flex items-center justify-between px-3.5 py-2.5 text-[12px] font-semibold text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+            className="w-full flex items-center justify-between px-3.5 py-2.5 text-caption font-semibold text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
           >
             <span>{t('shield.globalProtections')}</span>
             {showAdvanced ? (
@@ -566,7 +566,7 @@ export const ShieldPopover: React.FC = () => {
                   )}
                 </div>
                 {tabBlocked.length === 0 ? (
-                  <div className="text-[11px] text-chrome-muted py-1">
+                  <div className="text-micro text-chrome-muted py-1">
                     {t('shield.noneBlockedYet')}
                   </div>
                 ) : (
@@ -575,7 +575,7 @@ export const ShieldPopover: React.FC = () => {
                       <div
                         key={`${ev.timestamp}-${i}`}
                         title={ev.url}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro"
                       >
                         <span className="truncate text-chrome font-mono">
                           {getHostname(ev.url)}
@@ -598,7 +598,7 @@ export const ShieldPopover: React.FC = () => {
               </div>
 
               {/* Filter Lists Summary + Refresh */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro">
                 <span className="text-chrome-secondary truncate font-mono tabular-nums">
                   {filterStatus
                     ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
@@ -627,13 +627,13 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
   label,
   value,
 }) => (
-  <div className="px-3 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center gap-2.5 min-w-0">
-    <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
+  <div className="px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest flex items-center gap-2.5 min-w-0">
+    <span className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
       {icon}
     </span>
     <div className="min-w-0 flex-1">
       <div className="text-[14px] font-mono font-bold leading-tight tabular-nums text-chrome">{value}</div>
-      <div className="text-[11px] text-chrome-muted truncate mt-0.5">{label}</div>
+      <div className="text-micro text-chrome-muted truncate mt-0.5">{label}</div>
     </div>
   </div>
 );
@@ -645,7 +645,7 @@ const ShieldToggleRow: React.FC<{
   disabled: boolean;
   onChange: (checked: boolean) => void;
 }> = ({ icon, label, checked, disabled, onChange }) => (
-  <div className="flex items-center justify-between gap-2 text-[12px]">
+  <div className="flex items-center justify-between gap-2 text-caption">
     <span className="flex items-center gap-2 min-w-0 text-chrome-secondary">
       <span className="shrink-0">{icon}</span>
       <span className="truncate">{label}</span>

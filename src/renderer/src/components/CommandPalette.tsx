@@ -46,7 +46,7 @@ const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
   src,
   fallback,
 }) => (
-  <SiteFavicon src={src} className="w-4 h-4 rounded-sm object-contain" fallback={fallback} />
+  <SiteFavicon src={src} className="w-4 h-4 rounded-ae-sm object-contain" fallback={fallback} />
 );
 
 export const CommandPalette: React.FC = () => {
@@ -537,7 +537,7 @@ export const CommandPalette: React.FC = () => {
         aria-label={t('menu.commandPalette')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover aether-glass-popover aether-pop-in w-full max-w-xl mx-4 rounded-r-xl bg-chrome-surface border border-chrome-strong overflow-hidden"
+        className="surface-popover aether-glass-popover aether-pop-in w-full max-w-xl mx-4 rounded-ae-xl bg-chrome-surface border border-chrome-strong overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 px-4 h-[52px] border-b border-chrome focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent/50">
@@ -583,7 +583,7 @@ export const CommandPalette: React.FC = () => {
           {activeScope && (
             <span
               data-palette-scope={activeScope}
-              className="px-2 py-0.5 rounded-r-sm bg-accent-soft text-accent font-mono text-[11px] font-semibold shrink-0"
+              className="px-2 py-0.5 rounded-ae-sm bg-accent-soft text-accent font-mono text-micro font-semibold shrink-0"
             >
               {activeScope}
             </span>

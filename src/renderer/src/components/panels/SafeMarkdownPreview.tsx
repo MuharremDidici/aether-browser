@@ -125,7 +125,7 @@ export function renderInlineMarkdown(
         nodes.push(
           <code
             key={`ic-${keyIdx++}`}
-            className="px-1.5 py-0.5 rounded-md bg-chrome-bg border border-chrome font-mono text-[11px] text-chrome"
+            className="px-1.5 py-0.5 rounded-ae-md bg-chrome-bg border border-chrome font-mono text-micro text-chrome"
           >
             {text.slice(i + 1, endTick)}
           </code>
@@ -269,30 +269,30 @@ const FencedCodeBlock: React.FC<{
   };
 
   return (
-    <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-chrome bg-chrome-elevated/60 text-[11px] text-chrome-muted">
+    <div className="rounded-ae-xl bg-chrome-bg border border-chrome overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-chrome bg-chrome-elevated/60 text-micro text-chrome-muted">
         <span className="font-mono font-medium truncate">{language || 'code'}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
           aria-label={copied ? copiedLabel : copyLabel}
           title={copied ? copiedLabel : copyLabel}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome transition-colors shrink-0"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome transition-colors shrink-0"
         >
           {copied ? (
             <>
               <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
-              <span className="text-[11px] text-[var(--aether-success-fg)]">{copiedLabel}</span>
+              <span className="text-micro text-[var(--aether-success-fg)]">{copiedLabel}</span>
             </>
           ) : (
             <>
               <Copy className="w-3 h-3" />
-              <span className="text-[11px]">{copyLabel}</span>
+              <span className="text-micro">{copyLabel}</span>
             </>
           )}
         </button>
       </div>
-      <pre className="p-2.5 overflow-x-auto text-[11.5px] leading-relaxed font-mono text-chrome">
+      <pre className="p-2.5 overflow-x-auto text-micro leading-relaxed font-mono text-chrome">
         <code>{code}</code>
       </pre>
     </div>
@@ -454,19 +454,19 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
         const text = headingMatch[2] ?? '';
         if (level === 1) {
           out.push(
-            <h1 key={`h1-${key++}`} className="text-[15px] font-bold text-chrome pt-1 tracking-tight">
+            <h1 key={`h1-${key++}`} className="text-subhead font-bold text-chrome pt-1 tracking-tight">
               {renderInlineMarkdown(text, linkHandler)}
             </h1>
           );
         } else if (level === 2) {
           out.push(
-            <h2 key={`h2-${key++}`} className="text-[13.5px] font-semibold text-chrome pt-0.5">
+            <h2 key={`h2-${key++}`} className="text-body font-semibold text-chrome pt-0.5">
               {renderInlineMarkdown(text, linkHandler)}
             </h2>
           );
         } else {
           out.push(
-            <h3 key={`h3-${key++}`} className="text-[12.5px] font-semibold text-chrome">
+            <h3 key={`h3-${key++}`} className="text-caption font-semibold text-chrome">
               {renderInlineMarkdown(text, linkHandler)}
             </h3>
           );
@@ -598,9 +598,9 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
         out.push(
           <div
             key={`tbl-${key++}`}
-            className="overflow-x-auto rounded-xl border border-chrome bg-chrome-bg/60"
+            className="overflow-x-auto rounded-ae-xl border border-chrome bg-chrome-bg/60"
           >
-            <table className="w-full border-collapse text-[11.5px]">
+            <table className="w-full border-collapse text-micro">
               <thead className="bg-chrome-elevated/70 border-b border-chrome">
                 <tr>
                   {headers.map((cell, cIdx) => (
@@ -661,14 +661,14 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
 
   if (!content.trim()) {
     return (
-      <div className={`text-[12px] text-chrome-muted italic ${className}`}>
+      <div className={`text-caption text-chrome-muted italic ${className}`}>
         {emptyPlaceholder}
       </div>
     );
   }
 
   return (
-    <div className={`space-y-2 text-[12.5px] text-chrome select-text ${className}`}>
+    <div className={`space-y-2 text-caption text-chrome select-text ${className}`}>
       {blocks}
     </div>
   );

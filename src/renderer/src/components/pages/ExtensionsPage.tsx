@@ -17,6 +17,8 @@ import { useApi, useExtensions, useSettingsCore, useToast } from '../../store/us
 import { useI18n } from '../../i18n';
 import { isSafeChromeImageSrc } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { EmptyState } from '../ui/EmptyState';
+import { PageHeader } from '../ui/PageHeader';
 
 type InstallMode = 'unpacked' | 'archive' | null;
 
@@ -53,13 +55,13 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
 
     return (
       <div
-        className={`p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
+        className={`p-4 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
           ext.enabled ? '' : 'opacity-80'
         }`}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div className="w-10 h-10 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-[220px] flex-1">
+            <div className="w-10 h-10 rounded-ae-lg bg-tonal-tile shadow-ae-rest flex items-center justify-center shrink-0 overflow-hidden">
               {hasSafeIcon ? (
                 <img
                   src={ext.iconUrl}
@@ -73,18 +75,18 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-[13.5px] font-semibold text-chrome truncate">{ext.name}</h3>
-                <span className="aether-badge bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-chrome-secondary">
+                <h3 className="text-body font-semibold text-chrome truncate">{ext.name}</h3>
+                <span className="aether-badge bg-tonal-tile shadow-ae-rest font-mono text-chrome-secondary">
                   {t('extensions.version', { version: ext.version })}
                 </span>
-                <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono">
+                <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono">
                   {t('extensions.manifestVersion', { version: ext.manifestVersion })}
                 </span>
                 {resolvedChromiumId && (
                   <span
                     data-testid={`ext-chromium-id-${ext.id}`}
                     title={resolvedChromiumId}
-                    className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-secondary font-mono text-[11px]"
+                    className="aether-badge bg-tonal-surface text-chrome-secondary font-mono text-micro"
                   >
                     ID: {resolvedChromiumId}
                   </span>
@@ -92,19 +94,19 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                 <span
                   className={`aether-badge font-mono ${
                     ext.enabled
-                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                      : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                      ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                      : 'bg-tonal-surface text-chrome-muted'
                   }`}
                 >
                   {ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}
                 </span>
               </div>
               {ext.description && (
-                <p className="text-[12px] text-chrome-secondary mt-1 line-clamp-2">
+                <p className="text-caption text-chrome-secondary mt-1 line-clamp-2">
                   {ext.description}
                 </p>
               )}
-              <div className="text-[11px] text-chrome-muted mt-1.5 font-mono truncate">
+              <div className="text-micro text-chrome-muted mt-1.5 font-mono truncate">
                 <span className="font-sans font-medium text-chrome-secondary mr-1">
                   {t('extensions.installPath')}:
                 </span>
@@ -117,17 +119,17 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
             <button
               type="button"
               aria-pressed={pinned}
-              aria-label={`Pin to Toolbar: ${ext.name}`}
-              title={pinned ? 'Unpin from Toolbar' : 'Pin to Toolbar'}
+              aria-label={`${t('extensions.pinToToolbar')}: ${ext.name}`}
+              title={pinned ? t('extensions.unpinFromToolbar') : t('extensions.pinToToolbar')}
               onClick={() => onPin(ext.id, !pinned)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg text-[11.5px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg text-micro font-medium transition-colors ${
                 pinned
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                  : 'bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary shadow-ae-rest'
               }`}
             >
               {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-              <span>{pinned ? 'Pinned' : 'Pin to Toolbar'}</span>
+              <span>{pinned ? t('extensions.pinnedBadge') : t('extensions.pinToToolbar')}</span>
             </button>
             <ToggleSwitch
               checked={ext.enabled}
@@ -139,7 +141,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               aria-label={`${t('extensions.remove')} ${ext.name}`}
               title={t('extensions.remove')}
               onClick={() => onRemove(ext.id)}
-              className="aether-btn-danger px-2.5 py-1.5 rounded-r-lg text-[11.5px]"
+              className="aether-btn-danger px-2.5 py-1.5 text-micro"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{t('extensions.remove')}</span>
@@ -147,21 +149,21 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
           </div>
         </div>
 
-        <div className="pt-2.5 border-t border-[var(--aether-border)] flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] font-semibold text-chrome-muted mr-1">
+        <div className="pt-2.5 border-t border-chrome flex items-center gap-1.5 flex-wrap">
+          <span className="text-micro font-semibold text-chrome-muted mr-1">
             {t('extensions.permissions')}:
           </span>
           {ext.permissions && ext.permissions.length > 0 ? (
             ext.permissions.map((perm) => (
               <span
                 key={perm}
-                className="aether-badge bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[11px]"
+                className="aether-badge bg-tonal-tile shadow-ae-rest text-chrome-secondary font-mono text-micro"
               >
                 {perm}
               </span>
             ))
           ) : (
-            <span className="text-[11px] text-chrome-muted">{t('extensions.noPermissions')}</span>
+            <span className="text-micro text-chrome-muted">{t('extensions.noPermissions')}</span>
           )}
         </div>
       </div>
@@ -307,61 +309,51 @@ export const ExtensionsPage: React.FC = () => {
 
   return (
     <div className="w-full h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome">
-      <div className="max-w-4xl mx-auto px-6 py-7 space-y-5">
-        {/* Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-              <Puzzle className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] text-chrome truncate">
-                {t('extensions.title')}
-              </h1>
-              <p className="text-[12.5px] text-chrome-muted truncate">
-                {t('extensions.subtitle')}
-              </p>
-            </div>
-          </div>
-
-          <div className="inline-flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setInstallMode((prev) => (prev === 'unpacked' ? null : 'unpacked'));
-                setInstallPath('');
-              }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg text-[12px] font-medium transition-colors ${
-                installMode === 'unpacked'
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                  : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome'
-              }`}
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              <span>{t('extensions.installUnpacked')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setInstallMode((prev) => (prev === 'archive' ? null : 'archive'));
-                setInstallPath('');
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
-            >
-              <Archive className="w-3.5 h-3.5" />
-              <span>{t('extensions.installArchive')}</span>
-            </button>
-          </div>
-        </div>
+      <div className="max-w-[1180px] mx-auto px-5 py-5 sm:px-7 sm:py-6 space-y-5">
+        <PageHeader
+          icon={<Puzzle className="w-4 h-4" />}
+          title={t('extensions.title')}
+          subtitle={t('extensions.subtitle')}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setInstallMode((prev) => (prev === 'unpacked' ? null : 'unpacked'));
+                  setInstallPath('');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg text-caption font-medium transition-colors ${
+                  installMode === 'unpacked'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-semibold'
+                    : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome'
+                }`}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>{t('extensions.installUnpacked')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInstallMode((prev) => (prev === 'archive' ? null : 'archive'));
+                  setInstallPath('');
+                }}
+                className="aether-btn-primary px-3.5 py-2"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>{t('extensions.installArchive')}</span>
+              </button>
+            </>
+          }
+        />
 
         {/* Inline Install Path / Picker Panel */}
         {installMode !== null && (
           <form
             onSubmit={(e) => void handleInstallSubmit(e)}
-            className="p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-3"
+            className="p-4 rounded-ae-2xl bg-tonal-surface-low space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+              <div className="flex items-center gap-2 text-caption font-medium text-tonal-teal">
                 {installMode === 'unpacked' ? (
                   <FolderPlus className="w-4 h-4" />
                 ) : (
@@ -398,13 +390,13 @@ export const ExtensionsPage: React.FC = () => {
                     ? 'C:\\Extensions\\my-mv3-extension'
                     : 'C:\\Downloads\\extension.zip'
                 }
-                className="flex-1 px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 placeholder:text-chrome-muted"
+                className="aether-input flex-1 font-mono text-caption"
               />
               <button
                 type="button"
                 disabled={installing}
                 onClick={() => void handleBrowse()}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome shrink-0 disabled:opacity-50"
+                className="aether-btn-secondary px-3.5 py-2 shrink-0"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-chrome-muted" />
                 <span>{t('settings.browseFolder')}</span>
@@ -412,7 +404,7 @@ export const ExtensionsPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={installing || !installPath.trim()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0 disabled:opacity-45"
+                className="aether-btn-primary px-4 py-2 shrink-0"
               >
                 <span>{t('common.add')}</span>
               </button>
@@ -421,7 +413,7 @@ export const ExtensionsPage: React.FC = () => {
         )}
 
         {/* Search Filter */}
-        <div className="flex items-center gap-2 h-10 px-3.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
+        <div className="flex items-center gap-2 h-10 px-3.5 rounded-ae-lg bg-tonal-surface-low border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-ae-rest">
           <Search className="w-4 h-4 text-chrome-muted shrink-0" />
           <input
             type="search"
@@ -429,19 +421,19 @@ export const ExtensionsPage: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('common.search')}
-            className="flex-1 min-w-0 bg-transparent text-[13px] text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body text-chrome outline-none placeholder:text-chrome-muted"
           />
         </div>
 
         {/* Global Toggle */}
-        <div className="p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] flex items-center justify-between gap-4">
+        <div className="p-4 rounded-ae-2xl bg-tonal-surface-low flex items-center justify-between gap-4">
           <div className="flex items-start gap-2.5 min-w-0">
-            <ShieldCheck className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
+            <ShieldCheck className="w-4 h-4 text-tonal-teal mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <div className="text-[13px] font-semibold text-chrome">
+              <div className="text-body font-semibold text-chrome">
                 {t('extensions.globalToggle')}
               </div>
-              <p className="text-[11.5px] text-chrome-muted mt-0.5">
+              <p className="text-micro text-chrome-muted mt-0.5">
                 {t('extensions.globalToggleDesc')}
               </p>
             </div>
@@ -459,17 +451,15 @@ export const ExtensionsPage: React.FC = () => {
             <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-8 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center space-y-2.5">
-            <div className="w-11 h-11 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center mx-auto">
-              <Puzzle className="w-5 h-5" />
-            </div>
-            <div className="text-[13.5px] font-semibold text-chrome">{t('extensions.empty')}</div>
-            <p className="text-[12px] text-chrome-muted max-w-md mx-auto">
-              {t('extensions.emptyDesc')}
-            </p>
+          <div className="rounded-ae-2xl bg-tonal-surface-low">
+            <EmptyState
+              icon={<Puzzle className="w-5 h-5" />}
+              title={t('extensions.empty')}
+              description={t('extensions.emptyDesc')}
+            />
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {filtered.map((ext) => (
               <ExtensionCard
                 key={ext.id}
@@ -486,22 +476,19 @@ export const ExtensionsPage: React.FC = () => {
         {/* Honest WebView2 Capability & Chrome Web Store Notice */}
         <div
           data-testid="extensions-webview2-notice"
-          className="p-4 rounded-r-xl bg-[var(--aether-tonal-surface-low)] flex items-start gap-2.5 text-[11.5px] text-chrome-secondary"
+          className="p-4 rounded-ae-xl bg-tonal-surface-low flex items-start gap-2.5 text-micro text-chrome-secondary"
         >
-          <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
+          <Info className="w-4 h-4 text-tonal-teal mt-0.5 shrink-0" />
           <div className="space-y-0.5">
-            <div className="font-semibold text-chrome">WebView2 MV3 Runtime Notice</div>
+            <div className="font-semibold text-chrome">{t('extensions.mv3RuntimeNoticeTitle')}</div>
             <p className="text-chrome-muted leading-relaxed">
-              Aether loads unpacked MV3 folders and packaged .zip / .crx archives through Windows
-              WebView2. Direct 1-click Chrome Web Store installs, automatic CWS updates, and
-              unsupported Chromium-only APIs (action popups, chrome.sidePanel, and certain
-              background hooks) are not available in WebView2.
+              {t('extensions.mv3RuntimeNoticeBody')}
             </p>
           </div>
         </div>
 
         {/* Quiet Private Mode Footer Note */}
-        <p className="text-[11.5px] text-chrome-muted pt-1">
+        <p className="text-micro text-chrome-muted pt-1">
           {t('extensions.privateNotice')}
         </p>
       </div>

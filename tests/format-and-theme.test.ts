@@ -163,7 +163,7 @@ describe('theme.ts utilities', () => {
     expect(classes.has('dark')).toBe(false);
     expect(classes.has('theme-midnight')).toBe(false);
     expect(classes.has('eco-reduced-motion')).toBe(false);
-    expect(props.get('--aether-accent')).toBe('#f43f5e');
+    expect(props.get('--aether-accent')).toBe('#be123c');
 
     applyThemeToDocument('system', 'unknown-id', false);
     expect(classes.has('dark')).toBe(true);
@@ -256,7 +256,7 @@ describe('theme.ts utilities', () => {
     expect(classes.has('dark')).toBe(false);
     expect(classes.has('theme-paper')).toBe(true);
     expect(classes.has('high-contrast')).toBe(false);
-    expect(props.get('--aether-accent-fg')).toBe('#0f172a');
+    expect(props.get('--aether-accent-fg')).toBe('#ffffff');
     expect(getContrastRatio(props.get('--aether-accent-text') ?? '#000000', '#fdfaf3')).toBeGreaterThanOrEqual(4.5);
   });
 

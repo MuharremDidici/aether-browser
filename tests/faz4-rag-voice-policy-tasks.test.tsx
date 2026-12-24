@@ -617,6 +617,6 @@ describe('Faz 4: Local Hybrid RAG, Local Voice, Unified Policy & Bounded Schedul
     const sparklesCount = (source.match(/Sparkles/g) ?? []).length;
 
     expect(lines).toBeLessThan(1000);
-    expect(sparklesCount).toBe(2);
+    expect(sparklesCount).toBe(0);
   });
 });

@@ -88,9 +88,9 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
     };
 
     return (
-      <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px]">
+      <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro">
         <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] truncate">
+          <span className="text-caption font-semibold text-chrome truncate">
             {t('pilot.memoryTitle')}
           </span>
           <div className="flex items-center gap-1 shrink-0">
@@ -100,7 +100,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                 onClick={openAddForm}
                 aria-label={t('pilot.memoryAdd')}
                 title={t('pilot.memoryAdd')}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[8px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold transition-opacity"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
               >
                 <Plus className="w-3 h-3" />
                 <span>{t('common.add')}</span>
@@ -110,7 +110,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               type="button"
               aria-label={t('common.close')}
               onClick={onClose}
-              className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted"
+              className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
             >
               <X className="w-3 h-3" />
             </button>
@@ -118,12 +118,12 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
         </div>
 
         {!isPrivateMode && onChangeIncludeMemory && (
-          <div className="px-2 py-1.5 rounded-[8px] bg-[var(--aether-tonal-surface)]">
+          <div className="px-2 py-1.5 rounded-ae-sm bg-tonal-surface">
             <Checkbox
               checked={includeMemory}
               onChange={onChangeIncludeMemory}
               label={
-                <span className="text-[11px] text-chrome-secondary">
+                <span className="text-micro text-chrome-secondary">
                   {label('pilot.memoryIncludeToggle', 'Inject saved memory into prompts')}
                 </span>
               }
@@ -140,7 +140,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                 resetForm();
               }
             }}
-            className="p-2 rounded-[8px] bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] space-y-1.5"
+            className="p-2 rounded-ae-md bg-tonal-surface border border-[var(--aether-border)] space-y-1.5"
           >
             <input
               type="text"
@@ -149,7 +149,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftKey(e.target.value)}
               placeholder={t('pilot.memoryKey')}
               aria-label={t('pilot.memoryKey')}
-              className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <textarea
               rows={2}
@@ -158,7 +158,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftValue(e.target.value)}
               placeholder={t('pilot.memoryValue')}
               aria-label={t('pilot.memoryValue')}
-              className="w-full resize-none px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <input
               type="text"
@@ -167,20 +167,20 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftTags(e.target.value)}
               placeholder={label('pilot.memoryTagsPlaceholder', 'Tags (comma-separated)')}
               aria-label={label('pilot.memoryTags', 'Memory tags')}
-              className="w-full px-2 py-1 rounded-[6px] bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <div className="flex items-center justify-end gap-1 pt-0.5">
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-2 py-0.5 rounded-[6px] bg-tonal-tile hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11px] font-medium"
+                className="px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
               >
                 {savingMemory && <Loader2 className="w-3 h-3 animate-spin" />}
                 <span>{t('common.save')}</span>
@@ -194,13 +194,13 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           </div>
         ) : memories.length === 0 ? (
-          <p className="text-[11px] text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
+          <p className="text-micro text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
         ) : (
           <div className="max-h-36 overflow-y-auto space-y-1">
             {memories.map((fact) => (
               <div
                 key={fact.id}
-                className="flex items-start justify-between gap-2 px-2 py-1.5 rounded-[8px] bg-[var(--aether-tonal-surface)]"
+                className="flex items-start justify-between gap-2 px-2 py-1.5 rounded-ae-md bg-tonal-surface"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div>
@@ -212,7 +212,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       {fact.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="px-1.5 py-0.5 rounded-full bg-tonal-tile text-[11px] font-mono text-chrome-muted"
+                          className="px-1.5 py-0.5 rounded-ae-xs bg-tonal-tile text-micro font-mono text-chrome-muted"
                         >
                           #{tag}
                         </span>
@@ -227,7 +227,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       aria-label={`${t('common.edit')}: ${fact.key}`}
                       title={t('common.edit')}
                       onClick={() => openEditForm(fact)}
-                      className="p-1 rounded hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome shrink-0"
+                      className="p-1 rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome shrink-0"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -240,7 +240,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       if (formMode === 'edit' && editingId === fact.id) resetForm();
                       onDeleteMemory(fact.id);
                     }}
-                    className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                    className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

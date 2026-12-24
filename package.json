@@ -12,6 +12,8 @@
     "build:renderer": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.node.json",
+    "tokens:sync": "node scripts/sync-design-tokens.mjs",
+    "tokens:check": "node scripts/sync-design-tokens.mjs --check",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e:win": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ui-e2e-gate.ps1"

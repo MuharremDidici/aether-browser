@@ -93,7 +93,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
-        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-r-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] ${className}`}
+        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-[var(--aether-border)] shrink-0">
@@ -101,12 +101,12 @@ export const ModalShell: React.FC<ModalShellProps> = ({
               {icon && <span className="shrink-0 flex items-center justify-center">{icon}</span>}
               <div className="min-w-0">
                 {title !== undefined && (
-                  <h2 className="text-[15px] font-semibold tracking-[-0.01em] leading-tight text-chrome truncate">
+                  <h2 className="text-subhead font-semibold tracking-[-0.01em] leading-tight text-chrome truncate">
                     {title}
                   </h2>
                 )}
                 {subtitle !== undefined && (
-                  <p className="text-[11.5px] text-chrome-muted truncate mt-0.5">{subtitle}</p>
+                  <p className="text-micro text-chrome-muted truncate mt-0.5">{subtitle}</p>
                 )}
               </div>
             </div>
@@ -117,7 +117,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
                 aria-label={resolvedCloseLabel}
                 disabled={closeDisabled}
                 onClick={onClose}
-                className="w-7 h-7 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                className="btn-ghost w-7 h-7 rounded-ae-md disabled:opacity-40 disabled:pointer-events-none"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

@@ -27,7 +27,7 @@ export const ToastContainer: React.FC = React.memo(() => {
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
       onClick={() => dismissToast(tItem.id)}
-      className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-r-xl bg-[var(--aether-tonal-surface-low)] text-[12px] font-medium text-chrome cursor-pointer hover:bg-tonal-tile transition-colors ${
+      className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface-low)] text-caption font-medium text-chrome cursor-pointer hover:bg-tonal-tile transition-colors ${
         tItem.tone === 'error'
           ? 'ring-1 ring-[var(--aether-danger-border)]'
           : tItem.tone === 'success' || tItem.tone === 'shield'
@@ -44,7 +44,7 @@ export const ToastContainer: React.FC = React.memo(() => {
           e.stopPropagation();
           dismissToast(tItem.id);
         }}
-        className="p-0.5 rounded-r-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+        className="p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
       >
         <X className="w-3 h-3" />
       </button>

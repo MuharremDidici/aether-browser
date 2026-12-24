@@ -37,12 +37,12 @@ export const SecurityAuditCard: React.FC<SecurityAuditCardProps> = ({ securityAu
         {auditRows.map((item) => (
           <SettingRow key={item.label} label={item.label}>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-micro font-semibold ${
                 securityAudit === null
-                  ? 'bg-tonal-tile text-chrome-muted shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
                   : item.ok
                     ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'bg-tonal-tile text-chrome-muted shadow-[var(--aether-shadow-rest)]'
+                    : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
               }`}
             >
               {securityAudit === null ? (

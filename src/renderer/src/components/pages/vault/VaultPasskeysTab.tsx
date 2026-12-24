@@ -430,8 +430,8 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center text-chrome-muted text-[13px] gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-[var(--aether-tonal-teal)]" />
+      <div className="flex-1 flex items-center justify-center text-chrome-muted text-body gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-tonal-teal" />
         <span>{t('vault.loading')}</span>
       </div>
     );
@@ -440,7 +440,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   return (
     <div className="flex-1 overflow-y-auto space-y-6 min-h-0 pr-1">
       {error && (
-        <div className="rounded-r-xl bg-[var(--aether-danger-bg,rgba(239,68,68,0.12))] text-[var(--aether-danger-fg,#f87171)] px-3.5 py-2.5 text-[12px]">
+        <div className="rounded-ae-xl bg-status-danger-bg text-status-danger-fg px-3.5 py-2.5 text-caption">
           {error}
         </div>
       )}
@@ -448,17 +448,17 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       {/* Passkeys Section */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
-            <Fingerprint className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+          <h2 className="text-subhead font-semibold text-chrome flex items-center gap-2">
+            <Fingerprint className="w-4 h-4 text-tonal-teal" />
             <span>{t('vault.passkeysTitle')}</span>
-            <span className="font-mono text-[11.5px] text-chrome-muted tabular-nums">
+            <span className="font-mono text-micro text-chrome-muted tabular-nums">
               ({passkeys.length})
             </span>
           </h2>
           <button
             type="button"
             onClick={() => setShowPasskeyForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-medium hover:opacity-90"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Passkey</span>
@@ -468,7 +468,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         {showPasskeyForm && (
           <form
             onSubmit={(e) => void handleCreatePasskey(e)}
-            className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 grid gap-3 md:grid-cols-4"
+            className="rounded-ae-2xl bg-tonal-surface-low p-4 grid gap-3 md:grid-cols-4"
           >
             <input
               type="text"
@@ -476,7 +476,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               placeholder="RP ID (e.g. github.com)"
               value={pkRpId}
               onChange={(e) => setPkRpId(e.target.value)}
-              className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+              className="aether-input text-caption"
             />
             <input
               type="text"
@@ -484,12 +484,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               placeholder="User name / email"
               value={pkUserName}
               onChange={(e) => setPkUserName(e.target.value)}
-              className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+              className="aether-input text-caption"
             />
             <select
               value={pkAlgorithm}
               onChange={(e) => setPkAlgorithm(e.target.value as PasskeyAlgorithm)}
-              className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+              className="aether-input text-caption"
             >
               <option value="ES256">ES256 (P-256)</option>
               <option value="EdDSA">EdDSA (Ed25519)</option>
@@ -497,7 +497,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <button
               type="submit"
               disabled={busy}
-              className="rounded-r-lg bg-[var(--aether-tonal-teal)] text-white px-3 py-2 text-[12px] font-medium disabled:opacity-60"
+              className="aether-btn-primary px-3 py-2"
             >
               Create
             </button>
@@ -505,11 +505,11 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         )}
 
         {passkeys.length === 0 ? (
-          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-8 px-6 text-center space-y-2">
-            <div className="w-10 h-10 mx-auto rounded-r-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+          <div className="rounded-ae-2xl bg-tonal-surface-low py-8 px-6 text-center space-y-2">
+            <div className="w-10 h-10 mx-auto rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
               <Fingerprint className="w-5 h-5" />
             </div>
-            <div className="text-[13px] font-medium text-chrome-secondary">
+            <div className="text-body font-medium text-chrome-secondary">
               {t('vault.passkeysEmpty')}
             </div>
           </div>
@@ -518,23 +518,23 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             {passkeys.map((pk) => (
               <div
                 key={pk.id}
-                className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5"
+                className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-chrome truncate">
+                    <div className="text-body font-semibold text-chrome truncate">
                       {pk.rpId}
                     </div>
-                    <div className="text-[11.5px] text-chrome-muted truncate">{pk.userName}</div>
+                    <div className="text-micro text-chrome-muted truncate">{pk.userName}</div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono font-semibold shrink-0">
+                  <span className="px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-mono font-semibold shrink-0">
                     {pk.algorithm}
                   </span>
                 </div>
-                <div className="text-[11px] font-mono text-chrome-muted truncate">
+                <div className="text-micro font-mono text-chrome-muted truncate">
                   signCount: {pk.signCount} · {pk.credentialId.slice(0, 22)}...
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-chrome text-micro text-chrome-muted">
                   <span className="tabular-nums">
                     {t('vault.metaCreated')}: {formatRelativeDays(pk.createdAt, t)}
                   </span>
@@ -542,7 +542,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void onCopySecret(pk.publicKeyB64, `${pk.rpId} public key`)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                     >
                       <Copy className="w-3 h-3" />
                       <span>PubKey</span>
@@ -552,7 +552,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       disabled={busy}
                       onClick={() => void handleDeletePasskey(pk.id)}
                       aria-label={`Delete passkey ${pk.rpId}`}
-                      className="inline-flex items-center p-1 rounded-r-md bg-tonal-tile hover:text-[var(--aether-danger-fg,#f87171)] text-chrome-muted"
+                      className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -567,10 +567,10 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       {/* SSH Keys Section */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />
+          <h2 className="text-subhead font-semibold text-chrome flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-tonal-indigo" />
             <span>{t('vault.sshKeysTitle')}</span>
-            <span className="font-mono text-[11.5px] text-chrome-muted tabular-nums">
+            <span className="font-mono text-micro text-chrome-muted tabular-nums">
               ({sshKeys.length})
             </span>
           </h2>
@@ -578,7 +578,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <button
               type="button"
               onClick={() => setSshFormMode((m) => (m === 'generate' ? 'none' : 'generate'))}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-lg bg-tonal-tile text-chrome text-[11.5px] font-medium hover:bg-[var(--aether-tonal-surface)]"
+              className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Generate</span>
@@ -586,7 +586,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <button
               type="button"
               onClick={() => setSshFormMode((m) => (m === 'import' ? 'none' : 'import'))}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-lg bg-tonal-tile text-chrome text-[11.5px] font-medium hover:bg-[var(--aether-tonal-surface)]"
+              className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Import</span>
@@ -597,7 +597,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         {sshFormMode !== 'none' && (
           <form
             onSubmit={(e) => void handleSubmitSsh(e)}
-            className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3"
+            className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3"
           >
             <div className="grid gap-3 md:grid-cols-4">
               <input
@@ -606,12 +606,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 placeholder="Label (e.g. Work GitHub)"
                 value={sshLabel}
                 onChange={(e) => setSshLabel(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               />
               <select
                 value={sshAlg}
                 onChange={(e) => setSshAlg(e.target.value as SshKeyAlgorithm)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               >
                 <option value="ssh-ed25519">Ed25519</option>
                 <option value="ecdsa-sha2-nistp256">ECDSA P-256</option>
@@ -621,14 +621,14 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 placeholder="Comment (optional)"
                 value={sshComment}
                 onChange={(e) => setSshComment(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               />
               <input
                 type="text"
                 placeholder="Workspace scope (optional)"
                 value={sshScope}
                 onChange={(e) => setSshScope(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               />
             </div>
             {sshFormMode === 'import' && (
@@ -638,21 +638,21 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 placeholder="Paste unencrypted OpenSSH private key PEM or 32-byte hex/base64 seed"
                 value={sshPrivateKey}
                 onChange={(e) => setSshPrivateKey(e.target.value)}
-                className="w-full rounded-r-lg bg-tonal-tile px-3 py-2 font-mono text-[11px] text-chrome outline-none"
+                className="aether-input font-mono text-micro"
               />
             )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setSshFormMode('none')}
-                className="px-3 py-1.5 rounded-r-lg bg-tonal-tile text-[12px] text-chrome-secondary"
+                className="aether-btn-secondary px-3 py-1.5"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-white text-[12px] font-medium disabled:opacity-60"
+                className="aether-btn-primary px-3.5 py-1.5"
               >
                 {sshFormMode === 'generate' ? 'Generate Key' : 'Import Key'}
               </button>
@@ -661,11 +661,11 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         )}
 
         {sshKeys.length === 0 ? (
-          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-8 px-6 text-center space-y-2">
-            <div className="w-10 h-10 mx-auto rounded-r-xl bg-[var(--aether-tonal-surface)] text-chrome-secondary flex items-center justify-center">
+          <div className="rounded-ae-2xl bg-tonal-surface-low py-8 px-6 text-center space-y-2">
+            <div className="w-10 h-10 mx-auto rounded-ae-lg bg-tonal-surface text-chrome-secondary flex items-center justify-center">
               <KeyRound className="w-5 h-5" />
             </div>
-            <div className="text-[13px] font-medium text-chrome-secondary">
+            <div className="text-body font-medium text-chrome-secondary">
               {t('vault.sshKeysEmpty')}
             </div>
           </div>
@@ -674,24 +674,24 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             {sshKeys.map((key) => (
               <div
                 key={key.id}
-                className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5"
+                className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-chrome truncate">
+                    <div className="text-body font-semibold text-chrome truncate">
                       {key.label}
                     </div>
-                    <div className="text-[11.5px] text-chrome-muted truncate">
+                    <div className="text-micro text-chrome-muted truncate">
                       {[key.comment, key.workspaceScope ? `space:${key.workspaceScope}` : '']
                         .filter(Boolean)
                         .join(' · ')}
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-[6px] bg-tonal-tile text-chrome-secondary text-[11px] font-mono font-semibold shrink-0">
+                  <span className="px-2 py-0.5 rounded-ae-sm bg-tonal-surface text-chrome-secondary text-micro font-mono font-semibold shrink-0">
                     {key.algorithm}
                   </span>
                 </div>
-                <div className="rounded-r-lg bg-tonal-tile px-3 py-2 font-mono text-[11px] text-chrome-secondary break-all select-text">
+                <div className="rounded-ae-lg bg-tonal-surface px-3 py-2 font-mono text-micro text-chrome-secondary break-all select-text">
                   {key.fingerprintSha256}
                 </div>
                 {signingKeyId === key.id && (
@@ -702,26 +702,26 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         placeholder="Challenge / message to sign"
                         value={signMessage}
                         onChange={(e) => setSignMessage(e.target.value)}
-                        className="flex-1 rounded-r-lg bg-tonal-tile px-2.5 py-1.5 text-[11.5px] text-chrome outline-none"
+                        className="aether-input flex-1 text-micro py-1.5"
                       />
                       <button
                         type="button"
                         disabled={busy || !signMessage.trim()}
                         onClick={() => void handleSignSsh(key.id)}
-                        className="px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-white text-[11px] font-medium disabled:opacity-50"
+                        className="aether-btn-primary px-2.5 py-1.5 text-micro"
                       >
                         Sign
                       </button>
                     </div>
                     {lastSignature && (
-                      <div className="flex items-center justify-between gap-2 rounded-r-lg bg-tonal-tile px-2.5 py-1.5">
-                        <span className="font-mono text-[11px] text-chrome-secondary truncate">
+                      <div className="flex items-center justify-between gap-2 rounded-ae-lg bg-tonal-surface px-2.5 py-1.5">
+                        <span className="font-mono text-micro text-chrome-secondary truncate">
                           {lastSignature}
                         </span>
                         <button
                           type="button"
                           onClick={() => void onCopySecret(lastSignature, `${key.label} signature`)}
-                          className="text-[11px] text-[var(--aether-tonal-teal)] shrink-0"
+                          className="text-micro text-tonal-teal shrink-0"
                         >
                           Copy
                         </button>
@@ -729,7 +729,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     )}
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted">
+                <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
                   <span className="tabular-nums">
                     {t('vault.metaCreated')}: {formatRelativeDays(key.createdAt, t)}
                   </span>
@@ -740,7 +740,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         setSigningKeyId((cur) => (cur === key.id ? null : key.id));
                         setLastSignature('');
                       }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                     >
                       <FileSignature className="w-3 h-3" />
                       <span>Sign</span>
@@ -748,7 +748,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void onCopySecret(key.publicKeyOpenssh, key.label)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                     >
                       <Copy className="w-3 h-3" />
                       <span>{t('common.copy')}</span>
@@ -758,7 +758,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       disabled={busy}
                       onClick={() => void handleDeleteSsh(key.id)}
                       aria-label={`Delete SSH key ${key.label}`}
-                      className="inline-flex items-center p-1 rounded-r-md bg-tonal-tile hover:text-[var(--aether-danger-fg,#f87171)] text-chrome-muted"
+                      className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -773,10 +773,10 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       {/* Workspace API & .env Secrets Section */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
+          <h2 className="text-subhead font-semibold text-chrome flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-tonal-teal" />
             <span>Workspace API &amp; .env Secrets</span>
-            <span className="font-mono text-[11.5px] text-chrome-muted tabular-nums">
+            <span className="font-mono text-micro text-chrome-muted tabular-nums">
               ({apiSecrets.length})
             </span>
           </h2>
@@ -787,12 +787,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               onChange={(e) => setWorkspaceFilter(e.target.value)}
               placeholder="Workspace ID"
               aria-label="Workspace scope filter"
-              className="w-32 rounded-r-lg bg-tonal-tile px-2.5 py-1.5 font-mono text-[11px] text-chrome outline-none"
+              className="aether-input w-32 py-1.5 font-mono text-micro"
             />
             <button
               type="button"
               onClick={() => void handleExportEnv()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg bg-tonal-tile text-chrome text-[11.5px] font-medium hover:bg-[var(--aether-tonal-surface)]"
+              className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export .env</span>
@@ -800,7 +800,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <button
               type="button"
               onClick={() => setShowSecretForm((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Secret</span>
@@ -811,7 +811,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         {showSecretForm && (
           <form
             onSubmit={(e) => void handleSaveApiSecret(e)}
-            className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3"
+            className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3"
           >
             <div className="grid gap-3 md:grid-cols-2">
               <input
@@ -820,21 +820,21 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 placeholder="Name (e.g. OpenAI Prod)"
                 value={secName}
                 onChange={(e) => setSecName(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               />
               <input
                 type="text"
                 placeholder="Service (e.g. openai)"
                 value={secService}
                 onChange={(e) => setSecService(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+                className="aether-input text-caption"
               />
               <input
                 type="text"
                 placeholder="ENV var (e.g. OPENAI_API_KEY)"
                 value={secEnvVar}
                 onChange={(e) => setSecEnvVar(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 font-mono text-[12px] text-chrome outline-none"
+                className="aether-input font-mono text-caption"
               />
               <input
                 type="password"
@@ -842,7 +842,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 placeholder="Secret value"
                 value={secValue}
                 onChange={(e) => setSecValue(e.target.value)}
-                className="rounded-r-lg bg-tonal-tile px-3 py-2 font-mono text-[12px] text-chrome outline-none"
+                className="aether-input font-mono text-caption"
               />
             </div>
             <input
@@ -850,20 +850,20 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               placeholder="Notes (optional)"
               value={secNotes}
               onChange={(e) => setSecNotes(e.target.value)}
-              className="w-full rounded-r-lg bg-tonal-tile px-3 py-2 text-[12px] text-chrome outline-none"
+              className="aether-input text-caption"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowSecretForm(false)}
-                className="px-3 py-1.5 rounded-r-lg bg-tonal-tile text-[12px] text-chrome-secondary"
+                className="aether-btn-secondary px-3 py-1.5"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal)] text-white text-[12px] font-medium disabled:opacity-60"
+                className="aether-btn-primary px-3.5 py-1.5"
               >
                 Save Secret
               </button>
@@ -872,7 +872,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         )}
 
         {apiSecrets.length === 0 ? (
-          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-8 px-6 text-center text-[13px] font-medium text-chrome-secondary">
+          <div className="rounded-ae-2xl bg-tonal-surface-low py-8 px-6 text-center text-body font-medium text-chrome-secondary">
             No API secrets saved for workspace <span className="font-mono">{workspaceFilter || DEFAULT_WORKSPACE}</span>.
           </div>
         ) : (
@@ -882,27 +882,27 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               return (
                 <div
                   key={sec.id}
-                  className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5"
+                  className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[13.5px] font-semibold text-chrome truncate">
+                      <div className="text-body font-semibold text-chrome truncate">
                         {sec.name}
                       </div>
-                      <div className="text-[11.5px] text-chrome-muted truncate">
+                      <div className="text-micro text-chrome-muted truncate">
                         {[sec.service, `space:${sec.workspaceId}`].filter(Boolean).join(' · ')}
                       </div>
                     </div>
                     {sec.envVarName && (
-                      <span className="px-2 py-0.5 rounded-[6px] bg-tonal-tile text-chrome-secondary text-[11px] font-mono font-semibold shrink-0">
+                      <span className="px-2 py-0.5 rounded-ae-sm bg-tonal-surface text-chrome-secondary text-micro font-mono font-semibold shrink-0">
                         {sec.envVarName}
                       </span>
                     )}
                   </div>
-                  <div className="rounded-r-lg bg-tonal-tile px-3 py-2 font-mono text-[11px] text-chrome-secondary break-all">
+                  <div className="rounded-ae-lg bg-tonal-surface px-3 py-2 font-mono text-micro text-chrome-secondary break-all">
                     {revealedVal !== undefined ? revealedVal : '••••••••••••••••••••••••'}
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted">
+                  <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
                     <span className="tabular-nums">
                       {t('vault.metaCreated')}: {formatRelativeDays(sec.updatedAt, t)}
                     </span>
@@ -910,7 +910,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleToggleRevealSecret(sec)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[11px] font-medium"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                       >
                         {revealedVal !== undefined ? (
                           <EyeOff className="w-3 h-3" />
@@ -922,7 +922,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyApiSecret(sec)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[11px] font-medium"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                       >
                         <Copy className="w-3 h-3" />
                         <span>{t('common.copy')}</span>
@@ -932,7 +932,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         disabled={busy}
                         onClick={() => void handleDeleteApiSecret(sec.id)}
                         aria-label={`Delete secret ${sec.name}`}
-                        className="inline-flex items-center p-1 rounded-r-md bg-tonal-tile hover:text-[var(--aether-danger-fg,#f87171)] text-chrome-muted"
+                        className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

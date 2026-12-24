@@ -90,28 +90,28 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                 if (forgetfulError) setForgetfulError('');
               }}
               placeholder={t('privacy.forgetfulPlaceholder')}
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
             </button>
           </div>
           {forgetfulError && (
-            <p className="text-[11px] text-[var(--aether-danger-fg)]">{forgetfulError}</p>
+            <p className="text-micro text-[var(--aether-danger-fg)]">{forgetfulError}</p>
           )}
         </form>
         {forgetfulDomains.length === 0 ? (
-          <p className="text-[11px] text-chrome-muted pt-1">{t('privacy.forgetfulEmpty')}</p>
+          <p className="text-micro text-chrome-muted pt-1">{t('privacy.forgetfulEmpty')}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5 pt-2">
             {forgetfulDomains.map((domain) => (
               <span
                 key={domain}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
               >
                 <Flame className="w-3 h-3 text-[var(--aether-warning-fg)] shrink-0" />
                 <span>{domain}</span>
@@ -125,7 +125,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                         showToast(t('common.actionFailed'), 'error');
                       });
                   }}
-                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -146,17 +146,17 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                 if (blockRuleError) setBlockRuleError('');
               }}
               placeholder="ads.example.com"
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             />
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0"
+              className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
             >
               {t('settings.addRule')}
             </button>
           </div>
           {blockRuleError && (
-            <p className="text-[11px] text-[var(--aether-danger-fg)]">{blockRuleError}</p>
+            <p className="text-micro text-[var(--aether-danger-fg)]">{blockRuleError}</p>
           )}
         </form>
         {customBlocklist.length > 0 && (
@@ -164,7 +164,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
             {customBlocklist.map((r) => (
               <span
                 key={r}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
               >
                 {r}
                 <button
@@ -175,7 +175,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                       customBlocklist: customBlocklist.filter((x) => x !== r),
                     })
                   }
-                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -197,7 +197,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                 onSettingSaved?.();
                 showToast(t('common.clear'), 'info');
               }}
-              className="text-[11px] font-medium text-[var(--aether-danger-fg)] hover:underline"
+              className="text-micro font-medium text-[var(--aether-danger-fg)] hover:underline"
             >
               {t('common.clear')}
             </button>
@@ -205,13 +205,13 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
         }
       >
         {neverSaveOrigins.length === 0 ? (
-          <p className="text-[11px] text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
+          <p className="text-micro text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5">
             {neverSaveOrigins.map((originItem) => (
               <span
                 key={originItem}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
               >
                 <KeyRound className="w-3 h-3 text-chrome-muted shrink-0" />
                 <span className="truncate max-w-[240px]" title={originItem}>
@@ -225,7 +225,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                     removeNeverSaveOrigin(originItem);
                     onSettingSaved?.();
                   }}
-                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
                 >
                   <X className="w-3 h-3" />
                 </button>

@@ -354,7 +354,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
         <form
           noValidate
           onSubmit={handleAddDial}
-          className="p-3.5 rounded-r-lg bg-chrome-surface border border-chrome-strong space-y-3"
+          className="p-3.5 rounded-ae-lg bg-chrome-surface border border-chrome-strong space-y-3"
         >
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <input
@@ -403,7 +403,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-chrome-muted">{t('newtab.colorLabel')}:</span>
+              <span className="text-micro text-chrome-muted">{t('newtab.colorLabel')}:</span>
               {DIAL_COLORS.map((hex) => (
                 <button
                   key={hex}
@@ -411,17 +411,17 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   aria-label={`${t('newtab.colorLabel')} ${hex}`}
                   aria-pressed={newColor === hex}
                   onClick={() => setNewColor(hex)}
-                  className={`w-4 h-4 rounded-full border transition-transform ${
+                  className={`w-4 h-4 rounded-ae-pill border transition-transform ${
                     newColor === hex
-                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110'
-                      : 'border-white/20 opacity-80 hover:opacity-100'
+                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110 border-transparent'
+                      : 'border-chrome opacity-80 hover:opacity-100'
                   }`}
                   style={{ backgroundColor: hex }}
                 />
               ))}
             </div>
             {addUrlError && (
-              <span className="text-[11px] text-[var(--aether-danger-fg)]">{addUrlError}</span>
+              <span className="text-micro text-status-danger-fg">{addUrlError}</span>
             )}
           </div>
         </form>
@@ -431,10 +431,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
         <form
           noValidate
           onSubmit={handleSaveEditDial}
-          className="p-3.5 rounded-r-lg bg-chrome-surface border border-chrome-strong space-y-3"
+          className="p-3.5 rounded-ae-lg bg-chrome-surface border border-chrome-strong space-y-3"
         >
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <span className="text-[11px] font-semibold text-accent px-1 shrink-0 whitespace-nowrap">
+            <span className="text-micro font-semibold text-accent px-1 shrink-0 whitespace-nowrap">
               {t('newtab.editShortcut')}
             </span>
             <input
@@ -481,7 +481,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-chrome-muted">{t('newtab.colorLabel')}:</span>
+              <span className="text-micro text-chrome-muted">{t('newtab.colorLabel')}:</span>
               {DIAL_COLORS.map((hex) => (
                 <button
                   key={hex}
@@ -489,31 +489,31 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   aria-label={`${t('newtab.colorLabel')} ${hex}`}
                   aria-pressed={editColor === hex}
                   onClick={() => setEditColor(hex)}
-                  className={`w-4 h-4 rounded-full border transition-transform ${
+                  className={`w-4 h-4 rounded-ae-pill border transition-transform ${
                     editColor === hex
-                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110'
-                      : 'border-white/20 opacity-80 hover:opacity-100'
+                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110 border-transparent'
+                      : 'border-chrome opacity-80 hover:opacity-100'
                   }`}
                   style={{ backgroundColor: hex }}
                 />
               ))}
             </div>
             {editUrlError && (
-              <span className="text-[11px] text-[var(--aether-danger-fg)]">{editUrlError}</span>
+              <span className="text-micro text-status-danger-fg">{editUrlError}</span>
             )}
           </div>
         </form>
       )}
 
       {deletedUndo && (
-        <div className="max-w-md mx-auto flex items-center justify-between gap-3 px-3.5 py-2 rounded-[8px] bg-chrome-surface border border-chrome text-[12px]">
+        <div className="max-w-md mx-auto flex items-center justify-between gap-3 px-3.5 py-2 rounded-ae-md bg-chrome-surface border border-chrome text-caption">
           <span className="text-chrome-muted truncate">
             {t('common.delete')}: <strong className="text-chrome">{deletedUndo.dial.title}</strong>
           </span>
           <button
             type="button"
             onClick={handleUndoDelete}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-accent-soft text-accent font-semibold hover:opacity-90 shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-sm bg-accent-soft text-accent font-semibold hover:opacity-90 shrink-0"
           >
             <RotateCcw className="w-3 h-3" />
             {t('newtab.undo')}
@@ -533,8 +533,8 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               key={dial.id}
               data-dial-id={dial.id}
               onPointerDown={(e) => startPointerDrag(e, dial)}
-              className={`group relative rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] select-none transition-[background-color,transform,opacity] duration-150 ${
-                menuOpen ? 'z-40' : ''
+              className={`group relative rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface select-none transition-[background-color,transform,opacity] duration-ae-state ${
+                menuOpen ? 'z-20' : ''
               } ${
                 dragOverDialId === dial.id && draggedDialId !== dial.id
                   ? 'ring-2 ring-accent scale-[1.02]'
@@ -548,9 +548,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   setOpenMenuId(null);
                   onOpenUrl(dial.url);
                 }}
-                className="w-full flex items-center gap-3 p-3 rounded-r-lg cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                className="w-full flex items-center gap-3 p-3 rounded-ae-lg cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
-                <div className="flex items-center justify-center w-10 h-10 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] shrink-0">
+                <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface shrink-0">
                   {showFavicon && faviconSrc ? (
                     <img
                       src={faviconSrc}
@@ -558,11 +558,11 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                       onError={() =>
                         setFailedFavicons((prev) => ({ ...prev, [dial.id]: true }))
                       }
-                      className="w-5 h-5 rounded-[4px] object-contain"
+                      className="w-5 h-5 rounded-ae-xs object-contain"
                     />
                   ) : (
                     <span
-                      className="flex items-center justify-center w-7 h-7 rounded-[7px] font-semibold text-[12px] tracking-tight"
+                      className="flex items-center justify-center w-7 h-7 rounded-ae-sm font-semibold text-caption tracking-tight"
                       style={{
                         backgroundColor: dial.color,
                         color: getContrastTextColor(dial.color),
@@ -576,10 +576,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                 </div>
 
                 <div className="min-w-0 flex-1 pr-4">
-                  <div className="text-[13.5px] font-semibold text-chrome truncate leading-tight">
+                  <div className="text-body font-semibold text-chrome truncate leading-tight">
                     {dial.title}
                   </div>
-                  <div className="text-[11.5px] font-mono text-chrome-muted truncate leading-tight mt-0.5">
+                  <div className="text-micro font-mono text-chrome-muted truncate leading-tight mt-0.5">
                     {hostLabel}
                   </div>
                 </div>
@@ -598,7 +598,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   e.stopPropagation();
                   setOpenMenuId((prev) => (prev === dial.id ? null : dial.id));
                 }}
-                className={`absolute top-2 right-2 w-6 h-6 rounded-[6px] bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-opacity hover:text-accent ${
+                className={`absolute top-2 right-2 w-6 h-6 rounded-ae-sm bg-tonal-surface flex items-center justify-center transition-opacity hover:text-accent ${
                   menuOpen
                     ? 'opacity-100 text-accent'
                     : 'opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
@@ -612,7 +612,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   role="menu"
                   data-dial-menu="true"
                   onClick={(e) => e.stopPropagation()}
-                  className="surface-popover aether-pop-in absolute top-9 right-2 z-30 w-36 rounded-r-md bg-chrome-elevated border border-chrome-strong py-1 text-[11.5px]"
+                  className="surface-popover aether-pop-in absolute top-9 right-2 z-popover w-36 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-micro"
                 >
                   <button
                     type="button"
@@ -649,7 +649,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                     type="button"
                     role="menuitem"
                     onClick={() => handleRemoveDial(dial.id, dial.title)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-status-danger-bg text-status-danger-fg"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>{t('common.delete')}</span>
@@ -671,12 +671,12 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563EB');
             setAddingDial((v) => !v);
           }}
-          className="group h-[64px] flex items-center gap-3 p-3 rounded-r-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-left"
+          className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-left"
         >
-          <div className="flex items-center justify-center w-10 h-10 rounded-r-md bg-[var(--aether-tonal-surface-low)] group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
+          <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface-low group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
             <Plus className="w-4 h-4" />
           </div>
-          <span className="text-[13px] font-medium truncate">
+          <span className="text-body font-medium truncate">
             {t('common.add')}
           </span>
         </button>

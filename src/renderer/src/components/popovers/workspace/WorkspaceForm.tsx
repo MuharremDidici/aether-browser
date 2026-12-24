@@ -86,7 +86,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
 }) => (
   <form
     onSubmit={onSubmit}
-    className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
+    className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
   >
     <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{heading}</div>
     <input
@@ -95,7 +95,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
       value={name}
       onChange={(e) => onNameChange(e.target.value)}
       placeholder={t('workspace.namePlaceholder')}
-      className="aether-input w-full px-2.5 py-1.5 text-[12px]"
+      className="aether-input w-full px-2.5 py-1.5 text-caption"
     />
     <div className="flex items-center gap-1.5 flex-wrap">
       {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
@@ -130,9 +130,9 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
           aria-label={ic}
           aria-pressed={icon === ic}
           onClick={() => onIconChange(ic)}
-          className={`h-8 rounded-r-md flex items-center justify-center transition-colors ${
+          className={`h-8 rounded-ae-md flex items-center justify-center transition-colors ${
             icon === ic
-              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
+              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
               : 'bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
           }`}
         >
@@ -163,14 +163,14 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
     />
     {mode === 'edit' && routeMode !== undefined && onRouteModeChange && (
       <label className="block space-y-1">
-        <span className="text-[11px] font-medium text-chrome-muted">
+        <span className="text-micro font-medium text-chrome-muted">
           {t('spaces.routeModeLabel')}
         </span>
         <select
           aria-label={t('spaces.routeModeLabel')}
           value={routeMode}
           onChange={(e) => onRouteModeChange(e.target.value as WorkspaceRouteMode)}
-          className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+          className="aether-input w-full px-2.5 py-1.5 text-micro"
         >
           {ROUTE_MODES.map((rm) => (
             <option key={rm.id} value={rm.id}>
@@ -192,8 +192,8 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
     <div className="flex gap-1.5 pt-0.5">
       <button
         type="submit"
-        className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 ${
-          mode === 'edit' ? 'text-[11.5px]' : 'text-[12px]'
+        className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 ${
+          mode === 'edit' ? 'text-micro' : 'text-caption'
         }`}
       >
         {mode === 'edit' && <Check className="w-3.5 h-3.5" />}
@@ -202,8 +202,8 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
       <button
         type="button"
         onClick={onCancel}
-        className={`aether-btn-secondary px-3 py-1.5 rounded-r-md ${
-          mode === 'edit' ? 'text-[11.5px]' : 'text-[12px]'
+        className={`aether-btn-secondary px-3 py-1.5 rounded-ae-md ${
+          mode === 'edit' ? 'text-micro' : 'text-caption'
         }`}
       >
         {t('common.cancel')}

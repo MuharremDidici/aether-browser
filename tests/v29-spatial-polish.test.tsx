@@ -239,7 +239,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     const stage = container.querySelector('.aether-ntp-stage');
     expect(stage).not.toBeNull();
     expect(container.querySelector('.aether-glass-capsule')?.className).toContain('h-[46px]');
-    expect(container.innerHTML).toContain('space-y-7');
+    expect(container.innerHTML).toContain('space-y-5');
   });
 
   it('enforces index.css Mica header tokens + zero backdrop-filter: blur() and zero transition-all', () => {

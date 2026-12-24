@@ -170,21 +170,21 @@ export const LiveTaskManager: React.FC<{
   );
 
   return (
-    <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] overflow-hidden">
+    <div className="rounded-ae-2xl bg-tonal-surface-low overflow-hidden">
       <div className="px-5 py-4 border-b border-[var(--aether-border)] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <h2 className="text-subhead font-semibold text-chrome">
             {t('perf.tasksTitle')}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 h-8 px-3 rounded-r-lg bg-tonal-tile border border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/50 shadow-[var(--aether-shadow-rest)]">
+            <div className="flex items-center gap-1.5 h-8 px-3 rounded-ae-lg bg-tonal-surface border border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/50">
               <Search className="w-3 h-3 text-chrome-muted shrink-0" />
               <input
                 value={taskSearch}
                 onChange={(e) => setTaskSearch(e.target.value)}
                 placeholder={t('perf.filterTasks')}
                 aria-label={t('perf.filterTasks')}
-                className="w-36 sm:w-44 bg-transparent text-[11.5px] outline-none placeholder:text-chrome-muted"
+                className="w-36 sm:w-44 bg-transparent text-micro outline-none placeholder:text-chrome-muted"
               />
               {taskSearch && (
                 <button
@@ -197,7 +197,7 @@ export const LiveTaskManager: React.FC<{
                 </button>
               )}
             </div>
-            <span className="font-mono text-[11px] text-chrome-muted tabular-nums">
+            <span className="font-mono text-micro text-chrome-muted tabular-nums">
               {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
               {t('workspace.tabsCount', { count: tabs.length })}
             </span>
@@ -217,10 +217,10 @@ export const LiveTaskManager: React.FC<{
               type="button"
               aria-pressed={taskFilter === pill.id}
               onClick={() => setTaskFilter(pill.id)}
-              className={`h-7 px-3 rounded-full text-[11px] font-medium transition-colors ${
+              className={`h-7 px-3 rounded-ae-md text-micro font-medium transition-colors ${
                 taskFilter === pill.id
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome'
+                  ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-semibold'
+                  : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome'
               }`}
             >
               {pill.label}
@@ -233,25 +233,25 @@ export const LiveTaskManager: React.FC<{
         onScroll={taskVirtual.onScroll}
         className="overflow-x-auto overflow-y-auto max-h-[420px]"
       >
-        <table className="w-full text-start text-[12px]">
-          <thead className="bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[11px] uppercase sticky top-0 z-10">
+        <table className="w-full text-start text-caption">
+          <thead className="bg-tonal-surface text-chrome-muted text-micro sticky top-0 z-10">
             <tr>
               <th aria-sort={getAriaSort('name')} className="px-4 py-2">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center font-semibold hover:text-chrome uppercase"
+                  className="inline-flex items-center font-semibold hover:text-chrome"
                 >
                   {t('perf.colTask')}
                   {renderSortIcon('name')}
                 </button>
               </th>
-              {!compact && <th className="px-3 py-2">{t('perf.colType')}</th>}
+              {!compact && <th className="px-3 py-2 font-semibold">{t('perf.colType')}</th>}
               <th aria-sort={getAriaSort('cpu')} className="px-3 py-2 text-end">
                 <button
                   type="button"
                   onClick={() => toggleSort('cpu')}
-                  className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                  className="inline-flex items-center justify-end font-semibold hover:text-chrome"
                 >
                   {t('perf.colCpu')}
                   {renderSortIcon('cpu')}
@@ -261,13 +261,13 @@ export const LiveTaskManager: React.FC<{
                 <button
                   type="button"
                   onClick={() => toggleSort('memory')}
-                  className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                  className="inline-flex items-center justify-end font-semibold hover:text-chrome"
                 >
                   {t('perf.colMemory')}
                   {renderSortIcon('memory')}
                 </button>
               </th>
-              <th className="px-4 py-2 text-end">{t('perf.colActions')}</th>
+              <th className="px-4 py-2 text-end font-semibold">{t('perf.colActions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--aether-border)]">
@@ -275,7 +275,7 @@ export const LiveTaskManager: React.FC<{
               <tr>
                 <td
                   colSpan={compact ? 4 : 5}
-                  className="px-4 py-8 text-center text-[12px] text-chrome-muted"
+                  className="px-4 py-8 text-center text-caption text-chrome-muted"
                 >
                   {t('perf.noMatchingTasks')}
                 </td>

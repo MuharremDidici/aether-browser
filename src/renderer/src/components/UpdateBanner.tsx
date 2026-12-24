@@ -151,7 +151,7 @@ export const UpdateBanner: React.FC = () => {
       style={stackedTopPx !== null ? { top: `${stackedTopPx}px` } : undefined}
       className={`aether-pop-in surface-popover fixed ${
         stackedTopPx === null ? 'top-[calc(var(--aether-chrome-top)+8px)]' : ''
-      } right-[calc(var(--aether-sidebar-offset,0px)+16px)] z-40 w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5 text-chrome ${
+      } right-[calc(var(--aether-sidebar-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5 text-chrome ${
         isError ? 'ring-1 ring-[var(--aether-danger-border)]' : ''
       }`}
     >
@@ -160,7 +160,7 @@ export const UpdateBanner: React.FC = () => {
       </span>
       <div className="flex items-start gap-2.5">
         <div
-          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+          className={`w-8 h-8 rounded-ae-xl flex items-center justify-center shrink-0 ${
             isError
               ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
               : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -175,7 +175,7 @@ export const UpdateBanner: React.FC = () => {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-display text-[13px] font-semibold truncate">
+          <div className="font-display text-body font-semibold truncate">
             {isError
               ? t('updater.statusError')
               : updateState.status === 'ready'
@@ -184,7 +184,7 @@ export const UpdateBanner: React.FC = () => {
                   ? t('updater.downloadingTitle', { version: ver })
                   : t('updater.availableTitle', { version: ver })}
           </div>
-          <div className={`text-[11px] text-chrome-muted truncate ${updateState.status === 'downloading' ? 'font-mono tabular-nums' : ''}`}>
+          <div className={`text-micro text-chrome-muted truncate ${updateState.status === 'downloading' ? 'font-mono tabular-nums' : ''}`}>
             {isError
               ? updateState.error || t('common.actionFailed')
               : updateState.status === 'ready'
@@ -201,7 +201,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             aria-label={t('common.close')}
             onClick={dismissBanner}
-            className="btn-ghost p-1 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
+            className="btn-ghost p-1 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -230,7 +230,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -238,7 +238,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => void handleDownload()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
             {t('updater.downloadBtn')}
@@ -252,7 +252,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -260,7 +260,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => void handleRestart()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t('updater.restartBtn')}
@@ -270,7 +270,7 @@ export const UpdateBanner: React.FC = () => {
 
       {isError && (
         <div className="space-y-2">
-          <p className="text-[11px] text-chrome-muted leading-snug">
+          <p className="text-micro text-chrome-muted leading-snug">
             {tl(
               'updater.errorRecoveryHint',
               'Automatic update failed. Try again or download the latest release directly from GitHub.'
@@ -280,7 +280,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenReleases}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
@@ -289,7 +289,7 @@ export const UpdateBanner: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => void handleRetryCheck()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               {t('error.retry')}

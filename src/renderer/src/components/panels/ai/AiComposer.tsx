@@ -189,7 +189,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     return (
       <form
         onSubmit={onSubmit}
-        className="p-3 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] space-y-2 shrink-0"
+        className="px-3 pt-2.5 pb-1.5 border-t border-[var(--aether-border)] bg-tonal-surface-low space-y-2 shrink-0"
       >
         {(canUsePageContext || canAttachTabs || onCaptureTab || onAddImageFiles) && (
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -199,8 +199,8 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                   checked={includeContext}
                   onChange={onChangeIncludeContext}
                   label={
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-chrome-secondary">
-                      <FileText className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+                    <span className="inline-flex items-center gap-1.5 text-micro text-chrome-secondary">
+                      <FileText className="w-3 h-3 text-tonal-teal shrink-0" />
                       <span className="truncate">{t('ai.includeContext')}</span>
                     </span>
                   }
@@ -209,7 +209,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
             </div>
             <div className="flex items-center gap-1 flex-wrap shrink-0">
               {canUsePageContext && includeContext && activeHost && selectedTabs.length === 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-[var(--aether-tonal-teal)] font-mono truncate max-w-[120px] shrink-0">
+                <span className="px-2 py-0.5 rounded-ae-sm bg-tonal-surface text-micro text-tonal-teal font-mono truncate max-w-[120px] shrink-0">
                   {t('ai.contextAttached', { host: activeHost })}
                 </span>
               )}
@@ -240,10 +240,10 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                       setManualPickerOpen(true);
                     }
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md text-micro font-medium transition-colors ${
                     pickerOpen || selectedTabs.length > 0
-                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                      : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+                      ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                      : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
                   }`}
                 >
                   <AtSign className="w-3 h-3 shrink-0" />
@@ -265,10 +265,10 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               type="button"
               aria-pressed={pilotAgentMode}
               onClick={() => onChangePilotAgentMode?.(!pilotAgentMode)}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md text-micro font-semibold transition-colors ${
                 pilotAgentMode
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo'
+                  : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
               }`}
             >
               <Cpu aria-hidden="true" className="w-3 h-3 shrink-0" />
@@ -279,7 +279,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 aria-label={label('pilot.maxStepsLabel', 'Max Pilot steps')}
                 value={pilotMaxSteps}
                 onChange={(e) => onChangePilotMaxSteps(Number(e.target.value))}
-                className="px-2 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] font-mono tabular-nums text-chrome shadow-[var(--aether-shadow-rest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="px-2 py-0.5 rounded-ae-md bg-tonal-tile border border-[var(--aether-border)] text-micro font-mono tabular-nums text-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               >
                 {[4, 8, 12].map((steps) => (
                   <option key={steps} value={steps}>
@@ -300,7 +300,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 <span
                   key={tab.id}
                   title={`${chipLabel} (${host})`}
-                  className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-full bg-accent-soft border border-[var(--aether-border)] text-[11px] text-accent"
+                  className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-ae-sm bg-accent-soft border border-[var(--aether-border)] text-micro text-accent"
                 >
                   <span className="truncate font-medium">{chipLabel}</span>
                   {onRemoveContextTab && (
@@ -308,7 +308,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                       type="button"
                       aria-label={`${label('ai.removeContextTab', 'Remove tab context')}: ${chipLabel}`}
                       onClick={() => onRemoveContextTab(tab.id)}
-                      className="p-0.5 rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] shrink-0"
+                      className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-tonal-surface shrink-0"
                     >
                       <X className="w-2.5 h-2.5" />
                     </button>
@@ -334,9 +334,9 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               id={listboxId}
               role="listbox"
               aria-label={label('ai.selectContextTabs', 'Select tabs for context')}
-              className="absolute bottom-full left-0 right-0 mb-1.5 z-30 rounded-r-lg bg-[var(--aether-tonal-surface-lowest)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] overflow-hidden"
+              className="absolute bottom-full left-0 right-0 mb-1.5 z-popover rounded-ae-lg bg-tonal-surface-lowest border border-[var(--aether-border)] shadow-ae-flyout overflow-hidden"
             >
-              <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[var(--aether-border)] text-[11px] text-chrome-muted">
+              <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[var(--aether-border)] text-micro text-chrome-muted">
                 <span className="font-medium truncate">
                   {label('ai.selectContextTabs', 'Attach tab context')}
                 </span>
@@ -346,7 +346,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               </div>
               <div className="max-h-44 overflow-y-auto p-1 space-y-0.5">
                 {filteredTabs.length === 0 ? (
-                  <div className="px-2.5 py-3 text-center text-[11px] text-chrome-muted">
+                  <div className="px-2.5 py-3 text-center text-micro text-chrome-muted">
                     {label('ai.noMatchingTabs', 'No matching open tabs')}
                   </div>
                 ) : (
@@ -368,18 +368,18 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                           e.preventDefault();
                         }}
                         onClick={() => handleSelectTabFromPicker(tab)}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[8px] text-left transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-sm text-left transition-colors ${
                           isSelected
-                            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                            ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                             : isHighlighted
-                              ? 'bg-[var(--aether-tonal-surface)] text-chrome'
-                              : 'text-chrome-secondary hover:bg-[var(--aether-tonal-surface)] hover:text-chrome'
+                              ? 'bg-tonal-surface text-chrome'
+                              : 'text-chrome-secondary hover:bg-tonal-surface hover:text-chrome'
                         } disabled:opacity-45`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="text-[11px] font-medium truncate">{title}</div>
+                          <div className="text-micro font-medium truncate">{title}</div>
                           {host && (
-                            <div className="text-[11px] text-chrome-muted font-mono truncate">
+                            <div className="text-micro text-chrome-muted font-mono truncate">
                               {host}
                             </div>
                           )}
@@ -477,7 +477,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 }
               }}
               placeholder={t('ai.placeholder')}
-              className="flex-1 resize-none px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
+              className="flex-1 resize-none px-3 py-2 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
             />
             {loading ? (
               <button
@@ -485,7 +485,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 onClick={onStop}
                 aria-label={t('ai.stop')}
                 title={t('ai.stop')}
-                className="aether-btn-danger p-2.5 rounded-r-lg shrink-0"
+                className="aether-btn-danger p-2.5 rounded-ae-lg shrink-0"
               >
                 <Square className="w-4 h-4 fill-current" />
               </button>
@@ -495,7 +495,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 disabled={(!input.trim() && attachments.length === 0) || configIncomplete}
                 aria-label={t('ai.send')}
                 title={t('ai.send')}
-                className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
+                className="p-2.5 rounded-ae-lg bg-tonal-indigo text-tonal-on-indigo hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
               >
                 <Send className="w-4 h-4" />
               </button>

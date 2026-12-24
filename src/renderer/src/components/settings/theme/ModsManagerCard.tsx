@@ -41,7 +41,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
     description={t('mods.desc')}
     headerAction={
       <div className="flex items-center gap-2">
-        <span className="text-[11px] text-chrome-muted">{t('mods.safeMode')}</span>
+        <span className="text-micro text-chrome-muted">{t('mods.safeMode')}</span>
         <ToggleSwitch
           size="sm"
           ariaLabel={t('mods.safeMode')}
@@ -55,34 +55,34 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
     }
   >
     {safeMode && (
-      <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11.5px]">
+      <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro">
         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
         <span>{t('mods.safeModeActive')}</span>
       </div>
     )}
 
     {mods.length === 0 ? (
-      <p className="text-[12px] text-chrome-muted py-2">{t('mods.empty')}</p>
+      <p className="text-caption text-chrome-muted py-2">{t('mods.empty')}</p>
     ) : (
       <div className="space-y-2">
         {mods.map((mod) => (
           <div
             key={mod.id}
-            className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
+            className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <Sliders className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
-                <span className="text-[12.5px] font-semibold text-chrome truncate">{mod.name}</span>
-                <span className="text-[11px] font-mono text-chrome-muted">v{mod.version}</span>
+                <span className="text-caption font-semibold text-chrome truncate">{mod.name}</span>
+                <span className="text-micro font-mono text-chrome-muted">v{mod.version}</span>
                 {mod.safeModeDisabled && (
-                  <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px]">
+                  <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro">
                     {t('mods.crashDisabled')}
                   </span>
                 )}
               </div>
               {mod.description && (
-                <p className="text-[11px] text-chrome-muted truncate mt-0.5">{mod.description}</p>
+                <p className="text-micro text-chrome-muted truncate mt-0.5">{mod.description}</p>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -97,7 +97,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                 aria-label={`${t('mods.remove')}: ${mod.name}`}
                 title={t('mods.remove')}
                 onClick={() => onRemoveMod(mod.id)}
-                className="p-1.5 rounded-r-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -117,28 +117,28 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
         value={modName}
         onChange={(e) => onModNameChange(e.target.value)}
         placeholder={t('mods.namePlaceholder')}
-        className="aether-input text-[11.5px]"
+        className="aether-input text-micro"
       />
       <input
         type="text"
         aria-label={t('mods.tokenKeyLabel')}
         value={modTokenKey}
         onChange={(e) => onModTokenKeyChange(e.target.value)}
-        placeholder="--mod-radius"
-        className="aether-input text-[11.5px] font-mono"
+        placeholder="--mod-radius-scale"
+        className="aether-input text-micro font-mono"
       />
       <input
         type="text"
         aria-label={t('mods.tokenValueLabel')}
         value={modTokenValue}
         onChange={(e) => onModTokenValueChange(e.target.value)}
-        placeholder="14px"
-        className="aether-input text-[11.5px] font-mono"
+        placeholder="1.15"
+        className="aether-input text-micro font-mono"
       />
       <button
         type="submit"
         disabled={!modName.trim()}
-        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold disabled:opacity-45"
+        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45"
       >
         <Plus className="w-3.5 h-3.5" />
         <span>{t('common.add')}</span>

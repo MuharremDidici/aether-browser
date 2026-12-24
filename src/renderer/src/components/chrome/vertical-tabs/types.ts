@@ -1,12 +1,13 @@
 import type React from 'react';
+import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type { SplitViewState, Tab, TabGroup } from '@shared/types';
 import { segmentUnpinnedIntoIslands } from '../../../store/tabIslands';
 import type { ActiveTabDragState } from '../../../hooks/useTabDrag';
 
 export const VERTICAL_WIDTH_KEY = 'aether.verticalTabsWidth';
-export const DEFAULT_VERTICAL_WIDTH = 244;
-export const MIN_VERTICAL_WIDTH = 180;
-export const MAX_VERTICAL_WIDTH = 380;
+export const DEFAULT_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailDefaultWidth;
+export const MIN_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailMinWidth;
+export const MAX_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailMaxWidth;
 
 export const VERTICAL_ROW_CONTAINMENT: React.CSSProperties = {
   contentVisibility: 'auto',

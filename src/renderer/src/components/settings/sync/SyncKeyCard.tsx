@@ -51,7 +51,7 @@ export const SyncKeyCard: React.FC<{
       description={t('sync.keyCardDesc')}
       badge={
         <span
-          className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full ${
+          className={`inline-flex items-center gap-1 text-micro font-mono font-semibold px-2 py-0.5 rounded-full ${
             configured
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
@@ -67,7 +67,7 @@ export const SyncKeyCard: React.FC<{
             type="button"
             onClick={onGenerateRecoverySecret}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <KeyRound className="w-3.5 h-3.5" />
             {t('sync.generateRecoveryBtn')}
@@ -75,16 +75,16 @@ export const SyncKeyCard: React.FC<{
         </div>
 
         {generatedSecret && (
-          <div className="rounded-r-lg p-3.5 bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
+          <div className="rounded-ae-lg p-3.5 bg-tonal-tile shadow-ae-rest space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+              <span className="text-micro font-semibold text-chrome-secondary">
                 {t('sync.recoverySecretLabel')}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={onToggleRevealSecret}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-secondary hover:text-chrome"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-secondary hover:text-chrome"
                 >
                   {revealSecret ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                   {revealSecret ? t('sync.hideSecret') : t('sync.revealSecret')}
@@ -92,17 +92,17 @@ export const SyncKeyCard: React.FC<{
                 <button
                   type="button"
                   onClick={onCopySecret}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold"
                 >
                   {copiedSecret ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                   {t('sync.copySecret')}
                 </button>
               </div>
             </div>
-            <code className="block font-mono text-[11.5px] break-all select-all text-chrome">
+            <code className="block font-mono text-micro break-all select-all text-chrome">
               {revealSecret ? generatedSecret : 'AETHER-••••••••-••••••••-••••••••-••••••••'}
             </code>
-            <p className="text-[11px] text-[var(--aether-warning-fg)]">
+            <p className="text-micro text-[var(--aether-warning-fg)]">
               {t('sync.recoveryWarning')}
             </p>
           </div>
@@ -115,12 +115,12 @@ export const SyncKeyCard: React.FC<{
             onChange={(e) => onRecoveryInputChange(e.target.value)}
             placeholder={t('sync.recoverySecretPlaceholder')}
             aria-label={t('sync.recoverySecretLabel')}
-            className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="flex-1 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           />
           <button
             type="submit"
             disabled={!recoveryInput.trim() || busyAction !== null}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
           >
             {t('sync.importRecoveryBtn')}
           </button>
@@ -134,7 +134,7 @@ export const SyncKeyCard: React.FC<{
         <div className="space-y-1">
           <label
             htmlFor="sync-passphrase-input"
-            className="block text-[11.5px] font-medium text-chrome-secondary"
+            className="block text-micro font-medium text-chrome-secondary"
           >
             {t('sync.passphraseLabel')}
           </label>
@@ -146,12 +146,12 @@ export const SyncKeyCard: React.FC<{
               onChange={(e) => onPassphraseChange(e.target.value)}
               placeholder={t('sync.passphrasePlaceholder')}
               aria-label={t('sync.passphraseLabel')}
-              className="flex-1 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="flex-1 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             />
             <button
               type="submit"
               disabled={!passphraseLongEnough || busyAction !== null}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
             >
               <KeyRound className="w-3.5 h-3.5" />
               {t('sync.setupPassphraseBtn')}
@@ -166,7 +166,7 @@ export const SyncKeyCard: React.FC<{
           showMinLength={false}
         />
         <p
-          className={`text-[11px] tabular-nums ${
+          className={`text-micro tabular-nums ${
             passphraseLongEnough ? 'text-[var(--aether-tonal-teal)]' : 'text-chrome-muted'
           }`}
         >

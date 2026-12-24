@@ -103,7 +103,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
       <div
         ref={cardRef}
         data-aether-cutout="true"
-        className="aether-pop-in surface-popover pointer-events-none fixed z-popover w-[268px] rounded-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] text-[11px] text-chrome"
+        className="aether-pop-in surface-popover pointer-events-none fixed z-popover w-[268px] rounded-ae-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] shadow-ae-flyout text-micro text-chrome"
         style={{ left, top }}
       >
         {showThumbnail && (
@@ -133,11 +133,11 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
               />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="font-display font-semibold text-[12.5px] leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
+              <div className="font-display font-semibold text-caption leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
                 {title}
               </div>
               {host && host !== title && (
-                <div className="font-mono text-[11px] text-[var(--aether-tonal-teal)] truncate mt-0.5">
+                <div className="font-mono text-micro text-[var(--aether-tonal-teal)] truncate mt-0.5">
                   {host}
                 </div>
               )}
@@ -145,32 +145,32 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
           </div>
 
           {hasFooterMeta && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--aether-border)] text-micro text-chrome-muted">
               {tab.isPrivate && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
                   <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('tabs.privateBadge')}
                 </span>
               )}
               {tab.isHibernated ? (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
                   <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('tabs.hibernated')}
                 </span>
               ) : tab.isSuspended ? (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
                   <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('eco.sleeping')}
                 </span>
               ) : showRam ? (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] font-mono tabular-nums text-chrome-secondary">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] font-mono tabular-nums text-chrome-secondary">
                   {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
                 </span>
               ) : null}
 
               {(tab.isAudible || tab.isMuted) && (
                 <span
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md font-medium ${
                     tab.isMuted
                       ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                       : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -186,13 +186,13 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
               )}
 
               {isInSplit && (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold">
                   {t('tabs.splitBadge')}
                 </span>
               )}
 
               {showWs && wsHex && (
-                <span className="inline-flex items-center gap-1.5 ml-auto px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile text-chrome-secondary font-medium">
+                <span className="inline-flex items-center gap-1.5 ml-auto px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-border)] bg-tonal-tile text-chrome-secondary font-medium">
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: wsHex }} />
                   <span className="truncate max-w-[80px]">{getLocalizedWorkspaceName(workspace, t)}</span>
                 </span>
@@ -235,12 +235,12 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
     <FloatingLayerPortal>
       <div
         data-aether-cutout="true"
-        className="surface-popover pointer-events-none fixed z-popover w-[276px] rounded-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_35%,transparent)] shadow-[var(--aether-shadow-popover)] text-[11px] text-chrome p-3 space-y-2.5"
+        className="surface-popover pointer-events-none fixed z-popover w-[276px] rounded-ae-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_35%,transparent)] shadow-ae-flyout text-micro text-chrome p-3 space-y-2.5"
         style={{ left, top }}
       >
         {/* Crisp Elevated Tab Preview Header */}
         <div className="flex items-start gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-tonal-tile border border-chrome shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-ae-xl bg-tonal-tile border border-chrome shadow-ae-rest flex items-center justify-center shrink-0">
             <SiteFavicon
               src={tab.favicon}
               url={tab.url}
@@ -253,11 +253,11 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
             />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
-            <div className="font-display font-semibold text-[12.5px] leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
+            <div className="font-display font-semibold text-caption leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
               {title}
             </div>
             {host && (
-              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
+              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-border)] bg-tonal-tile shadow-ae-rest font-mono text-micro text-[var(--aether-tonal-teal)]">
                 <Globe strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0 text-[var(--aether-tonal-teal)]" />
                 <span className="truncate">{host}</span>
               </div>
@@ -266,17 +266,17 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
         </div>
 
         {/* Real Tab Metadata Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-border)] text-micro text-chrome-muted">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {tab.isPrivate && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
                 <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('tabs.privateBadge')}
               </span>
             )}
             {(tab.isAudible || tab.isMuted) && (
               <span
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md font-medium ${
                   tab.isMuted
                     ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                     : 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
@@ -291,17 +291,17 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
               </span>
             )}
             {tab.isHibernated ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
                 <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('tabs.hibernated')}
               </span>
             ) : tab.isSuspended ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
                 <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('eco.sleeping')}
               </span>
             ) : !tab.url.startsWith('aether://') && liveMemoryKB > 0 ? (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono tabular-nums text-chrome-secondary">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-border)] bg-tonal-tile shadow-ae-rest font-mono tabular-nums text-chrome-secondary">
                 {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
               </span>
             ) : null}

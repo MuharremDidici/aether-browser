@@ -38,52 +38,45 @@ const ShellMiniPreview: React.FC<{ mode: ChromeStyleMode; active: boolean }> = (
   mode,
   active,
 }) => {
-  const accentBar = active ? 'bg-[var(--aether-tonal-indigo)]' : 'bg-chrome-muted/50';
-  const surfaceTone = active
-    ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)]'
-    : 'bg-[var(--aether-tonal-surface-low)]';
-
-  if (mode === 'island') {
-    return (
-      <div className="w-14 h-10 rounded-lg bg-[var(--aether-tonal-surface)] p-1 flex flex-col gap-1 shrink-0">
-        <div className="h-2.5 rounded-md bg-tonal-tile px-1 flex items-center gap-0.5">
-          <span className={`w-3.5 h-1 rounded-full ${accentBar}`} />
-          <span className="w-2.5 h-1 rounded-full bg-chrome-muted/35" />
-          <span className="w-2 h-1 rounded-full bg-chrome-muted/25 ml-auto" />
-        </div>
-        <div className={`flex-1 rounded-md ${surfaceTone}`} />
-      </div>
-    );
-  }
-
-  if (mode === 'spatial') {
-    return (
-      <div className="w-14 h-10 rounded-lg bg-[var(--aether-tonal-surface)] p-1 flex flex-col gap-1 shrink-0">
-        <div className="h-2 rounded-md bg-tonal-tile px-1 flex items-center justify-center">
-          <span className="w-6 h-1 rounded-full bg-chrome-muted/40" />
-        </div>
-        <div className="flex-1 flex gap-1 min-h-0">
-          <div className="w-3.5 rounded-md bg-tonal-tile p-0.5 flex flex-col justify-between">
-            <span className={`w-full h-1 rounded-full ${accentBar}`} />
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)] mx-auto" />
-          </div>
-          <div className={`flex-1 rounded-md ${surfaceTone}`} />
-        </div>
-      </div>
-    );
-  }
+  const accentFill = active ? 'var(--aether-tonal-indigo)' : 'var(--aether-border-strong)';
+  const tileFill = active ? 'var(--aether-tonal-tile)' : 'var(--aether-tonal-surface-low)';
 
   return (
-    <div className="w-14 h-10 rounded-lg bg-[var(--aether-tonal-surface)] p-1 flex flex-col gap-0.5 shrink-0">
-      <div className="h-1.5 flex items-center gap-0.5 px-0.5">
-        <span className={`w-3.5 h-1 rounded-t-sm ${accentBar}`} />
-        <span className="w-3 h-1 rounded-t-sm bg-chrome-muted/35" />
-      </div>
-      <div className="h-2 rounded-sm bg-tonal-tile px-1 flex items-center">
-        <span className="w-7 h-1 rounded-full bg-chrome-muted/40" />
-      </div>
-      <div className={`flex-1 rounded-md ${surfaceTone}`} />
-    </div>
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 56 40"
+      className="w-14 h-10 shrink-0 rounded-ae-md"
+    >
+      <rect width="56" height="40" rx="8" fill="var(--aether-tonal-surface)" />
+      {mode === 'island' && (
+        <>
+          <rect x="4" y="4" width="48" height="10" rx="4" fill="var(--aether-tonal-tile)" />
+          <rect x="8" y="7" width="14" height="4" rx="2" fill={accentFill} />
+          <rect x="24" y="7" width="10" height="4" rx="2" fill="var(--aether-border-strong)" opacity="0.5" />
+          <rect x="40" y="7" width="8" height="4" rx="2" fill="var(--aether-border-strong)" opacity="0.35" />
+          <rect x="4" y="18" width="48" height="18" rx="4" fill={tileFill} />
+        </>
+      )}
+      {mode === 'spatial' && (
+        <>
+          <rect x="4" y="4" width="48" height="8" rx="3" fill="var(--aether-tonal-tile)" />
+          <rect x="16" y="6.5" width="24" height="3" rx="1.5" fill="var(--aether-border-strong)" opacity="0.55" />
+          <rect x="4" y="16" width="14" height="20" rx="4" fill="var(--aether-tonal-tile)" />
+          <rect x="6" y="19" width="10" height="3.5" rx="1.75" fill={accentFill} />
+          <circle cx="11" cy="31" r="2.5" fill="var(--aether-tonal-teal)" />
+          <rect x="22" y="16" width="30" height="20" rx="4" fill={tileFill} />
+        </>
+      )}
+      {mode === 'classic' && (
+        <>
+          <rect x="6" y="4" width="14" height="5" rx="2" fill={accentFill} />
+          <rect x="22" y="4" width="12" height="5" rx="2" fill="var(--aether-border-strong)" opacity="0.45" />
+          <rect x="4" y="10" width="48" height="8" rx="3" fill="var(--aether-tonal-tile)" />
+          <rect x="8" y="12.5" width="26" height="3" rx="1.5" fill="var(--aether-border-strong)" opacity="0.5" />
+          <rect x="4" y="21" width="48" height="15" rx="4" fill={tileFill} />
+        </>
+      )}
+    </svg>
   );
 };
 
@@ -135,8 +128,8 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
           aria-expanded={open}
           title={t('shell.quickSwitch')}
           onClick={() => setOpen((v) => !v)}
-          className={`app-no-drag btn-ghost w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-            open ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-secondary hover:text-chrome'
+          className={`app-no-drag btn-ghost w-8 h-8 rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${
+            open ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome'
           } ${className}`}
         >
           <LayoutGrid className="w-4 h-4" />
@@ -160,7 +153,7 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                 setOpen(false);
                 setZenMode(true);
               }}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest hover:bg-tonal-surface-high text-caption font-medium text-chrome transition-colors duration-ae-micro ease-ae-out"
             >
               <span className="flex items-center gap-2">
                 <Maximize2 className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
@@ -180,17 +173,17 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                     type="button"
                     aria-pressed={active}
                     onClick={() => selectMode(opt)}
-                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-colors ${
+                    className={`w-full flex items-center gap-3 p-2.5 rounded-ae-xl text-left transition-colors duration-ae-micro ease-ae-out ${
                       active
-                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/30 text-chrome'
-                        : 'bg-[var(--aether-tonal-surface)]/60 hover:bg-[var(--aether-tonal-surface-high)]'
+                        ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/30 text-chrome'
+                        : 'bg-tonal-surface/60 hover:bg-tonal-surface-high'
                     }`}
                   >
                     <ShellMiniPreview mode={opt.id} active={active} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`text-[12.5px] font-semibold truncate ${
+                          className={`text-caption font-semibold truncate ${
                             active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
                           }`}
                         >
@@ -198,7 +191,7 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                         </span>
                         {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />}
                       </div>
-                      <p className="text-[11px] text-chrome-muted leading-snug line-clamp-2 mt-0.5">
+                      <p className="text-micro text-chrome-muted leading-snug line-clamp-2 mt-0.5">
                         {t(opt.descKey)}
                       </p>
                     </div>
@@ -209,10 +202,10 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
 
             <div className="pt-2.5 border-t border-[var(--aether-tonal-surface-high)] flex items-center justify-between gap-3 px-1">
               <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-chrome">
+                <div className="text-caption font-semibold text-chrome">
                   {t('shell.framedCanvas')}
                 </div>
-                <p className="text-[11px] text-chrome-muted leading-snug">
+                <p className="text-micro text-chrome-muted leading-snug">
                   {t('shell.framedCanvasDesc')}
                 </p>
               </div>

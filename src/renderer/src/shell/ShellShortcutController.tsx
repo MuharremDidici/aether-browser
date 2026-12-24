@@ -90,6 +90,15 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
 
     const findBarOpenRef = useRef(findBarOpen);
     findBarOpenRef.current = findBarOpen;
+    const lastSidebarPanelRef = useRef<Exclude<typeof sidebarPanel, 'none'>>('ai');
+    useEffect(() => {
+      if (sidebarPanel !== 'none') {
+        lastSidebarPanelRef.current = sidebarPanel;
+      }
+    }, [sidebarPanel]);
+    if (sidebarPanel !== 'none') {
+      lastSidebarPanelRef.current = sidebarPanel;
+    }
     const tRef = useRef(t);
     tRef.current = t;
     const onDismissFullscreenChromeRef = useRef(onDismissFullscreenChrome);
@@ -338,7 +347,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
               }
               break;
             case 'view.sidebar':
-              setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'ai');
+              setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : lastSidebarPanelRef.current);
               break;
             case 'view.bookmarksBar':
               await api.settings.update({ showBookmarksBar: !s.showBookmarksBar });

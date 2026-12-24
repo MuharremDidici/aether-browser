@@ -28,6 +28,7 @@ const de: TranslationDictionary = {
   "tabs.noClosedTabs": "Keine kürzlich geschlossenen Tabs.",
   "tabs.filterTabs": "Tabs filtern...",
   "tabs.sleepIdle": "Inaktive schlafen",
+  "tabs.sleepShort": "Ruhen",
   "tabs.hibernated": "Ruhezustand",
   "tabs.duplicate": "Tab duplizieren",
   "tabs.pin": "Tab anheften",
@@ -2042,6 +2043,17 @@ const de: TranslationDictionary = {
   "voice.stopTooltip": "Lokales Sprachdiktat stoppen (Whisper, kein Cloud-Upload)",
   "voice.transcriptPreview": "Transkript",
   "voice.unavailable": "Lokales Whisper-Sprach-Backend ist nicht verfügbar.",
+  "shield.blockedShort": "block.",
+  "extensions.pinToToolbar": "An Symbolleiste anheften",
+  "extensions.unpinFromToolbar": "Von Symbolleiste lösen",
+  "extensions.pinnedBadge": "Angeheftet",
+  "extensions.mv3RuntimeNoticeTitle": "WebView2-MV3-Laufzeithinweis",
+  "extensions.mv3RuntimeNoticeBody": "Aether lädt entpackte MV3-Ordner sowie gepackte .zip- und .crx-Archive über Windows WebView2. Direkte 1-Klick-Installationen aus dem Chrome Web Store, automatische CWS-Updates und nicht unterstützte Chromium-spezifische APIs (Action-Popups, chrome.sidePanel und bestimmte Hintergrund-Hooks) sind in WebView2 nicht verfügbar.",
+  "ai.postureAssist": "Assistenz",
+  "ai.posturePilot": "Pilot",
+  "ai.workComparisonPrompt": "Aether Work-Vergleich über geöffnete Tabs: {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "Tab-Übersicht",
 };
 
 export default de;

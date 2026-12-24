@@ -28,6 +28,7 @@ const ar: TranslationDictionary = {
   "tabs.noClosedTabs": "لا توجد تبويبات مغلقة مؤخراً.",
   "tabs.filterTabs": "تصفية التبويبات...",
   "tabs.sleepIdle": "إسبات الخاملة",
+  "tabs.sleepShort": "سكون",
   "tabs.hibernated": "في وضع الإسبات",
   "tabs.duplicate": "تكرار التبويب",
   "tabs.pin": "تثبيت التبويب",
@@ -2042,6 +2043,17 @@ const ar: TranslationDictionary = {
   "voice.stopTooltip": "إيقاف الإملاء الصوتي المحلي (Whisper، دون رفع للسحابة)",
   "voice.transcriptPreview": "النص المفرّغ",
   "voice.unavailable": "الواجهة الخلفية للصوت المحلي Whisper غير متاحة.",
+  "shield.blockedShort": "محظور",
+  "extensions.pinToToolbar": "تثبيت في شريط الأدوات",
+  "extensions.unpinFromToolbar": "إزالة التثبيت من شريط الأدوات",
+  "extensions.pinnedBadge": "مثبّت",
+  "extensions.mv3RuntimeNoticeTitle": "ملاحظة بيئة تشغيل WebView2 MV3",
+  "extensions.mv3RuntimeNoticeBody": "يقوم Aether بتحميل مجلدات MV3 غير المضغوطة وحزم .zip / .crx عبر Windows WebView2. التثبيت المباشر بنقرة واحدة من سوق Chrome الإلكتروني والتحديثات التلقائية وواجهات برمجة التطبيقات الخاصة بـ Chromium غير المدعومة (نوافذ الإجراءات المنبثقة وchrome.sidePanel وبعض خطافات الخلفية) غير متوفرة في WebView2.",
+  "ai.postureAssist": "مساعد",
+  "ai.posturePilot": "تجريبي آلي",
+  "ai.workComparisonPrompt": "مقارنة Aether Work عبر علامات التبويب المفتوحة: {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "نظرة عامة على التبويبات",
 };
 
 export default ar;

@@ -46,10 +46,10 @@ const FRAME_SIZE_CLASS: Record<SiteFaviconSize, string> = {
 };
 
 const BADGE_SIZE_CLASS: Record<SiteFaviconSize, string> = {
-  xs: 'w-3.5 h-3.5 rounded-[4px] text-[11px]',
-  sm: 'w-4 h-4 rounded-[5px] text-[11px]',
-  md: 'w-[18px] h-[18px] rounded-[5px] text-[11px]',
-  lg: 'w-6 h-6 rounded-[7px] text-[12px]',
+  xs: 'w-3.5 h-3.5 rounded-ae-xs text-micro',
+  sm: 'w-4 h-4 rounded-ae-sm text-micro',
+  md: 'w-[18px] h-[18px] rounded-ae-sm text-micro',
+  lg: 'w-6 h-6 rounded-ae-md text-caption',
 };
 
 /**
@@ -615,8 +615,8 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
   // 4. Validated real favicon image (zero lazy-load stall, zero sticky error state)
   if (isSafeChromeImageSrc(src) && failedSrc !== src) {
     const imgClass = framed
-      ? `${iconSizeClass} rounded-[4px] object-contain shrink-0 ${suspendedImgOpacity}`.trim()
-      : `${className ?? `${iconSizeClass} rounded-sm object-contain shrink-0`} ${suspendedImgOpacity}`.trim();
+      ? `${iconSizeClass} rounded-ae-xs object-contain shrink-0 ${suspendedImgOpacity}`.trim()
+      : `${className ?? `${iconSizeClass} rounded-ae-sm object-contain shrink-0`} ${suspendedImgOpacity}`.trim();
     return wrapOpticalFrame(
       <img
         src={src}

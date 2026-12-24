@@ -51,7 +51,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
           aria-label={t('bookmarks.folder')}
           value={selectedFolder ?? ''}
           onChange={(e) => onSelectFolder(e.target.value || null)}
-          className="flex-1 min-w-0 px-3 py-2 rounded-r-lg bg-[var(--aether-tonal-surface-low)] text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="flex-1 min-w-0 px-3 py-2 rounded-ae-lg bg-tonal-surface-low text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <option value="">
             {t('bookmarks.allBookmarks')} ({totalCount})
@@ -67,18 +67,18 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
   }
 
   return (
-    <aside className="w-full md:w-56 md:self-start max-h-48 md:max-h-full shrink-0 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-3 space-y-1 overflow-y-auto">
+    <aside className="w-full md:w-56 md:self-start max-h-48 md:max-h-full shrink-0 rounded-ae-2xl bg-tonal-surface-low p-3 space-y-1 overflow-y-auto">
       <button
         type="button"
         onClick={() => onSelectFolder(null)}
-        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-r-lg text-[12px] font-medium transition-colors ${
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg text-caption font-medium transition-colors ${
           selectedFolder === null
-            ? 'bg-tonal-tile text-chrome font-semibold shadow-[var(--aether-shadow-rest)]'
-            : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+            ? 'bg-tonal-tile text-chrome font-semibold shadow-ae-rest'
+            : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
         }`}
       >
         <span className="truncate">{t('bookmarks.allBookmarks')}</span>
-        <span className="font-mono text-[11px] tabular-nums opacity-75">{totalCount}</span>
+        <span className="font-mono text-micro tabular-nums opacity-75">{totalCount}</span>
       </button>
 
       {folders.map((f) => {
@@ -106,18 +106,18 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') onCancelRename();
                 }}
-                className="flex-1 min-w-0 px-2 py-1 rounded-r-md bg-chrome-bg border border-accent text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="flex-1 min-w-0 px-2 py-1 rounded-ae-md bg-chrome-bg border border-accent text-micro focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
               <button
                 type="submit"
-                className="px-2 py-1 rounded-r-md bg-accent text-[var(--aether-accent-fg)] text-[11px] shrink-0"
+                className="aether-btn-primary px-2 py-1 rounded-ae-md text-micro shrink-0"
               >
                 {t('common.save')}
               </button>
               <button
                 type="button"
                 onClick={onCancelRename}
-                className="px-1.5 py-1 rounded-r-md bg-chrome-elevated text-chrome-muted hover:text-chrome text-[11px] shrink-0"
+                className="aether-btn-secondary px-1.5 py-1 rounded-ae-md text-micro shrink-0"
               >
                 {t('common.cancel')}
               </button>
@@ -128,10 +128,10 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
         return (
           <div
             key={f}
-            className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-r-lg text-[12px] transition-colors ${
+            className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-ae-lg text-caption transition-colors ${
               selectedFolder === f
-                ? 'bg-tonal-tile text-chrome font-semibold shadow-[var(--aether-shadow-rest)]'
-                : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                ? 'bg-tonal-tile text-chrome font-semibold shadow-ae-rest'
+                : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface'
             }`}
           >
             <button
@@ -147,14 +147,14 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                 <button
                   type="button"
                   onClick={() => onConfirmDelete(f)}
-                  className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                  className="aether-btn-danger px-1.5 py-0.5 rounded-ae-xs text-micro"
                 >
                   {t('common.confirm')}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelDelete}
-                  className="px-1 py-0.5 rounded bg-chrome-elevated text-[11px]"
+                  className="aether-btn-secondary px-1 py-0.5 rounded-ae-xs text-micro"
                 >
                   {t('common.cancel')}
                 </button>
@@ -162,7 +162,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
             ) : (
               <div className="flex items-center gap-0.5 shrink-0">
                 <span
-                  className={`text-[11px] tabular-nums opacity-75 ${
+                  className={`text-micro tabular-nums opacity-75 ${
                     !isDefault ? 'sm:group-hover:hidden group-focus-within:hidden' : ''
                   }`}
                 >
@@ -175,7 +175,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                       aria-label={`${t('bookmarks.folderRename')}: ${f}`}
                       title={t('bookmarks.folderRename')}
                       onClick={() => onStartRename(f)}
-                      className="p-0.5 rounded hover:bg-chrome-elevated text-chrome-muted hover:text-chrome"
+                      className="p-0.5 rounded-ae-xs hover:bg-chrome-elevated text-chrome-muted hover:text-chrome"
                     >
                       <Edit2 className="w-3 h-3" />
                     </button>
@@ -184,7 +184,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                       aria-label={`${t('bookmarks.folderDelete')}: ${f}`}
                       title={t('bookmarks.folderDelete')}
                       onClick={() => onRequestDelete(f)}
-                      className="p-0.5 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                      className="p-0.5 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

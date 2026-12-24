@@ -122,13 +122,13 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               aria-label={t('tabs.newGroup')}
               title={t('tabs.newGroup')}
               onClick={handleToggleNewGroup}
-              className={`btn-ghost w-5 h-5 rounded-md transition-[background-color,color,transform] active:scale-[0.92] ${
+              className={`btn-ghost w-6 h-6 rounded-ae-sm transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.92] ${
                 newGroupOpen
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome'
               }`}
             >
-              <FolderPlus className="w-3 h-3" strokeWidth={1.75} />
+              <FolderPlus className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
             {essentialsAndTodayEnabled && (
               <button
@@ -136,9 +136,9 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                 aria-label={t('spaces.archiveToday')}
                 title={t('spaces.archiveToday')}
                 onClick={() => void handleArchiveToday()}
-                className="btn-ghost w-5 h-5 rounded-md text-chrome-muted hover:text-chrome transition-[background-color,color,transform] active:scale-[0.92]"
+                className="btn-ghost w-6 h-6 rounded-ae-sm text-chrome-muted hover:text-chrome transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.92]"
               >
-                <Archive className="w-3 h-3" strokeWidth={1.75} />
+                <Archive className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             )}
             <button
@@ -147,15 +147,15 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               aria-label={`${essentialsAndTodayEnabled ? t('spaces.today') : t('tabs.recentlyClosed')} · ${t('tabs.reopenClosed')}`}
               title={t('tabs.reopenClosed')}
               onClick={() => void handleToggleArchivedDrawer()}
-              className={`btn-ghost w-5 h-5 rounded-md transition-[background-color,color,transform] active:scale-[0.92] ${
+              className={`btn-ghost w-6 h-6 rounded-ae-sm transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.92] ${
                 archivedDrawerOpen
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome'
               }`}
             >
-              <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+              <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
-            <span className="font-mono text-[11px] font-medium tabular-nums text-chrome-muted px-1">
+            <span className="font-mono text-micro font-medium tabular-nums text-chrome-muted px-1">
               {todayTabCount}
             </span>
           </div>
@@ -171,7 +171,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                 setNewGroupOpen(false);
               }
             }}
-            className="mx-0.5 mb-1.5 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-2"
+            className="mx-0.5 mb-1.5 p-2 rounded-ae-xl bg-tonal-surface border border-chrome space-y-2"
           >
             <input
               ref={groupInputRef}
@@ -180,7 +180,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               onChange={(e) => setGroupNameDraft(e.target.value)}
               placeholder={t('tabs.groupNamePlaceholder')}
               aria-label={t('tabs.groupNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-lg bg-chrome-input border border-chrome text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5">
@@ -209,14 +209,14 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                 <button
                   type="button"
                   onClick={() => setNewGroupOpen(false)}
-                  className="btn-ghost px-1.5 h-6 rounded-md text-[11px] font-medium text-chrome-muted hover:text-chrome"
+                  className="btn-ghost px-1.5 h-6 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-chrome"
                 >
                   {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={!groupNameDraft.trim()}
-                  className="px-2 h-6 rounded-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 transition-opacity"
+                  className="px-2 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:bg-tonal-indigo-hover disabled:opacity-45 transition-colors duration-ae-micro ease-ae-out"
                 >
                   {t('common.save')}
                 </button>
@@ -228,16 +228,16 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
         {archivedDrawerOpen && (
           <div
             data-today-archived-drawer="true"
-            className="mx-0.5 mb-1.5 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
+            className="mx-0.5 mb-1.5 p-2 rounded-ae-xl bg-tonal-surface border border-chrome space-y-1.5"
           >
             <div className="flex items-center justify-between">
               <span className="aether-sidebar-eyebrow">{t('tabs.recentlyClosed')}</span>
-              <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+              <span className="font-mono text-micro tabular-nums text-chrome-muted">
                 {archivedEntries.length}
               </span>
             </div>
             {archivedEntries.length === 0 ? (
-              <p className="text-[11px] text-chrome-muted py-1">{t('tabs.noClosedTabs')}</p>
+              <p className="text-micro text-chrome-muted py-1">{t('tabs.noClosedTabs')}</p>
             ) : (
               <div className="space-y-0.5 max-h-32 overflow-y-auto">
                 {archivedEntries.slice(0, 8).map((entry, idx) => {
@@ -256,7 +256,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                           })
                           .catch(() => showToast(t('common.actionFailed'), 'error'));
                       }}
-                      className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-[11.5px] text-start text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+                      className="w-full flex items-center gap-2 px-1.5 py-1 rounded-ae-md text-micro text-start text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors duration-ae-micro ease-ae-out"
                     >
                       <SiteFavicon
                         src={entry.favicon}

@@ -175,22 +175,22 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
       <section
         data-testid="pilot-run-timeline"
         aria-label={tl('pilot.runTimelineLabel', 'Pilot agent run timeline')}
-        className="rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px] text-chrome"
+        className="rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest p-2.5 space-y-2 text-micro text-chrome"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-1.5 min-w-0 flex-1">
             <Cpu
               aria-hidden="true"
-              className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--aether-tonal-indigo)]"
+              className="w-3.5 h-3.5 shrink-0 mt-0.5 text-tonal-indigo"
             />
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="font-semibold text-[11px] text-chrome truncate" title={run.goal}>
+              <div className="font-semibold text-micro text-chrome truncate" title={run.goal}>
                 {run.goal}
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
                   data-testid="pilot-run-status"
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold leading-none ${statusMeta.className}`}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm text-micro font-semibold leading-none ${statusMeta.className}`}
                 >
                   {run.status === 'running' && (
                     <Loader2
@@ -200,7 +200,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                   )}
                   <span>{statusMeta.label}</span>
                 </span>
-                <span className="font-mono tabular-nums text-[11px] text-chrome-muted">
+                <span className="font-mono tabular-nums text-micro text-chrome-muted">
                   {run.stepsUsed} / {run.maxSteps}
                 </span>
               </div>
@@ -214,7 +214,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                 onClick={onCancel}
                 aria-label={stopLabel}
                 title={stopLabel}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold transition-opacity"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg hover:opacity-90 text-micro font-semibold transition-opacity"
               >
                 <Square aria-hidden="true" className="w-2.5 h-2.5 fill-current" />
                 <span>{stopLabel}</span>
@@ -225,7 +225,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                 onClick={onDismiss}
                 aria-label={dismissLabel}
                 title={dismissLabel}
-                className="inline-flex items-center justify-center w-6 h-6 rounded-[8px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-ae-sm text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
               >
                 <X aria-hidden="true" className="w-3.5 h-3.5" />
               </button>
@@ -237,7 +237,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
               aria-label={toggleStepsLabel}
               title={toggleStepsLabel}
               onClick={() => setExpanded((prev) => !prev)}
-              className="inline-flex items-center justify-center w-6 h-6 rounded-[8px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-ae-sm text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
             >
               {expanded ? (
                 <ChevronUp aria-hidden="true" className="w-3.5 h-3.5" />
@@ -254,10 +254,10 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
           aria-valuemin={0}
           aria-valuemax={safeMaxSteps}
           aria-valuenow={clampedUsed}
-          className="h-1.5 w-full rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
+          className="h-1.5 w-full rounded-ae-pill bg-tonal-surface overflow-hidden"
         >
           <div
-            className="h-full w-full origin-left transition-transform duration-150"
+            className="h-full w-full origin-left transition-transform duration-ae-state"
             style={{
               backgroundColor: statusMeta.barColor,
               transform: `scaleX(${progressRatio})`,
@@ -269,7 +269,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
           <div
             role="status"
             data-testid="pilot-checkpoint-banner"
-            className="flex items-start gap-1.5 px-2 py-1.5 rounded-[8px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro font-medium"
           >
             <ShieldAlert aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
@@ -279,7 +279,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         )}
 
         {run.status === 'budget-exhausted' && (
-          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-[8px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px]">
+          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro">
             <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
               {tl('pilot.runBudgetReached', 'Step budget reached before completion.')}
@@ -288,7 +288,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         )}
 
         {run.status === 'failed' && run.error && (
-          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-[8px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] break-words">
+          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro break-words">
             <XCircle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{run.error}</span>
           </div>
@@ -297,7 +297,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         {expanded && (
           <div id={stepsRegionId} className="pt-1 border-t border-[var(--aether-border)]">
             {run.steps.length === 0 ? (
-              <p className="text-[11px] text-chrome-muted py-0.5">
+              <p className="text-micro text-chrome-muted py-0.5">
                 {active
                   ? tl('pilot.runWaitingStep', 'Waiting for first step…')
                   : tl('pilot.runNoSteps', 'No steps recorded.')}
@@ -309,29 +309,29 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                   return (
                     <li
                       key={`${step.stepIndex}-${step.timestampMs}`}
-                      className="flex items-start gap-1.5 px-2 py-1.5 rounded-[8px] bg-[var(--aether-tonal-surface)]"
+                      className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-tonal-surface"
                     >
                       {renderStepIcon(step.status, tier)}
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center gap-1 flex-wrap">
-                          <span className="font-mono tabular-nums text-[11px] font-semibold text-chrome-muted shrink-0">
+                          <span className="font-mono tabular-nums text-micro font-semibold text-chrome-muted shrink-0">
                             #{step.stepIndex}
                           </span>
                           {step.toolName && (
                             <span
                               title={step.toolName}
-                              className="px-1.5 py-0.5 rounded-[6px] bg-tonal-tile border border-[var(--aether-border)] font-mono text-[11px] text-chrome truncate max-w-[120px] leading-none"
+                              className="px-1.5 py-0.5 rounded-ae-xs bg-tonal-tile border border-[var(--aether-border)] font-mono text-micro text-chrome truncate max-w-[120px] leading-none"
                             >
                               {step.toolName}
                             </span>
                           )}
                           <span
-                            className={`px-1.5 py-0.5 rounded-full font-mono text-[11px] font-semibold leading-none shrink-0 ${getRiskTierBadgeClass(tier)}`}
+                            className={`px-1.5 py-0.5 rounded-ae-sm font-mono text-micro font-semibold leading-none shrink-0 ${getRiskTierBadgeClass(tier)}`}
                           >
                             T{tier}
                           </span>
                         </div>
-                        <p className="text-[11px] text-chrome-secondary leading-snug break-words">
+                        <p className="text-micro text-chrome-secondary leading-snug break-words">
                           {step.summary}
                         </p>
                       </div>

@@ -103,9 +103,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         role="alert"
         className="flex flex-col items-center justify-center w-full h-full min-h-[200px] p-6 bg-chrome-bg text-chrome"
       >
-        <div className="w-full max-w-md rounded-2xl bg-chrome-surface border border-chrome p-6 shadow-lg space-y-4 text-center">
+        <div className="w-full max-w-md rounded-ae-2xl bg-chrome-surface border border-chrome p-6 shadow-ae-flyout space-y-4 text-center">
           <div
-            className="mx-auto flex items-center justify-center w-11 h-11 rounded-xl border"
+            className="mx-auto flex items-center justify-center w-11 h-11 rounded-ae-xl border"
             style={{
               backgroundColor: 'var(--aether-danger-bg)',
               borderColor: 'var(--aether-danger-border)',
@@ -115,10 +115,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-[15px] font-bold text-chrome">{title}</h2>
-            <p className="text-[12px] text-chrome-muted leading-relaxed">{description}</p>
+            <h2 className="text-subhead font-bold text-chrome">{title}</h2>
+            <p className="text-caption text-chrome-muted leading-relaxed">{description}</p>
             {this.state.errorMessage && (
-              <p className="mt-2 px-2.5 py-1.5 rounded-lg bg-chrome-elevated border border-chrome font-mono text-[11px] text-chrome-muted break-words">
+              <p className="mt-2 px-2.5 py-1.5 rounded-ae-lg bg-chrome-elevated border border-chrome font-mono text-micro text-chrome-muted break-words">
                 {this.state.errorMessage}
               </p>
             )}
@@ -126,7 +126,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <button
             type="button"
             onClick={this.handleReload}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 transition-opacity"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-ae-xl bg-accent text-[var(--aether-accent-fg)] text-caption font-semibold hover:opacity-90 transition-opacity"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             {reloadLabel}

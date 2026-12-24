@@ -129,7 +129,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-aether-cutout-persistent="true"
             aria-hidden="true"
             onMouseEnter={handleRevealOnHover}
-            className="fixed top-0 left-1/2 -translate-x-1/2 z-40 h-[6px] w-[min(480px,50vw)] bg-transparent"
+            className="fixed top-0 left-1/2 -translate-x-1/2 z-popover h-[6px] w-[min(480px,50vw)] bg-transparent"
           />
         )}
 
@@ -140,12 +140,12 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-exit-hint="true"
             data-aether-cutout="true"
             data-aether-cutout-persistent="true"
-            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-[var(--aether-shadow-modal)] text-[12px] text-chrome select-none"
+            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-ae-modal text-caption text-chrome select-none"
           >
             <button
               type="button"
               onClick={handleExitFullscreen}
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-full px-1"
+              className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-full px-1"
             >
               <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" />
               <span>{t('fullscreen.exitHint')}</span>
@@ -170,7 +170,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-aether-cutout="true"
             data-cutout-interactive="true"
             onMouseLeave={handleLeaveChrome}
-            className="aether-pop-in fixed top-0 inset-x-0 z-40 bg-chrome-bg border-b border-chrome-strong shadow-[var(--aether-shadow-modal)]"
+            className="aether-pop-in fixed top-0 inset-x-0 z-popover bg-chrome-bg border-b border-chrome-strong shadow-ae-modal"
           >
             <div className="flex flex-col w-full">
               {useVerticalAura ? (
@@ -189,7 +189,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
                 <button
                   type="button"
                   onClick={handleExitFullscreen}
-                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-micro font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <Minimize2 className="w-3 h-3 text-accent shrink-0" />
                   <span>{t('fullscreen.exitHint')}</span>
@@ -205,7 +205,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-findbar="true"
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className={`fixed right-3 z-omnibox rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden ${
+            className={`fixed right-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden ${
               chromeRevealed ? 'top-[86px]' : 'top-3'
             }`}
           >

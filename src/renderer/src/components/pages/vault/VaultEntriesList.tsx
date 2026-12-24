@@ -1,14 +1,12 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import { ArrowUpDown, KeyRound, Plus, Search, X } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
+import { EmptyState } from '../../ui/EmptyState';
+import { VaultEntryCard } from '../../vault/VaultEntryCard';
 import type { VaultEntriesController } from './useVaultEntries';
 import { VaultEntryDetail } from './VaultEntryDetail';
 import type { DetailCopyField, EntryQuickFilter, EntrySortOption } from './vaultTypes';
-
-const VaultEntryCard = lazy(() =>
-  import('../../vault/VaultEntryCard').then((m) => ({ default: m.VaultEntryCard }))
-);
 
 export interface VaultEntriesListProps {
   compact: boolean;
@@ -112,9 +110,9 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
   };
 
   const filterToolbar = onChangeSearch ? (
-    <div className="space-y-2 shrink-0 pb-2 border-b border-[var(--aether-border)]">
+    <div className="space-y-2 shrink-0 pb-2 border-b border-chrome">
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-2 h-8.5 px-2.5 rounded-r-lg bg-tonal-tile border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] flex-1 min-w-0">
+        <div className="flex items-center gap-2 h-8.5 px-2.5 rounded-ae-lg bg-tonal-tile border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-ae-rest flex-1 min-w-0">
           <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
           <input
             ref={searchInputRef}
@@ -122,7 +120,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
             value={search}
             onChange={(e) => onChangeSearch(e.target.value)}
             placeholder={t('vault.searchPlaceholder')}
-            className="flex-1 min-w-0 bg-transparent text-[12px] outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
           />
           {search.length > 0 && (
             <button
@@ -144,7 +142,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
               aria-label={t('vault.sortRecentUsed')}
               value={sortBy}
               onChange={(e) => onChangeSortBy(e.target.value as EntrySortOption)}
-              className="h-8.5 ps-6 pe-2 rounded-r-lg bg-tonal-tile text-[11px] font-medium text-chrome shadow-[var(--aether-shadow-rest)] border border-transparent focus:border-[var(--aether-tonal-indigo)] outline-none"
+              className="h-8.5 ps-6 pe-2 rounded-ae-lg bg-tonal-tile text-micro font-medium text-chrome shadow-ae-rest border border-transparent focus:border-[var(--aether-tonal-indigo)] outline-none"
             >
               <option value="lastUsed">{t('vault.sortRecentUsed')}</option>
               <option value="updated">{t('vault.sortRecentUpdated')}</option>
@@ -169,9 +167,9 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
               type="button"
               aria-pressed={quickFilter === id}
               onClick={() => onChangeQuickFilter(id)}
-              className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+              className={`px-2 py-0.5 rounded-full text-micro font-medium transition-colors ${
                 quickFilter === id
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo'
                   : 'bg-tonal-tile text-chrome-muted hover:text-chrome'
               }`}
             >
@@ -188,10 +186,10 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onSelectTag(active ? null : tag)}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+                  className={`px-2 py-0.5 rounded-full text-micro font-medium transition-colors ${
                     active
-                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                      : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
+                      ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-semibold'
+                      : 'bg-tonal-surface text-chrome-secondary hover:text-chrome'
                   }`}
                 >
                   #{tag}
@@ -211,40 +209,44 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
           {showForm && entryFormSlot}
 
           {entriesCount === 0 ? (
-            <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-16 px-6 text-center space-y-3">
-              <div className="w-12 h-12 mx-auto rounded-r-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
-                <KeyRound className="w-6 h-6" />
-              </div>
-              <div className="text-[14px] font-semibold text-chrome">{t('vault.empty')}</div>
-              <p className="text-[12px] text-chrome-muted max-w-sm mx-auto">{t('vault.desc')}</p>
-              <button
-                type="button"
-                onClick={onOpenNewForm}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
-              >
-                <Plus className="w-4 h-4" />
-                {t('vault.newEntry')}
-              </button>
+            <div className="rounded-ae-2xl bg-tonal-surface-low">
+              <EmptyState
+                icon={<KeyRound className="w-5 h-5" />}
+                title={t('vault.empty')}
+                description={t('vault.desc')}
+                action={
+                  <button
+                    type="button"
+                    onClick={onOpenNewForm}
+                    className="aether-btn-primary px-4 py-2"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {t('vault.newEntry')}
+                  </button>
+                }
+              />
             </div>
           ) : filtered.length === 0 ? (
-            <div className="text-center py-12 text-chrome-muted text-[13px] space-y-2.5">
-              <Search className="w-7 h-7 mx-auto opacity-45" />
-              <div>{t('vault.noSearchMatches')}</div>
-              <button
-                type="button"
-                onClick={onClearSearch}
-                className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
-              >
-                {t('common.clear')}
-              </button>
-            </div>
+            <EmptyState
+              compact
+              icon={<Search className="w-5 h-5" />}
+              title={t('vault.noSearchMatches')}
+              action={
+                <button
+                  type="button"
+                  onClick={onClearSearch}
+                  className="aether-btn-secondary px-3.5 py-1.5"
+                >
+                  {t('common.clear')}
+                </button>
+              }
+            />
           ) : (
-            <Suspense fallback={null}>
-              <div
-                ref={compactVirtual.containerRef}
-                onScroll={compactVirtual.onScroll}
-                className="flex-1 overflow-y-auto min-h-0"
-              >
+            <div
+              ref={compactVirtual.containerRef}
+              onScroll={compactVirtual.onScroll}
+              className="flex-1 overflow-y-auto min-h-0"
+            >
                 <div style={{ height: compactVirtual.totalHeight, position: 'relative' }}>
                   <div
                     style={{ transform: `translateY(${compactVirtual.offsetY}px)` }}
@@ -277,8 +279,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
                     })}
                   </div>
                 </div>
-              </div>
-            </Suspense>
+            </div>
           )}
         </div>
       </div>
@@ -291,7 +292,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
       {/* Middle Column: Search + Sort + Filter Chips + Entry List */}
       <div
         onKeyDown={handleListKeyDown}
-        className="lg:col-span-5 flex flex-col gap-2 min-h-0 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-2.5 overflow-hidden"
+        className="lg:col-span-5 flex flex-col gap-2 min-h-0 rounded-ae-2xl bg-tonal-surface-low p-2.5 overflow-hidden"
       >
         {filterToolbar}
         <div
@@ -300,20 +301,22 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
           className="flex-1 overflow-y-auto min-h-0"
         >
           {filtered.length === 0 ? (
-            <div className="rounded-r-lg bg-tonal-tile text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
-              <Search className="w-7 h-7 mx-auto opacity-45" />
-              <div>{t('vault.noSearchMatches')}</div>
-              <button
-                type="button"
-                onClick={onClearSearch}
-                className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
-              >
-                {t('common.clear')}
-              </button>
-            </div>
+            <EmptyState
+              compact
+              icon={<Search className="w-5 h-5" />}
+              title={t('vault.noSearchMatches')}
+              action={
+                <button
+                  type="button"
+                  onClick={onClearSearch}
+                  className="aether-btn-secondary px-3.5 py-1.5"
+                >
+                  {t('common.clear')}
+                </button>
+              }
+            />
           ) : (
-            <Suspense fallback={null}>
-              <div style={{ height: masterVirtual.totalHeight, position: 'relative' }}>
+            <div style={{ height: masterVirtual.totalHeight, position: 'relative' }}>
                 <div
                   style={{ transform: `translateY(${masterVirtual.offsetY}px)` }}
                   className="space-y-2"
@@ -347,7 +350,6 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
                   })}
                 </div>
               </div>
-            </Suspense>
           )}
         </div>
       </div>

@@ -55,10 +55,10 @@ export const ControlCenterPill: React.FC<ControlCenterPillProps> = React.memo(
           if (!isOpen) setControlCenterAnchorSource(anchorSource);
           setActivePopover(isOpen ? 'none' : 'control-center');
         }}
-        className={`app-no-drag inline-flex items-center gap-1.5 ${sizeClass} px-2.5 rounded-full text-[11px] font-semibold leading-none shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+        className={`app-no-drag inline-flex items-center gap-1.5 ${sizeClass} px-2.5 rounded-full text-micro font-semibold leading-none shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.97] ${
           isOpen
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-            : `${isEcoSurface ? 'bg-tonal-tile' : 'aether-glass bg-tonal-tile'} text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]`
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
+            : `${isEcoSurface ? 'bg-tonal-tile' : 'aether-glass bg-tonal-tile'} text-chrome-secondary shadow-ae-rest hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]`
         } ${className}`}
       >
         <span

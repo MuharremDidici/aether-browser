@@ -44,10 +44,10 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
 
     return (
       <div
-        className={`group rounded-r-lg px-3.5 py-2.5 text-[12px] leading-relaxed break-words ${
+        className={`group rounded-ae-lg px-3.5 py-2.5 text-caption leading-relaxed break-words ${
           isUser
-            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] ml-6 whitespace-pre-wrap shadow-[var(--aether-shadow-rest)]'
-            : 'bg-tonal-tile text-chrome mr-2 space-y-2 shadow-[var(--aether-shadow-rest)]'
+            ? 'bg-tonal-indigo text-tonal-on-indigo ml-6 whitespace-pre-wrap shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome mr-2 space-y-2 shadow-ae-rest'
         }`}
       >
         {isUser ? (
@@ -64,7 +64,7 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
               <div className="flex items-center justify-between gap-2 pt-1">
                 <span
                   aria-hidden="true"
-                  className="inline-block w-1.5 h-3.5 rounded-sm bg-[var(--aether-tonal-teal)] animate-pulse motion-reduce:animate-none"
+                  className="inline-block w-1.5 h-3.5 rounded-ae-xs bg-tonal-teal aether-streaming-cursor"
                 />
               </div>
             ) : (
@@ -74,10 +74,10 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                   aria-label={copyLabel}
                   title={copyLabel}
                   onClick={() => onCopy(index, message.content)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
                 >
                   {isCopied ? (
-                    <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+                    <Check className="w-3 h-3 text-tonal-teal" />
                   ) : (
                     <Copy className="w-3 h-3" />
                   )}
@@ -90,7 +90,7 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                     aria-label={regenerateLabel}
                     title={regenerateLabel}
                     onClick={() => onRegenerate(index)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-40 transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface disabled:opacity-40 transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>{regenerateLabel}</span>

@@ -28,6 +28,7 @@ const es: TranslationDictionary = {
   "tabs.noClosedTabs": "No hay pestañas cerradas.",
   "tabs.filterTabs": "Filtrar pestañas...",
   "tabs.sleepIdle": "Suspender inactivas",
+  "tabs.sleepShort": "Dormir",
   "tabs.hibernated": "Hibernada",
   "tabs.duplicate": "Duplicar pestaña",
   "tabs.pin": "Fijar pestaña",
@@ -2042,6 +2043,17 @@ const es: TranslationDictionary = {
   "voice.stopTooltip": "Detener dictado por voz local (Whisper, sin subida a la nube)",
   "voice.transcriptPreview": "Transcripción",
   "voice.unavailable": "El backend de voz local Whisper no está disponible.",
+  "shield.blockedShort": "bloq.",
+  "extensions.pinToToolbar": "Fijar en la barra de herramientas",
+  "extensions.unpinFromToolbar": "Desfijar de la barra de herramientas",
+  "extensions.pinnedBadge": "Fijada",
+  "extensions.mv3RuntimeNoticeTitle": "Aviso del entorno WebView2 MV3",
+  "extensions.mv3RuntimeNoticeBody": "Aether carga carpetas MV3 descomprimidas y archivos .zip / .crx mediante Windows WebView2. Las instalaciones directas en un clic desde Chrome Web Store, las actualizaciones automáticas de CWS y las API exclusivas de Chromium no compatibles (ventanas emergentes de acción, chrome.sidePanel y ciertos ganchos en segundo plano) no están disponibles en WebView2.",
+  "ai.postureAssist": "Asistencia",
+  "ai.posturePilot": "Piloto",
+  "ai.workComparisonPrompt": "Comparación de Aether Work entre pestañas abiertas: {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "Resumen de pestañas",
 };
 
 export default es;

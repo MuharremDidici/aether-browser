@@ -164,7 +164,7 @@ export const GlanceOverlay: React.FC = () => {
       maxWidthClassName="max-w-3xl"
       scrim={true}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center overflow-hidden">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center overflow-hidden">
           {view.faviconUrl ? (
             <img
               src={view.faviconUrl}
@@ -185,7 +185,7 @@ export const GlanceOverlay: React.FC = () => {
             onClick={() => void handleCopyCleanUrl()}
             title={t('qr.copyClean')}
             aria-label={t('qr.copyClean')}
-            className="btn-ghost h-7 px-2 rounded-lg text-[11px] font-medium gap-1 text-chrome-secondary hover:text-chrome disabled:opacity-45"
+            className="btn-ghost h-7 px-2 rounded-ae-md text-micro font-medium gap-1 text-chrome-secondary hover:text-chrome disabled:opacity-45"
           >
             <Copy className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{t('qr.copyClean')}</span>
@@ -196,7 +196,7 @@ export const GlanceOverlay: React.FC = () => {
             onClick={() => void handleOpenInSplit()}
             title={t('glance.openInSplit')}
             aria-label={t('glance.openInSplit')}
-            className="btn-ghost h-7 px-2 rounded-lg text-[11px] font-medium gap-1 text-chrome-secondary hover:text-chrome disabled:opacity-45"
+            className="btn-ghost h-7 px-2 rounded-ae-md text-micro font-medium gap-1 text-chrome-secondary hover:text-chrome disabled:opacity-45"
           >
             <Columns2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{t('glance.openInSplit')}</span>
@@ -207,7 +207,7 @@ export const GlanceOverlay: React.FC = () => {
             onClick={() => void handleExpandToTab()}
             title={t('glance.expandToTab')}
             aria-label={t('glance.expandToTab')}
-            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45"
+            className="aether-btn-primary h-7 px-2.5 rounded-ae-md text-micro gap-1"
           >
             <Maximize2 className="w-3.5 h-3.5" />
             <span>{t('glance.expandToTab')}</span>
@@ -215,13 +215,13 @@ export const GlanceOverlay: React.FC = () => {
         </div>
       }
       footer={
-        <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted">
+        <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
           <span className="truncate">{t('glance.openHint')}</span>
           <button
             type="button"
             disabled={busy}
             onClick={() => void handleClose()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11px] font-medium shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0 transition-colors duration-ae-micro ease-ae-out"
           >
             <X className="w-3 h-3" />
             <span>{t('glance.close')}</span>
@@ -231,30 +231,30 @@ export const GlanceOverlay: React.FC = () => {
     >
       <div
         data-aether-glance-frame="true"
-        className="p-5 min-h-[300px] flex flex-col justify-between gap-4 bg-[var(--aether-tonal-surface-lowest)]"
+        className="p-5 min-h-[300px] flex flex-col justify-between gap-4 bg-tonal-surface-lowest"
       >
-        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome">
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-xl bg-tonal-surface border border-chrome">
           <div className="flex items-center gap-2 min-w-0">
             {!safeUrl ? (
-              <ShieldAlert className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />
+              <ShieldAlert className="w-3.5 h-3.5 text-status-danger-fg shrink-0" />
             ) : isHttps ? (
-              <Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+              <Lock className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
             ) : (
               <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
             )}
-            <span className="text-[12px] font-mono text-chrome truncate">{safeUrl || targetUrl}</span>
+            <span className="text-caption font-mono text-chrome truncate">{safeUrl || targetUrl}</span>
           </div>
           {view.loading && (
             <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
           )}
         </div>
 
-        <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-chrome bg-[var(--aether-tonal-surface)]/45">
+        <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-ae-xl bg-tonal-surface/65">
           <div
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center mb-3 ${
+            className={`w-11 h-11 rounded-ae-xl flex items-center justify-center mb-3 ${
               safeUrl
                 ? 'bg-accent-soft text-accent'
-                : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                : 'bg-status-danger-bg text-status-danger-fg'
             }`}
           >
             {safeUrl ? <Eye className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
@@ -262,7 +262,7 @@ export const GlanceOverlay: React.FC = () => {
           <p className="text-[14px] font-semibold text-chrome max-w-md truncate">
             {safeUrl ? view.title || host || t('glance.title') : t('common.actionFailed')}
           </p>
-          <p className="text-[12px] text-chrome-muted mt-1 max-w-md break-all">
+          <p className="text-caption text-chrome-muted mt-1 max-w-md break-all">
             {safeUrl ? host || safeUrl : targetUrl}
           </p>
         </div>

@@ -41,7 +41,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
   return (
     <SettingCard title={t('filters.title')}>
       <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-        <span className="font-mono text-[12px] font-semibold text-[var(--aether-tonal-teal)] tabular-nums">
+        <span className="font-mono text-caption font-semibold text-[var(--aether-tonal-teal)] tabular-nums">
           {filterStatus
             ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
             : '—'}
@@ -50,27 +50,27 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
           type="button"
           disabled={updatingLists}
           onClick={() => void onUpdateLists()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin' : ''}`} />
           {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
         </button>
       </div>
       {filterStatus && filterStatus.lists.length > 0 && (
-        <div className="divide-y divide-[var(--aether-border)] rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden">
+        <div className="divide-y divide-[var(--aether-border)] rounded-ae-lg bg-tonal-tile shadow-ae-rest overflow-hidden">
           {filterStatus.lists.map((fl) => {
             const isEnabled = fl.enabled ?? !disabledFilterLists.includes(fl.id);
             const updatedMs = normalizeTimestampMs(fl.updatedAt);
             return (
               <div
                 key={fl.id}
-                className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]"
+                className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-caption"
               >
                 <div className="min-w-0 flex-1">
                   <div className={`font-medium truncate ${isEnabled ? '' : 'opacity-50'}`}>
                     {fl.name}
                   </div>
-                  <div className="text-[11px] font-mono text-chrome-muted tabular-nums">
+                  <div className="text-micro font-mono text-chrome-muted tabular-nums">
                     {fl.ruleCount > 0 ? formatNumber(fl.ruleCount, lang) : t('common.active')}
                     {updatedMs > 0 ? ` · ${formatDate(updatedMs, lang)}` : ''}
                   </div>
@@ -94,7 +94,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
       >
         <label
           htmlFor="settings-custom-filter-url"
-          className="block text-[11px] font-medium text-chrome-muted"
+          className="block text-micro font-medium text-chrome-muted"
         >
           {t('filters.customListUrlLabel')}
         </label>
@@ -106,12 +106,12 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
             onChange={(e) => onCustomFilterUrlInputChange(e.target.value)}
             disabled={customFilterBusy}
             placeholder={t('filters.customListPlaceholder')}
-            className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           />
           <button
             type="submit"
             disabled={customFilterBusy}
-            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0 disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('common.add')}
@@ -122,7 +122,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
             {customFilterUrls.map((url) => (
               <div
                 key={url}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
               >
                 <span className="truncate">{url}</span>
                 <button
@@ -130,7 +130,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
                   disabled={customFilterBusy}
                   aria-label={`${t('common.delete')} ${url}`}
                   onClick={() => void onRemoveCustomUrl(url)}
-                  className="p-1 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 disabled:opacity-50"
+                  className="p-1 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 disabled:opacity-50"
                 >
                   <X className="w-3 h-3" />
                 </button>

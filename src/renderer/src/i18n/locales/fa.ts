@@ -28,6 +28,7 @@ const fa: TranslationDictionary = {
   "tabs.noClosedTabs": "برگه اخیراً بسته‌شده‌ای وجود ندارد.",
   "tabs.filterTabs": "فیلتر برگه‌ها...",
   "tabs.sleepIdle": "به خواب بردن غیرفعال‌ها",
+  "tabs.sleepShort": "خواب",
   "tabs.hibernated": "در حالت خواب",
   "tabs.duplicate": "تکثیر برگه",
   "tabs.pin": "سنجاق کردن برگه",
@@ -2042,6 +2043,17 @@ const fa: TranslationDictionary = {
   "voice.stopTooltip": "توقف دیکته صوتی محلی (Whisper، بدون آپلود ابری)",
   "voice.transcriptPreview": "متن تبدیل‌شده",
   "voice.unavailable": "بک‌اند صوتی محلی Whisper در دسترس نیست.",
+  "shield.blockedShort": "مسدود",
+  "extensions.pinToToolbar": "سنجاق به نوار ابزار",
+  "extensions.unpinFromToolbar": "برداشتن سنجاق از نوار ابزار",
+  "extensions.pinnedBadge": "سنجاق‌شده",
+  "extensions.mv3RuntimeNoticeTitle": "نکته محیط اجرای WebView2 MV3",
+  "extensions.mv3RuntimeNoticeBody": "Aether پوشه‌های MV3 استخراج‌شده و آرشیوهای .zip / .crx را از طریق Windows WebView2 بارگذاری می‌کند. نصب مستقیم با یک کلیک از Chrome Web Store، به‌روزرسانی خودکار CWS و APIهای اختصاصی Chromium که پشتیبانی نمی‌شوند (پنجره‌های بازشو عملیات، chrome.sidePanel و برخی هوک‌های پس‌زمینه) در WebView2 در دسترس نیستند.",
+  "ai.postureAssist": "دستیار",
+  "ai.posturePilot": "خودکار",
+  "ai.workComparisonPrompt": "مقایسه Aether Work میان زبانه‌های باز: {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "نمای کلی زبانه‌ها",
 };
 
 export default fa;

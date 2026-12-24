@@ -12,24 +12,17 @@ import {
 import type { BrowserProfile } from '@shared/types';
 import { useProfiles, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { getContrastTextColor } from '../../utils/theme';
+import { ACCENT_PRESETS, getContrastTextColor } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { PageHeader } from '../ui/PageHeader';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 
-const PROFILE_COLOR_SWATCHES = [
-  '#2563EB',
-  '#10b981',
-  '#06b6d4',
-  '#f59e0b',
-  '#f43f5e',
-  '#6366f1',
-  '#ec4899',
-  '#0ea5e9',
-] as const;
+const DEFAULT_PROFILE_COLOR: string = ACCENT_PRESETS[0]!.hex;
+const PROFILE_COLOR_SWATCHES: readonly string[] = ACCENT_PRESETS.slice(0, 8).map((p) => p.hex);
 
 const PROFILE_BADGE_OPTIONS = ['', '💼', '🎮', '🧪', '🎨', '🛡️', '🚀', '📚'] as const;
 
@@ -74,11 +67,11 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
+      className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
     >
       <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{title}</div>
       <label className="block space-y-1">
-        <span className="text-[11px] font-medium text-chrome-muted">
+        <span className="text-micro font-medium text-chrome-muted">
           {t('profiles.nameLabel')}
         </span>
         <input
@@ -89,12 +82,12 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
           onChange={(e) => onNameChange(e.target.value)}
           placeholder={t('profiles.namePlaceholder')}
           maxLength={64}
-          className="aether-input w-full px-2.5 py-1.5 text-[12px]"
+          className="aether-input w-full px-2.5 py-1.5 text-caption"
         />
       </label>
 
       <div className="space-y-1">
-        <span className="block text-[11px] font-medium text-chrome-muted">
+        <span className="block text-micro font-medium text-chrome-muted">
           {t('profiles.avatarEmoji')}
         </span>
         <div className="grid grid-cols-8 gap-1">
@@ -109,15 +102,15 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
                 aria-label={isMonogram ? t('profiles.avatarEmoji') : emoji}
                 aria-pressed={selected}
                 onClick={() => onAvatarEmojiChange(emoji)}
-                className={`h-7 rounded-[8px] text-[13px] flex items-center justify-center transition-colors ${
+                className={`h-7 rounded-ae-md text-body flex items-center justify-center transition-colors ${
                   selected
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
+                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
                     : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
                 }`}
               >
                 {isMonogram ? (
                   monogramText ? (
-                    <span className="text-[11px] font-semibold tracking-tight">{monogramText}</span>
+                    <span className="text-micro font-semibold tracking-tight">{monogramText}</span>
                   ) : (
                     <User className="w-3.5 h-3.5" />
                   )
@@ -131,7 +124,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
       </div>
 
       <div className="space-y-1">
-        <span className="block text-[11px] font-medium text-chrome-muted">
+        <span className="block text-micro font-medium text-chrome-muted">
           {t('profiles.avatarColor')}
         </span>
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -160,7 +153,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="submit"
           disabled={busy || !name.trim()}
-          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-45"
+          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{submitLabel}</span>
@@ -168,7 +161,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="aether-btn-secondary px-3 py-1.5 text-[11.5px] rounded-r-md"
+          className="aether-btn-secondary px-3 py-1.5 text-micro rounded-ae-md"
         >
           {t('common.cancel')}
         </button>
@@ -191,12 +184,12 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newColor, setNewColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
+  const [newColor, setNewColor] = useState<string>(DEFAULT_PROFILE_COLOR);
   const [newEmoji, setNewEmoji] = useState<string>('');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [editColor, setEditColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
+  const [editColor, setEditColor] = useState<string>(DEFAULT_PROFILE_COLOR);
   const [editEmoji, setEditEmoji] = useState<string>('');
 
   const [busy, setBusy] = useState(false);
@@ -205,7 +198,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
     setCreating(false);
     setEditingId(profile.id);
     setEditName(profile.name);
-    setEditColor(profile.avatarColor || PROFILE_COLOR_SWATCHES[0]);
+    setEditColor(profile.avatarColor || DEFAULT_PROFILE_COLOR);
     setEditEmoji(profile.avatarEmoji === '🌐' ? '' : profile.avatarEmoji || '');
   };
 
@@ -307,14 +300,14 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
             );
           }
 
-          const swatchHex = profile.avatarColor || PROFILE_COLOR_SWATCHES[0];
+          const swatchHex = profile.avatarColor || DEFAULT_PROFILE_COLOR;
 
           return (
             <div
               key={profile.id}
               data-profile-id={profile.id}
               data-profile-active={isActive ? 'true' : 'false'}
-              className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
+              className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
                 isActive
                   ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -325,10 +318,10 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                 disabled={busy}
                 aria-label={`${t('profiles.switch')}: ${profile.name}`}
                 onClick={() => void handleSwitch(profile)}
-                className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
                 <span
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-semibold tracking-tight shrink-0 shadow-[var(--aether-shadow-rest)]"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-caption font-semibold tracking-tight shrink-0 shadow-ae-rest"
                   style={{
                     backgroundColor: swatchHex,
                     color: getContrastTextColor(swatchHex),
@@ -341,7 +334,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[12.5px] font-semibold truncate">{profile.name}</span>
+                    <span className="text-caption font-semibold truncate">{profile.name}</span>
                     {isActive && (
                       <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
                         {t('profiles.activeBadge')}
@@ -353,7 +346,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-chrome-muted truncate flex items-center gap-1 mt-0.5">
+                  <div className="text-micro text-chrome-muted truncate flex items-center gap-1 mt-0.5">
                     <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                     <span>{t('profiles.launchWindow')}</span>
                   </div>
@@ -422,7 +415,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
             setEditingId(null);
             setCreating(true);
           }}
-          className="aether-btn-secondary w-full py-1.5 text-[12px]"
+          className="aether-btn-secondary w-full py-1.5 text-caption"
         >
           <Plus className="w-3.5 h-3.5 text-accent" />
           <span>{t('profiles.create')}</span>
@@ -459,17 +452,17 @@ export const ProfileSwitcherPopover: React.FC<ProfileSwitcherPopoverProps> = ({
       anchorRef={anchorRef}
       anchorRect={anchorRef ? undefined : fallbackRect}
       align="end"
-      widthClassName="w-[320px] max-w-[calc(100vw-16px)]"
+      size="sm"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Users className="w-3.5 h-3.5" />
         </div>
       }
       title={t('profiles.title')}
       subtitle={t('profiles.subtitle')}
     >
-      <div className="px-4 py-3">
+      <div className="p-3.5">
         <ProfileSwitcherContent onClose={onClose} />
       </div>
     </AnchoredPopover>
@@ -483,19 +476,13 @@ export const ProfilesPageView: React.FC = () => {
   return (
     <div className="w-full h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome">
       <div className="max-w-2xl mx-auto px-6 py-7 space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-            <Users className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-[20px] font-bold tracking-tight text-chrome">
-              {t('profiles.title')}
-            </h1>
-            <p className="text-[12.5px] text-chrome-muted">{t('profiles.subtitle')}</p>
-          </div>
-        </div>
+        <PageHeader
+          icon={<Users className="w-4 h-4" />}
+          title={t('profiles.title')}
+          subtitle={t('profiles.subtitle')}
+        />
 
-        <div className="p-4 rounded-2xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-bento)]">
+        <div className="p-4 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-bento">
           <ProfileSwitcherContent />
         </div>
       </div>

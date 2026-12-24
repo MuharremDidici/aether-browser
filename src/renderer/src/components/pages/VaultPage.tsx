@@ -47,14 +47,14 @@ const TotpCodeDisplay: React.FC<{
   const { t } = useI18n();
   const period = totp.period || 30;
   return (
-    <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
+    <div className="rounded-ae-lg bg-tonal-surface p-3.5 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <TotpCountdownRing remainingSecs={totp.remainingSecs} expiresAtMs={expiresAtMs} period={period} size={36} />
         <div className="min-w-0">
-          <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="text-micro font-medium text-tonal-teal">
             {t('vault.totpCode')}
           </div>
-          <div className="font-mono text-xl font-bold tracking-[0.2em] text-[var(--aether-tonal-indigo)] tabular-nums mt-0.5">
+          <div className="font-mono text-title font-bold tracking-[0.2em] text-tonal-indigo tabular-nums mt-0.5">
             {formatTotpDisplay(totp.code)}
           </div>
         </div>
@@ -62,7 +62,7 @@ const TotpCodeDisplay: React.FC<{
       <button
         type="button"
         onClick={() => onCopy(totp.code)}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11.5px] font-semibold shrink-0"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
       >
         {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
         {t('vault.totpCopy')}
@@ -334,7 +334,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   if (!status) {
     return (
-      <div className="h-full flex items-center justify-center bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[13px] gap-2.5">
+      <div className="h-full flex items-center justify-center bg-tonal-surface-lowest text-chrome-muted text-body gap-2.5">
         <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
         <span>{t('vault.loading')}</span>
       </div>

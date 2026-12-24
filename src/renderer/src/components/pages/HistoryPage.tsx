@@ -14,6 +14,8 @@ import { useVirtualList } from '../../hooks/useVirtualList';
 import { getGroupColorHex } from '../../utils/theme';
 import { Checkbox } from '../Checkbox';
 import { getLocalizedWorkspaceName } from '../TabItem';
+import { EmptyState } from '../ui/EmptyState';
+import { PageHeader } from '../ui/PageHeader';
 
 const HISTORY_PAGE_SIZE = 50;
 
@@ -332,75 +334,74 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   };
 
   return (
-    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
+    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
       <div
-        className={`${compact ? 'w-full' : 'max-w-4xl mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
+        className={`${compact ? 'w-full' : 'max-w-[1160px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
-        <div className="flex items-center justify-between gap-2.5 flex-wrap shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-              <Clock className="w-4 h-4" />
-            </div>
-            <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] truncate">
-              {t('history.title')}
-            </h1>
-            {entries.length > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-low)] text-[11px] font-mono text-[var(--aether-tonal-teal)] tabular-nums">
+        <PageHeader
+          compact={compact}
+          icon={<Clock className="w-4 h-4" />}
+          title={t('history.title')}
+          badge={
+            entries.length > 0 ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-tonal-surface-low text-micro font-mono text-tonal-teal tabular-nums">
                 {entries.length}
               </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            {effectiveScope !== 'all' && !selectedWsObj?.isPrivate && (
-              confirmClearWs ? (
-                <div className="flex items-center gap-1.5">
+            ) : undefined
+          }
+          actions={
+            <>
+              {effectiveScope !== 'all' && !selectedWsObj?.isPrivate && (
+                confirmClearWs ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setConfirmClearWs(false);
+                        await handleClearWorkspace();
+                      }}
+                      className="aether-btn-danger px-2.5 py-1.5"
+                    >
+                      {t('common.confirm')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearWs(false)}
+                      className="aether-btn-secondary px-2.5 py-1.5"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    onClick={async () => {
-                      setConfirmClearWs(false);
-                      await handleClearWorkspace();
-                    }}
-                    className="px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-semibold"
+                    onClick={() => setConfirmClearWs(true)}
+                    className="aether-btn-secondary px-3 py-1.5"
                   >
-                    {t('common.confirm')}
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {t('history.clearWorkspace')}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearWs(false)}
-                    className="px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px]"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearWs(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome text-[12px] font-medium"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {t('history.clearWorkspace')}
-                </button>
-              )
-            )}
-            <button
-              type="button"
-              onClick={() => setClearDataModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-semibold"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {t('history.clearData')}
-            </button>
-          </div>
-        </div>
+                )
+              )}
+              <button
+                type="button"
+                onClick={() => setClearDataModalOpen(true)}
+                className="aether-btn-danger px-3 py-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {t('history.clearData')}
+              </button>
+            </>
+          }
+        />
 
         {/* Workspace Hybrid Filter Pills / Strict Isolation Notice */}
         {isLockedToActive ? (
-          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[12px] text-[var(--aether-warning-fg)] shrink-0">
+          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-caption text-status-warning-fg shrink-0">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t('history.strictIsolationNotice')}</span>
             {activeWorkspace && (
-              <span className="ml-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome shrink-0">
+              <span className="ml-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome shrink-0">
                 <span
                   className="w-2 h-2 rounded-full"
                   style={{ backgroundColor: getGroupColorHex(activeWorkspace.color) }}
@@ -419,10 +420,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                   type="button"
                   aria-pressed={active}
                   onClick={() => setSelectedScope(ws.id)}
-                  className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-[11px] font-medium transition-colors ${
+                  className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-micro font-medium transition-colors ${
                     active
-                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                      : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
+                      ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                      : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome-muted hover:text-chrome'
                   }`}
                 >
                   <span
@@ -437,10 +438,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
               type="button"
               aria-pressed={effectiveScope === 'all'}
               onClick={() => setSelectedScope('all')}
-              className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-[11px] font-medium transition-colors ${
+              className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-micro font-medium transition-colors ${
                 effectiveScope === 'all'
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                  : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                  : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome-muted hover:text-chrome'
               }`}
             >
               <Globe className="w-3 h-3" />
@@ -449,14 +450,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
           </div>
         )}
 
-        <div className="flex items-center gap-2 h-10 px-3.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)] shrink-0">
+        <div className="flex items-center gap-2 h-10 px-3.5 rounded-ae-lg bg-tonal-surface-low border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-ae-rest shrink-0">
           <Search className="w-4 h-4 text-chrome-muted shrink-0" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('history.searchPlaceholder')}
             aria-label={t('history.searchPlaceholder')}
-            className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body outline-none placeholder:text-chrome-muted"
           />
           {search && (
             <button
@@ -464,7 +465,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onClick={() => setSearch('')}
-              className="p-0.5 rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+              className="p-0.5 rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -477,7 +478,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
               <button
                 type="button"
                 onClick={handleToggleSelectAll}
-                className="px-3 py-1 rounded-r-md bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[11px] font-medium text-chrome"
+                className="px-3 py-1 rounded-ae-md bg-tonal-surface-low hover:bg-tonal-surface text-micro font-medium text-chrome"
               >
                 {selectedIds.size > 0 ? t('history.clearSelection') : t('history.selectAll')}
               </button>
@@ -487,14 +488,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     <button
                       type="button"
                       onClick={() => void handleDeleteSelected()}
-                      className="px-2.5 py-1 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                      className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
                     >
                       {t('common.confirm')} ({selectedIds.size})
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteSelected(false)}
-                      className="px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-surface-low)] text-[11px]"
+                      className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
                     >
                       {t('common.cancel')}
                     </button>
@@ -503,7 +504,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteSelected(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
+                    className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
                   >
                     <Trash2 className="w-3 h-3" />
                     {t('history.deleteSelected', { count: selectedIds.size })}
@@ -523,33 +524,35 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
               {[0, 1, 2, 3, 4].map((idx) => (
                 <div
                   key={idx}
-                  className="h-14 rounded-r-lg bg-[var(--aether-tonal-surface-low)] animate-pulse"
+                  className="h-14 rounded-ae-lg bg-tonal-surface-low animate-pulse motion-reduce:animate-none"
                 />
               ))}
             </div>
           ) : loadError ? (
-            <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 space-y-3">
-              <div className="w-11 h-11 mx-auto rounded-r-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] flex items-center justify-center">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div className="text-[13.5px] font-semibold text-chrome">{t('history.loadError')}</div>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoading(true);
-                  void load();
-                }}
-                className="px-4 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome"
-              >
-                {t('common.retry')}
-              </button>
+            <div className="rounded-ae-2xl bg-tonal-surface-low">
+              <EmptyState
+                icon={<Clock className="w-5 h-5 text-status-danger-fg" />}
+                title={t('history.loadError')}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoading(true);
+                      void load();
+                    }}
+                    className="aether-btn-secondary px-4 py-1.5"
+                  >
+                    {t('common.retry')}
+                  </button>
+                }
+              />
             </div>
           ) : grouped.length === 0 ? (
-            <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 space-y-2.5">
-              <div className="w-11 h-11 mx-auto rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
-                <Clock className="w-5 h-5" />
-              </div>
-              <div className="text-[13.5px] font-semibold text-chrome">{t('history.empty')}</div>
+            <div className="rounded-ae-2xl bg-tonal-surface-low">
+              <EmptyState
+                icon={<Clock className="w-5 h-5" />}
+                title={t('history.empty')}
+              />
             </div>
           ) : (
             <>
@@ -563,7 +566,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                       return (
                         <div
                           key={row.key}
-                          className="py-1.5 pt-3 bg-[var(--aether-tonal-surface-lowest)] font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] px-1 flex items-center justify-between"
+                          className="py-1.5 pt-3 bg-tonal-surface-lowest font-mono text-micro font-semibold text-tonal-teal px-1 flex items-center justify-between"
                         >
                           <span>{row.label}</span>
                           <span className="tabular-nums opacity-75">{row.count}</span>
@@ -578,10 +581,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     return (
                       <div
                         key={item.id}
-                        className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-r-lg transition-colors ${
+                        className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg transition-colors ${
                           isChecked
-                            ? 'bg-[var(--aether-tonal-surface)] ring-2 ring-[var(--aether-tonal-indigo)]'
-                            : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)]'
+                            ? 'bg-tonal-surface ring-2 ring-[var(--aether-tonal-indigo)]'
+                            : 'bg-tonal-surface-low hover:bg-tonal-surface'
                         }`}
                       >
                         <Checkbox
@@ -598,13 +601,13 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                               openUrl(item.url, true);
                             }
                           }}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                         >
                           {showFavicon && item.favicon ? (
                             <img
                               src={item.favicon}
                               alt=""
-                              className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                              className="w-4 h-4 rounded-ae-xs shrink-0 object-contain"
                               onError={() =>
                                 setFailedFavicons((prev) => ({ ...prev, [item.id]: true }))
                               }
@@ -613,10 +616,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                             <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
                           )}
                           <div className="flex-1 min-w-0">
-                            <div className="text-[13px] font-medium truncate">
+                            <div className="text-body font-medium truncate">
                               {item.title || item.url}
                             </div>
-                            <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
+                            <div className="text-micro text-chrome-muted truncate">{item.url}</div>
                           </div>
                         </button>
                         {!compact &&
@@ -625,7 +628,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                             const ws = workspaceMap.get(item.workspaceId ?? 'ws-default');
                             if (!ws) return null;
                             return (
-                              <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted shrink-0">
+                              <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted shrink-0">
                                 <span
                                   className="w-1.5 h-1.5 rounded-full shrink-0"
                                   style={{ backgroundColor: getGroupColorHex(ws.color) }}
@@ -635,11 +638,11 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                             );
                           })()}
                         {item.visitCount > 1 && !compact && (
-                          <span className="px-2 py-0.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-[var(--aether-tonal-teal)] tabular-nums shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro font-mono text-tonal-teal tabular-nums shrink-0">
                             {item.visitCount}×
                           </span>
                         )}
-                        <span className="text-[11px] text-chrome-muted tabular-nums shrink-0">
+                        <span className="text-micro text-chrome-muted tabular-nums shrink-0">
                           {formatTime(item.lastVisitedAt, lang, {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -661,14 +664,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                 <button
                                   type="button"
                                   onClick={() => void handleDeleteDomain(host)}
-                                  className="px-2 py-0.5 rounded-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
+                                  className="aether-btn-danger px-2 py-0.5 rounded-ae-md text-micro"
                                 >
                                   {t('common.confirm')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDomainKey(null)}
-                                  className="px-2 py-0.5 rounded-md bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px]"
+                                  className="aether-btn-secondary px-2 py-0.5 rounded-ae-md text-micro"
                                 >
                                   {t('common.cancel')}
                                 </button>
@@ -682,7 +685,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                   e.stopPropagation();
                                   setConfirmDomainKey(item.id);
                                 }}
-                                className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                                className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                               >
                                 <FilterX className="w-3.5 h-3.5" />
                               </button>
@@ -698,7 +701,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                   e.stopPropagation();
                                   openUrl(item.url, true);
                                 }}
-                                className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                                className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </button>
@@ -710,7 +713,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                   e.stopPropagation();
                                   void copyUrl(item.url);
                                 }}
-                                className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                                className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
@@ -729,7 +732,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                 showToast(t('common.actionFailed'), 'error');
                               }
                             }}
-                            className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -745,7 +748,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     type="button"
                     disabled={loadingMore}
                     onClick={() => void handleLoadMore()}
-                    className="px-4 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
+                    className="aether-btn-secondary px-4 py-1.5"
                   >
                     {t('common.loadMore')}
                   </button>

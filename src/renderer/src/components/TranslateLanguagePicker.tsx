@@ -152,7 +152,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
         aria-controls={open ? listboxId : undefined}
         onClick={() => setOpen((v) => !v)}
         className={`aether-input w-full flex items-center justify-between gap-1.5 text-start disabled:opacity-45 ${
-          compact ? 'px-2.5 py-1.5 text-[11.5px]' : 'px-2.5 py-2 text-[12px]'
+          compact ? 'px-2.5 py-1.5 text-micro' : 'px-2.5 py-2 text-caption'
         }`}
       >
         <span className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -174,7 +174,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
         </span>
         <span className="flex items-center gap-1 shrink-0">
           {!isAuto && selectedInfo && (
-            <span className="font-mono text-[11px] uppercase text-chrome-muted">
+            <span className="font-mono text-micro uppercase text-chrome-muted">
               {selectedInfo.code}
             </span>
           )}
@@ -189,7 +189,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
       {open && (
         <div
           onKeyDown={handleKeyDown}
-          className="mt-1.5 rounded-r-lg bg-tonal-tile border border-[var(--aether-border-strong)] shadow-[var(--aether-shadow-raised)] overflow-hidden"
+          className="mt-1.5 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border-strong)] shadow-ae-raised overflow-hidden"
         >
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[var(--aether-border)]/70">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
@@ -203,7 +203,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
               }}
               placeholder={t('translate.searchLanguage')}
               aria-label={t('translate.searchLanguage')}
-              className="flex-1 min-w-0 bg-transparent text-[12px] text-chrome placeholder:text-chrome-muted outline-none"
+              className="flex-1 min-w-0 bg-transparent text-caption text-chrome placeholder:text-chrome-muted outline-none"
               autoComplete="off"
               spellCheck={false}
             />
@@ -215,7 +215,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                   setQuery('');
                   searchInputRef.current?.focus();
                 }}
-                className="p-0.5 rounded-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -224,7 +224,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
 
           {recentInfos.length > 0 && (
             <div className="px-2 pt-2 pb-1.5 border-b border-[var(--aether-border)]/60 space-y-1">
-              <div className="text-[11px] font-medium text-chrome-muted px-0.5">
+              <div className="text-micro font-medium text-chrome-muted px-0.5">
                 {t('translate.recentLanguages')}
               </div>
               <div className="flex flex-wrap gap-1">
@@ -235,7 +235,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                       key={info.code}
                       type="button"
                       onClick={() => selectCode(info.code)}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-micro font-medium transition-colors ${
                         isSelected
                           ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                           : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
@@ -256,7 +256,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
             className="max-h-44 overflow-y-auto p-1 space-y-0.5"
           >
             {options.length === 0 ? (
-              <div className="px-3 py-4 text-center text-[11.5px] text-chrome-muted">
+              <div className="px-3 py-4 text-center text-micro text-chrome-muted">
                 {t('translate.noLanguageMatch')}
               </div>
             ) : (
@@ -271,7 +271,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                     aria-selected={isSelected}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => selectCode(opt.code)}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-start text-[12px] transition-colors ${
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md text-start text-caption transition-colors ${
                       isSelected
                         ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
                         : isActive
@@ -288,7 +288,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                           {opt.info.nativeName}
                         </span>
                         {opt.info.englishName.toLowerCase() !== opt.info.nativeName.toLowerCase() && (
-                          <span className="truncate text-[11px] text-chrome-muted font-normal">
+                          <span className="truncate text-micro text-chrome-muted font-normal">
                             {opt.info.englishName}
                           </span>
                         )}
@@ -301,7 +301,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                     )}
                     <div className="flex items-center gap-1.5 shrink-0">
                       {opt.info && (
-                        <span className="font-mono text-[11px] uppercase text-chrome-muted">
+                        <span className="font-mono text-micro uppercase text-chrome-muted">
                           {opt.info.code}
                         </span>
                       )}

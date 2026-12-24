@@ -122,7 +122,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
             aria-expanded={!folder.collapsed}
             onClick={() => void api.folders?.upsert({ ...folder, collapsed: !folder.collapsed })}
             title={isLive && folder.liveConfig ? folder.liveConfig.feedUrl : folder.name}
-            className={`flex items-center gap-1.5 w-full rounded-[10px] border border-transparent text-[11.5px] font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
+            className={`flex items-center gap-1.5 w-full rounded-ae-lg border border-transparent text-micro font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
               verticalTabsCollapsed ? 'justify-center px-0 h-8 w-9 mx-auto' : 'h-8 px-2'
             }`}
           >
@@ -157,7 +157,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 {unreadCount > 0 && (
                   <span
                     data-folder-badge={isLive ? 'live' : 'count'}
-                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-mono font-medium tabular-nums leading-none shrink-0 ${
+                    className={`px-1.5 py-0.5 rounded-full text-micro font-mono font-medium tabular-nums leading-none shrink-0 ${
                       isLive
                         ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                         : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
@@ -198,7 +198,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 aria-label={t('spaces.newFolder')}
                 title={t('spaces.newFolder')}
                 onClick={() => setCreatingFolderKind((k) => (k === 'folder' ? null : 'folder'))}
-                className={`btn-ghost h-6 rounded-md text-[11px] font-medium gap-1 shrink-0 ${
+                className={`btn-ghost h-6 rounded-ae-md text-micro font-medium gap-1 shrink-0 ${
                   creatingFolderKind === 'folder'
                     ? 'bg-accent-soft text-accent px-1.5'
                     : 'text-chrome-muted hover:text-chrome px-1.5'
@@ -212,7 +212,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 aria-label={t('spaces.newLiveFolder')}
                 title={t('spaces.newLiveFolder')}
                 onClick={() => setCreatingFolderKind((k) => (k === 'live' ? null : 'live'))}
-                className={`btn-ghost w-6 h-6 rounded-md shrink-0 ${
+                className={`btn-ghost w-6 h-6 rounded-ae-md shrink-0 ${
                   creatingFolderKind === 'live'
                     ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                     : 'text-chrome-muted hover:text-chrome'
@@ -222,7 +222,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
               </button>
             </div>
             {folderTree.length > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-chrome-muted px-1 shrink-0">
+              <span className="font-mono text-micro tabular-nums text-chrome-muted px-1 shrink-0">
                 {folderTree.length}
               </span>
             )}
@@ -232,7 +232,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
         {!verticalTabsCollapsed && creatingFolderKind && (
           <form
             onSubmit={(e) => void handleCreateFolder(e)}
-            className="mx-1 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
+            className="mx-1 p-2 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
           >
             <input
               autoFocus
@@ -240,7 +240,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t('spaces.folderPlaceholder')}
-              className="aether-input w-full px-2 py-1 text-[11px]"
+              className="aether-input w-full px-2 py-1 text-micro"
             />
             {creatingFolderKind === 'live' && (
               <input
@@ -248,20 +248,20 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 value={newLiveFeedUrl}
                 onChange={(e) => setNewLiveFeedUrl(e.target.value)}
                 placeholder={t('spaces.liveFeedUrl')}
-                className="aether-input w-full px-2 py-1 text-[11px] font-mono"
+                className="aether-input w-full px-2 py-1 text-micro font-mono"
               />
             )}
             <div className="flex items-center justify-end gap-1">
               <button
                 type="button"
                 onClick={() => setCreatingFolderKind(null)}
-                className="px-2 py-0.5 rounded text-[11px] text-chrome-muted hover:text-chrome"
+                className="px-2 py-0.5 rounded-ae-xs text-micro text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
-                className="px-2 py-0.5 rounded bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold"
+                className="px-2 py-0.5 rounded-ae-xs bg-accent text-[var(--aether-accent-fg)] text-micro font-semibold"
               >
                 {t('common.save')}
               </button>

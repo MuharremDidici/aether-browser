@@ -53,7 +53,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 min-w-0">
           <Sliders className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
-          <span className="text-[13px] font-semibold text-chrome">
+          <span className="text-body font-semibold text-chrome">
             {t('studio.customOklch')}
           </span>
         </div>
@@ -78,7 +78,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
             chroma: Number((yRatio * 0.32).toFixed(2)),
           });
         }}
-        className="relative h-24 w-full rounded-r-lg cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)]"
+        className="relative h-24 w-full rounded-ae-lg cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-ae-rest"
         style={{
           background:
             'linear-gradient(to top, rgba(128,128,128,0.85), transparent), linear-gradient(to right, #ef4444, #f59e0b, #10b981, #06b6d4, #6366f1, #ec4899, #ef4444)',
@@ -97,7 +97,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
 
       <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+          <div className="flex items-center justify-between text-micro text-chrome-secondary">
             <span>{t('studio.hue')}</span>
             <span className="font-mono tabular-nums">{Math.round(studioPalette.hue)}°</span>
           </div>
@@ -116,7 +116,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </label>
 
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+          <div className="flex items-center justify-between text-micro text-chrome-secondary">
             <span>{t('studio.chroma')}</span>
             <span className="font-mono tabular-nums">{studioPalette.chroma.toFixed(2)}</span>
           </div>
@@ -135,7 +135,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </label>
 
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+          <div className="flex items-center justify-between text-micro text-chrome-secondary">
             <span>{t('studio.luminance')}</span>
             <span className="font-mono tabular-nums">{studioPalette.luminance.toFixed(2)}</span>
           </div>
@@ -162,7 +162,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
               type="button"
               aria-pressed={theme === pol}
               onClick={() => onChangeTheme(pol)}
-              className={`px-2.5 py-1 rounded-r-md text-[11px] font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-ae-md text-micro font-medium transition-colors ${
                 theme === pol
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
                   : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
@@ -174,14 +174,14 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-chrome-muted">{t('studio.wcagLevel')}:</span>
+          <span className="text-micro text-chrome-muted">{t('studio.wcagLevel')}:</span>
           {(['AA', 'AAA'] as const).map((lvl) => (
             <button
               key={lvl}
               type="button"
               aria-pressed={studioPalette.wcagLevel === lvl}
               onClick={() => onUpdateStudioPalette({ wcagLevel: lvl })}
-              className={`px-2.5 py-1 rounded-r-md text-[11px] font-mono font-semibold transition-colors ${
+              className={`px-2.5 py-1 rounded-ae-md text-micro font-mono font-semibold transition-colors ${
                 studioPalette.wcagLevel === lvl
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   : 'bg-tonal-tile text-chrome-secondary'
@@ -204,9 +204,9 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
               onUpdateStudioPalette({ microGrain: v });
             }}
           />
-          <span className="text-[12px] font-medium text-chrome">{t('studio.microGrain')}</span>
+          <span className="text-caption font-medium text-chrome">{t('studio.microGrain')}</span>
         </div>
-        <label className="flex items-center gap-2 text-[11px] text-chrome-muted">
+        <label className="flex items-center gap-2 text-micro text-chrome-muted">
           <span>{t('mods.grain')}</span>
           <input
             type="range"

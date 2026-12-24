@@ -142,7 +142,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                 setTabContextMenu(null);
                 setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
               }}
-              className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-[8px] border text-[11px] font-semibold text-chrome shrink-0 hover:opacity-90 ${
+              className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-ae-md border text-micro font-semibold text-chrome shrink-0 hover:opacity-90 ${
                 capsule
                   ? 'transition-[opacity,transform] active:scale-[0.97]'
                   : 'mb-[4px] transition-opacity'
@@ -162,7 +162,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
                 {grp.name}
               </span>
-              <span className="px-1.5 py-0.5 rounded-md bg-tonal-tile/85 text-chrome-muted font-mono text-[11px] tabular-nums">
+              <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
                 {count}
               </span>
             </button>
@@ -203,7 +203,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             setTabContextMenu(null);
             setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
           }}
-          className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-[8px] border text-[11px] font-semibold text-chrome shrink-0 hover:opacity-90 ${
+          className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-ae-md border text-micro font-semibold text-chrome shrink-0 hover:opacity-90 ${
             capsule
               ? 'transition-[opacity,transform] active:scale-[0.97]'
               : 'mb-[4px] transition-opacity'
@@ -225,7 +225,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             {grp.name}
           </span>
           {isContinuation && (
-            <span className="px-1.5 py-0.5 rounded-md bg-tonal-tile/85 text-chrome-muted font-mono text-[11px] tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
               {segmentTabs.length}
             </span>
           )}
@@ -317,8 +317,8 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             aria-label={islandKey}
             className={`relative flex gap-0.5 px-1 shrink-0 ${
               capsule
-                ? 'items-center py-0.5 rounded-xl border'
-                : 'items-end pt-0.5 rounded-t-xl border-x border-t border-transparent'
+                ? 'items-center py-0.5 rounded-ae-xl border'
+                : 'items-end pt-0.5 rounded-t-ae-xl border-x border-t border-transparent'
             }`}
             style={{
               backgroundColor: `${colorHex}14`,
@@ -333,7 +333,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               />
             )}
             <div
-              className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] ps-1.5 pe-1 rounded-[8px] text-[11px] font-semibold shrink-0 border text-chrome ${
+              className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] ps-1.5 pe-1 rounded-ae-md text-micro font-semibold shrink-0 border text-chrome ${
                 capsule ? '' : 'mb-[4px]'
               }`}
               style={{
@@ -374,7 +374,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                   e.stopPropagation();
                   ungroupIslandDomain(islandKey);
                 }}
-                className="p-0.5 rounded-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 <X className="w-2.5 h-2.5" />
               </button>

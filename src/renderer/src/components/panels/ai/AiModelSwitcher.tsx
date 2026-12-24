@@ -51,7 +51,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
           aria-label={`${tl('ai.switchModel', 'Switch model')}: ${providerLabel} · ${model}`}
           title={`${providerLabel} · ${model}`}
           onClick={onToggleOpen}
-          className="px-2.5 py-1 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold hover:opacity-90 transition-opacity inline-flex items-center gap-1 max-w-[185px] cursor-pointer"
+          className="px-2 py-1 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90 transition-opacity inline-flex items-center gap-1 max-w-[148px] min-w-0 cursor-pointer"
         >
           <span className="truncate">
             {providerLabel} · {model}
@@ -65,10 +65,10 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
           <div
             role="menu"
             aria-label={tl('ai.switchModel', 'Switch model')}
-            className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-flyout)] p-2.5 space-y-2 text-[11px]"
+            className="absolute left-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-[var(--aether-border)] shadow-ae-flyout p-2.5 space-y-2 text-micro"
           >
             <div className="space-y-1">
-              <div className="px-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+              <div className="px-1.5 text-caption font-medium text-chrome-secondary">
                 {t('ai.provider')}
               </div>
               <div className="grid grid-cols-2 gap-1">
@@ -91,10 +91,10 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                       aria-checked={active}
                       disabled={updatingModel}
                       onClick={() => onSelectProvider(opt.id)}
-                      className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-r-md text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
+                      className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-ae-md text-left transition-colors shadow-ae-rest ${
                         active
-                          ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                          : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                          ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                          : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
                       }`}
                     >
                       <span className="truncate">{opt.label}</span>
@@ -108,7 +108,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
             {provider === 'ollama' && (
               <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
                 <div className="flex items-center justify-between gap-2 px-1.5">
-                  <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                  <span className="text-caption font-medium text-chrome-secondary">
                     {t('ai.localModels')}
                   </span>
                   <button
@@ -117,7 +117,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                     aria-label={tl('ai.refreshModels', 'Refresh models')}
                     title={tl('ai.refreshModels', 'Refresh models')}
                     onClick={onRefreshModels}
-                    className="p-1 rounded-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-45"
+                    className="p-1 rounded-ae-sm hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-45"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
                   </button>
@@ -134,10 +134,10 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                           aria-checked={active}
                           disabled={updatingModel}
                           onClick={() => onSelectModel(mName, 'ollama')}
-                          className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-r-md text-left font-mono transition-colors ${
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-left font-mono transition-colors ${
                             active
-                              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                              : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                              ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                              : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
                           }`}
                         >
                           <span className="truncate">{mName}</span>
@@ -147,7 +147,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                     })}
                   </div>
                 ) : (
-                  <div className="px-2 py-1 text-[11px] text-chrome-muted">
+                  <div className="px-2 py-1 text-micro text-chrome-muted">
                     {loadingModels
                       ? `${t('ai.model')}...`
                       : modelsError || t('ai.noLocalModels')}
@@ -158,7 +158,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
 
             {QUICK_PROVIDER_MODELS[provider] && (
               <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
-                <div className="px-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                <div className="px-1.5 text-caption font-medium text-chrome-secondary">
                   {t('ai.model')}
                 </div>
                 <div className="space-y-1">
@@ -172,10 +172,10 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                         aria-checked={active}
                         disabled={updatingModel}
                         onClick={() => onSelectModel(mName)}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-r-md text-left font-mono transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-left font-mono transition-colors ${
                           active
-                            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                            : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                            ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                            : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
                         }`}
                       >
                         <span className="truncate">{mName}</span>
@@ -192,7 +192,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                 type="button"
                 role="menuitem"
                 onClick={onOpenSettings}
-                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-r-md text-[11px] font-medium text-[var(--aether-tonal-indigo)] hover:bg-[var(--aether-tonal-surface)] transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-md text-micro font-medium text-tonal-indigo hover:bg-tonal-surface transition-colors"
               >
                 <span>{t('settings.title')}</span>
                 <Settings className="w-3 h-3 shrink-0" />

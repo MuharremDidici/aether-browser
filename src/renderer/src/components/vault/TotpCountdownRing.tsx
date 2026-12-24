@@ -75,8 +75,8 @@ export const TotpCountdownRing: React.FC<{
         />
       </svg>
       <span
-        className={`absolute text-[11px] leading-none font-mono font-bold tabular-nums ${
-          urgent ? 'text-[var(--aether-danger-fg)]' : 'text-[var(--aether-tonal-teal)]'
+        className={`absolute text-micro leading-none font-mono font-bold tabular-nums ${
+          urgent ? 'text-status-danger-fg' : 'text-tonal-teal'
         }`}
       >
         {liveRemaining}

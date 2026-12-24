@@ -72,25 +72,25 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             onClose();
           }
         }}
-        className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px]"
+        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] truncate">
-            <BookOpen aria-hidden="true" className="w-3 h-3 shrink-0" />
+          <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-chrome truncate">
+            <BookOpen aria-hidden="true" className="w-3 h-3 shrink-0 text-tonal-teal" />
             <span>{tl('rag.drawerTitle', 'Local Citations (RAG)')}</span>
           </span>
           <button
             type="button"
             aria-label={tl('common.close', 'Close')}
             onClick={onClose}
-            className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted"
+            className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
           >
             <X aria-hidden="true" className="w-3 h-3" />
           </button>
         </div>
 
-        <div className="flex items-center gap-1 text-[11px] text-chrome-muted">
-          <Shield aria-hidden="true" className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+        <div className="flex items-center gap-1 text-micro text-chrome-muted">
+          <Shield aria-hidden="true" className="w-3 h-3 text-tonal-teal shrink-0" />
           <span className="truncate">
             {isPrivateMode
               ? tl('rag.privateExcludedShort', 'Private tab excluded from local index')
@@ -105,13 +105,13 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             onChange={(e) => setQuery(e.target.value)}
             placeholder={tl('rag.searchPlaceholder', 'Search bookmarks, history & notes…')}
             aria-label={tl('rag.searchPlaceholder', 'Search bookmarks, history & notes…')}
-            className="flex-1 min-w-0 px-2 py-1 rounded-[6px] bg-[var(--aether-tonal-surface)] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+            className="flex-1 min-w-0 px-2 py-1 rounded-ae-sm bg-tonal-surface border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
           />
           <button
             type="submit"
             disabled={!query.trim() || loading}
             aria-label={tl('rag.searchBtn', 'Search')}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45 shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45 shrink-0"
           >
             {loading ? (
               <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />
@@ -126,7 +126,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
           </div>
         ) : results.length === 0 ? (
-          <p className="text-[11px] text-chrome-muted py-1">
+          <p className="text-micro text-chrome-muted py-1">
             {hasSearched
               ? tl('rag.noResults', 'No matching local citations found.')
               : tl('rag.searchHint', 'Search offline across indexed bookmarks, history, and notes.')}
@@ -140,18 +140,18 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
               return (
                 <div
                   key={item.docId}
-                  className="p-2 rounded-[8px] bg-[var(--aether-tonal-surface)] space-y-1"
+                  className="p-2 rounded-ae-md bg-tonal-surface space-y-1"
                 >
                   <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                    <span className="px-1.5 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] font-medium text-chrome-secondary leading-none">
+                    <span className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-[var(--aether-border)] text-micro font-medium text-chrome-secondary leading-none">
                       {kindLabel(item.kind)}
                     </span>
-                    <span className="font-mono tabular-nums text-[11px] text-[var(--aether-tonal-teal)]">
+                    <span className="font-mono tabular-nums text-micro text-tonal-teal">
                       RRF {item.rrfScore.toFixed(3)}
                     </span>
                   </div>
                   {item.citation.quote && (
-                    <p className="text-[11px] text-chrome-secondary leading-snug break-words line-clamp-2">
+                    <p className="text-micro text-chrome-secondary leading-snug break-words line-clamp-2">
                       {item.citation.quote}
                     </p>
                   )}
@@ -161,13 +161,13 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
                         type="button"
                         onClick={() => onOpenLink(safeUrl)}
                         title={safeUrl}
-                        className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-full bg-tonal-tile hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] text-[11px] text-chrome-secondary transition-colors"
+                        className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft border border-[var(--aether-border)] text-micro text-chrome-secondary transition-colors"
                       >
                         <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
                         <span className="truncate">{chipLabel}</span>
                       </button>
                     ) : (
-                      <span className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] text-chrome-muted">
+                      <span className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-[var(--aether-border)] text-micro text-chrome-muted">
                         <FileText aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
                         <span className="truncate">{chipLabel}</span>
                       </span>
@@ -175,7 +175,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
                     <button
                       type="button"
                       onClick={() => handleQuote(item)}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
                     >
                       <span>{tl('rag.quoteInPrompt', 'Quote in Prompt')}</span>
                     </button>

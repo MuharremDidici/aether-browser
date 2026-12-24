@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Flame, Gauge, Leaf, Moon, RefreshCw, Zap } from 'lucide-react';
+import { Activity, Gauge, Leaf, Moon, RefreshCw, Zap } from 'lucide-react';
 import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { PageHeader } from '../ui/PageHeader';
 import { LiveMetricsSummary } from './performance/LiveMetricsSummary';
 import { ResourceLimiterSection } from './performance/ResourceLimiterSection';
 import { LiveTaskManager } from './performance/LiveTaskManager';
@@ -123,25 +124,25 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
       mode: 'performance',
       label: t('eco.performance'),
       desc: t('eco.performanceDesc'),
-      icon: <Flame className="w-4 h-4 text-[var(--aether-info-fg)]" />,
+      icon: <Gauge className="w-4 h-4 text-status-info-fg" />,
     },
     {
       mode: 'balanced',
       label: t('eco.balanced'),
       desc: t('eco.balancedDesc'),
-      icon: <Gauge className="w-4 h-4 text-accent" />,
+      icon: <Activity className="w-4 h-4 text-accent" />,
     },
     {
       mode: 'eco',
       label: t('eco.eco'),
       desc: t('eco.ecoDesc'),
-      icon: <Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />,
+      icon: <Leaf className="w-4 h-4 text-status-success-fg" />,
     },
     {
       mode: 'ultra-eco',
       label: t('eco.ultraEco'),
       desc: t('eco.ultraEcoDesc'),
-      icon: <Zap className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
+      icon: <Zap className="w-4 h-4 text-status-warning-fg" />,
     },
   ];
 
@@ -193,46 +194,43 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
 
   return (
     <div
-      className={`h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome ${
-        compact ? 'p-3' : 'p-8'
+      className={`h-full overflow-y-auto bg-tonal-surface-lowest text-chrome ${
+        compact ? 'p-3' : 'p-4 sm:p-6'
       }`}
     >
-      <div className={`${compact ? '' : 'max-w-5xl mx-auto'} space-y-6`}>
+      <div className={`${compact ? '' : 'max-w-[1280px] mx-auto'} space-y-4`}>
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] flex items-center gap-2.5">
-              <span className="w-9 h-9 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-                <Activity className="w-4 h-4" />
-              </span>
-              {t('perf.title')}
-            </h1>
-            <p className="text-[12.5px] text-chrome-muted mt-1">{t('perf.subtitle')}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={trimming}
-              onClick={() => void handleTrimMemory()}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-semibold disabled:opacity-50 transition-colors"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-[var(--aether-tonal-teal)] ${
-                  trimming ? 'animate-spin' : ''
-                }`}
-              />
-              {t('limiter.trimMemory')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleHibernateAll()}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
-            >
-              <Moon className="w-3.5 h-3.5" />
-              {t('eco.hibernateNow')}
-            </button>
-          </div>
-        </div>
+        <PageHeader
+          icon={<Activity className="w-4 h-4" />}
+          title={t('perf.title')}
+          subtitle={t('perf.subtitle')}
+          compact={compact}
+          actions={
+            <>
+              <button
+                type="button"
+                disabled={trimming}
+                onClick={() => void handleTrimMemory()}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface text-caption font-semibold disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-tonal-teal ${
+                    trimming ? 'animate-spin' : ''
+                  }`}
+                />
+                {t('limiter.trimMemory')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleHibernateAll()}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 transition-opacity"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                {t('eco.hibernateNow')}
+              </button>
+            </>
+          }
+        />
 
         <LiveMetricsSummary
           compact={compact}
@@ -249,8 +247,8 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         />
 
         {/* Eco Profile Switcher */}
-        <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-4">
-          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+        <div className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-4">
+          <h2 className="text-subhead font-semibold text-chrome">
             {t('perf.policyTitle')}
           </h2>
           <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
@@ -260,23 +258,23 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 type="button"
                 aria-pressed={settings.eco.mode === m.mode}
                 onClick={() => void runPerfIpc(() => api.performance.setEcoMode(m.mode))}
-                className={`p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-start transition-colors ${
+                className={`p-3.5 rounded-ae-lg bg-tonal-surface text-start transition-colors ${
                   settings.eco.mode === m.mode
                     ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
-                    : 'hover:bg-[var(--aether-tonal-surface)]'
+                    : 'hover:bg-tonal-surface-high'
                 }`}
               >
-                <div className="flex items-center gap-2 font-semibold text-[12px]">
+                <div className="flex items-center gap-2 font-semibold text-caption">
                   {m.icon}
                   {m.label}
                 </div>
-                <div className="text-[11px] text-chrome-muted mt-1">{m.desc}</div>
+                <div className="text-micro text-chrome-muted mt-1">{m.desc}</div>
               </button>
             ))}
           </div>
 
           <div
-            className={`grid gap-3 pt-2 border-t border-[var(--aether-border)] text-[12px] ${
+            className={`grid gap-3 pt-3 border-t border-[var(--aether-border)] text-caption ${
               compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
             }`}
           >
@@ -292,7 +290,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                     })
                   )
                 }
-                className="px-2.5 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-surface border border-transparent focus:border-accent text-caption"
               >
                 <option value={0}>{t('common.disabled')}</option>
                 <option value={2}>2 {t('common.min')}</option>

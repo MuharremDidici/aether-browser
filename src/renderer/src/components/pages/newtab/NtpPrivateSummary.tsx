@@ -7,12 +7,12 @@ export const NtpPrivateSummary: React.FC<{
 }> = ({ onOpenTunnel, t }) => (
   <div className="max-w-2xl mx-auto space-y-4">
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <section className="rounded-r-lg border border-chrome bg-chrome-surface p-4 space-y-2.5">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
-          <ShieldCheck className="w-4 h-4 text-[var(--aether-private-fg)] shrink-0" />
+      <section className="rounded-ae-lg border border-chrome bg-chrome-surface p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-body font-semibold text-chrome">
+          <ShieldCheck className="w-4 h-4 text-status-private-fg shrink-0" />
           <span>{t('private.wontSaveTitle')}</span>
         </div>
-        <ul className="space-y-2 text-[12px] text-chrome-secondary">
+        <ul className="space-y-2 text-caption text-chrome-secondary">
           <li className="flex items-start gap-2.5">
             <History className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
             <span>{t('private.wontSaveHistory')}</span>
@@ -32,12 +32,12 @@ export const NtpPrivateSummary: React.FC<{
         </ul>
       </section>
 
-      <section className="rounded-r-lg border border-chrome bg-chrome-surface p-4 space-y-2.5">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
-          <Eye className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+      <section className="rounded-ae-lg border border-chrome bg-chrome-surface p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-body font-semibold text-chrome">
+          <Eye className="w-4 h-4 text-status-warning-fg shrink-0" />
           <span>{t('private.stillVisibleTitle')}</span>
         </div>
-        <ul className="space-y-2 text-[12px] text-chrome-secondary">
+        <ul className="space-y-2 text-caption text-chrome-secondary">
           <li className="flex items-start gap-2.5">
             <Globe className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
             <span>{t('private.visibleSites')}</span>
@@ -54,12 +54,12 @@ export const NtpPrivateSummary: React.FC<{
       </section>
     </div>
 
-    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 rounded-r-lg border border-chrome bg-chrome-surface">
-      <p className="text-[12px] text-chrome-secondary leading-snug">{t('private.torHint')}</p>
+    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 rounded-ae-lg border border-chrome bg-chrome-surface">
+      <p className="text-caption text-chrome-secondary leading-snug">{t('private.torHint')}</p>
       <button
         type="button"
         onClick={onOpenTunnel}
-        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-r-md bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-[12px] font-semibold transition-colors shrink-0"
+        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-ae-md bg-status-private-bg hover:bg-[var(--aether-private-bg-hover)] border border-status-private-border text-status-private-fg text-caption font-semibold transition-colors shrink-0"
       >
         <GlobeLock className="w-3.5 h-3.5" />
         <span>{t('private.openTunnel')}</span>

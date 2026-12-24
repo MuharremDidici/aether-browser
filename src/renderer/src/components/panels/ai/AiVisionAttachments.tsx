@@ -217,7 +217,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
         data-testid="ai-vision-strip"
       >
         {isPrivateMode && (
-          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)]">
+          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg">
             <Lock aria-hidden="true" className="w-3 h-3 shrink-0" />
             <span>{localOnlyLabel}</span>
           </div>
@@ -229,7 +229,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
             return (
               <div
                 key={`${att.mimeType}-${idx}-${att.sourceTabId ?? 'file'}`}
-                className="relative group rounded-[8px] overflow-hidden bg-tonal-tile border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] w-16 h-16 shrink-0"
+                className="relative group rounded-ae-md overflow-hidden bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest w-16 h-16 shrink-0"
               >
                 <img
                   src={`data:${att.mimeType};base64,${att.base64Data}`}
@@ -237,7 +237,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   className="w-full h-full object-cover"
                 />
                 {(dims || att.sourceTabId) && (
-                  <div className="absolute bottom-0 inset-x-0 px-1 py-0.5 bg-[var(--aether-tonal-surface-lowest)]/90 flex items-center justify-between gap-0.5 text-[11px] font-mono leading-none text-chrome">
+                  <div className="absolute bottom-0 inset-x-0 px-1 py-0.5 bg-tonal-surface-lowest/90 flex items-center justify-between gap-0.5 text-micro font-mono leading-none text-chrome">
                     <span className="truncate">{dims ?? tabBadgeLabel}</span>
                   </div>
                 )}
@@ -249,7 +249,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   aria-label={`${removeLabel} ${idx + 1}`}
                   title={removeLabel}
                   onClick={() => onRemove(idx)}
-                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-[var(--aether-tonal-surface-lowest)]/90 text-chrome hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)] flex items-center justify-center transition-colors"
+                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
                 >
                   <X aria-hidden="true" className="w-2.5 h-2.5" />
                 </button>
@@ -299,12 +299,12 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
             title={captureLabel}
             aria-label={captureLabel}
             onClick={onCaptureTab}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)] text-[11px] font-medium transition-colors disabled:opacity-45"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
           >
             {capturing ? (
               <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none shrink-0" />
             ) : (
-              <Camera aria-hidden="true" className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+              <Camera aria-hidden="true" className="w-3 h-3 text-tonal-teal shrink-0" />
             )}
             <span className="truncate">{captureLabel}</span>
           </button>
@@ -333,9 +333,9 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
               title={attachLabel}
               aria-label={attachLabel}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)] text-[11px] font-medium transition-colors disabled:opacity-45"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
             >
-              <ImagePlus aria-hidden="true" className="w-3 h-3 text-[var(--aether-tonal-indigo)] shrink-0" />
+              <ImagePlus aria-hidden="true" className="w-3 h-3 text-tonal-indigo shrink-0" />
               <span className="truncate">{attachLabel}</span>
               {attachmentCount > 0 && (
                 <span className="font-mono tabular-nums">

@@ -46,7 +46,7 @@ export const PinnedTabsGrid: React.FC<PinnedTabsGridProps> = React.memo(
             {!verticalTabsCollapsed && (
               <div className="flex items-center justify-between px-1">
                 <span className="aether-sidebar-eyebrow">{t('spaces.essentials')}</span>
-                <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+                <span className="font-mono text-micro tabular-nums text-chrome-muted">
                   {essentialsTabs.length}
                 </span>
               </div>
@@ -80,7 +80,7 @@ export const PinnedTabsGrid: React.FC<PinnedTabsGridProps> = React.memo(
             {!verticalTabsCollapsed && essentialsAndTodayEnabled && (
               <div className="flex items-center justify-between px-1">
                 <span className="aether-sidebar-eyebrow">{t('spaces.pinned')}</span>
-                <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+                <span className="font-mono text-micro tabular-nums text-chrome-muted">
                   {pinnedTabs.length}
                 </span>
               </div>

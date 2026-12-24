@@ -478,7 +478,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   return (
     <div className="px-2 pt-1 shrink-0">
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 min-h-8 py-1 px-2.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-[11.5px] surface-specular overflow-hidden">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 min-h-8 py-1 px-2.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-micro surface-specular overflow-hidden">
         <div className="flex items-center gap-1.5 flex-1 min-w-0">
           <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-accent-soft text-accent shrink-0">
             <Columns2 className="w-3 h-3" />
@@ -487,7 +487,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
           {isCrossWorkspace && (
             <span
               data-split-cross-workspace="true"
-              className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold shrink-0"
+              className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-micro font-semibold shrink-0"
             >
               {t('split.crossWorkspaceBadge')}
             </span>
@@ -530,7 +530,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                 <div
                   className={`min-w-0 flex-1 max-w-[230px] rounded-full border transition-colors inline-flex items-center overflow-hidden ${
                     isPaneActive
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-accent text-chrome shadow-sm'
+                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-accent text-chrome shadow-ae-rest'
                       : 'bg-transparent border-chrome text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`}
                 >
@@ -608,7 +608,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                   ? `${t('palette.aiSynthesizeSplit')} (${t('private.badge')})`
                   : t('palette.aiSynthesizeSplit')
               }
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold transition-opacity shrink-0 ${
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold transition-opacity shrink-0 ${
                 hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
               }`}
             >
@@ -645,7 +645,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
             })}
           </div>
 
-          <span className="hidden lg:inline text-[11px] text-chrome-muted mr-0.5">
+          <span className="hidden lg:inline text-micro text-chrome-muted mr-0.5">
             {t('split.ratio')}
           </span>
           <div className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5">
@@ -655,7 +655,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                 type="button"
                 aria-pressed={Math.abs(splitView.ratio - r) < 0.05}
                 onClick={() => api.splitView.setRatio(r)}
-                className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[11px] tabular-nums transition-colors ${
+                className={`px-1.5 sm:px-2 py-0.5 rounded-full text-micro tabular-nums transition-colors ${
                   Math.abs(splitView.ratio - r) < 0.05
                     ? 'bg-accent-soft text-accent font-semibold'
                     : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -699,7 +699,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
         }
         icon={<Columns2 className="w-4 h-4 text-accent" />}
         headerExtra={
-          <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-[11px] font-mono tabular-nums text-chrome-muted">
+          <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-micro font-mono tabular-nums text-chrome-muted">
             {filteredTabs.length}
           </span>
         }
@@ -709,7 +709,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
             <button
               type="button"
               onClick={() => void handleCreateTabInPane(pickerPaneIndex)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-md bg-accent-soft text-accent text-[11.5px] font-semibold hover:opacity-90"
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-accent-soft text-accent text-micro font-semibold hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('split.newTabInPane')}</span>
@@ -718,7 +718,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
         }
       >
         <div className="p-2 border-b border-[var(--aether-border)]/60 shrink-0">
-          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-tonal-tile border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
+          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-ae-xl bg-tonal-tile border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" aria-hidden="true" />
             <input
               ref={searchInputRef}
@@ -736,7 +736,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
               onKeyDown={handleSearchKeyDown}
               placeholder={t('split.searchTabsPlaceholder')}
               aria-label={t('split.searchTabsPlaceholder')}
-              className="w-full min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+              className="w-full min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
             />
           </div>
         </div>
@@ -748,7 +748,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
           className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 max-h-[280px]"
         >
           {filteredTabs.length === 0 ? (
-            <div className="px-3 py-6 text-center text-[12px] text-chrome-muted">
+            <div className="px-3 py-6 text-center text-caption text-chrome-muted">
               {t('split.noMatchingTabs')}
             </div>
           ) : (
@@ -783,7 +783,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                       void handleAssignTabToPane(pickerPaneIndex, candidate.id);
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-xl text-left transition-colors ${
                     isCurrentPaneTab
                       ? 'bg-accent-soft text-accent font-semibold'
                       : isHighlighted
@@ -799,29 +799,29 @@ export const SplitViewBar: React.FC = React.memo(() => {
                     />
                     <SiteFavicon
                       src={candidate.favicon}
-                      className="w-4 h-4 rounded-sm object-contain shrink-0"
+                      className="w-4 h-4 rounded-ae-sm object-contain shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-[12px] font-medium text-chrome truncate">{title}</div>
+                      <div className="text-caption font-medium text-chrome truncate">{title}</div>
                       {subtitle && (
-                        <div className="text-[11px] text-chrome-muted truncate font-mono">
+                        <div className="text-micro text-chrome-muted truncate font-mono">
                           {subtitle}
                         </div>
                       )}
                     </div>
                   </div>
                   {isCurrentPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
                       <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('split.currentPaneBadge')}</span>
                     </span>
                   ) : isOtherPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-[11px] font-medium shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-micro font-medium shrink-0">
                       <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                       <span>{t('split.swapWithOtherPane')}</span>
                     </span>
                   ) : candidate.isHibernated ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[11px] font-medium shrink-0">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-micro font-medium shrink-0">
                       {t('tabsBoard.sleepingLabel')}
                     </span>
                   ) : null}

@@ -474,10 +474,10 @@ export const TranslatePopover: React.FC = () => {
       ariaLabel={t('translate.title')}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[368px] max-w-[calc(100vw-16px)]"
+      size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Languages className="w-3.5 h-3.5" />
         </div>
       }
@@ -488,7 +488,7 @@ export const TranslatePopover: React.FC = () => {
         {isPrivateMode && (
           <div
             role="status"
-            className="flex items-start gap-2.5 px-3 py-2.5 rounded-r-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-[11.5px] leading-snug"
+            className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-micro leading-snug"
           >
             <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{t('translate.blockedPrivate')}</span>
@@ -498,7 +498,7 @@ export const TranslatePopover: React.FC = () => {
         {!isPrivateMode && matchedForgetfulDomain && (
           <div
             role="status"
-            className="flex items-start gap-2.5 px-3 py-2.5 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11.5px] leading-snug"
+            className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro leading-snug"
           >
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
@@ -508,7 +508,7 @@ export const TranslatePopover: React.FC = () => {
         )}
 
         {!isBlockedByPolicy && !isWebPage && (
-          <div className="flex items-start gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-muted">
+          <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
             <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0 mt-0.5" />
             <span>{t('translate.unsupportedPage')}</span>
           </div>
@@ -519,9 +519,9 @@ export const TranslatePopover: React.FC = () => {
           <div
             role="status"
             aria-live="polite"
-            className="p-3 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] space-y-2"
+            className="p-3 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest space-y-2"
           >
-            <div className="flex items-center justify-between gap-2 text-[11.5px] font-semibold">
+            <div className="flex items-center justify-between gap-2 text-micro font-semibold">
               <span className="flex items-center gap-1.5 min-w-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 <span className="truncate tabular-nums">
@@ -531,7 +531,7 @@ export const TranslatePopover: React.FC = () => {
                 </span>
               </span>
               {detectedLangName && (
-                <span className="text-[11px] font-medium opacity-85 shrink-0">
+                <span className="text-micro font-medium opacity-85 shrink-0">
                   {detectedLangName} → {activeTranslatedLangName}
                 </span>
               )}
@@ -542,7 +542,7 @@ export const TranslatePopover: React.FC = () => {
                   transform: `scaleX(${progressTotal > 0 ? progressRatio : 0.35})`,
                 }}
                 className={`h-full w-full origin-left rounded-full bg-[var(--aether-tonal-teal)] transition-transform duration-150 ${
-                  progressTotal === 0 ? 'animate-pulse' : ''
+                  progressTotal === 0 ? 'animate-pulse motion-reduce:animate-none' : ''
                 }`}
               />
             </div>
@@ -553,7 +553,7 @@ export const TranslatePopover: React.FC = () => {
         {!isRemoteTranslating && (pageStatus === 'translated' || pageStatus === 'partial') && (
           <div
             role="status"
-            className={`px-3 py-2.5 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-[11.5px] space-y-1 ${
+            className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-micro space-y-1 ${
               pageStatus === 'partial'
                 ? 'bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
                 : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -577,7 +577,7 @@ export const TranslatePopover: React.FC = () => {
                     })}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-90">
+            <div className="flex flex-wrap items-center gap-1.5 text-micro opacity-90">
               {detectedLangName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]/55">
                   <span>{detectedLangName}</span>
@@ -601,7 +601,7 @@ export const TranslatePopover: React.FC = () => {
 
         {/* Cancelled Notice */}
         {!isRemoteTranslating && pageStatus === 'cancelled' && !displayedError && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-muted">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
             <Info className="w-3.5 h-3.5 shrink-0" />
             <span>{t('translate.errCancelled')}</span>
           </div>
@@ -611,9 +611,9 @@ export const TranslatePopover: React.FC = () => {
         {!isRemoteTranslating && displayedError && (
           <div
             role="alert"
-            className="p-3 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
+            className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
           >
-            <div className="flex items-start gap-2 text-[11.5px] leading-snug">
+            <div className="flex items-start gap-2 text-micro leading-snug">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="font-semibold">{t('translate.errorTitle')}</div>
@@ -630,7 +630,7 @@ export const TranslatePopover: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleTranslatePage()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-[11px] font-semibold hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-micro font-semibold hover:opacity-90 transition-opacity"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>{t('translate.retry')}</span>
@@ -641,7 +641,7 @@ export const TranslatePopover: React.FC = () => {
         )}
 
         {/* Language Pair & Mode Selector */}
-        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2.5">
+        <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5">
           <div className="grid grid-cols-1 gap-2">
             <div className="flex items-end gap-1.5">
               <div className="flex-1 min-w-0 space-y-1">
@@ -666,7 +666,7 @@ export const TranslatePopover: React.FC = () => {
                 title={t('translate.swapLanguages')}
                 disabled={!canSwapPage}
                 onClick={handleSwapPageLanguages}
-                className="btn-ghost w-8 h-8 rounded-r-md shrink-0 mb-[1px]"
+                className="btn-ghost w-8 h-8 rounded-ae-md shrink-0 mb-[1px]"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
               </button>
@@ -692,16 +692,16 @@ export const TranslatePopover: React.FC = () => {
             <div
               role="group"
               aria-label={t('translate.modeBilingualHint')}
-              className="grid grid-cols-2 gap-1 p-0.5 rounded-r-md bg-[var(--aether-tonal-surface)]"
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)]"
             >
               <button
                 type="button"
                 aria-pressed={renderMode === 'replace'}
                 disabled={modeBusy || isBusy}
                 onClick={() => void handleChangeMode('replace')}
-                className={`py-1 px-2 rounded-md text-[11.5px] font-semibold transition-colors ${
+                className={`py-1 px-2 rounded-ae-md text-micro font-semibold transition-colors ${
                   renderMode === 'replace'
-                    ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
+                    ? 'bg-tonal-tile text-chrome shadow-ae-rest'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -712,16 +712,16 @@ export const TranslatePopover: React.FC = () => {
                 aria-pressed={renderMode === 'bilingual'}
                 disabled={modeBusy || isBusy}
                 onClick={() => void handleChangeMode('bilingual')}
-                className={`py-1 px-2 rounded-md text-[11.5px] font-semibold transition-colors ${
+                className={`py-1 px-2 rounded-ae-md text-micro font-semibold transition-colors ${
                   renderMode === 'bilingual'
-                    ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
+                    ? 'bg-tonal-tile text-chrome shadow-ae-rest'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
                 {t('translate.modeBilingual')}
               </button>
             </div>
-            <div className="text-[11px] text-chrome-muted">{t('translate.modeBilingualHint')}</div>
+            <div className="text-micro text-chrome-muted">{t('translate.modeBilingualHint')}</div>
           </div>
         </div>
 
@@ -732,7 +732,7 @@ export const TranslatePopover: React.FC = () => {
               <button
                 type="button"
                 disabled
-                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold opacity-75"
+                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold opacity-75"
               >
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 {t('translate.translating')}
@@ -740,7 +740,7 @@ export const TranslatePopover: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleCancelPage()}
-                className="aether-btn-secondary px-3 py-2 text-[12px] rounded-r-md"
+                className="aether-btn-secondary px-3 py-2 text-caption rounded-ae-md"
               >
                 <X className="w-3.5 h-3.5 text-chrome-muted" />
                 {t('translate.cancel')}
@@ -752,7 +752,7 @@ export const TranslatePopover: React.FC = () => {
                 type="button"
                 disabled={!canTranslatePage || localBusy}
                 onClick={() => void handleTranslatePage()}
-                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
+                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
               >
                 {localBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -771,7 +771,7 @@ export const TranslatePopover: React.FC = () => {
                   type="button"
                   disabled={localBusy}
                   onClick={() => void handleRestore()}
-                  className="aether-btn-secondary px-3 py-2 text-[12px] rounded-r-md"
+                  className="aether-btn-secondary px-3 py-2 text-caption rounded-ae-md"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-chrome-muted" />
                   {t('translate.showOriginal')}
@@ -784,11 +784,11 @@ export const TranslatePopover: React.FC = () => {
         {/* Upgraded Quick Text Translation Box */}
         <form
           onSubmit={handleQuickSubmit}
-          className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2"
+          className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="aether-section-label">{t('translate.quickBoxTitle')}</div>
-            <span className="text-[11px] text-chrome-muted">{t('translate.ctrlEnterHint')}</span>
+            <span className="text-micro text-chrome-muted">{t('translate.ctrlEnterHint')}</span>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -808,7 +808,7 @@ export const TranslatePopover: React.FC = () => {
               title={t('translate.swapLanguages')}
               disabled={isBlockedByPolicy || !canSwapQuick}
               onClick={handleSwapQuickLanguages}
-              className="btn-ghost w-7 h-7 rounded-r-md shrink-0"
+              className="btn-ghost w-7 h-7 rounded-ae-md shrink-0"
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
             </button>
@@ -843,7 +843,7 @@ export const TranslatePopover: React.FC = () => {
               }}
               placeholder={t('translate.quickPlaceholder')}
               aria-label={t('translate.quickPlaceholder')}
-              className="aether-input w-full resize-none px-2.5 py-2 pe-7 text-[12px] leading-relaxed disabled:opacity-45"
+              className="aether-input w-full resize-none px-2.5 py-2 pe-7 text-caption leading-relaxed disabled:opacity-45"
             />
             {quickInput && !isBlockedByPolicy && (
               <button
@@ -851,7 +851,7 @@ export const TranslatePopover: React.FC = () => {
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
                 onClick={handleClearQuick}
-                className="absolute top-1.5 end-1.5 p-0.5 rounded-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="absolute top-1.5 end-1.5 p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -860,7 +860,7 @@ export const TranslatePopover: React.FC = () => {
 
           <div className="flex items-center justify-between gap-2">
             <span
-              className={`font-mono text-[11px] tabular-nums ${
+              className={`font-mono text-micro tabular-nums ${
                 quickInput.length >= MAX_QUICK_TRANSLATE_CHARS * 0.9
                   ? 'text-[var(--aether-warning-fg)] font-semibold'
                   : 'text-chrome-muted'
@@ -874,7 +874,7 @@ export const TranslatePopover: React.FC = () => {
             <button
               type="submit"
               disabled={isBlockedByPolicy || quickBusy || !quickInput.trim()}
-              className="aether-btn-secondary shrink-0 px-3 py-1.5 text-[11.5px] rounded-r-md"
+              className="aether-btn-secondary shrink-0 px-3 py-1.5 text-micro rounded-ae-md"
             >
               {quickBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{t('translate.translateBtn')}</span>
@@ -884,7 +884,7 @@ export const TranslatePopover: React.FC = () => {
           {quickError && (
             <div
               role="alert"
-              className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px]"
+              className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-micro"
             >
               <span className="flex items-start gap-1.5 min-w-0">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -905,9 +905,9 @@ export const TranslatePopover: React.FC = () => {
           )}
 
           {quickResult && (
-            <div className="rounded-r-md bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+            <div className="rounded-ae-md bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
               <div className="flex items-center justify-between gap-1 px-2 py-1 border-b border-[var(--aether-border)]/60">
-                <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-chrome-muted">
+                <div className="flex items-center gap-1.5 min-w-0 text-micro text-chrome-muted">
                   {quickDetectedLang && (
                     <span className="truncate">
                       {t('translate.detectedLang', {
@@ -930,7 +930,7 @@ export const TranslatePopover: React.FC = () => {
                     aria-label={t('common.copy')}
                     title={t('common.copy')}
                     onClick={() => void handleCopyQuickResult()}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted hover:text-chrome transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
                   >
                     {copiedQuick ? (
                       <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
@@ -944,7 +944,7 @@ export const TranslatePopover: React.FC = () => {
                     aria-label={t('common.clear')}
                     title={t('common.clear')}
                     onClick={handleClearQuick}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted hover:text-chrome transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
                   >
                     <X className="w-3 h-3" />
                     <span>{t('common.clear')}</span>
@@ -952,13 +952,13 @@ export const TranslatePopover: React.FC = () => {
                 </div>
               </div>
               {quickTruncated && (
-                <div className="px-2.5 py-1 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px]">
+                <div className="px-2.5 py-1 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro">
                   {t('translate.quickTruncated')}
                 </div>
               )}
               <div
                 dir={isRtlTranslateLanguage(quickTargetLang) ? 'rtl' : 'auto'}
-                className="p-2.5 max-h-36 overflow-y-auto text-[12px] text-chrome select-text whitespace-pre-wrap break-words leading-relaxed"
+                className="p-2.5 max-h-36 overflow-y-auto text-caption text-chrome select-text whitespace-pre-wrap break-words leading-relaxed"
               >
                 {quickResult}
               </div>
@@ -966,7 +966,7 @@ export const TranslatePopover: React.FC = () => {
           )}
         </form>
 
-        <div className="flex items-start gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted leading-snug">
+        <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted leading-snug">
           <Info className="w-3.5 h-3.5 text-chrome-muted shrink-0 mt-0.5" />
           <span>{t('translate.externalDisclosure')}</span>
         </div>

@@ -19,6 +19,8 @@ interface ThemePresetsCardProps {
   effectivePreviewCustomHex: string;
   ecoReduced: boolean;
   highContrast: boolean;
+  workspaceTintHex?: string;
+  isPrivateMode?: boolean;
   wsThemeOverride: ThemeMode | undefined;
   activeWsDisplayName: string;
   globalAccent: { id: string; hex: string; isCustom: boolean };
@@ -41,6 +43,8 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
   effectivePreviewCustomHex,
   ecoReduced,
   highContrast,
+  workspaceTintHex,
+  isPrivateMode,
   wsThemeOverride,
   activeWsDisplayName,
   globalAccent,
@@ -60,12 +64,12 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
       headerAction={
         <div className="flex items-center gap-1.5 flex-wrap">
           {wsThemeOverride && activeWsDisplayName && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium">
               {activeWsDisplayName} · {t('workspace.customThemeBadge')}
             </span>
           )}
           {!wsThemeOverride && settings.themeScheduleEnabled && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium">
               <Clock className="w-3 h-3" />
               {t('settings.themeSchedule')}
             </span>
@@ -83,14 +87,14 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
               type="button"
               aria-pressed={active}
               onClick={() => onUpdateSetting({ theme: th.id as ThemeMode })}
-              className={`group flex flex-col gap-2 p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-start transition-colors ${
+              className={`group flex flex-col gap-2 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
               }`}
             >
               <div
-                className="w-full h-11 rounded-r-md overflow-hidden flex border"
+                className="w-full h-11 rounded-ae-md overflow-hidden flex border"
                 style={{
                   background: isSystem
                     ? 'linear-gradient(135deg, #111416 50%, #f2f3f7 50%)'
@@ -101,14 +105,14 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 {!isSystem && (
                   <div className="flex-1 p-1.5 flex items-end gap-1.5">
                     <span
-                      className="h-5 flex-1 rounded-r-xs border"
+                      className="h-5 flex-1 rounded-ae-xs border"
                       style={{
                         backgroundColor: th.swatches.surface,
                         borderColor: th.swatches.border,
                       }}
                     />
                     <span
-                      className="h-5 w-5 rounded-r-xs"
+                      className="h-5 w-5 rounded-ae-xs"
                       style={{ backgroundColor: th.swatches.elevated }}
                     />
                   </div>
@@ -117,13 +121,13 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
               <div className="flex items-center justify-between gap-1 px-0.5">
                 <div className="min-w-0 flex-1">
                   <div
-                    className={`text-[12px] font-medium leading-tight truncate ${
+                    className={`text-caption font-medium leading-tight truncate ${
                       active ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome'
                     }`}
                   >
                     {t(th.labelKey)}
                   </div>
-                  <div className="text-[11px] text-chrome-muted leading-tight mt-0.5 truncate">
+                  <div className="text-micro text-chrome-muted leading-tight mt-0.5 truncate">
                     {getPolarityLabel(th.polarity)}
                   </div>
                 </div>
@@ -135,13 +139,13 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
       </div>
     </SettingCard>
 
-    <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] divide-y divide-[var(--aether-border)]">
+    <div className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] divide-y divide-[var(--aether-border)]">
       <div className="p-5 flex items-start justify-between gap-4">
         <div className="flex items-start gap-2.5 min-w-0">
           <Contrast className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold">{t('settings.highContrast')}</div>
-            <p className="text-[11.5px] text-chrome-muted mt-0.5">
+            <div className="text-body font-semibold">{t('settings.highContrast')}</div>
+            <p className="text-micro text-chrome-muted mt-0.5">
               {t('settings.highContrastDesc')}
             </p>
           </div>
@@ -151,21 +155,29 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
           checked={highContrast}
           onChange={(v) => {
             const prevHighContrast = highContrast;
-            applyThemeToDocument(
-              displayedTheme,
-              effectivePreviewAccentId,
-              ecoReduced,
-              effectivePreviewCustomHex,
-              v
-            );
+            applyThemeToDocument({
+              theme: displayedTheme,
+              accentId: effectivePreviewAccentId,
+              ecoReducedMotion: ecoReduced,
+              customAccentHex: effectivePreviewCustomHex,
+              highContrast: v,
+              workspaceTintHex,
+              isPrivateMode,
+              micaBackdrop: settings.micaBackdrop,
+              studioPalette: settings.studioPalette,
+            });
             onUpdateSetting({ highContrast: v }, () => {
-              applyThemeToDocument(
-                displayedTheme,
-                effectivePreviewAccentId,
-                ecoReduced,
-                effectivePreviewCustomHex,
-                prevHighContrast
-              );
+              applyThemeToDocument({
+                theme: displayedTheme,
+                accentId: effectivePreviewAccentId,
+                ecoReducedMotion: ecoReduced,
+                customAccentHex: effectivePreviewCustomHex,
+                highContrast: prevHighContrast,
+                workspaceTintHex,
+                isPrivateMode,
+                micaBackdrop: settings.micaBackdrop,
+                studioPalette: settings.studioPalette,
+              });
             });
           }}
         />
@@ -176,8 +188,8 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
           <div className="flex items-start gap-2.5 min-w-0">
             <Clock className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <div className="text-[13px] font-semibold">{t('settings.themeSchedule')}</div>
-              <p className="text-[11px] text-chrome-muted mt-0.5">
+              <div className="text-body font-semibold">{t('settings.themeSchedule')}</div>
+              <p className="text-micro text-chrome-muted mt-0.5">
                 {t('settings.themeScheduleDesc')}
               </p>
             </div>
@@ -194,7 +206,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
             className={`grid gap-3 pt-1 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}
           >
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">
+              <span className="text-micro text-chrome-muted">
                 {t('settings.themeScheduleLightStart')}
               </span>
               <input
@@ -202,11 +214,11 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 aria-label={t('settings.themeScheduleLightStart')}
                 value={settings.themeScheduleLightStart || '07:00'}
                 onChange={(e) => onUpdateSetting({ themeScheduleLightStart: e.target.value })}
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">
+              <span className="text-micro text-chrome-muted">
                 {t('settings.themeScheduleDarkStart')}
               </span>
               <input
@@ -214,11 +226,11 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 aria-label={t('settings.themeScheduleDarkStart')}
                 value={settings.themeScheduleDarkStart || '20:00'}
                 onChange={(e) => onUpdateSetting({ themeScheduleDarkStart: e.target.value })}
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">
+              <span className="text-micro text-chrome-muted">
                 {t('settings.themeScheduleDayTheme')}
               </span>
               <select
@@ -227,14 +239,14 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 onChange={(e) =>
                   onUpdateSetting({ themeScheduleLightTheme: e.target.value as ThemeMode })
                 }
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption"
               >
                 <option value="light">{t('settings.themeLight')}</option>
                 <option value="paper">{t('settings.themePaper')}</option>
               </select>
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">
+              <span className="text-micro text-chrome-muted">
                 {t('settings.themeScheduleNightTheme')}
               </span>
               <select
@@ -243,7 +255,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 onChange={(e) =>
                   onUpdateSetting({ themeScheduleDarkTheme: e.target.value as ThemeMode })
                 }
-                className="w-full px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
+                className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption"
               >
                 <option value="dark">{t('settings.themeDark')}</option>
                 <option value="midnight">{t('settings.themeMidnight')}</option>
@@ -260,7 +272,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
     <SettingCard
       title={t('settings.accentColor')}
       headerAction={
-        <span className="text-[11px] font-mono text-[var(--aether-tonal-teal)]">
+        <span className="text-micro font-mono text-[var(--aether-tonal-teal)]">
           {globalAccent.hex}
         </span>
       }
@@ -295,7 +307,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 {active && <Check className="w-4 h-4 stroke-[3]" />}
               </span>
               <span
-                className={`text-[11px] ${active ? 'text-chrome font-semibold' : 'text-chrome-muted'}`}
+                className={`text-micro ${active ? 'text-chrome font-semibold' : 'text-chrome-muted'}`}
               >
                 {accentLabel}
               </span>
@@ -307,10 +319,10 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
       <div className="pt-3 border-t border-[var(--aether-border)] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Palette className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
-          <span className="text-[12px] font-medium">{t('settings.customAccent')}</span>
+          <span className="text-caption font-medium">{t('settings.customAccent')}</span>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <label className="relative flex items-center justify-center w-8 h-8 rounded-r-md shadow-[var(--aether-shadow-rest)] overflow-hidden cursor-pointer shrink-0">
+          <label className="relative flex items-center justify-center w-8 h-8 rounded-ae-md shadow-ae-rest overflow-hidden cursor-pointer shrink-0">
             <input
               type="color"
               aria-label={t('settings.customAccent')}
@@ -353,7 +365,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
             }}
             placeholder="#6366f1"
             maxLength={7}
-            className="w-24 px-2.5 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="w-24 px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           />
           <button
             type="button"
@@ -361,7 +373,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
             disabled={!normalizeHexColor(hexInput)}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onApplyCustomHex(hexInput, true)}
-            className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-40"
+            className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-40"
           >
             {t('common.save')}
           </button>
@@ -372,8 +384,8 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
               aria-label={t('settings.customAccentReset')}
               title={t('settings.customAccentReset')}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onSelectPresetAccent('indigo')}
-              className="p-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome"
+              onClick={() => onSelectPresetAccent('cobalt')}
+              className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-chrome-muted hover:text-chrome"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -381,7 +393,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
         </div>
       </div>
       {hexError && (
-        <p className="text-[11px] text-[var(--aether-danger-fg)] text-end">{hexError}</p>
+        <p className="text-micro text-[var(--aether-danger-fg)] text-end">{hexError}</p>
       )}
     </SettingCard>
   </>

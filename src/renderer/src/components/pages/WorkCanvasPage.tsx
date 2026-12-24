@@ -28,6 +28,8 @@ import { useI18n } from '../../i18n';
 import { getHostname, isInternalUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import { Checkbox } from '../Checkbox';
+import { EmptyState } from '../ui/EmptyState';
+import { PageHeader } from '../ui/PageHeader';
 
 function getStatusBadgeMeta(
   status: WorkExpeditionStatus,
@@ -37,32 +39,32 @@ function getStatusBadgeMeta(
     case 'pending':
       return {
         label: tl('work.statusPending', 'Pending'),
-        className: 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]',
+        className: 'bg-tonal-surface text-chrome-muted',
       };
     case 'running':
       return {
         label: tl('work.statusRunning', 'Running'),
-        className: 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] border border-transparent',
+        className: 'bg-tonal-indigo text-tonal-on-indigo',
       };
     case 'paused-checkpoint':
       return {
         label: tl('work.statusPausedForCheckpoint', 'Checkpoint'),
-        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+        className: 'bg-status-warning-bg text-status-warning-fg',
       };
     case 'completed':
       return {
         label: tl('work.statusCompleted', 'Completed'),
-        className: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] border border-transparent',
+        className: 'bg-tonal-teal-soft text-tonal-on-teal-soft',
       };
     case 'budget-exhausted':
       return {
         label: tl('work.statusBudgetExhausted', 'Budget Reached'),
-        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+        className: 'bg-status-warning-bg text-status-warning-fg',
       };
     case 'cancelled':
       return {
         label: tl('work.statusCancelled', 'Cancelled'),
-        className: 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]',
+        className: 'bg-tonal-surface text-chrome-muted',
       };
   }
 }
@@ -373,19 +375,19 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   if (settings.aiPosture === 'pure') {
     return (
-      <div className="h-full flex items-center justify-center bg-[var(--aether-tonal-surface-lowest)] text-chrome p-6">
+      <div className="h-full flex items-center justify-center bg-tonal-surface-lowest text-chrome p-6">
         <div
           data-testid="work-pure-locked"
-          className="max-w-md w-full rounded-r-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-6 space-y-4 text-center"
+          className="max-w-md w-full rounded-ae-2xl bg-tonal-surface-low p-6 space-y-4 text-center"
         >
-          <div className="w-11 h-11 rounded-r-lg bg-[var(--aether-tonal-surface)] text-chrome-muted flex items-center justify-center mx-auto">
+          <div className="w-11 h-11 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-chrome-muted flex items-center justify-center mx-auto">
             <Lock aria-hidden="true" className="w-5 h-5" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-[16px] font-bold text-chrome">
+            <h1 className="font-display text-subhead font-bold text-chrome">
               {tl('work.lockedTitle', 'Aether Work is paused in Pure Mode')}
             </h1>
-            <p className="text-[12.5px] text-chrome-muted leading-relaxed">
+            <p className="text-caption text-chrome-muted leading-relaxed">
               {tl(
                 'work.lockedDescription',
                 'Switch to Assist or Pilot posture in AI Settings to run isolated research expeditions and build comparison matrices.'
@@ -395,7 +397,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
           <button
             type="button"
             onClick={() => void openInternalPage('aether://settings?section=ai')}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
+            className="aether-btn-primary px-4 py-2"
           >
             {tl('work.openAiSettings', 'Open AI Settings')}
           </button>
@@ -418,36 +420,31 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   return (
     <div
-      className={`h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}
+      className={`h-full overflow-y-auto bg-tonal-surface-lowest text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}
     >
       <div className={`${compact ? 'w-full' : 'max-w-[1380px] mx-auto w-full'} space-y-5`}>
-        <header className="flex items-start justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-              <Compass aria-hidden="true" className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-[20px] font-bold tracking-tight text-chrome truncate">
-                {tl('work.title', 'Aether Work')}
-              </h1>
-              <p className="text-[12.5px] text-chrome-muted">
-                {tl(
-                  'work.subtitle',
-                  'Isolated multi-tab research canvas and structured comparison matrix.'
-                )}
-              </p>
-            </div>
-          </div>
-          {loading && <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin text-chrome-muted mt-2" />}
-        </header>
+        <PageHeader
+          compact={compact}
+          icon={<Compass aria-hidden="true" className="w-4 h-4" />}
+          title={tl('work.title', 'Aether Work')}
+          subtitle={tl(
+            'work.subtitle',
+            'Isolated multi-tab research canvas and structured comparison matrix.'
+          )}
+          actions={
+            loading ? (
+              <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin text-chrome-muted" />
+            ) : undefined
+          }
+        />
 
         <form
           onSubmit={(e) => void handleStartExpedition(e)}
-          className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-4 space-y-3.5"
+          className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3.5"
         >
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-end">
             <label className="block space-y-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+              <span className="text-micro font-medium text-chrome-muted">
                 {tl('work.goalLabel', 'Research Goal')}
               </span>
               <input
@@ -459,20 +456,20 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   'work.goalPlaceholder',
                   'Compare pricing, features, and limits across selected tabs…'
                 )}
-                className="w-full px-3 py-2 rounded-r-md bg-[var(--aether-tonal-surface)] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12.5px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="aether-input text-caption"
               />
             </label>
 
             <div className="flex items-end gap-2">
               <label className="space-y-1">
-                <span className="block text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+                <span className="block text-micro font-medium text-chrome-muted">
                   {tl('work.budgetLabel', 'Step Budget')}
                 </span>
                 <select
                   aria-label={tl('work.budgetLabel', 'Step Budget')}
                   value={maxSteps}
                   onChange={(e) => setMaxSteps(Number(e.target.value) as 4 | 8 | 12)}
-                  className="px-2.5 py-2 rounded-r-md bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] font-mono tabular-nums text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="px-2.5 py-2 rounded-ae-md bg-tonal-tile shadow-ae-rest font-mono tabular-nums text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 >
                   {([4, 8, 12] as const).map((budget) => (
                     <option key={budget} value={budget}>
@@ -485,7 +482,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
               <button
                 type="submit"
                 disabled={starting}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
+                className="aether-btn-primary px-4 py-2 shrink-0"
               >
                 {starting ? (
                   <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
@@ -502,8 +499,8 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-chrome-muted">
-              <span className="font-semibold uppercase tracking-wider">
+            <div className="flex items-center justify-between text-micro text-chrome-muted">
+              <span className="font-medium">
                 {tl('work.selectTabsLabel', 'Source Tabs')}
               </span>
               <span className="font-mono tabular-nums">
@@ -511,7 +508,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
               </span>
             </div>
             {eligibleTabs.length === 0 ? (
-              <p className="text-[12px] text-chrome-muted py-1">
+              <p className="text-caption text-chrome-muted py-1">
                 {tl('work.noEligibleTabs', 'Open one or more web pages to start an expedition.')}
               </p>
             ) : (
@@ -525,17 +522,17 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   return (
                     <div
                       key={tab.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-[var(--aether-tonal-surface)]"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile shadow-ae-rest"
                     >
                       <Checkbox
                         checked={selectedTabIds.includes(tab.id)}
                         onChange={(checked) => handleToggleTab(tab.id, checked)}
                         label={
                           <span className="min-w-0 block">
-                            <span className="block text-[11.5px] font-medium text-chrome truncate">
+                            <span className="block text-micro font-medium text-chrome truncate">
                               {title}
                             </span>
-                            <span className="block text-[11px] font-mono text-chrome-muted truncate">
+                            <span className="block text-micro font-mono text-chrome-muted truncate">
                               {host}
                             </span>
                           </span>
@@ -543,13 +540,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                       />
                       <div className="flex items-center gap-1 shrink-0">
                         {isPrivate && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)]">
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-status-warning-bg text-micro font-medium text-status-warning-fg">
                             <EyeOff aria-hidden="true" className="w-2.5 h-2.5" />
                             <span>{tl('work.privateBadge', 'Private')}</span>
                           </span>
                         )}
                         {isStrict && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium">
                             <Shield aria-hidden="true" className="w-2.5 h-2.5" />
                             <span>{tl('work.strictBadge', 'Strict')}</span>
                           </span>
@@ -564,19 +561,19 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
         </form>
 
         {activeExpedition && (
-          <section className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-4 space-y-3">
+          <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3">
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div className="space-y-1 min-w-0 flex-1">
-                <h2 className="text-[14px] font-bold text-chrome break-words">
+                <h2 className="text-subhead font-bold text-chrome break-words">
                   {activeExpedition.goal}
                 </h2>
-                <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                <div className="flex items-center gap-2 flex-wrap text-micro">
                   {containerBadge && (
                     <span
                       title={tl('work.isolationLabel', 'Isolated container')}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] font-mono text-chrome-secondary"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile font-mono text-chrome-secondary"
                     >
-                      <Shield aria-hidden="true" className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+                      <Shield aria-hidden="true" className="w-3 h-3 text-tonal-teal" />
                       <span>{containerBadge}</span>
                     </span>
                   )}
@@ -599,7 +596,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                     type="button"
                     disabled={cancelling}
                     onClick={() => void handleCancelExpedition()}
-                    className="aether-btn-danger inline-flex items-center gap-1 px-3 py-1.5 text-[11.5px] font-semibold disabled:opacity-45"
+                    className="aether-btn-danger px-3 py-1.5 text-micro"
                   >
                     <Square aria-hidden="true" className="w-3 h-3 fill-current" />
                     <span>{tl('work.cancelExpedition', 'Cancel')}</span>
@@ -609,7 +606,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleExportMarkdown()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-semibold hover:opacity-90 transition-opacity disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90 transition-opacity disabled:opacity-45"
                 >
                   {exporting ? (
                     <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
@@ -622,7 +619,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   <button
                     type="button"
                     onClick={() => setPreviewOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] text-chrome text-[11.5px] font-medium"
+                    className="aether-btn-secondary px-2.5 py-1.5 rounded-ae-md text-micro"
                   >
                     <FileCode2 aria-hidden="true" className="w-3.5 h-3.5" />
                     <span>
@@ -638,7 +635,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
             {previewOpen && markdownPreview !== null && (
               <pre
                 data-testid="work-markdown-preview"
-                className="p-3 rounded-[8px] bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] text-[11.5px] font-mono text-chrome-secondary overflow-x-auto max-h-60 whitespace-pre-wrap"
+                className="p-3 rounded-ae-md bg-tonal-tile text-micro font-mono text-chrome-secondary overflow-x-auto max-h-60 whitespace-pre-wrap"
               >
                 {markdownPreview}
               </pre>
@@ -647,47 +644,45 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
         )}
 
         <div className="grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-4 items-start">
-          <section className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-4 space-y-3 min-w-0">
+          <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3 min-w-0">
             <div className="flex items-center gap-2">
-              <Table2 aria-hidden="true" className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
-              <h2 className="text-[14px] font-bold text-chrome truncate">
+              <Table2 aria-hidden="true" className="w-4 h-4 text-tonal-indigo shrink-0" />
+              <h2 className="text-subhead font-bold text-chrome truncate">
                 {canvas?.title || tl('work.canvasTitle', 'Comparison Matrix')}
               </h2>
             </div>
 
             {!canvas || canvas.columns.length === 0 || canvas.rows.length === 0 ? (
-              <div className="py-10 px-4 text-center space-y-1.5">
-                <div className="text-[13px] font-semibold text-chrome">
-                  {tl('work.emptyCanvasTitle', 'No comparison canvas yet')}
-                </div>
-                <p className="text-[12px] text-chrome-muted max-w-md mx-auto">
-                  {tl(
-                    'work.emptyCanvasDescription',
-                    'Select open tabs, describe your research goal, and start an expedition to synthesize a cited matrix.'
-                  )}
-                </p>
-              </div>
+              <EmptyState
+                compact
+                icon={<Table2 aria-hidden="true" className="w-5 h-5" />}
+                title={tl('work.emptyCanvasTitle', 'No comparison canvas yet')}
+                description={tl(
+                  'work.emptyCanvasDescription',
+                  'Select open tabs, describe your research goal, and start an expedition to synthesize a cited matrix.'
+                )}
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table
                   data-testid="work-comparison-table"
-                  className="w-full text-left border-collapse text-[12px]"
+                  className="w-full text-left border-collapse text-caption"
                 >
                   <thead>
-                    <tr className="border-b border-[var(--aether-border)]">
-                      <th className="py-2 pr-3 font-semibold text-[11px] uppercase tracking-wider text-chrome-muted whitespace-nowrap">
+                    <tr className="border-b border-chrome">
+                      <th className="py-2 pr-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
                         {tl('work.entityColumn', 'Entity')}
                       </th>
                       {canvas.columns.map((col) => (
                         <th
                           key={col}
-                          className="py-2 px-3 font-semibold text-[11px] uppercase tracking-wider text-chrome-muted whitespace-nowrap"
+                          className="py-2 px-3 font-medium text-micro text-chrome-muted whitespace-nowrap"
                         >
                           {col}
                         </th>
                       ))}
                       {hasAnyRowUrl && (
-                        <th className="py-2 pl-3 font-semibold text-[11px] uppercase tracking-wider text-chrome-muted whitespace-nowrap">
+                        <th className="py-2 pl-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
                           {tl('work.linkColumn', 'Link')}
                         </th>
                       )}
@@ -712,7 +707,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                                 type="button"
                                 title={safeRowUrl}
                                 onClick={() => void handleOpenUrl(safeRowUrl)}
-                                className="group inline-flex items-start gap-1.5 text-left text-chrome hover:text-[var(--aether-tonal-indigo)] hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-sm"
+                                className="group inline-flex items-start gap-1.5 text-left text-chrome hover:text-tonal-indigo hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-ae-sm"
                               >
                                 <span className="break-words">{row.entity}</span>
                                 <ExternalLink
@@ -746,7 +741,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                                             disabled={!safe}
                                             title={citation.quote || citation.url}
                                             onClick={() => void handleOpenCitation(citation)}
-                                            className="inline-flex items-center gap-1 max-w-[200px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] text-[11px] text-chrome-secondary transition-colors disabled:opacity-45"
+                                            className="inline-flex items-center gap-1 max-w-[200px] px-1.5 py-0.5 rounded-full bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft text-micro text-chrome-secondary transition-colors disabled:opacity-45"
                                           >
                                             <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
                                             <span className="truncate">
@@ -769,7 +764,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                                   data-testid={`work-row-link-${rowIdx}`}
                                   title={rowQuote ? `${rowQuote}\n${safeRowUrl}` : safeRowUrl}
                                   onClick={() => void handleOpenUrl(safeRowUrl)}
-                                  className="inline-flex items-center gap-1 max-w-[220px] px-2 py-1 rounded-full bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] font-mono text-[11px] text-chrome-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                                  className="inline-flex items-center gap-1 max-w-[220px] px-2 py-1 rounded-full bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft font-mono text-micro text-chrome-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                                 >
                                   <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
                                   <span className="truncate">{formatCompactUrl(safeRowUrl)}</span>
@@ -789,12 +784,12 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
           </section>
 
           <aside className="space-y-4 min-w-0">
-            <section className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-4 space-y-2.5">
-              <h2 className="text-[12px] font-bold uppercase tracking-wider text-chrome-muted">
+            <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
+              <h2 className="text-caption font-medium text-chrome-muted">
                 {tl('work.stepLogTitle', 'Expedition Steps')}
               </h2>
               {!activeExpedition || activeExpedition.steps.length === 0 ? (
-                <p className="text-[11.5px] text-chrome-muted">
+                <p className="text-micro text-chrome-muted">
                   {tl('work.noStepsYet', 'No expedition steps recorded yet.')}
                 </p>
               ) : (
@@ -802,7 +797,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   {activeExpedition.steps.map((step) => (
                     <li
                       key={`${step.stepIndex}-${step.timestampUnix}`}
-                      className="px-2.5 py-2 rounded-[8px] bg-[var(--aether-tonal-surface)] space-y-0.5 text-[11px]"
+                      className="px-2.5 py-2 rounded-ae-md bg-tonal-tile space-y-0.5 text-micro"
                     >
                       <div className="flex items-center gap-1.5 font-mono text-chrome-muted">
                         <span className="font-semibold">#{step.stepIndex}</span>
@@ -820,12 +815,12 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
               )}
             </section>
 
-            <section className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] border border-[var(--aether-border)] p-4 space-y-2.5">
-              <h2 className="text-[12px] font-bold uppercase tracking-wider text-chrome-muted">
+            <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
+              <h2 className="text-caption font-medium text-chrome-muted">
                 {tl('work.recentExpeditions', 'Recent Expeditions')}
               </h2>
               {expeditions.length === 0 ? (
-                <p className="text-[11.5px] text-chrome-muted">
+                <p className="text-micro text-chrome-muted">
                   {tl('work.noExpeditions', 'No expeditions yet.')}
                 </p>
               ) : (
@@ -843,16 +838,16 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                             setMarkdownPreview(null);
                             void hydrateCanvas(exp.id);
                           }}
-                          className={`w-full text-left px-2.5 py-2 rounded-[8px] border transition-colors space-y-1 ${
+                          className={`w-full text-left px-2.5 py-2 rounded-ae-md transition-colors space-y-1 ${
                             selected
-                              ? 'bg-[var(--aether-tonal-teal-soft)]/50 border-[var(--aether-tonal-teal)]'
-                              : 'bg-[var(--aether-tonal-surface)] border-transparent hover:border-[var(--aether-border)]'
+                              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                              : 'bg-tonal-tile hover:bg-tonal-surface'
                           }`}
                         >
-                          <div className="text-[11.5px] font-semibold text-chrome truncate">
+                          <div className="text-micro font-semibold text-chrome truncate">
                             {exp.goal}
                           </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2 text-micro">
                             <span className={`px-1.5 py-0.5 rounded-full font-medium leading-none ${badge.className}`}>
                               {badge.label}
                             </span>

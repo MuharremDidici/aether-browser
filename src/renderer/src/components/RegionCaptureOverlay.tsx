@@ -421,7 +421,7 @@ export const RegionCaptureOverlay: React.FC<{
       {/* Top instruction & cancel bar */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="fixed top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-chrome-surface border border-chrome shadow-lg text-[12px] text-chrome cursor-default max-w-[calc(100vw-24px)]"
+        className="fixed top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-chrome-surface border border-chrome shadow-ae-flyout text-caption text-chrome cursor-default max-w-[calc(100vw-24px)]"
       >
         <Crop className="w-3.5 h-3.5 text-accent shrink-0" />
         <span className="font-medium truncate">{t('screenshot.regionHint')}</span>
@@ -432,7 +432,7 @@ export const RegionCaptureOverlay: React.FC<{
             setCompletedRect(null);
             setRegionCaptureOpen(false);
           }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-semibold text-chrome shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-micro font-semibold text-chrome shrink-0"
         >
           <X className="w-3 h-3" />
           <span>{t('screenshot.regionCancel')}</span>
@@ -498,7 +498,7 @@ export const RegionCaptureOverlay: React.FC<{
       {hasSpotlight && activeSelection && pillStyle && (
         <div
           style={pillStyle}
-          className="pointer-events-none fixed z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-chrome-surface border border-chrome text-[11px] font-mono font-semibold text-chrome tabular-nums whitespace-nowrap shadow"
+          className="pointer-events-none fixed z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-chrome-surface border border-chrome text-micro font-mono font-semibold text-chrome tabular-nums whitespace-nowrap shadow"
         >
           <span>{t('screenshot.dimensions')}:</span>
           <span>
@@ -513,13 +513,13 @@ export const RegionCaptureOverlay: React.FC<{
           ref={toolbarRef}
           onPointerDown={(e) => e.stopPropagation()}
           style={toolbarStyle}
-          className="fixed z-30 flex items-center gap-1 p-1.5 rounded-xl bg-chrome-surface border border-chrome shadow-lg cursor-default max-w-[calc(100vw-16px)]"
+          className="fixed z-30 flex items-center gap-1 p-1.5 rounded-ae-xl bg-chrome-surface border border-chrome shadow-ae-flyout cursor-default max-w-[calc(100vw-16px)]"
         >
           <button
             type="button"
             disabled={busyAction !== null}
             onClick={() => void captureCompletedRegion('copy')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-accent text-[var(--aether-accent-fg)] text-micro font-semibold hover:opacity-90 disabled:opacity-50"
           >
             {busyAction === 'copy' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -532,7 +532,7 @@ export const RegionCaptureOverlay: React.FC<{
             type="button"
             disabled={busyAction !== null}
             onClick={() => void captureCompletedRegion('save')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] font-medium text-chrome disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-chrome-bg border border-chrome hover:border-accent text-micro font-medium text-chrome disabled:opacity-50"
           >
             {busyAction === 'save' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

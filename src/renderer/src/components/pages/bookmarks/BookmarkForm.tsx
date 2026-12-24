@@ -37,9 +37,9 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   <form
     noValidate
     onSubmit={onSubmit}
-    className="p-4 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-3 shrink-0"
+    className="p-4 rounded-ae-2xl bg-tonal-surface-low space-y-3 shrink-0"
   >
-    <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+    <div className="text-caption font-medium text-tonal-teal">
       {isEditing ? t('bookmarks.edit') : t('bookmarks.new')}
     </div>
     <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
@@ -49,7 +49,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
         value={formTitle}
         onChange={(e) => onTitleChange(e.target.value)}
         placeholder={t('bookmarks.titlePlaceholder')}
-        className="aether-input text-[12px]"
+        className="aether-input text-caption"
       />
       <input
         required
@@ -57,7 +57,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
         value={formUrl}
         onChange={(e) => onUrlChange(e.target.value)}
         placeholder="https://example.com"
-        className="aether-input text-[12px]"
+        className="aether-input text-caption"
       />
       <input
         aria-label={t('bookmarks.folderPlaceholder')}
@@ -65,7 +65,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
         onChange={(e) => onFolderChange(e.target.value)}
         list="aether-bookmark-folders"
         placeholder={t('bookmarks.folderPlaceholder')}
-        className="aether-input text-[12px]"
+        className="aether-input text-caption"
       />
       <datalist id="aether-bookmark-folders">
         {folders.map((f) => (
@@ -74,19 +74,19 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
       </datalist>
     </div>
     {(titleError || urlError) && (
-      <p className="text-[11px] text-[var(--aether-danger-fg)]">{titleError || urlError}</p>
+      <p className="text-micro text-status-danger-fg">{titleError || urlError}</p>
     )}
     <div className="flex justify-end gap-2">
       <button
         type="button"
         onClick={onCancel}
-        className="aether-btn-secondary px-3 py-1.5 rounded-r-lg text-[12px]"
+        className="aether-btn-secondary px-3 py-1.5"
       >
         {t('common.cancel')}
       </button>
       <button
         type="submit"
-        className="aether-btn-primary px-3.5 py-1.5 rounded-r-lg text-[12px]"
+        className="aether-btn-primary px-3.5 py-1.5"
       >
         {t('common.save')}
       </button>
@@ -105,9 +105,9 @@ export const NewFolderForm: React.FC<{
   <form
     noValidate
     onSubmit={onSubmit}
-    className="flex flex-wrap items-center gap-2 p-3 rounded-r-xl bg-[var(--aether-tonal-surface-low)] shrink-0"
+    className="flex flex-wrap items-center gap-2 p-3 rounded-ae-xl bg-tonal-surface-low shrink-0"
   >
-    <FolderPlus className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
+    <FolderPlus className="w-4 h-4 text-tonal-indigo shrink-0" />
     <input
       autoFocus
       required
@@ -115,23 +115,23 @@ export const NewFolderForm: React.FC<{
       aria-label={t('bookmarks.folderNamePlaceholder')}
       onChange={(e) => onChangeName(e.target.value)}
       placeholder={t('bookmarks.folderNamePlaceholder')}
-      className="aether-input flex-1 min-w-0 text-[12px]"
+      className="aether-input flex-1 min-w-0 text-caption"
     />
     <button
       type="submit"
-      className="aether-btn-primary px-3.5 py-1.5 rounded-r-lg text-[12px] shrink-0"
+      className="aether-btn-primary px-3.5 py-1.5 shrink-0"
     >
       {t('common.add')}
     </button>
     <button
       type="button"
       onClick={onCancel}
-      className="aether-btn-secondary px-3 py-1.5 rounded-r-lg text-[12px] shrink-0"
+      className="aether-btn-secondary px-3 py-1.5 shrink-0"
     >
       {t('common.cancel')}
     </button>
     {folderError && (
-      <p className="w-full text-[11px] text-[var(--aether-danger-fg)]">{folderError}</p>
+      <p className="w-full text-micro text-status-danger-fg">{folderError}</p>
     )}
   </form>
 );

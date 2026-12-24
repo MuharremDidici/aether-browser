@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, LayoutGrid } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
@@ -50,9 +50,9 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 flex items-center justify-between gap-2 select-none overflow-x-clip overflow-y-visible"
+      className="app-drag aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(max-content,1fr)_minmax(160px,560px)_minmax(max-content,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
     >
-      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="flex items-center gap-1.5 min-w-0 justify-self-start">
         {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed to avoid duplication */}
         {verticalTabsCollapsed && activeWorkspace && (
           <button
@@ -62,7 +62,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             aria-expanded={isWorkspaceOpen}
             data-popover-trigger="workspace"
             onClick={() => setActivePopover(isWorkspaceOpen ? 'none' : 'workspace')}
-            className={`surface-specular inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-[11px] font-medium shrink-0 leading-none transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+            className={`surface-specular inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-micro font-medium shrink-0 leading-none transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.97] ${
               isWorkspaceOpen
                 ? 'bg-accent-soft border-accent text-accent'
                 : 'bg-chrome-surface/75 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
@@ -78,56 +78,43 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           </button>
         )}
         {verticalTabsCollapsed && isPrivateMode && <PrivateModeBadge className="h-6" />}
-        <div className="flex-1 min-w-0 flex items-center">
-          <Omnibox captionInline />
-        </div>
       </div>
 
-      <div className="flex items-center gap-1.5 h-full shrink-0">
-        <FocusTimerPill />
-        {tunnelActive && (
-          <TunnelStatusButton size="sm" compactLabelBreakpoint="never" />
-        )}
-        <DownloadsBadgeButton size="sm" hideWhenIdle />
+      <div className="w-full min-w-0 flex items-center justify-center">
+        <Omnibox captionInline />
+      </div>
 
-        <div
-          role="group"
-          aria-label={t('shell.viewModeAria')}
-          className="hidden sm:inline-flex items-center gap-0.5 p-0.5 rounded-r-sm bg-[var(--aether-tonal-surface)] border border-chrome"
-        >
+      <div className="flex items-center gap-1 h-full shrink-0 justify-self-end">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            aria-pressed={!visualSwitcherOpen}
-            onClick={() => setVisualSwitcherOpen(false)}
-            title={t('shell.viewActivePage')}
-            className={`h-5 px-2 rounded-[5px] text-[11px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
-              !visualSwitcherOpen
-                ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
-                : 'text-chrome-muted hover:text-chrome'
-            }`}
-          >
-            <Globe className="w-3 h-3 shrink-0" />
-            <span className="hidden lg:inline">{t('shell.viewActivePage')}</span>
-          </button>
-          <button
-            type="button"
+            data-tab-overview-trigger="true"
+            aria-label={t('shell.tabOverview')}
+            title={t('shell.tabOverview')}
             aria-pressed={visualSwitcherOpen}
-            onClick={() => setVisualSwitcherOpen(true)}
-            title={t('shell.viewTabManagement')}
-            className={`h-5 px-2 rounded-[5px] text-[11px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
+            onClick={() => setVisualSwitcherOpen(!visualSwitcherOpen)}
+            className={`app-no-drag btn-ghost inline-flex items-center justify-center w-7 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
               visualSwitcherOpen
-                ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
-                : 'text-chrome-muted hover:text-chrome'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest'
+                : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
             }`}
           >
-            <LayoutGrid className="w-3 h-3 shrink-0" />
-            <span className="hidden lg:inline">{t('shell.viewTabManagement')}</span>
+            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
           </button>
+
+          <DownloadsBadgeButton size="sm" hideWhenIdle />
+
+          <FocusTimerPill />
+          {tunnelActive && (
+            <TunnelStatusButton size="sm" compactLabelBreakpoint="xl" />
+          )}
+
+          <ControlCenterPill anchorSource="caption" size="sm" labelBreakpoint="xl" />
         </div>
 
-        <ControlCenterPill anchorSource="caption" size="sm" labelBreakpoint="md" />
+        <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] mx-1 shrink-0" />
 
-        <WindowControls iconColorClassName="text-chrome-muted" />
+        <WindowControls iconColorClassName="text-chrome-secondary" />
       </div>
 
       {activeTab?.isLoading && (

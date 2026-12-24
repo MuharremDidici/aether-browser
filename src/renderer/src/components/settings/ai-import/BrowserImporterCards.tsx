@@ -30,11 +30,11 @@ export const CsvPasswordsImportBox: React.FC<{
   const { t } = useI18n();
 
   return (
-    <div className="p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
-      <p className="text-[11px] text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
+    <div className="p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2">
+      <p className="text-micro text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
 
       {showVaultLockedHint && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro font-medium">
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>{t('importer.vaultLockedHint')}</span>
@@ -42,7 +42,7 @@ export const CsvPasswordsImportBox: React.FC<{
           <button
             type="button"
             onClick={onUnlockVault}
-            className="px-2.5 py-1 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-semibold shrink-0"
+            className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-chrome text-micro font-semibold shrink-0"
           >
             {t('vault.unlockBtn')}
           </button>
@@ -63,13 +63,13 @@ export const CsvPasswordsImportBox: React.FC<{
           type="button"
           disabled={vaultLockedForCsv || importingBrowserId !== null}
           onClick={() => csvInputRef.current?.click()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-medium disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-medium disabled:opacity-50"
         >
           <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
           {t('importer.importCsvFile')}
         </button>
         {passwordsCsvName && (
-          <span className="text-[11px] font-mono text-chrome truncate max-w-[220px]">
+          <span className="text-micro font-mono text-chrome truncate max-w-[220px]">
             {passwordsCsvName}
           </span>
         )}
@@ -79,7 +79,7 @@ export const CsvPasswordsImportBox: React.FC<{
             disabled={importingBrowserId !== null}
             onClick={onClearCsv}
             aria-label={t('common.clear')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
           >
             <Trash2 className="w-3 h-3" />
             <span>{t('common.clear')}</span>
@@ -90,7 +90,7 @@ export const CsvPasswordsImportBox: React.FC<{
             type="button"
             disabled={importingBrowserId !== null || vaultLockedForCsv}
             onClick={onImportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {importingBrowserId === 'csv' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -116,7 +116,7 @@ export const ImportResultBanner: React.FC<{ result: ImportResult }> = ({ result 
 
   return (
     <div
-      className={`p-3 rounded-r-lg text-[12px] space-y-1 ${
+      className={`p-3 rounded-ae-lg text-caption space-y-1 ${
         hasErrors
           ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
           : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -129,9 +129,9 @@ export const ImportResultBanner: React.FC<{ result: ImportResult }> = ({ result 
           passwords: result.passwordsImported ?? 0,
         })}
       </div>
-      {requiresCsv && <div className="text-[11px] opacity-90">{t('importer.passwordsNeedCsv')}</div>}
+      {requiresCsv && <div className="text-micro opacity-90">{t('importer.passwordsNeedCsv')}</div>}
       {result.errors && result.errors.length > 0 && (
-        <div className="text-[11px] font-medium">
+        <div className="text-micro font-medium">
           {t('importer.partialError', { error: result.errors.join(' · ') })}
         </div>
       )}
@@ -149,7 +149,7 @@ export const DetectedBrowsersList: React.FC<{
 
   if (browsers.length === 0) {
     return (
-      <div className="py-8 text-center text-[12px] text-chrome-muted">
+      <div className="py-8 text-center text-caption text-chrome-muted">
         {t('importer.noneFound')}
       </div>
     );
@@ -162,14 +162,14 @@ export const DetectedBrowsersList: React.FC<{
         return (
           <div
             key={`${b.id}-${b.profilePath}`}
-            className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
+            className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest"
           >
             <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-semibold flex items-center gap-2">
+              <div className="text-body font-semibold flex items-center gap-2">
                 <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                 <span className="truncate">{b.name}</span>
               </div>
-              <div className="text-[11px] text-chrome-muted truncate">
+              <div className="text-micro text-chrome-muted truncate">
                 {t('importer.bookmarksCount', { count: b.bookmarkCountEstimate })}
                 {b.hasHistory ? ` · ${b.historyCountEstimate} ${t('importer.history')}` : ''} ·{' '}
                 {b.profilePath}
@@ -179,7 +179,7 @@ export const DetectedBrowsersList: React.FC<{
               type="button"
               disabled={busy || importingBrowserId !== null || !canImportBrowser}
               onClick={() => onImport(b.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
             >
               {busy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -204,7 +204,7 @@ export const UniversalSourcesGrid: React.FC<{
 
   return (
     <div className="pt-3 border-t border-[var(--aether-border)] space-y-2.5">
-      <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+      <div className="text-micro font-semibold text-chrome-secondary">
         {t('importer.title')} · Universal Sources
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -214,10 +214,10 @@ export const UniversalSourcesGrid: React.FC<{
             <div
               key={source.id}
               data-importer-source={source.id}
-              className="flex items-center justify-between gap-2.5 p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
+              className="flex items-center justify-between gap-2.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest"
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] font-semibold text-chrome flex items-center gap-1.5">
+                <div className="text-caption font-semibold text-chrome flex items-center gap-1.5">
                   {source.kind === 'vault' ? (
                     <KeyRound className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
                   ) : (
@@ -225,7 +225,7 @@ export const UniversalSourcesGrid: React.FC<{
                   )}
                   <span className="truncate">{source.name}</span>
                 </div>
-                <div className="text-[11px] text-chrome-muted truncate mt-0.5">
+                <div className="text-micro text-chrome-muted truncate mt-0.5">
                   {source.summary}
                 </div>
               </div>
@@ -237,7 +237,7 @@ export const UniversalSourcesGrid: React.FC<{
                   (source.kind === 'browser' && !canImportBrowser)
                 }
                 onClick={() => onSelectSource(source.id, source.kind)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-semibold text-chrome shrink-0 disabled:opacity-45"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-semibold text-chrome shrink-0 disabled:opacity-45"
               >
                 {busy ? (
                   <Loader2 className="w-3 h-3 animate-spin" />

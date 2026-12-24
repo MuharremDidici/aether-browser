@@ -39,7 +39,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
 
   return (
     <div
-      className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
+      className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
         active
           ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
           : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -48,17 +48,17 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
       <button
         type="button"
         onClick={onSwitch}
-        className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+        className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
       >
         <span
-          className="flex items-center justify-center w-8 h-8 rounded-r-md shrink-0 shadow-[var(--aether-shadow-rest)]"
+          className="flex items-center justify-center w-8 h-8 rounded-ae-md shrink-0 shadow-ae-rest"
           style={{ backgroundColor: wsHex, color: getContrastTextColor(wsHex) }}
         >
           {renderWorkspaceIcon(ws.icon, 'w-4 h-4')}
         </span>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
+            <span className="text-caption font-semibold truncate">{displayName}</span>
             {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
               <span
                 className="inline-flex items-center text-[var(--aether-tonal-teal)] shrink-0"
@@ -78,7 +78,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
                 {t('containers.strictBadge')}
               </span>
             ) : (
-              <span className="text-[11px] text-chrome-muted">
+              <span className="text-micro text-chrome-muted">
                 {t('containers.isolatedBadge')}
               </span>
             )}
@@ -128,14 +128,14 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
               <button
                 type="button"
                 onClick={onConfirmDelete}
-                className="px-2 py-1 rounded-r-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
+                className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold hover:opacity-90"
               >
                 {t('common.delete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="px-1.5 py-1 rounded-r-md bg-[var(--aether-tonal-surface)] text-[11px]"
+                className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro"
               >
                 {t('common.cancel')}
               </button>

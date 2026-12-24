@@ -69,8 +69,8 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
       data-cutout-interactive="true"
       className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
     >
-      <div className="w-full max-w-sm rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-[var(--aether-shadow-modal)] p-6 text-center space-y-4">
-        <div className="mx-auto w-12 h-12 rounded-r-xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
+      <div className="w-full max-w-sm rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-ae-modal p-6 text-center space-y-4">
+        <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
           <Lock className="w-5 h-5 text-accent" />
           <span
             aria-hidden="true"
@@ -80,12 +80,12 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
         </div>
 
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-[11px] font-semibold text-chrome-secondary">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-micro font-semibold text-chrome-secondary">
             <ShieldCheck className="w-3 h-3 text-accent" />
             <span>{displayName}</span>
           </div>
           <h2 className="text-[16px] font-semibold text-chrome">{t('spaces.lockedTitle')}</h2>
-          <p className="text-[12px] text-chrome-muted leading-relaxed">
+          <p className="text-caption text-chrome-muted leading-relaxed">
             {t('spaces.lockedDesc')}
           </p>
         </div>
@@ -95,7 +95,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             type="button"
             disabled={unlocking}
             onClick={() => void handleUnlock()}
-            className="inline-flex items-center justify-center gap-2 w-full py-2 px-4 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 w-full py-2 px-4 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <Fingerprint className="w-4 h-4" />
             <span>{t('spaces.biometricUnlock')}</span>
@@ -105,7 +105,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
               type="button"
               disabled={unlocking}
               onClick={() => void api.workspaces.switch(fallbackUnlockedWs.id)}
-              className="aether-btn-secondary w-full py-1.5 px-3 rounded-xl text-[12px]"
+              className="aether-btn-secondary w-full py-1.5 px-3 rounded-ae-xl text-caption"
             >
               {getLocalizedWorkspaceName(fallbackUnlockedWs, t)}
             </button>

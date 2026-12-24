@@ -62,6 +62,7 @@ const ShieldOmniboxButton: React.FC<{
   return (
     <button
       type="button"
+      data-popover-trigger="shield"
       aria-label={t('shield.title')}
       aria-expanded={activePopover === 'shield'}
       title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
@@ -86,7 +87,7 @@ const ShieldOmniboxButton: React.FC<{
         <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
       )}
       {blockedOnPage > 0 && (
-        <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
+        <span className="font-mono text-micro font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
           {blockedOnPage}
         </span>
       )}
@@ -256,7 +257,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             if (activePopover !== 'workspace') onBeforeActionOpen?.();
             setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace');
           }}
-          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[11px] font-semibold border shrink-0"
+          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-micro font-semibold border shrink-0"
           style={{
             borderColor: `${activeWorkspaceHex}66`,
             backgroundColor: `${activeWorkspaceHex}1c`,
@@ -282,12 +283,12 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }}
             title={`${t('menu.zoom')} 100%`}
-            className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
+            className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
           >
             {Math.round(activeTab.zoomFactor * 100)}%
           </button>
         ) : (
-          <div className="inline-flex items-center h-6 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono tabular-nums shrink-0 overflow-hidden">
+          <div className="inline-flex items-center h-6 rounded-full bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono tabular-nums shrink-0 overflow-hidden">
             <button
               type="button"
               aria-label={`${t('menu.zoom')} -`}
@@ -382,7 +383,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             <Languages className="w-3.5 h-3.5" />
           )}
           {translateLangBadge && (
-            <span className="font-mono text-[11px] font-semibold leading-none tabular-nums">
+            <span className="font-mono text-micro font-semibold leading-none tabular-nums">
               {translateLangBadge}
             </span>
           )}
@@ -495,7 +496,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           widthClassName="w-56 max-w-[calc(100vw-16px)]"
           ariaLabel={t('boost.title')}
         >
-          <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
+          <div className="p-1.5 space-y-0.5 text-caption text-chrome">
             <PageActionItem
               icon={<BookOpen className="w-3.5 h-3.5" />}
               label={t('toolbar.readerMode')}
@@ -597,7 +598,7 @@ const PageActionItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-left transition-colors ${
       active
         ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium'
         : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
@@ -606,7 +607,7 @@ const PageActionItem: React.FC<{
     <span className="shrink-0">{icon}</span>
     <span className="truncate flex-1">{label}</span>
     {badge && (
-      <span className="font-mono text-[11px] opacity-80 shrink-0 truncate max-w-[84px]">
+      <span className="font-mono text-micro opacity-80 shrink-0 truncate max-w-[84px]">
         {badge}
       </span>
     )}
@@ -698,20 +699,20 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
         }}
         className="p-4 space-y-3"
       >
-        <div className="space-y-2 text-[12px]">
+        <div className="space-y-2 text-caption">
           <label className="block space-y-1">
-            <span className="text-[11px] text-chrome-muted">{t('bookmarks.titlePlaceholder')}</span>
+            <span className="text-micro text-chrome-muted">{t('bookmarks.titlePlaceholder')}</span>
             <input
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
 
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="aether-bm-folder-select" className="text-[11px] text-chrome-muted">
+              <label htmlFor="aether-bm-folder-select" className="text-micro text-chrome-muted">
                 {t('bookmarks.folder')}
               </label>
               <button
@@ -724,7 +725,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     window.requestAnimationFrame(() => newFolderInputRef.current?.focus());
                   }
                 }}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--aether-tonal-teal)] hover:underline"
+                className="inline-flex items-center gap-1 text-micro text-[var(--aether-tonal-teal)] hover:underline"
               >
                 <FolderPlus className="w-3 h-3" />
                 {t('bookmarks.folderPlaceholder')}
@@ -735,7 +736,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -763,14 +764,14 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     }
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
                 />
                 <button
                   type="button"
                   aria-label={t('common.save')}
                   onClick={commitInlineFolder}
                   disabled={!newFolderName.trim()}
-                  className="p-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] disabled:opacity-40"
+                  className="p-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] disabled:opacity-40"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
@@ -781,7 +782,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     setCreatingFolder(false);
                     setNewFolderName('');
                   }}
-                  className="p-1.5 rounded-xl bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                  className="p-1.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -794,14 +795,14 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
           <button
             type="button"
             onClick={onRemove}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-medium"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-medium"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {t('bookmarks.deleteBookmark')}
           </button>
           <button
             type="submit"
-            className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
+            className="px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
           >
             {t('common.save')}
           </button>

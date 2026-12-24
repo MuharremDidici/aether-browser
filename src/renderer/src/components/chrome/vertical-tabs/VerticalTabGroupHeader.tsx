@@ -48,7 +48,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
           style={dragStyle}
           onClick={onToggleCollapsed}
           onContextMenu={onContextMenu}
-          className="flex items-center justify-center gap-0.5 w-9 h-7 mx-auto rounded-lg hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex items-center justify-center gap-0.5 w-9 h-7 mx-auto rounded-ae-lg hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {isDropTarget ? (
             <Plus className="w-3.5 h-3.5 shrink-0 text-chrome" strokeWidth={2} style={{ color: hex }} />
@@ -58,7 +58,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                 className="w-2.5 h-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: hex }}
               />
-              <span className="text-[11px] font-bold text-chrome-muted tabular-nums">
+              <span className="text-micro font-bold text-chrome-muted tabular-nums">
                 {totalCount}
               </span>
             </>
@@ -71,14 +71,14 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
       <div
         style={dragStyle}
         onContextMenu={onContextMenu}
-        className="group/grp relative flex items-center gap-1 w-full px-1.5 py-1 rounded-[8px] transition-colors"
+        className="group/grp relative flex items-center gap-1 w-full px-1.5 py-1 rounded-ae-md transition-colors"
       >
         <button
           type="button"
           aria-expanded={!isGroupCollapsed}
           onClick={onToggleCollapsed}
           onContextMenu={onContextMenu}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-start rounded-[6px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-start rounded-ae-sm py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           {isGroupCollapsed ? (
             <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
@@ -90,7 +90,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: hex }}
           />
-          <span className="truncate flex-1 min-w-0 text-[11.5px] font-semibold leading-[1.3] text-chrome">
+          <span className="truncate flex-1 min-w-0 text-micro font-semibold leading-[1.3] text-chrome">
             {group.name}
           </span>
           {previewTabs.length > 0 && !isDropTarget && (
@@ -105,7 +105,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                     zIndex: previewTabs.length - idx,
                     boxShadow: `0 0 0 1.5px color-mix(in srgb, ${hex} 10%, var(--aether-tonal-surface-low))`,
                   }}
-                  className={`inline-flex items-center justify-center w-4 h-4 rounded-[5px] bg-[var(--aether-tonal-surface-lowest)] shrink-0 ${
+                  className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] shrink-0 ${
                     idx > 0 ? '-ms-1.5' : ''
                   }`}
                 >
@@ -136,7 +136,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
           ) : (
             <>
               <span
-                className="font-mono text-[11px] font-semibold tabular-nums leading-none px-1.5 py-[3px] rounded-full text-chrome-secondary transition-opacity group-hover/grp:opacity-0 group-focus-within/grp:opacity-0"
+                className="font-mono text-micro font-semibold tabular-nums leading-none px-1.5 py-[3px] rounded-full text-chrome-secondary transition-opacity group-hover/grp:opacity-0 group-focus-within/grp:opacity-0"
                 style={{
                   backgroundColor: `color-mix(in srgb, ${hex} 16%, transparent)`,
                 }}
@@ -154,7 +154,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                       e.stopPropagation();
                       onCreateTabInGroup(group.id);
                     }}
-                    className="w-5 h-5 inline-flex items-center justify-center rounded-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="w-5 h-5 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <Plus className="w-3 h-3" strokeWidth={1.75} />
                   </button>
@@ -173,7 +173,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                       onContextMenu(e);
                     }
                   }}
-                  className="w-5 h-5 inline-flex items-center justify-center rounded-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="w-5 h-5 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <MoreHorizontal className="w-3 h-3" strokeWidth={1.75} />
                 </button>
@@ -212,7 +212,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
 
     return (
       <div
-        className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg border"
+        className="flex items-center gap-1 px-1.5 py-0.5 rounded-ae-lg border"
         style={{
           backgroundColor: `${colorHex}18`,
           borderColor: `${colorHex}3a`,
@@ -224,7 +224,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
           aria-expanded={!isCollapsed}
           title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${islandKey} (${count})`}
           onClick={onToggleCollapsed}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-[11px] font-semibold text-chrome hover:text-accent"
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-micro font-semibold text-chrome hover:text-accent"
         >
           {isCollapsed ? (
             <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
@@ -236,7 +236,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
             style={{ backgroundColor: colorHex }}
           />
           <span className="truncate capitalize">{shortLabel}</span>
-          <span className="font-mono text-[11px] text-chrome-muted tabular-nums shrink-0">
+          <span className="font-mono text-micro text-chrome-muted tabular-nums shrink-0">
             {count}
           </span>
         </button>
@@ -248,7 +248,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
             e.stopPropagation();
             onUngroup();
           }}
-          className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+          className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
         >
           <X className="w-3 h-3" strokeWidth={1.75} />
         </button>

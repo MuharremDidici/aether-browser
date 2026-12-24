@@ -70,7 +70,7 @@ export const AiPostureCard: React.FC<{
               data-ai-posture={opt.id}
               aria-pressed={active}
               onClick={() => void handleSelectPosture(opt.id)}
-              className={`flex flex-col gap-1.5 p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
+              className={`flex flex-col gap-1.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-colors ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -80,7 +80,7 @@ export const AiPostureCard: React.FC<{
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   {opt.icon}
                   <span
-                    className={`text-[12px] font-semibold truncate ${
+                    className={`text-caption font-semibold truncate ${
                       active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
                     }`}
                   >
@@ -91,7 +91,7 @@ export const AiPostureCard: React.FC<{
                   <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                 )}
               </div>
-              <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+              <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
             </button>
           );
         })}

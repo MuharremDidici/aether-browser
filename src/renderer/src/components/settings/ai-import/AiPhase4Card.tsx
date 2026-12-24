@@ -32,10 +32,9 @@ const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, string]> =
   idle: ['tasks.statusIdle', 'Idle', 'bg-tonal-tile text-chrome-secondary border border-[var(--aether-border)]'],
 };
 
-const INPUT_CLS =
-  'w-full px-2.5 py-1.5 rounded-[8px] bg-[var(--aether-tonal-surface)] text-[12px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
+const INPUT_CLS = 'aether-input w-full px-2.5 py-1.5 text-caption';
 const SHIELD_BADGE_CLS =
-  'inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium';
+  'aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]';
 
 export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const api = useApi();
@@ -162,7 +161,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
       <SettingCard
         title={tl('rag.phase4Title', 'Local RAG, Voice & Scheduled Tasks')}
         badge={
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] font-medium text-chrome-muted">
+          <span className="aether-badge bg-tonal-tile border border-[var(--aether-border)] text-chrome-muted">
             <ShieldOff aria-hidden="true" className="w-3 h-3" />
             <span>{tl('rag.pureDormantBadge', 'Dormant')}</span>
           </span>
@@ -170,7 +169,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
       >
         <div
           data-testid="ai-phase4-pure-notice"
-          className="flex items-start gap-2.5 p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome-secondary leading-relaxed"
+          className="flex items-start gap-2.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-secondary leading-relaxed"
         >
           <ShieldOff aria-hidden="true" className="w-4 h-4 text-chrome-muted shrink-0 mt-0.5" />
           <p>
@@ -338,18 +337,18 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <Database aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
-              <span className="text-[12.5px] font-semibold text-chrome">{tl('rag.sectionTitle', 'Local Hybrid RAG')}</span>
+              <span className="text-body font-semibold text-chrome">{tl('rag.sectionTitle', 'Local Hybrid RAG')}</span>
               <span className={SHIELD_BADGE_CLS}>
                 <Shield aria-hidden="true" className="w-3 h-3 shrink-0" />
                 <span>{tl('rag.privacyBadge', 'Private, Forgetful & Strict tabs excluded')}</span>
               </span>
             </div>
             <div className="flex items-center gap-1.5">
-              <button type="button" disabled={ragBusy !== 'idle'} onClick={() => void handleRagReindex()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-medium disabled:opacity-50">
+              <button type="button" disabled={ragBusy !== 'idle'} onClick={() => void handleRagReindex()} className="aether-btn-secondary px-2.5 py-1 text-caption">
                 <RefreshCw aria-hidden="true" className={`w-3 h-3 ${ragBusy === 'reindex' ? 'animate-spin' : ''}`} />
                 <span>{tl('rag.reindexNow', 'Reindex Now')}</span>
               </button>
-              <button type="button" disabled={ragBusy !== 'idle'} onClick={() => void handleRagClear()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11.5px] font-medium disabled:opacity-50">
+              <button type="button" disabled={ragBusy !== 'idle'} onClick={() => void handleRagClear()} className="aether-btn-danger px-2.5 py-1 text-caption">
                 <Trash2 aria-hidden="true" className="w-3 h-3" />
                 <span>{tl('rag.clearIndex', 'Clear Index')}</span>
               </button>
@@ -357,15 +356,15 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           </div>
 
           {ragIndexedCount !== null && (
-            <p className="text-[11px] font-mono tabular-nums text-chrome-muted">
+            <p className="text-micro font-mono tabular-nums text-chrome-muted">
               {tl('rag.indexedCountLabel', 'Indexed documents')}: {ragIndexedCount}
               {ragSkippedCount !== null && ragSkippedCount > 0 ? ` · ${tl('rag.skippedPrivateLabel', 'Excluded private')}: ${ragSkippedCount}` : ''}
             </p>
           )}
 
           <form onSubmit={(e) => void handleRagSearch(e)} className="flex items-center gap-1.5">
-            <input type="text" value={ragQuery} onChange={(e) => setRagQuery(e.target.value)} placeholder={tl('rag.quickSearchPlaceholder', 'Quick search local bookmarks, history, notes…')} aria-label={tl('rag.quickSearchPlaceholder', 'Quick search local bookmarks, history, notes…')} className="flex-1 min-w-0 px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12px] text-chrome placeholder:text-chrome-muted shadow-[var(--aether-shadow-rest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50" />
-            <button type="submit" disabled={!ragQuery.trim() || ragBusy !== 'idle'} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0">
+            <input type="text" value={ragQuery} onChange={(e) => setRagQuery(e.target.value)} placeholder={tl('rag.quickSearchPlaceholder', 'Quick search local bookmarks, history, notes…')} aria-label={tl('rag.quickSearchPlaceholder', 'Quick search local bookmarks, history, notes…')} className="aether-input flex-1 min-w-0 text-caption" />
+            <button type="submit" disabled={!ragQuery.trim() || ragBusy !== 'idle'} className="aether-btn-primary px-3 py-1.5 text-caption shrink-0">
               {ragBusy === 'search' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <Search aria-hidden="true" className="w-3.5 h-3.5" />}
               <span>{tl('rag.searchBtn', 'Search')}</span>
             </button>
@@ -376,17 +375,17 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
               {ragResults.map((result) => {
                 const safeUrl = isSafeHttpUrl(result.citation.url);
                 return (
-                  <div key={result.docId} className="flex items-center justify-between gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px]">
+                  <div key={result.docId} className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-[11px] font-mono text-chrome-muted uppercase">{result.kind}</span>
-                        <span className="font-mono tabular-nums text-[11px] text-[var(--aether-tonal-teal)]">RRF {result.rrfScore.toFixed(3)}</span>
+                        <span className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono uppercase">{result.kind}</span>
+                        <span className="font-mono tabular-nums text-micro text-[var(--aether-tonal-teal)]">RRF {result.rrfScore.toFixed(3)}</span>
                         <span className="font-medium text-chrome truncate">{result.citation.title || getHostname(result.citation.url)}</span>
                       </div>
-                      {result.citation.quote && <p className="text-[11px] text-chrome-muted truncate">{result.citation.quote}</p>}
+                      {result.citation.quote && <p className="text-micro text-chrome-muted truncate">{result.citation.quote}</p>}
                     </div>
                     {safeUrl && (
-                      <button type="button" onClick={() => handleOpenCitation(result.citation.url)} className="inline-flex items-center gap-1 px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium shrink-0">
+                      <button type="button" onClick={() => handleOpenCitation(result.citation.url)} className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium shrink-0">
                         <ExternalLink aria-hidden="true" className="w-3 h-3" />
                         <span>{tl('rag.openCitation', 'Open')}</span>
                       </button>
@@ -405,39 +404,39 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <Mic aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
-              <span className="text-[12.5px] font-semibold text-chrome">{tl('voice.sectionTitle', 'Opt-in Local Voice (Whisper)')}</span>
+              <span className="text-body font-semibold text-chrome">{tl('voice.sectionTitle', 'Opt-in Local Voice (Whisper)')}</span>
               <span className={SHIELD_BADGE_CLS}>
                 <Shield aria-hidden="true" className="w-3 h-3 shrink-0" />
                 <span>{tl('voice.localOnlyBadge', 'Local-Only · Zero cloud audio upload')}</span>
               </span>
             </div>
-            <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-              <span className={`px-2 py-0.5 rounded-full font-medium ${voiceState?.modelInstalled ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'}`}>
+            <div className="flex items-center gap-1.5 flex-wrap text-micro">
+              <span className={`aether-badge ${voiceState?.modelInstalled ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'}`}>
                 {voiceState?.modelInstalled ? tl('voice.modelInstalled', 'Model installed') : tl('voice.modelMissing', 'Model missing')}
               </span>
-              <span className={`px-2 py-0.5 rounded-full font-medium ${voiceState?.binaryAvailable ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'}`}>
+              <span className={`aether-badge ${voiceState?.binaryAvailable ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'}`}>
                 {voiceState?.binaryAvailable ? tl('voice.binaryReady', 'Whisper ready') : tl('voice.binaryMissing', 'Binary missing')}
               </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select aria-label={tl('voice.modelLabel', 'Whisper model')} value={voiceModelId} onChange={(e) => setVoiceModelId(e.target.value)} className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] font-mono text-[12px] text-chrome shadow-[var(--aether-shadow-rest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+            <select aria-label={tl('voice.modelLabel', 'Whisper model')} value={voiceModelId} onChange={(e) => setVoiceModelId(e.target.value)} className="aether-input w-auto font-mono text-caption">
               {VOICE_MODEL_OPTIONS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
-            <button type="button" disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceDownload()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium disabled:opacity-50">
+            <button type="button" disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceDownload()} className="aether-btn-secondary">
               {voiceBusy === 'download' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <Download aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               <span>{tl('voice.downloadModel', 'Download Model')}</span>
             </button>
-            <button type="button" aria-pressed={Boolean(voiceState?.capturing)} disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceToggle()} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg text-[12px] font-semibold disabled:opacity-50 ${voiceState?.capturing ? 'bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]' : 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95'}`}>
+            <button type="button" aria-pressed={Boolean(voiceState?.capturing)} disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceToggle()} className={voiceState?.capturing ? 'aether-btn-danger' : 'aether-btn-primary'}>
               {voiceState?.capturing ? <><MicOff aria-hidden="true" className="w-3.5 h-3.5" /><span>{tl('voice.stopDictation', 'Stop Dictation')}</span></> : <><Mic aria-hidden="true" className="w-3.5 h-3.5" /><span>{tl('voice.startDictation', 'Start Dictation')}</span></>}
             </button>
           </div>
 
-          {voiceError && <p role="alert" className="text-[11px] text-[var(--aether-danger-fg)]">{voiceError}</p>}
+          {voiceError && <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">{voiceError}</p>}
           {voiceTranscript && (
-            <div className="px-3 py-2 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] text-[11.5px] text-chrome-secondary">
-              <span className="font-mono text-[11px] text-chrome-muted mr-2">{tl('voice.transcriptPreview', 'Transcript')}:</span>
+            <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] text-caption text-chrome-secondary">
+              <span className="font-mono text-micro text-chrome-muted mr-2">{tl('voice.transcriptPreview', 'Transcript')}:</span>
               <span>{voiceTranscript}</span>
             </div>
           )}
@@ -451,25 +450,25 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <Clock aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
-                <span className="text-[12.5px] font-semibold text-chrome">{tl('tasks.sectionTitle', 'Unified Policy & Bounded Scheduled Tasks')}</span>
+                <span className="text-body font-semibold text-chrome">{tl('tasks.sectionTitle', 'Unified Policy & Bounded Scheduled Tasks')}</span>
               </div>
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] text-chrome-secondary">
+              <span className="aether-badge bg-tonal-tile border border-[var(--aether-border)] text-chrome-secondary font-normal">
                 <Shield aria-hidden="true" className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
                 <span>{tl('tasks.unifiedPolicyBadge', 'Single policy engine governs Pilot, Skills, Scheduled Tasks & MCP; headless Tier 2/3 actions auto-pause for HITL checkpoint')}</span>
               </span>
             </div>
-            <button type="button" onClick={() => setShowAddTask((v) => !v)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-semibold hover:opacity-90 shrink-0">
+            <button type="button" onClick={() => setShowAddTask((v) => !v)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 shrink-0">
               <Plus aria-hidden="true" className="w-3.5 h-3.5" />
               <span>{tl('tasks.addTask', 'Add Task')}</span>
             </button>
           </div>
 
           {(checkpointBanner || checkpointTasks.length > 0) && (
-            <div role="alert" data-testid="tasks-checkpoint-banner" className="flex items-start gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11.5px] text-[var(--aether-warning-fg)]">
+            <div role="alert" data-testid="tasks-checkpoint-banner" className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-caption text-[var(--aether-warning-fg)]">
               <AlertTriangle aria-hidden="true" className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-0.5">
                 <div className="font-semibold">{tl('tasks.checkpointBannerTitle', 'PausedForCheckpoint — HITL approval required')}</div>
-                <p className="text-[11px]">
+                <p className="text-micro">
                   {checkpointBanner
                     ? `${checkpointBanner.taskName}: ${checkpointBanner.reason}`
                     : `${checkpointTasks[0]!.name}: ${checkpointTasks[0]!.pendingCheckpointReason || tl('tasks.checkpointDefaultReason', 'Headless Tier 2/3 action paused pending user approval.')}`}
@@ -479,44 +478,44 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           )}
 
           {showAddTask && (
-            <form onSubmit={(e) => void handleTaskSubmit(e)} className="p-3 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] space-y-2.5">
+            <form onSubmit={(e) => void handleTaskSubmit(e)} className="p-3 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] space-y-2.5">
               <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.nameLabel', 'Name')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.nameLabel', 'Name')}</span>
                   <input type="text" value={taskName} onChange={(e) => setTaskName(e.target.value)} placeholder={tl('tasks.namePlaceholder', 'Daily docs digest')} className={INPUT_CLS} />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.skillLabel', 'Skill ID')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.skillLabel', 'Skill ID')}</span>
                   <input type="text" list="aether-phase4-skill-ids" value={taskSkillId} onChange={(e) => setTaskSkillId(e.target.value)} placeholder="summarize-page" className={`${INPUT_CLS} font-mono`} />
                   {skillSuggestions.length > 0 && <datalist id="aether-phase4-skill-ids">{skillSuggestions.map((id) => <option key={id} value={id} />)}</datalist>}
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.scheduleLabel', 'Schedule (every:Nm / Nh / cron)')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.scheduleLabel', 'Schedule (every:Nm / Nh / cron)')}</span>
                   <input type="text" value={taskScheduleExpr} onChange={(e) => setTaskScheduleExpr(e.target.value)} placeholder="every:60m" className={`${INPUT_CLS} font-mono`} />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.workspaceLabel', 'Workspace')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.workspaceLabel', 'Workspace')}</span>
                   <select value={taskWorkspaceId} onChange={(e) => setTaskWorkspaceId(e.target.value)} className={INPUT_CLS}>
                     {eligibleWorkspaces.length === 0 ? <option value="ws-default">Default</option> : eligibleWorkspaces.map((ws) => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.maxStepsLabel', 'Max Steps (1–12)')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.maxStepsLabel', 'Max Steps (1–12)')}</span>
                   <input type="number" min={1} max={12} value={taskMaxSteps} onChange={(e) => setTaskMaxSteps(Number(e.target.value))} className={`${INPUT_CLS} font-mono tabular-nums`} />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-chrome-muted">{tl('tasks.maxDurationLabel', 'Max Duration (10–300s)')}</span>
+                  <span className="text-micro text-chrome-muted">{tl('tasks.maxDurationLabel', 'Max Duration (10–300s)')}</span>
                   <input type="number" min={10} max={300} value={taskMaxDurationSecs} onChange={(e) => setTaskMaxDurationSecs(Number(e.target.value))} className={`${INPUT_CLS} font-mono tabular-nums`} />
                 </label>
               </div>
               <label className="block space-y-1">
-                <span className="text-[11px] text-chrome-muted">{tl('tasks.allowedOriginsLabel', 'Allowed Origins (comma-separated)')}</span>
+                <span className="text-micro text-chrome-muted">{tl('tasks.allowedOriginsLabel', 'Allowed Origins (comma-separated)')}</span>
                 <input type="text" value={taskAllowedOrigins} onChange={(e) => setTaskAllowedOrigins(e.target.value)} placeholder="https://docs.example.com, https://news.ycombinator.com" className={`${INPUT_CLS} font-mono`} />
               </label>
-              {taskFormError && <p role="alert" className="text-[11px] text-[var(--aether-danger-fg)] font-medium">{taskFormError}</p>}
+              {taskFormError && <p role="alert" className="text-micro text-[var(--aether-danger-fg)] font-medium">{taskFormError}</p>}
               <div className="flex items-center justify-end gap-2">
-                <button type="button" onClick={() => { setShowAddTask(false); setTaskFormError(null); }} className="px-3 py-1 rounded-r-lg bg-[var(--aether-tonal-surface)] text-[11.5px] font-medium text-chrome">{tl('common.cancel', 'Cancel')}</button>
-                <button type="submit" disabled={savingTask} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold disabled:opacity-50">
+                <button type="button" onClick={() => { setShowAddTask(false); setTaskFormError(null); }} className="aether-btn-secondary px-3 py-1 text-caption">{tl('common.cancel', 'Cancel')}</button>
+                <button type="submit" disabled={savingTask} className="aether-btn-primary px-3 py-1 text-caption">
                   {savingTask && <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />}
                   <span>{tl('tasks.saveTask', 'Save Task')}</span>
                 </button>
@@ -527,32 +526,32 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           {loadingTasks ? (
             <div className="py-3 flex items-center justify-center text-chrome-muted"><Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" /></div>
           ) : tasks.length === 0 ? (
-            <p className="text-[11.5px] text-chrome-muted">{tl('tasks.empty', 'No bounded scheduled tasks configured.')}</p>
+            <p className="text-caption text-chrome-muted">{tl('tasks.empty', 'No bounded scheduled tasks configured.')}</p>
           ) : (
             <div className="space-y-1.5">
               {tasks.map((task) => {
                 const [statusKey, statusFallback, statusCls] = TASK_STATUS_STYLE[task.lastRunStatus] ?? TASK_STATUS_STYLE.idle;
                 const isPaused = task.lastRunStatus === 'paused' || !task.enabled;
                 return (
-                  <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px]">
+                  <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-chrome truncate">{task.name}</span>
-                        <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-medium leading-none ${statusCls}`}>{tl(statusKey, statusFallback)}</span>
-                        <span className="font-mono text-[11px] text-chrome-muted">{task.scheduleExpr}</span>
+                        <span className={`aether-badge leading-none ${statusCls}`}>{tl(statusKey, statusFallback)}</span>
+                        <span className="font-mono text-micro text-chrome-muted">{task.scheduleExpr}</span>
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap font-mono text-[11px] text-chrome-muted">
+                      <div className="flex items-center gap-2 flex-wrap font-mono text-micro text-chrome-muted">
                         <span>{task.skillId}</span>
                         <span className="tabular-nums">{task.maxSteps} {tl('tasks.stepsUnit', 'steps')} / {task.maxDurationSecs}s</span>
                         {task.allowedOrigins.length > 0 && <span className="truncate max-w-[240px]">{task.allowedOrigins.join(', ')}</span>}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <button type="button" onClick={() => void handleTaskPauseToggle(task)} aria-label={`${isPaused ? tl('tasks.resume', 'Resume') : tl('tasks.pause', 'Pause')}: ${task.name}`} className="inline-flex items-center gap-1 px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-medium text-chrome">
+                      <button type="button" onClick={() => void handleTaskPauseToggle(task)} aria-label={`${isPaused ? tl('tasks.resume', 'Resume') : tl('tasks.pause', 'Pause')}: ${task.name}`} className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-medium text-chrome">
                         {isPaused ? <Play aria-hidden="true" className="w-3 h-3" /> : <Pause aria-hidden="true" className="w-3 h-3" />}
                         <span>{isPaused ? tl('tasks.resume', 'Resume') : tl('tasks.pause', 'Pause')}</span>
                       </button>
-                      <button type="button" onClick={() => void handleTaskDelete(task.id)} aria-label={`${tl('tasks.delete', 'Delete')}: ${task.name}`} className="p-1.5 rounded-[8px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]">
+                      <button type="button" onClick={() => void handleTaskDelete(task.id)} aria-label={`${tl('tasks.delete', 'Delete')}: ${task.name}`} className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]">
                         <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
                       </button>
                     </div>

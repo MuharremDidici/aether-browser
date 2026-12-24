@@ -205,6 +205,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       : settings.chromeStyle === 'classic'
         ? 'classic'
         : 'island';
+  const darkPreviewSwatches =
+    THEME_DEFINITIONS.find((d) => d.id === 'dark')?.swatches ?? THEME_DEFINITIONS[0]!.swatches;
+  const lightPreviewSwatches =
+    THEME_DEFINITIONS.find((d) => d.id === 'light')?.swatches ?? THEME_DEFINITIONS[0]!.swatches;
 
   const stepMeta = [
     {
@@ -260,12 +264,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       overlayClassName="inset-x-0 bottom-0 top-[52px]"
       scrim
       icon={
-        <div className="w-8 h-8 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <AetherMonogram size={17} />
         </div>
       }
       headerExtra={
-        <span className="px-2.5 py-0.5 rounded-full bg-tonal-tile text-[11px] font-mono font-semibold text-[var(--aether-tonal-teal)] shadow-[var(--aether-shadow-rest)] tabular-nums">
+        <span className="px-2.5 py-0.5 rounded-full bg-tonal-tile text-micro font-mono font-semibold text-[var(--aether-tonal-teal)] shadow-ae-rest tabular-nums">
           {t('onboarding.stepCounter', { current: step + 1, total: TOTAL_STEPS })}
         </span>
       }
@@ -276,7 +280,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               type="button"
               disabled={finishing}
               onClick={() => void handleComplete()}
-              className="px-3 py-1.5 rounded-r-lg text-[12px] font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors disabled:opacity-50"
+              className="px-3 py-1.5 rounded-ae-lg text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors disabled:opacity-50"
             >
               {t('onboarding.skip')}
             </button>
@@ -286,7 +290,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             {Array.from({ length: TOTAL_STEPS }).map((_, idx) => (
               <span
                 key={idx}
-                className={`h-1.5 rounded-full transition-colors duration-200 ${
+                className={`h-1.5 rounded-full transition-colors duration-ae-state ${
                   idx === step ? 'w-5 bg-[var(--aether-tonal-indigo)]' : 'w-1.5 bg-[var(--aether-tonal-surface-highest)]'
                 }`}
               />
@@ -299,7 +303,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 type="button"
                 disabled={finishing}
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors disabled:opacity-45"
+                className="aether-btn-secondary px-3.5 py-1.5 text-caption"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 {t('onboarding.back')}
@@ -309,7 +313,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
+                className="aether-btn-primary px-4 py-1.5 text-caption"
               >
                 <span>{t('onboarding.next')}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -319,7 +323,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 type="button"
                 disabled={finishing}
                 onClick={() => void handleComplete()}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity disabled:opacity-45"
+                className="aether-btn-primary px-4 py-1.5 text-caption"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>{t('onboarding.finish')}</span>
@@ -334,14 +338,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
           <>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                <div className="text-caption font-semibold text-chrome">
                   {t('persona.title')}
                 </div>
-                <span className="text-[11px] text-chrome-muted">
+                <span className="text-micro text-chrome-muted">
                   {t('persona.zeroBloatNote')}
                 </span>
               </div>
-              <p className="text-[11px] text-chrome-muted leading-snug">
+              <p className="text-micro text-chrome-muted leading-snug">
                 {t('persona.subtitle')}
               </p>
               <div
@@ -365,7 +369,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       aria-pressed={active}
                       disabled={applyingPersona !== null}
                       onClick={() => void handleSelectPersona(preset.id)}
-                      className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-r-lg text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
+                      className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
                           : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -375,7 +379,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                         <span className="inline-flex items-center gap-1.5 min-w-0">
                           {renderPersonaIcon(preset.id)}
                           <span
-                            className={`text-[12px] font-semibold truncate ${
+                            className={`text-caption font-semibold truncate ${
                               active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
                             }`}
                           >
@@ -386,16 +390,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                           <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                         )}
                       </div>
-                      <p className="text-[11px] text-chrome-muted leading-snug line-clamp-2">
+                      <p className="text-micro text-chrome-muted leading-snug line-clamp-2">
                         {t(preset.descKey)}
                       </p>
-                      <div className="flex items-center gap-1 pt-0.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-[11px] font-mono text-chrome-secondary">
+                      <div className="flex items-center gap-1.5 pt-0.5 flex-wrap text-micro font-mono text-chrome-secondary">
+                        <span>
                           {preset.capabilities.chromeStyle === 'spatial'
                             ? t('onboarding.layoutSpatial')
                             : t('onboarding.layoutIsland')}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono">
+                        <span aria-hidden="true" className="text-chrome-muted">·</span>
+                        <span className="text-[var(--aether-tonal-teal)]">
                           {aiLabel}
                         </span>
                       </div>
@@ -406,8 +411,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             </div>
 
             <div className="space-y-2">
-              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.languageLabel')}</div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="text-caption font-semibold text-chrome">{t('onboarding.languageLabel')}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {languages.map((l) => {
                   const active = lang === l.code;
                   return (
@@ -416,7 +421,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       type="button"
                       aria-pressed={active}
                       onClick={() => setLang(l.code)}
-                      className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-r-lg text-[12px] font-medium transition-colors shadow-[var(--aether-shadow-rest)] ${
+                      className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
                           : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
@@ -431,7 +436,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             </div>
 
             <div className="space-y-2">
-              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.themeLabel')}</div>
+              <div className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {THEME_DEFINITIONS.map((th) => {
                   const active = settings.theme === th.id;
@@ -442,24 +447,28 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       type="button"
                       aria-pressed={active}
                       onClick={() => handleSelectTheme(th.id)}
-                      className={`flex flex-col gap-1.5 p-2 rounded-r-lg text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
+                      className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
                           : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
                       }`}
                     >
                       <div
-                        className="w-full h-11 rounded-r-md overflow-hidden flex flex-col border"
+                        className="w-full h-11 rounded-ae-md overflow-hidden flex flex-col border"
                         style={{
                           background: isSystem
-                            ? 'linear-gradient(135deg, #090a0f 50%, #f4f5f8 50%)'
+                            ? `linear-gradient(135deg, ${darkPreviewSwatches.bg} 50%, ${lightPreviewSwatches.bg} 50%)`
                             : th.swatches.bg,
                           borderColor: th.swatches.border,
                         }}
                       >
                         <div
                           className="h-3 px-1.5 flex items-center"
-                          style={{ backgroundColor: isSystem ? '#161a25' : th.swatches.surface }}
+                          style={{
+                            backgroundColor: isSystem
+                              ? darkPreviewSwatches.surface
+                              : th.swatches.surface,
+                          }}
                         >
                           <span
                             className="h-1 w-6 rounded-full opacity-75"
@@ -475,7 +484,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       </div>
                       <div className="flex items-center justify-between gap-1 px-0.5">
                         <span
-                          className={`text-[11.5px] truncate ${
+                          className={`text-caption truncate ${
                             active ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome font-medium'
                           }`}
                         >
@@ -501,42 +510,42 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSelectLayout(opt.id, opt.tabLayout)}
-                  className={`flex flex-col gap-2.5 p-3.5 rounded-r-lg text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
+                  className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
                     active
                       ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
                       : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
                   }`}
                 >
-                  <div className="w-full h-20 rounded-r-md bg-[var(--aether-tonal-surface)] p-2 flex flex-col gap-1.5 overflow-hidden">
+                  <div aria-hidden="true" className="w-full h-20 rounded-ae-md border border-[var(--aether-border)] overflow-hidden p-2 flex flex-col gap-1.5">
                     {opt.id === 'island' && (
                       <>
-                        <div className="h-3 rounded-md bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1.5">
+                        <div className="h-3 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1.5">
                           <span className="w-5 h-1.5 rounded-full bg-[var(--aether-tonal-indigo)]" />
-                          <span className="flex-1 h-1.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]" />
+                          <span className="flex-1 h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
                         </div>
-                        <div className="flex-1 rounded-md bg-[var(--aether-tonal-surface-lowest)]" />
+                        <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
                       </>
                     )}
                     {opt.id === 'spatial' && (
                       <div className="flex-1 flex gap-1.5">
-                        <div className="w-6 rounded-md bg-[var(--aether-tonal-surface-high)] p-1 flex flex-col gap-1">
+                        <div className="w-6 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] p-1 flex flex-col gap-1">
                           <span className="h-1.5 rounded-full bg-[var(--aether-tonal-indigo)]" />
-                          <span className="h-1.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]" />
-                          <span className="h-1.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]" />
+                          <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
+                          <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
                         </div>
-                        <div className="flex-1 rounded-md bg-[var(--aether-tonal-surface-lowest)]" />
+                        <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
                       </div>
                     )}
                     {opt.id === 'classic' && (
                       <>
-                        <div className="h-2.5 rounded-md bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1">
-                          <span className="w-6 h-1.5 rounded-sm bg-[var(--aether-tonal-indigo)]" />
-                          <span className="w-6 h-1.5 rounded-sm bg-[var(--aether-tonal-surface-lowest)]" />
+                        <div className="h-2.5 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1">
+                          <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-tonal-indigo)]" />
+                          <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-border-strong)]" />
                         </div>
-                        <div className="h-2.5 rounded-md bg-[var(--aether-tonal-surface-high)] px-1 flex items-center">
-                          <span className="w-full h-1 rounded-full bg-[var(--aether-tonal-surface-lowest)]" />
+                        <div className="h-2.5 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] px-1 flex items-center">
+                          <span className="w-full h-1 rounded-full bg-[var(--aether-border-strong)]" />
                         </div>
-                        <div className="flex-1 rounded-md bg-[var(--aether-tonal-surface-lowest)]" />
+                        <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
                       </>
                     )}
                   </div>
@@ -544,7 +553,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`text-[12.5px] font-semibold ${
+                        className={`text-body font-semibold ${
                           active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
                         }`}
                       >
@@ -552,7 +561,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       </span>
                       {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />}
                     </div>
-                    <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+                    <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
                   </div>
                 </button>
               );
@@ -563,12 +572,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         {step === 2 && (
           <div className="space-y-3">
             {detectingBrowsers ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-[12px] text-chrome-muted">
+              <div className="py-8 flex items-center justify-center gap-2 text-caption text-chrome-muted">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--aether-tonal-indigo)]" />
                 <span>{t('importer.detectBtn')}</span>
               </div>
             ) : detectedBrowsers.length === 0 ? (
-              <div className="py-8 text-center rounded-r-lg bg-tonal-tile px-4 text-[12px] text-chrome-muted shadow-[var(--aether-shadow-rest)]">
+              <div className="py-8 text-center rounded-ae-lg bg-tonal-tile px-4 text-caption text-chrome-muted shadow-ae-rest">
                 {t('importer.noneFound')}
               </div>
             ) : (
@@ -580,14 +589,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   return (
                     <div
                       key={`${browser.id}-${browser.profilePath}`}
-                      className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
+                      className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-[12.5px] font-semibold text-chrome flex items-center gap-2">
+                        <div className="text-caption font-semibold text-chrome flex items-center gap-2">
                           <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                           <span className="truncate">{browser.name}</span>
                         </div>
-                        <div className="text-[11px] text-chrome-muted truncate mt-0.5">
+                        <div className="text-micro text-chrome-muted truncate mt-0.5">
                           {t('importer.bookmarksCount', { count: browser.bookmarkCountEstimate })}
                           {browser.hasHistory
                             ? ` · ${browser.historyCountEstimate} ${t('importer.history')}`
@@ -596,7 +605,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       </div>
 
                       {isDone ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-semibold shrink-0">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           {t('onboarding.importDone', { count: importedCount })}
                         </span>
@@ -605,7 +614,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                           type="button"
                           disabled={busy || importingBrowserId !== null}
                           onClick={() => void handleImportBrowser(browser)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity shrink-0 disabled:opacity-45"
+                          className="aether-btn-primary px-3.5 py-1.5 text-caption shrink-0"
                         >
                           {busy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />

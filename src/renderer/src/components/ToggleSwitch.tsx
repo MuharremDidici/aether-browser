@@ -28,7 +28,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         isSm ? 'w-8 h-[18px]' : 'w-10 h-[22px]'
       } ${
         checked
-          ? 'bg-[var(--aether-tonal-indigo)] border-transparent shadow-[var(--aether-shadow-rest)]'
+          ? 'bg-[var(--aether-tonal-indigo)] border-transparent shadow-ae-rest'
           : 'bg-[var(--aether-tonal-surface-highest,var(--aether-switch-track-off))] border-transparent shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]'
       }`}
     >

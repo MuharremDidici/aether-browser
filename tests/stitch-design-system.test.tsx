@@ -152,18 +152,16 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       await Promise.resolve();
     });
 
-    const modeGroup = screen.getByRole('group', { name: tEn('shell.viewModeAria') });
-    expect(modeGroup).toBeTruthy();
-    const activePageBtn = screen.getByRole('button', { name: tEn('shell.viewActivePage') });
-    const tabMgmtBtn = screen.getByRole('button', { name: tEn('shell.viewTabManagement') });
-    expect(activePageBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(tabMgmtBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('group', { name: tEn('shell.viewModeAria') })).toBeNull();
+    const overviewBtn = screen.getByRole('button', { name: tEn('shell.tabOverview') });
+    expect(overviewBtn.getAttribute('data-tab-overview-trigger')).toBe('true');
+    expect(overviewBtn.getAttribute('aria-pressed')).toBe('false');
 
     await act(async () => {
-      fireEvent.click(tabMgmtBtn);
+      fireEvent.click(overviewBtn);
     });
     expect(latestSwitcherOpen).toBe(true);
-    expect(tabMgmtBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(overviewBtn.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('renders customizable NtpBentoGrid in standard mode and disables it completely in Private Mode', async () => {

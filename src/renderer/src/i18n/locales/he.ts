@@ -28,6 +28,7 @@ const he: TranslationDictionary = {
   "tabs.noClosedTabs": "אין כרטיסיות שנסגרו לאחרונה.",
   "tabs.filterTabs": "סנן כרטיסיות...",
   "tabs.sleepIdle": "הרדמת כרטיסיות לא פעילות",
+  "tabs.sleepShort": "השהה",
   "tabs.hibernated": "במצב שינה",
   "tabs.duplicate": "שכפל כרטיסייה",
   "tabs.pin": "נעץ כרטיסייה",
@@ -2042,6 +2043,17 @@ const he: TranslationDictionary = {
   "voice.stopTooltip": "עצור הכתבה קולית מקומית (Whisper, ללא העלאה לענן)",
   "voice.transcriptPreview": "תמלול",
   "voice.unavailable": "צד השרת של קול Whisper מקומי אינו זמין.",
+  "shield.blockedShort": "חסומים",
+  "extensions.pinToToolbar": "הצמד לסרגל הכלים",
+  "extensions.unpinFromToolbar": "בטל הצמדה מסרגל הכלים",
+  "extensions.pinnedBadge": "מוצמד",
+  "extensions.mv3RuntimeNoticeTitle": "הערת סביבת ריצה WebView2 MV3",
+  "extensions.mv3RuntimeNoticeBody": "Aether טוען תיקיות MV3 לא ארוזות וארכיוני ‎.zip / .crx דרך Windows WebView2. התקנות ישירות בלחיצה אחת מ-Chrome Web Store, עדכוני CWS אוטומטיים וממשקי API ייחודיים ל-Chromium שאינם נתמכים (חלונות קופצים של פעולות, chrome.sidePanel וחלק מוווי הרקע) אינם זמינים ב-WebView2.",
+  "ai.postureAssist": "עוזר",
+  "ai.posturePilot": "אוטומציה",
+  "ai.workComparisonPrompt": "השוואת Aether Work בין כרטיסיות פתוחות: {tabs}",
+  "ai.workLabel": "Aether Work",
+  "shell.tabOverview": "סקירת כרטיסיות",
 };
 
 export default he;

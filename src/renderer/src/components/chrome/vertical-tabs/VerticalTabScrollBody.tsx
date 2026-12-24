@@ -91,20 +91,20 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
       <div
         ref={listRef}
         className={`relative flex-1 min-h-0 overflow-y-auto py-2 space-y-2 transition-colors ${
-          verticalTabsCollapsed ? 'px-1.5' : isNarrowWidth ? 'px-1.5' : 'px-2'
-        } ${externalDropPreview.active ? 'ring-2 ring-inset ring-accent bg-accent-soft rounded-xl' : ''}`}
+          verticalTabsCollapsed ? 'px-1.5' : isNarrowWidth ? 'px-1.5' : 'px-2.5'
+        } ${externalDropPreview.active ? 'ring-2 ring-inset ring-accent bg-accent-soft rounded-ae-xl' : ''}`}
       >
         {externalDropPreview.active && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute left-2 right-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-40"
+            className="pointer-events-none absolute left-2 right-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-popover"
             style={{
               top: `calc(${Math.max(0.02, Math.min(0.98, externalDropPreview.ratio ?? 0.5)) * 100}%)`,
             }}
           />
         )}
         {filter.trim() && filteredTabs.length === 0 && (
-          <div className="mx-0.5 px-3 py-6 rounded-xl bg-[color-mix(in_srgb,var(--aether-tonal-surface)_60%,transparent)] border border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] flex flex-col items-center gap-1.5 text-center text-[11.5px] text-chrome-muted">
+          <div className="mx-0.5 px-3 py-6 rounded-ae-xl bg-[color-mix(in_srgb,var(--aether-tonal-surface)_60%,transparent)] border border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] flex flex-col items-center gap-1.5 text-center text-micro text-chrome-muted">
             <Search className="w-4 h-4 opacity-70" strokeWidth={1.75} />
             <span>{t('tabs.noFilterMatches')}</span>
           </div>
@@ -114,7 +114,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
             <button
               type="button"
               onClick={onRegroupAllIslands}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-accent hover:bg-accent-soft transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro font-medium text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out"
             >
               <Layers className="w-3 h-3" strokeWidth={1.75} />
               <span>{t('islands.regroupAll')}</span>
@@ -190,7 +190,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         <button
           type="button"
           onClick={() => void onNewTab()}
-          className={`flex items-center gap-2 h-[33px] rounded-[10px] border border-dashed border-[color-mix(in_srgb,var(--aether-border-strong)_42%,transparent)] text-[12px] font-medium text-chrome-muted hover:text-chrome hover:bg-[color-mix(in_srgb,var(--aether-tonal-surface-high)_62%,transparent)] hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
+          className={`flex items-center gap-2 h-[33px] rounded-ae-lg border border-transparent text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.985] ${
             verticalTabsCollapsed ? 'justify-center w-9 mx-auto' : 'w-full px-2.5'
           }`}
           title={`${t('tabs.newTab')} (Ctrl+T)`}

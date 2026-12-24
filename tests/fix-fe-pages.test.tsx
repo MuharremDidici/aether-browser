@@ -990,8 +990,8 @@ describe('fe-pages fixes verification', () => {
     const confirmBurnBtn = screen.getByRole('button', {
       name: translateCached('en', 'panic.button'),
     });
-    expect(confirmBurnBtn.className).toContain('bg-[#dc2626]');
-    expect(confirmBurnBtn.className).toContain('text-white');
+    expect(confirmBurnBtn.className).toContain('aether-btn-danger');
+    expect(confirmBurnBtn.className).not.toContain('bg-[#dc2626]');
 
     // Clear saved customProxyUrl
     const proxyInput = screen.getByLabelText(

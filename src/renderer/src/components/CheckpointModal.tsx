@@ -94,7 +94,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
       scrim={true}
       icon={
         <div
-          className={`w-7 h-7 rounded-r-md flex items-center justify-center ${
+          className={`w-7 h-7 rounded-ae-md flex items-center justify-center ${
             isTier3
               ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
               : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
@@ -109,7 +109,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleReject()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md border border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md border border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90 disabled:opacity-45"
           >
             <X className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointReject')}</span>
@@ -118,7 +118,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleApprove()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
           >
             <Check className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointApprove')}</span>
@@ -129,7 +129,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
       <div className="p-5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-micro font-semibold border ${
               isTier3
                 ? 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
                 : 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
@@ -138,21 +138,21 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             <AlertTriangle className="w-3 h-3" />
             {t('pilot.checkpointRiskTier', { tier: activeChallenge.riskTier })}
           </span>
-          <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-[11px] font-mono font-semibold text-chrome">
+          <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-micro font-mono font-semibold text-chrome">
             {activeChallenge.actionKind}
           </span>
         </div>
 
-        <div className="p-3 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
-          <div className="text-[11px] font-mono text-chrome-muted break-all">
+        <div className="p-3 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
+          <div className="text-micro font-mono text-chrome-muted break-all">
             {activeChallenge.origin}
           </div>
           {activeChallenge.targetLabel && (
-            <div className="text-[12px] font-semibold text-chrome">
+            <div className="text-caption font-semibold text-chrome">
               {activeChallenge.targetLabel}
             </div>
           )}
-          <p className="text-[12.5px] text-chrome leading-relaxed">
+          <p className="text-caption text-chrome leading-relaxed">
             {activeChallenge.summary}
           </p>
         </div>
