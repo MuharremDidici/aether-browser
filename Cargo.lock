@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "aether-app"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "aether-engine-api",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "aether-cli"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "aether-pilot",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "aether-core"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "aether-engine-api"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "serde",
  "url",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "aether-engine-cef"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "aether-engine-api",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "aether-pilot"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "aether-platform"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "aether-platform-linux"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-platform",
  "serde",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "aether-platform-win"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-platform",
  "serde",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shell-native"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "serde",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shield"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "adblock",
  "aether-core",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "aether-sync-server"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "base64 0.22.1",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "aether-tunnel"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aether-core",
  "arti-client",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "aether-vault"
-version = "4.6.0"
+version = "4.6.1"
 dependencies = [
  "aes-gcm",
  "aether-core",
