@@ -8,13 +8,14 @@ mod stub;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use policy::{canonical_permission_origin, is_launchable_external_protocol_uri};
 #[cfg(test)]
 pub(crate) use policy::{
-    is_blocked_external_scheme, resolve_external_uri_action,
-    resolve_external_uri_action_with_fallback, resolve_permission_decision, ExternalUriAction,
-    MAX_EXTERNAL_URI_LEN,
+    can_enqueue_pending_permission, is_blocked_external_scheme, open_external_permission_key,
+    resolve_external_uri_action, resolve_external_uri_action_with_fallback,
+    resolve_permission_decision, ExternalUriAction, MAX_EXTERNAL_URI_LEN,
+    MAX_PENDING_PERMISSIONS_PER_TAB,
 };
+pub(crate) use policy::{canonical_permission_origin, is_launchable_external_protocol_uri};
 pub use policy::{PermissionsStore, ResolvedPermissionInfo};
 
 #[cfg(all(target_os = "windows", test))]

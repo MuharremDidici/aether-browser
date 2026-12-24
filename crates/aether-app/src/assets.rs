@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[folder = "../../out/renderer"]
 pub struct RendererAssets;
 
-const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';";
+const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; form-action 'none';";
 const MAX_FAVICON_CACHE_ENTRIES: usize = 256;
 const MAX_FAVICON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FAVICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -664,6 +664,7 @@ mod tests {
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_chrome_uri("javascript:alert(1)"));
         assert!(!super::CHROME_CSP.contains("https:"));
+        assert!(super::CHROME_CSP.contains("frame-src 'none'"));
     }
 
     #[test]

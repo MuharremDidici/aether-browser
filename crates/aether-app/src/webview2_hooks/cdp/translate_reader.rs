@@ -1,3 +1,14 @@
+//! Page translation, AI DOM extraction, Aether Work link extraction, and Reader Mode scripts.
+//!
+//! # Security Trust Boundary (WebView2 Main-World `ExecuteScript`)
+//! WebView2 `ICoreWebView2::ExecuteScript` runs in the page's main JavaScript world (not an
+//! isolated content-script world). Using a non-global `Symbol()` + closure-isolated controller
+//! stored behind a non-enumerable per-job CSPRNG property avoids `Symbol.for(...)` global
+//! symbol registry exposure and `window.__aether*` collisions, but does not prevent a fully
+//! hostile page from hooking DOM APIs prior to injection. Accordingly, all security-critical
+//! validation (HTML escaping in Reader Mode, URL allowlisting, payload caps, and JSON parsing)
+//! is enforced in trusted Rust, and injected scripts never use `innerHTML`/`DOMParser` sinks.
+
 use super::super::{escape_html, AsWebViewRef};
 use super::{PageTranslateApplyItem, PageTranslateExtractPayload, WorkExtractedLink};
 use crate::events::UserEvent;
@@ -23,8 +34,10 @@ pub(crate) fn parse_extract_result_json(raw: &str) -> Result<PageTranslateExtrac
 }
 
 /// Builds the closure-scoped XSS-safe page translation controller + segment extractor script.
-/// Uses `Symbol.for('aether.tr.' + secret)` with zero `window.__aether*` globals, zero `innerHTML`,
-/// zero `outerHTML`, zero `insertAdjacentHTML`, and zero `DOMParser`.
+/// Uses a non-global `Symbol()` + closure-isolated controller exposed only through a frozen
+/// non-enumerable per-job CSPRNG property on `document` — zero `Symbol.for(...)`, zero
+/// `window.__aether*` globals, zero `innerHTML`, zero `outerHTML`, zero `insertAdjacentHTML`,
+/// and zero `DOMParser`.
 pub(crate) fn build_extract_segments_script(
     secret: &str,
     mode: TranslateRenderMode,
@@ -35,7 +48,7 @@ pub(crate) fn build_extract_segments_script(
     let inc_literal = if incremental { "true" } else { "false" };
     format!(
         r#"(() => {{
-  const KEY = Symbol.for('aether.tr.' + {secret_json});
+  const STORE_KEY = '_' + {secret_json};
   const SKIP_TAGS = new Set([
     'SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION',
     'SVG','MATH','KBD','SAMP','VAR','IFRAME','OBJECT','EMBED','CANVAS','AUDIO','VIDEO','TEMPLATE','HEAD'
@@ -536,17 +549,34 @@ pub(crate) fn build_extract_segments_script(
         removeStyle();
         for (const entry of entries.values()) restoreEntry(entry);
         entries.clear();
-        delete document[KEY];
+        try {{ delete document[STORE_KEY]; }} catch (_) {{}}
       }},
     }};
   }}
 
-  let ctrl = document[KEY];
-  if (!ctrl) {{
-    ctrl = createController();
-    document[KEY] = ctrl;
+  let slot = document[STORE_KEY];
+  if (!slot) {{
+    const CTRL_SYM = Symbol('aetherTranslateController');
+    const box = Object.create(null);
+    box[CTRL_SYM] = createController();
+    slot = Object.freeze({{
+      extract: (inc) => (box[CTRL_SYM] ? box[CTRL_SYM].extract(inc) : null),
+      applyChunk: (items, m) => {{ if (box[CTRL_SYM]) box[CTRL_SYM].applyChunk(items, m); }},
+      setMode: (m) => {{ if (box[CTRL_SYM]) box[CTRL_SYM].setMode(m); }},
+      restore: () => {{
+        const c = box[CTRL_SYM];
+        delete box[CTRL_SYM];
+        if (c) c.restore();
+      }},
+    }});
+    Object.defineProperty(document, STORE_KEY, {{
+      value: slot,
+      enumerable: false,
+      writable: false,
+      configurable: true,
+    }});
   }}
-  return ctrl.extract({inc_literal});
+  return slot.extract({inc_literal});
 }})()"#
     )
 }
@@ -561,7 +591,7 @@ pub(crate) fn build_apply_chunk_script(
     let items_json = serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
     let mode_json = serde_json::to_string(mode.as_str()).unwrap_or_else(|_| "\"replace\"".into());
     format!(
-        "(() => {{ const c = document[Symbol.for('aether.tr.' + {secret_json})]; if (c) c.applyChunk({items_json}, {mode_json}); }})()"
+        "(() => {{ const c = document['_' + {secret_json}]; if (c) c.applyChunk({items_json}, {mode_json}); }})()"
     )
 }
 
@@ -570,16 +600,14 @@ pub(crate) fn build_set_mode_script(secret: &str, mode: TranslateRenderMode) -> 
     let secret_json = serde_json::to_string(secret).unwrap_or_else(|_| "\"\"".into());
     let mode_json = serde_json::to_string(mode.as_str()).unwrap_or_else(|_| "\"replace\"".into());
     format!(
-        "(() => {{ const c = document[Symbol.for('aether.tr.' + {secret_json})]; if (c) c.setMode({mode_json}); }})()"
+        "(() => {{ const c = document['_' + {secret_json}]; if (c) c.setMode({mode_json}); }})()"
     )
 }
 
 /// Builds the complete restore script reverting DOM text, inline nodes, attributes, `<title>`, and bilingual spans.
 pub(crate) fn build_restore_script(secret: &str) -> String {
     let secret_json = serde_json::to_string(secret).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        "(() => {{ const c = document[Symbol.for('aether.tr.' + {secret_json})]; if (c) c.restore(); }})()"
-    )
+    format!("(() => {{ const c = document['_' + {secret_json}]; if (c) c.restore(); }})()")
 }
 
 /// Runs the progressive XSS-safe DOM translation extractor asynchronously on the UI STA thread.
@@ -1262,8 +1290,12 @@ mod tests {
             assert!(!script.contains("document.write"));
             assert!(!script.contains("DOMParser"));
             assert!(!script.contains("window.__aether"));
+            assert!(!script.contains("Symbol.for"));
         }
-        assert!(extract.contains("Symbol.for('aether.tr.' + \"secret123\")"));
+        assert!(extract.contains("Symbol('aetherTranslateController')"));
+        assert!(extract.contains("Object.defineProperty(document, STORE_KEY"));
+        assert!(extract.contains("Object.freeze("));
+        assert!(apply.contains("document['_' + \"secret123\"]"));
         assert!(apply.contains("\\u003c") || apply.contains("<img src=x onerror=alert(1)>"));
         // Even if payload contains quotes/tags, it is JSON-stringified as data, never interpolated as code.
         let evil = build_apply_chunk_script(

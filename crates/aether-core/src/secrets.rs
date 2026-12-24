@@ -2,9 +2,14 @@
 //!
 //! On Windows, secrets are encrypted using the current-user DPAPI (`CryptProtectData` /
 //! `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) and encoded as `"dpapi:v1:<base64>"`.
-//! Non-Windows platforms provide a clean pass-through fallback.
+//! Non-Windows release builds fail closed without OS secret encryption; test-only builds
+//! provide an isolated simulation fallback.
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
+
+#[cfg(any(test, not(windows)))]
+const NON_WINDOWS_SECRET_ENCRYPTION_ERR: &str =
+    "OS secret encryption is required on this platform; plaintext fallback is disabled in release builds";
 
 use std::path::Path;
 use zeroize::Zeroize;
@@ -692,26 +697,30 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    #[cfg(not(test))]
+    use super::NON_WINDOWS_SECRET_ENCRYPTION_ERR;
+    #[cfg(test)]
     use super::{base64_decode, base64_encode, DPAPI_PREFIX};
-    use std::sync::Once;
 
+    #[cfg(test)]
     const NON_WIN_ENTROPY_PREFIX: &str = "dpapi-entropy-sim:v1:";
-    static NON_WINDOWS_WARN_ONCE: Once = Once::new();
 
+    #[cfg(test)]
     pub(super) fn encrypt_non_empty(plaintext: &str) -> Result<String, String> {
         if plaintext.starts_with(DPAPI_PREFIX) {
             return Err(
                 "Cannot encrypt an already-DPAPI-prefixed value on non-Windows".to_string(),
             );
         }
-        NON_WINDOWS_WARN_ONCE.call_once(|| {
-            eprintln!(
-                "[aether-core][SECURITY WARNING] DPAPI secret encryption is unavailable on non-Windows platforms; secrets are stored without OS-level encryption."
-            );
-        });
         Ok(plaintext.to_string())
     }
 
+    #[cfg(not(test))]
+    pub(super) fn encrypt_non_empty(_plaintext: &str) -> Result<String, String> {
+        Err(NON_WINDOWS_SECRET_ENCRYPTION_ERR.to_string())
+    }
+
+    #[cfg(test)]
     pub(super) fn decrypt_non_empty(stored: &str) -> Result<String, String> {
         if stored.starts_with(DPAPI_PREFIX) {
             return Err("DPAPI secrets can only be decrypted on Windows".to_string());
@@ -719,15 +728,16 @@ mod platform {
         Ok(stored.to_string())
     }
 
+    #[cfg(not(test))]
+    pub(super) fn decrypt_non_empty(_stored: &str) -> Result<String, String> {
+        Err(NON_WINDOWS_SECRET_ENCRYPTION_ERR.to_string())
+    }
+
+    #[cfg(test)]
     pub(super) fn encrypt_bytes_with_entropy(
         plaintext: &[u8],
         entropy: &[u8],
     ) -> Result<String, String> {
-        NON_WINDOWS_WARN_ONCE.call_once(|| {
-            eprintln!(
-                "[aether-core][SECURITY WARNING] DPAPI secret encryption is unavailable on non-Windows platforms; using test-only entropy-bound encoding."
-            );
-        });
         Ok(format!(
             "{NON_WIN_ENTROPY_PREFIX}{}:{}",
             base64_encode(entropy),
@@ -735,6 +745,15 @@ mod platform {
         ))
     }
 
+    #[cfg(not(test))]
+    pub(super) fn encrypt_bytes_with_entropy(
+        _plaintext: &[u8],
+        _entropy: &[u8],
+    ) -> Result<String, String> {
+        Err(NON_WINDOWS_SECRET_ENCRYPTION_ERR.to_string())
+    }
+
+    #[cfg(test)]
     pub(super) fn decrypt_bytes_with_entropy(
         stored: &str,
         entropy: &[u8],
@@ -756,6 +775,14 @@ mod platform {
             return Err("DPAPI entropy mismatch".to_string());
         }
         base64_decode(data_b64)
+    }
+
+    #[cfg(not(test))]
+    pub(super) fn decrypt_bytes_with_entropy(
+        _stored: &str,
+        _entropy: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        Err(NON_WINDOWS_SECRET_ENCRYPTION_ERR.to_string())
     }
 
     pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
@@ -950,5 +977,13 @@ mod tests {
 
         std::fs::remove_dir_all(&dir)
             .expect("removing hardened dir with newly created children must succeed");
+    }
+
+    #[test]
+    fn non_windows_release_error_message_is_explicit_fail_closed() {
+        assert_eq!(
+            NON_WINDOWS_SECRET_ENCRYPTION_ERR,
+            "OS secret encryption is required on this platform; plaintext fallback is disabled in release builds"
+        );
     }
 }

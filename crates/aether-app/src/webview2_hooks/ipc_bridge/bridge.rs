@@ -19,7 +19,70 @@ use windows::core::{HSTRING, PWSTR};
 pub(super) struct TabBridgeTokens {
     pub(super) inbound_auth: String,
     pub(super) outbound_nonce: String,
+    /// Dedicated 256-bit inbound auth token scoped strictly to Element Zapper (`__aetherZapper`)
+    /// messages so on-demand `ExecuteScript` zapper injection never receives `inbound_auth`.
+    pub(super) zapper_inbound_token: String,
     pub(super) zapper_stop_nonce: String,
+}
+
+impl Drop for TabBridgeTokens {
+    fn drop(&mut self) {
+        aether_vault::zeroize_string(&mut self.inbound_auth);
+        aether_vault::zeroize_string(&mut self.outbound_nonce);
+        aether_vault::zeroize_string(&mut self.zapper_inbound_token);
+        aether_vault::zeroize_string(&mut self.zapper_stop_nonce);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BridgeMessageAuth {
+    FullBridge,
+    ZapperOnly,
+    Rejected,
+}
+
+pub(super) fn classify_bridge_message_auth(
+    val: &Value,
+    expected_inbound: &str,
+    expected_zapper: &str,
+) -> BridgeMessageAuth {
+    let Some(provided) = val.get("__aetherToken").and_then(|v| v.as_str()) else {
+        return BridgeMessageAuth::Rejected;
+    };
+    if verify_webmessage_token(provided, expected_inbound) {
+        BridgeMessageAuth::FullBridge
+    } else if verify_webmessage_token(provided, expected_zapper) {
+        BridgeMessageAuth::ZapperOnly
+    } else {
+        BridgeMessageAuth::Rejected
+    }
+}
+
+pub(super) fn parse_zapper_bridge_message(val: &Value) -> Option<(String, bool)> {
+    let zapper_obj = val.get("__aetherZapper")?;
+    let action = zapper_obj
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match action {
+        "selected" => {
+            let selector = zapper_obj
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(512)
+                .collect::<String>();
+            let stopped = zapper_obj
+                .get("stopped")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            (!selector.is_empty()).then_some((selector, stopped))
+        }
+        "stopped" => Some((String::new(), true)),
+        _ => None,
+    }
 }
 
 static TAB_BRIDGE_TOKENS: LazyLock<Mutex<HashMap<String, TabBridgeTokens>>> =
@@ -33,16 +96,13 @@ pub(super) fn get_tab_bridge_tokens(tab_id: &str) -> Option<TabBridgeTokens> {
 }
 
 pub(super) fn get_tab_outbound_token(tab_id: &str) -> Option<String> {
-    get_tab_bridge_tokens(tab_id).map(|t| t.outbound_nonce)
+    get_tab_bridge_tokens(tab_id).map(|t| t.outbound_nonce.clone())
 }
 
 pub fn cleanup_tab_bridge_token(tab_id: &str) {
     if let Ok(mut map) = TAB_BRIDGE_TOKENS.lock() {
-        if let Some(mut old) = map.remove(tab_id) {
-            aether_vault::zeroize_string(&mut old.inbound_auth);
-            aether_vault::zeroize_string(&mut old.outbound_nonce);
-            aether_vault::zeroize_string(&mut old.zapper_stop_nonce);
-        }
+        // Removing and dropping `TabBridgeTokens` zeroizes all four tokens via `Drop`.
+        let _ = map.remove(tab_id);
     }
 }
 
@@ -72,6 +132,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
 ) {
     let auth_token = (*aether_vault::generate_hex_token_256()).clone();
     let outbound_nonce = (*aether_vault::generate_hex_token_256()).clone();
+    let zapper_inbound_token = (*aether_vault::generate_hex_token_256()).clone();
     let zapper_stop_nonce = (*aether_vault::generate_hex_token_256()).clone();
     if let Ok(mut map) = TAB_BRIDGE_TOKENS.lock() {
         map.insert(
@@ -79,6 +140,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
             TabBridgeTokens {
                 inbound_auth: auth_token.clone(),
                 outbound_nonce: outbound_nonce.clone(),
+                zapper_inbound_token: zapper_inbound_token.clone(),
                 zapper_stop_nonce,
             },
         );
@@ -88,6 +150,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
 
     let tab_id_msg = tab_id.to_string();
     let expected_token = auth_token;
+    let expected_zapper_token = zapper_inbound_token;
     let msg_handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else {
             return Ok(());
@@ -105,13 +168,22 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         if args.TryGetWebMessageAsString(&mut raw).is_ok() {
             let s = take_pwstr(raw);
             if let Ok(val) = serde_json::from_str::<Value>(&s) {
-                // Strictly require exact per-tab CSPRNG token compared in constant time.
-                let token_ok = val
-                    .get("__aetherToken")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| verify_webmessage_token(t, &expected_token));
-                if !token_ok {
-                    return Ok(());
+                // Strictly enforce per-channel token separation:
+                // - `expected_zapper_token` is accepted ONLY for `__aetherZapper` (`selected`/`stopped`).
+                // - `expected_token` is accepted ONLY for document-created bridge messages (never zapper).
+                match classify_bridge_message_auth(&val, &expected_token, &expected_zapper_token) {
+                    BridgeMessageAuth::Rejected => return Ok(()),
+                    BridgeMessageAuth::ZapperOnly => {
+                        if let Some((selector, stopped)) = parse_zapper_bridge_message(&val) {
+                            let _ = proxy.send_event(UserEvent::ZapperElementSelected {
+                                tab_id: tab_id_msg.clone(),
+                                selector,
+                                stopped,
+                            });
+                        }
+                        return Ok(());
+                    }
+                    BridgeMessageAuth::FullBridge => {}
                 }
                 if let Some(inline_req) = parse_inline_autofill_request(&val) {
                     let Some(verified_origin) =
@@ -247,42 +319,6 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                         tab_id: tab_id_msg.clone(),
                         scroll_y: clamped,
                     });
-                } else if let Some(zapper_obj) = val.get("__aetherZapper") {
-                    let action = zapper_obj
-                        .get("action")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    match action {
-                        "selected" => {
-                            let selector = zapper_obj
-                                .get("selector")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .chars()
-                                .take(512)
-                                .collect::<String>();
-                            let stopped = zapper_obj
-                                .get("stopped")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            if !selector.is_empty() {
-                                let _ = proxy.send_event(UserEvent::ZapperElementSelected {
-                                    tab_id: tab_id_msg.clone(),
-                                    selector,
-                                    stopped,
-                                });
-                            }
-                        }
-                        "stopped" => {
-                            let _ = proxy.send_event(UserEvent::ZapperElementSelected {
-                                tab_id: tab_id_msg.clone(),
-                                selector: String::new(),
-                                stopped: true,
-                            });
-                        }
-                        _ => {}
-                    }
                 }
             }
         }

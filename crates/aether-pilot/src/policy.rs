@@ -294,10 +294,15 @@ impl UnifiedActionPolicy {
             .filter_map(|raw| canonical_origin(raw.trim()).ok())
             .collect();
 
-        if !is_read_only && normalized_allowed.is_empty() {
+        if normalized_allowed.is_empty() && (!is_read_only || req.headless) {
             return UnifiedPolicyDecision::Denied {
                 reason: format!(
-                    "Scheduled task '{task_id}' cannot execute mutating action with empty allowed_origins"
+                    "Scheduled task '{task_id}' cannot execute {} action with empty allowed_origins",
+                    if req.headless && is_read_only {
+                        "headless read-only"
+                    } else {
+                        "mutating"
+                    }
                 ),
             };
         }
@@ -327,10 +332,10 @@ impl UnifiedActionPolicy {
                     ),
                 };
             }
-        } else if !is_read_only {
+        } else if !is_read_only || req.headless {
             return UnifiedPolicyDecision::Denied {
                 reason: format!(
-                    "Scheduled task '{task_id}' mutating action requires target_url matching allowed_origins"
+                    "Scheduled task '{task_id}' requires target_url matching allowed_origins"
                 ),
             };
         }
@@ -664,6 +669,67 @@ mod tests {
                 ..
             }
         ));
+
+        // Headless ReadDom with empty allowed_origins (or only invalid origins) MUST fail closed.
+        let headless_read_empty = UnifiedActionPolicy::evaluate(
+            &UnifiedActionRequest {
+                actor: AgentActor::ScheduledTask {
+                    task_id: "t-read-empty".into(),
+                    allowed_origins: vec![],
+                },
+                posture: PilotPosture::Pilot,
+                workspace: public_ws(ExternalAgentPolicy::ReadOnly),
+                tab_privacy: public_tab(),
+                action_kind: ActionKind::ReadDom,
+                tool_name: "read_ax_tree".into(),
+                target_url: Some("https://example.com".into()),
+                headless: true,
+            },
+            &taint,
+        );
+        assert!(matches!(
+            headless_read_empty,
+            UnifiedPolicyDecision::Denied { .. }
+        ));
+
+        let headless_read_missing_url = UnifiedActionPolicy::evaluate(
+            &UnifiedActionRequest {
+                actor: AgentActor::ScheduledTask {
+                    task_id: "t-read-nourl".into(),
+                    allowed_origins: vec!["https://allowed.example".into()],
+                },
+                posture: PilotPosture::Pilot,
+                workspace: public_ws(ExternalAgentPolicy::ReadOnly),
+                tab_privacy: public_tab(),
+                action_kind: ActionKind::ReadDom,
+                tool_name: "read_ax_tree".into(),
+                target_url: None,
+                headless: true,
+            },
+            &taint,
+        );
+        assert!(matches!(
+            headless_read_missing_url,
+            UnifiedPolicyDecision::Denied { .. }
+        ));
+
+        let headless_read_allowed = UnifiedActionPolicy::evaluate(
+            &UnifiedActionRequest {
+                actor: AgentActor::ScheduledTask {
+                    task_id: "t-read-ok".into(),
+                    allowed_origins: vec!["https://allowed.example".into()],
+                },
+                posture: PilotPosture::Pilot,
+                workspace: public_ws(ExternalAgentPolicy::ReadOnly),
+                tab_privacy: public_tab(),
+                action_kind: ActionKind::ReadDom,
+                tool_name: "read_ax_tree".into(),
+                target_url: Some("https://allowed.example/dashboard".into()),
+                headless: true,
+            },
+            &taint,
+        );
+        assert_eq!(headless_read_allowed, UnifiedPolicyDecision::Allowed);
     }
 
     #[test]

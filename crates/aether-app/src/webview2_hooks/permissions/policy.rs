@@ -38,7 +38,40 @@ pub(crate) fn canonical_permission_origin(raw_url: &str) -> Option<String> {
     Some(origin)
 }
 
-pub(crate) const MAX_EXTERNAL_URI_LEN: usize = 32_768;
+pub(crate) const MAX_EXTERNAL_URI_LEN: usize = 4_096;
+
+/// Hard upper bound on simultaneous pending permission/external-URI deferrals per tab
+/// to prevent a malicious page from exhausting WebView2 COM deferrals.
+pub(crate) const MAX_PENDING_PERMISSIONS_PER_TAB: usize = 8;
+
+/// Formats the per-scheme persisted permission key (`openExternal:<scheme>`) so allowing one
+/// external protocol (e.g. `mailto`) never authorizes unrelated schemes (e.g. `vscode`).
+pub(crate) fn open_external_permission_key(scheme: &str) -> String {
+    format!("openExternal:{}", scheme.trim().to_ascii_lowercase())
+}
+
+/// Checks whether a new pending permission `(tab_id, origin, permission)` can be enqueued
+/// without duplicating an active prompt for the same tuple or exceeding `MAX_PENDING_PERMISSIONS_PER_TAB`.
+pub(crate) fn can_enqueue_pending_permission(
+    existing: &[(&str, &str, &str)],
+    tab_id: &str,
+    origin: &str,
+    permission: &str,
+) -> bool {
+    let mut tab_count = 0usize;
+    for &(existing_tab, existing_origin, existing_perm) in existing {
+        if existing_tab == tab_id {
+            if existing_origin == origin && existing_perm == permission {
+                return false;
+            }
+            tab_count += 1;
+            if tab_count >= MAX_PENDING_PERMISSIONS_PER_TAB {
+                return false;
+            }
+        }
+    }
+    true
+}
 
 /// Extracts and validates an external URI scheme (`RFC 3986` syntax, `<= 64` chars,
 /// no ASCII control chars, total URI length `<= MAX_EXTERNAL_URI_LEN`).
@@ -150,7 +183,7 @@ pub(crate) enum ExternalUriAction {
 }
 
 /// Evaluates whether an external URI scheme launch should be allowed, denied, or deferred to Aether's
-/// `"openExternal"` permission prompt. Never falls through to an unprompted native launch.
+/// scheme-scoped `"openExternal:<scheme>"` permission prompt. Never falls through to an unprompted native launch.
 #[cfg(test)]
 pub(crate) fn resolve_external_uri_action(
     permissions: &HashMap<(String, String), String>,
@@ -158,7 +191,13 @@ pub(crate) fn resolve_external_uri_action(
     initiating_origin: &str,
     uri: &str,
 ) -> ExternalUriAction {
-    if is_private || is_blocked_external_scheme(uri) {
+    if is_private {
+        return ExternalUriAction::Deny;
+    }
+    let Some(scheme) = extract_valid_external_scheme(uri) else {
+        return ExternalUriAction::Deny;
+    };
+    if !is_allowed_external_scheme(&scheme) {
         return ExternalUriAction::Deny;
     }
     let origin = if !initiating_origin.trim().is_empty() {
@@ -169,19 +208,31 @@ pub(crate) fn resolve_external_uri_action(
     let Some(origin) = origin else {
         return ExternalUriAction::Deny;
     };
+    let scoped_key = open_external_permission_key(&scheme);
     match permissions
-        .get(&(origin.clone(), "openExternal".to_string()))
+        .get(&(origin.clone(), scoped_key))
         .map(String::as_str)
     {
         Some("allow") => ExternalUriAction::Allow,
         Some("deny") => ExternalUriAction::Deny,
-        _ => ExternalUriAction::Prompt(origin),
+        _ => {
+            if permissions
+                .get(&(origin.clone(), "openExternal".to_string()))
+                .map(String::as_str)
+                == Some("deny")
+            {
+                ExternalUriAction::Deny
+            } else {
+                ExternalUriAction::Prompt(origin)
+            }
+        }
     }
 }
 
 /// Evaluates whether an external URI scheme launch should be allowed, denied, or prompted.
 /// Fails closed (`Deny`) on empty, `about:blank`, opaque `"null"`, non-http(s), or cross-origin
-/// subframe initiators that do not match `tab_top_url`.
+/// subframe initiators that do not match `tab_top_url`. Persisted `"allow"` grants are strictly
+/// scoped per scheme (`openExternal:<scheme>`); coarse `"openExternal"` grants never auto-allow.
 pub(crate) fn resolve_external_uri_action_with_fallback(
     permissions: &HashMap<(String, String), String>,
     is_private: bool,
@@ -189,7 +240,13 @@ pub(crate) fn resolve_external_uri_action_with_fallback(
     tab_top_url: &str,
     uri: &str,
 ) -> ExternalUriAction {
-    if is_private || !is_launchable_external_protocol_uri(uri) {
+    if is_private {
+        return ExternalUriAction::Deny;
+    }
+    let Some(scheme) = extract_valid_external_scheme(uri) else {
+        return ExternalUriAction::Deny;
+    };
+    if !is_allowed_external_scheme(&scheme) {
         return ExternalUriAction::Deny;
     }
     let init_trimmed = initiating_origin.trim();
@@ -210,12 +267,23 @@ pub(crate) fn resolve_external_uri_action_with_fallback(
         return ExternalUriAction::Deny;
     }
 
+    let scoped_key = open_external_permission_key(&scheme);
     match permissions
-        .get(&(origin.clone(), "openExternal".to_string()))
+        .get(&(origin.clone(), scoped_key))
         .map(String::as_str)
     {
         Some("deny") => ExternalUriAction::Deny,
         Some("allow") => ExternalUriAction::Allow,
-        _ => ExternalUriAction::Prompt(origin),
+        _ => {
+            if permissions
+                .get(&(origin.clone(), "openExternal".to_string()))
+                .map(String::as_str)
+                == Some("deny")
+            {
+                ExternalUriAction::Deny
+            } else {
+                ExternalUriAction::Prompt(origin)
+            }
+        }
     }
 }

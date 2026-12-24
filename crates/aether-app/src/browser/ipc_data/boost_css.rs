@@ -59,13 +59,20 @@ fn decode_css_escapes_str(input: &str) -> String {
     out
 }
 
-/// Advances `i` past a quoted CSS string starting at `bytes[i]` (`"` or `'`), respecting `\` escapes.
+/// Advances `i` past a quoted CSS string starting at `bytes[i]` (`"` or `'`), respecting `\` escapes
+/// without ever stopping inside a multi-byte UTF-8 sequence.
 fn find_quoted_string_end(bytes: &[u8], start: usize) -> usize {
     let quote = bytes[start];
     let mut i = start + 1;
     while i < bytes.len() {
         if bytes[i] == b'\\' {
-            i = (i + 2).min(bytes.len());
+            i = (i + 1).min(bytes.len());
+            if i < bytes.len() {
+                i += 1;
+                while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                    i += 1;
+                }
+            }
             continue;
         }
         if bytes[i] == quote {
@@ -160,9 +167,9 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 pos = end;
                 continue;
             }
-            let rest_lower = &lower[pos..];
-            if rest_lower.starts_with("</style") || rest_lower.starts_with("<style") {
-                let tag_len = if rest_lower.starts_with("</style") {
+            let rest_lower = &lower.as_bytes()[pos..];
+            if rest_lower.starts_with(b"</style") || rest_lower.starts_with(b"<style") {
+                let tag_len = if rest_lower.starts_with(b"</style") {
                     7
                 } else {
                     6
@@ -211,7 +218,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 pos = end;
                 continue;
             }
-            if lower[pos..].starts_with("@import") {
+            if lower.as_bytes()[pos..].starts_with(b"@import") {
                 let boundary = bytes
                     .get(pos + 7)
                     .map(|nb| !nb.is_ascii_alphanumeric() && *nb != b'-' && *nb != b'_')
@@ -297,6 +304,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
     fn image_set_contains_dangerous_source(inner: &str) -> bool {
         let bytes = inner.as_bytes();
         let lower = inner.to_ascii_lowercase();
+        let lower_bytes = lower.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
             let b = bytes[i];
@@ -308,32 +316,67 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 i = end;
                 continue;
             }
-            if lower[i..].starts_with("url") {
-                let mut open = i + 3;
+            let is_ident_start = i == 0
+                || (!bytes[i - 1].is_ascii_alphanumeric()
+                    && bytes[i - 1] != b'-'
+                    && bytes[i - 1] != b'_');
+            let rest = &lower_bytes[i..];
+            let nested_fn = if !is_ident_start {
+                None
+            } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
+                Some((3usize, false))
+            } else if rest.starts_with(b"-webkit-image-set") {
+                Some((17usize, true))
+            } else if rest.starts_with(b"image-set") {
+                Some((9usize, true))
+            } else if rest.starts_with(b"image") {
+                Some((5usize, true))
+            } else {
+                None
+            };
+            if let Some((kw_len, is_nested_set)) = nested_fn {
+                let mut open = i + kw_len;
                 while open < bytes.len() && bytes[open].is_ascii_whitespace() {
                     open += 1;
                 }
                 if bytes.get(open) == Some(&b'(') {
+                    let mut depth = 1usize;
                     let mut cursor = open + 1;
-                    while cursor < bytes.len() {
+                    while cursor < bytes.len() && depth > 0 {
                         let cb = bytes[cursor];
                         if cb == b'"' || cb == b'\'' {
                             cursor = find_quoted_string_end(bytes, cursor);
                             continue;
                         }
-                        if cb == b')' {
-                            break;
+                        if cb == b'(' {
+                            depth += 1;
+                        } else if cb == b')' {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
                         }
                         cursor += 1;
                     }
-                    if is_dangerous_css_url(&inner[open + 1..cursor]) {
+                    let arg = &inner[open + 1..cursor];
+                    let is_bad = if is_nested_set {
+                        image_set_contains_dangerous_source(arg)
+                    } else {
+                        is_dangerous_css_url(arg)
+                    };
+                    if is_bad {
                         return true;
                     }
-                    i = (cursor + 1).min(bytes.len());
+                    i = if bytes.get(cursor) == Some(&b')') {
+                        cursor + 1
+                    } else {
+                        cursor
+                    };
                     continue;
                 }
             }
-            i += 1;
+            let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            i += ch_len;
         }
         false
     }
@@ -341,6 +384,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
     fn strip_image_set_external_once(input: &str) -> (String, bool) {
         let bytes = input.as_bytes();
         let lower = input.to_ascii_lowercase();
+        let lower_bytes = lower.as_bytes();
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
@@ -356,10 +400,15 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 || (!bytes[pos - 1].is_ascii_alphanumeric()
                     && bytes[pos - 1] != b'-'
                     && bytes[pos - 1] != b'_');
-            let matched_len = if is_ident_start && lower[pos..].starts_with("-webkit-image-set") {
+            let rest = &lower_bytes[pos..];
+            let matched_len = if !is_ident_start {
+                None
+            } else if rest.starts_with(b"-webkit-image-set") {
                 Some(17)
-            } else if is_ident_start && lower[pos..].starts_with("image-set") {
+            } else if rest.starts_with(b"image-set") {
                 Some(9)
+            } else if rest.starts_with(b"image") {
+                Some(5)
             } else {
                 None
             };
@@ -393,7 +442,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                     } else {
                         cursor
                     };
-                    if image_set_contains_dangerous_source(inner) {
+                    if is_dangerous_css_url(inner) || image_set_contains_dangerous_source(inner) {
                         pos = end;
                         changed = true;
                         continue;
@@ -413,6 +462,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
     fn strip_external_urls_once(input: &str) -> (String, bool) {
         let bytes = input.as_bytes();
         let lower = input.to_ascii_lowercase();
+        let lower_bytes = lower.as_bytes();
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
@@ -428,21 +478,35 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 || (!bytes[pos - 1].is_ascii_alphanumeric()
                     && bytes[pos - 1] != b'-'
                     && bytes[pos - 1] != b'_');
-            if is_ident_start && lower[pos..].starts_with("url") {
-                let mut open = pos + 3;
+            let rest = &lower_bytes[pos..];
+            let matched_kw = if !is_ident_start {
+                None
+            } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
+                Some(3usize)
+            } else {
+                None
+            };
+            if let Some(kw_len) = matched_kw {
+                let mut open = pos + kw_len;
                 while open < bytes.len() && bytes[open].is_ascii_whitespace() {
                     open += 1;
                 }
                 if bytes.get(open) == Some(&b'(') {
+                    let mut depth = 1usize;
                     let mut cursor = open + 1;
-                    while cursor < bytes.len() {
+                    while cursor < bytes.len() && depth > 0 {
                         let cb = bytes[cursor];
                         if cb == b'"' || cb == b'\'' {
                             cursor = find_quoted_string_end(bytes, cursor);
                             continue;
                         }
-                        if cb == b')' {
-                            break;
+                        if cb == b'(' {
+                            depth += 1;
+                        } else if cb == b')' {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
                         }
                         cursor += 1;
                     }
@@ -452,7 +516,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                     } else {
                         cursor
                     };
-                    if is_dangerous_css_url(inner) {
+                    if is_dangerous_css_url(inner) || image_set_contains_dangerous_source(inner) {
                         pos = end;
                         changed = true;
                         continue;
@@ -477,6 +541,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
     ) -> (String, bool) {
         let lower = input.to_ascii_lowercase();
         let bytes = lower.as_bytes();
+        let kw_bytes = keyword_lower.as_bytes();
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
@@ -488,8 +553,8 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                 pos = end;
                 continue;
             }
-            if lower[pos..].starts_with(keyword_lower) {
-                let mut end = pos + keyword_lower.len();
+            if bytes[pos..].starts_with(kw_bytes) {
+                let mut end = pos + kw_bytes.len();
                 while end < bytes.len() && bytes[end].is_ascii_whitespace() {
                     end += 1;
                 }
@@ -498,7 +563,7 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
                     changed = true;
                     continue;
                 } else if delim_optional {
-                    pos += keyword_lower.len();
+                    pos += kw_bytes.len();
                     changed = true;
                     continue;
                 }
@@ -541,7 +606,8 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
     s.trim().to_string()
 }
 
-/// Sanitizes a single Element Zapper CSS selector against injection tokens.
+/// Sanitizes a single Element Zapper CSS selector against injection tokens,
+/// decoding CSS backslash/hex escapes before checking dangerous syntax.
 pub fn sanitize_boost_selector(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -554,15 +620,38 @@ pub fn sanitize_boost_selector(raw: &str) -> String {
     if trimmed.is_empty() || trimmed.len() > 256 {
         return String::new();
     }
-    if trimmed.contains(['{', '}', ';', '<', '>'])
-        || trimmed.contains("/*")
-        || trimmed.contains("*/")
-    {
+    let decoded = decode_css_escapes_str(trimmed);
+    // Reject NUL/invalid surrogate escapes that decoded into U+FFFD when absent from raw input.
+    if !trimmed.contains('\u{FFFD}') && decoded.contains('\u{FFFD}') {
         return String::new();
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("@import") || lower.contains("url(") {
+    if decoded.chars().any(|c| {
+        let cp = c as u32;
+        cp < 0x20 || cp == 0x7F
+    }) {
         return String::new();
+    }
+    for candidate in [trimmed, decoded.as_str()] {
+        if candidate.contains(['{', '}', ';', '<', '>'])
+            || candidate.contains("/*")
+            || candidate.contains("*/")
+        {
+            return String::new();
+        }
+        let lower = candidate.to_ascii_lowercase();
+        let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        if lower.contains("@import")
+            || compact.contains("@import")
+            || compact.contains("url(")
+            || compact.contains("src(")
+            || compact.contains("image(")
+            || compact.contains("image-set(")
+            || compact.contains("expression(")
+            || compact.contains("javascript:")
+            || compact.contains("vbscript:")
+        {
+            return String::new();
+        }
     }
     trimmed.to_string()
 }
@@ -746,7 +835,7 @@ pub fn parse_site_boost_payload(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_boost_css;
+    use super::{sanitize_boost_css, sanitize_boost_selector};
 
     #[test]
     fn sanitize_boost_css_blocks_image_set_and_non_safe_data_uris() {
@@ -778,5 +867,95 @@ mod tests {
             "body { background: image-set(\"data:image/gif;base64,AA==\" 1x); }"
         )
         .contains("data:image/gif"));
+    }
+
+    #[test]
+    fn sanitize_boost_css_handles_multibyte_utf8_in_image_set_without_panic() {
+        // Turkish (ğüşöçıİ), accented (é), emoji, and CJK inside image-set / -webkit-image-set
+        let safe_tr =
+            "body { background: image-set(\"data:image/png;base64,AA==\" type(\"image/png\") /* ğüşöçıİ */ 1x); }";
+        assert!(sanitize_boost_css(safe_tr).contains("data:image/png"));
+
+        let unquoted_utf8 =
+            "body { background: image-set(ğüşöçıİ é 🚀 日本語 \"data:image/png;base64,AA==\" 1x); }";
+        assert!(sanitize_boost_css(unquoted_utf8).contains("data:image/png"));
+
+        let webkit_utf8_evil =
+            "body { background: -webkit-image-set(ğüşöçıİ é 🚀 日本語 url(https://evil.example/tr.png) 1x); }";
+        assert!(!sanitize_boost_css(webkit_utf8_evil).contains("evil.example"));
+
+        let image_set_utf8_quoted_evil =
+            "body { background: image-set(日本語 \"https://evil.example/é🚀ğüşöçıİ.png\" 2x); }";
+        assert!(!sanitize_boost_css(image_set_utf8_quoted_evil).contains("evil.example"));
+
+        let escaped_utf8_quote =
+            "body { background: image-set(\"data:image/png;base64,AA==\\ğ\" 1x); }";
+        let _ = sanitize_boost_css(escaped_utf8_quote);
+    }
+
+    #[test]
+    fn sanitize_boost_css_blocks_css_image_and_src_functions() {
+        assert!(!sanitize_boost_css(
+            "body { background: image(ltr \"https://evil.example/bg.png\", #111); }"
+        )
+        .contains("evil.example"));
+        assert!(!sanitize_boost_css(
+            "body { background: image(url(https://evil.example/nested.png), black); }"
+        )
+        .contains("evil.example"));
+        assert!(
+            !sanitize_boost_css("body { background: image('data:image/svg+xml,<svg/>'); }")
+                .contains("svg+xml")
+        );
+        assert!(sanitize_boost_css(
+            "body { background: image(\"data:image/png;base64,AA==\", black); }"
+        )
+        .contains("data:image/png"));
+        assert!(
+            sanitize_boost_css("body { background-image: linear-gradient(red, blue); }")
+                .contains("linear-gradient")
+        );
+
+        assert!(!sanitize_boost_css(
+            "body { background: src(\"https://evil.example/track.png\"); }"
+        )
+        .contains("evil.example"));
+        assert!(
+            !sanitize_boost_css("body { background: src(javascript:alert(1)); }")
+                .contains("javascript")
+        );
+        assert!(
+            !sanitize_boost_css("body { background: src(\"data:text/html,<script>\"); }")
+                .contains("text/html")
+        );
+        assert!(
+            sanitize_boost_css("body { background: src(\"data:image/webp;base64,AA==\"); }")
+                .contains("data:image/webp")
+        );
+    }
+
+    #[test]
+    fn sanitize_boost_selector_decodes_css_hex_escapes() {
+        // Legitimate selector with benign numeric ID escape stays allowed.
+        assert_eq!(
+            sanitize_boost_selector("#\\31 23.banner"),
+            "#\\31 23.banner"
+        );
+        assert_eq!(
+            sanitize_boost_selector("div.ad-slot span"),
+            "div.ad-slot span"
+        );
+        // Raw angle brackets remain blocked against </style> breakout.
+        assert!(sanitize_boost_selector("div.ad-slot > span").is_empty());
+
+        // Hex-escaped injection tokens must be rejected.
+        assert!(sanitize_boost_selector("div\\7b color:red\\7d").is_empty());
+        assert!(sanitize_boost_selector("div\\3b color:red").is_empty());
+        assert!(sanitize_boost_selector("div\\3c /style\\3e").is_empty());
+        assert!(sanitize_boost_selector("\\40 import 'evil.css'").is_empty());
+        assert!(sanitize_boost_selector("div\\75\\72\\6c\\28 https://evil.example\\29").is_empty());
+        assert!(sanitize_boost_selector("div\\2f*comment*\\2f").is_empty());
+        assert!(sanitize_boost_selector("div\\00 a").is_empty());
+        assert!(sanitize_boost_selector("div\\0a body").is_empty());
     }
 }

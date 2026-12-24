@@ -404,3 +404,98 @@ fn element_zapper_overlay_uses_closed_shadow_dom_symbol_and_zero_globals() {
     assert!(stop_js.contains("stop-nonce-456"));
     assert!(!stop_js.contains("tok-zapper-123"));
 }
+
+#[test]
+fn zapper_inbound_token_is_strictly_isolated_from_full_bridge_messages() {
+    use super::bridge::{
+        classify_bridge_message_auth, parse_zapper_bridge_message, BridgeMessageAuth,
+    };
+
+    let inbound = "inbound-bridge-secret-111";
+    let zapper = "zapper-scoped-secret-222";
+
+    assert_eq!(
+        classify_bridge_message_auth(
+            &json!({ "__aetherToken": zapper, "__aetherZapper": { "action": "selected", "selector": ".ad" } }),
+            inbound,
+            zapper,
+        ),
+        BridgeMessageAuth::ZapperOnly
+    );
+    assert_eq!(
+        classify_bridge_message_auth(
+            &json!({ "__aetherToken": zapper, "__aetherPassword": "submitted", "password": "pw" }),
+            inbound,
+            zapper,
+        ),
+        BridgeMessageAuth::ZapperOnly
+    );
+    assert_eq!(
+        classify_bridge_message_auth(
+            &json!({ "__aetherToken": inbound, "__aetherPassword": "form-detected" }),
+            inbound,
+            zapper,
+        ),
+        BridgeMessageAuth::FullBridge
+    );
+    assert_eq!(
+        classify_bridge_message_auth(
+            &json!({ "__aetherToken": "wrong-token", "__aetherZapper": { "action": "stopped" } }),
+            inbound,
+            zapper,
+        ),
+        BridgeMessageAuth::Rejected
+    );
+
+    // Zapper parser only accepts selected (non-empty selector) and stopped; ignores password/autofill/selection.
+    assert_eq!(
+        parse_zapper_bridge_message(&json!({
+            "__aetherZapper": { "action": "selected", "selector": " .banner ", "stopped": false }
+        })),
+        Some((".banner".to_string(), false))
+    );
+    assert_eq!(
+        parse_zapper_bridge_message(&json!({
+            "__aetherZapper": { "action": "stopped" }
+        })),
+        Some((String::new(), true))
+    );
+    assert_eq!(
+        parse_zapper_bridge_message(&json!({
+            "__aetherPassword": "submitted",
+            "password": "secret"
+        })),
+        None
+    );
+    assert_eq!(
+        parse_zapper_bridge_message(&json!({
+            "type": "inline_autofill_request",
+            "origin": "https://example.com",
+            "kind": "password"
+        })),
+        None
+    );
+}
+
+#[test]
+fn selection_toolbar_caches_object_keys_before_page_scripts_run() {
+    let js =
+        build_selection_mini_toolbar_js("tok123", "out456", &LocaleStrings::for_language("en"));
+    assert!(js.contains("const objectKeys = Object.keys;"));
+    assert!(!js.contains("Object.keys("));
+}
+
+#[test]
+fn clipboard_privacy_metadata_includes_all_windows_exclusion_formats() {
+    use super::clipboard::CLIPBOARD_PRIVACY_FORMATS;
+
+    assert!(CLIPBOARD_PRIVACY_FORMATS
+        .iter()
+        .any(|&(name, val)| name == "ExcludeClipboardContentFromMonitorProcessing" && val == 1));
+    assert!(CLIPBOARD_PRIVACY_FORMATS
+        .iter()
+        .any(|&(name, val)| name == "CanIncludeInClipboardHistory" && val == 0));
+    assert!(CLIPBOARD_PRIVACY_FORMATS
+        .iter()
+        .any(|&(name, val)| name == "CanUploadToCloudClipboard" && val == 0));
+}

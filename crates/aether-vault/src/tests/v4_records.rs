@@ -484,15 +484,35 @@ fn v4_inner_aad_binds_record_id_and_supports_legacy_static_aad_fallback() {
     )
     .is_err());
 
-    let mut legacy_pk = pk.clone();
-    legacy_pk.encrypted_private_key =
+    // v2 records must NEVER silently downgrade to legacy static AAD.
+    let mut downgraded_pk = pk.clone();
+    assert_eq!(
+        downgraded_pk.aad_version,
+        passkeys::PASSKEY_AAD_VERSION_RECORD_BOUND
+    );
+    downgraded_pk.encrypted_private_key =
         crypto::encrypt_bytes_with_aad(&[7u8; 32], &key, passkeys::PASSKEY_PRIVATE_KEY_AAD)
             .unwrap();
+    assert!(passkeys::sign_passkey_assertion_with_key(
+        &downgraded_pk,
+        "example.com",
+        &[1u8; 32],
+        &key
+    )
+    .is_err());
+
+    // Explicit legacy aad_version == 0 records remain readable and upgrade to v2 on re-encryption.
+    let mut legacy_pk = downgraded_pk;
+    legacy_pk.aad_version = 0;
     assert!(
         passkeys::sign_passkey_assertion_with_key(&legacy_pk, "example.com", &[1u8; 32], &key)
             .is_ok()
     );
     passkeys::reencrypt_passkey_private_key(&mut legacy_pk, &key, &key).unwrap();
+    assert_eq!(
+        legacy_pk.aad_version,
+        passkeys::PASSKEY_AAD_VERSION_RECORD_BOUND
+    );
     assert!(crypto::decrypt_bytes_with_aad(
         &legacy_pk.encrypted_private_key,
         &key,
@@ -521,11 +541,23 @@ fn v4_inner_aad_binds_record_id_and_supports_legacy_static_aad_fallback() {
     )
     .is_err());
 
-    let mut legacy_ssh = ssh.clone();
-    legacy_ssh.encrypted_private_key =
+    let mut downgraded_ssh = ssh.clone();
+    assert_eq!(
+        downgraded_ssh.aad_version,
+        dev_secrets::INNER_AAD_VERSION_RECORD_BOUND
+    );
+    downgraded_ssh.encrypted_private_key =
         crypto::encrypt_bytes_with_aad(&[9u8; 32], &key, dev_secrets::SSH_KEY_AAD).unwrap();
+    assert!(dev_secrets::sign_ssh_with_key(&downgraded_ssh, b"msg", &key).is_err());
+
+    let mut legacy_ssh = downgraded_ssh;
+    legacy_ssh.aad_version = 0;
     assert!(dev_secrets::sign_ssh_with_key(&legacy_ssh, b"msg", &key).is_ok());
     dev_secrets::reencrypt_ssh_private_key(&mut legacy_ssh, &key, &key).unwrap();
+    assert_eq!(
+        legacy_ssh.aad_version,
+        dev_secrets::INNER_AAD_VERSION_RECORD_BOUND
+    );
     assert!(crypto::decrypt_bytes_with_aad(
         &legacy_ssh.encrypted_private_key,
         &key,
@@ -559,14 +591,26 @@ fn v4_inner_aad_binds_record_id_and_supports_legacy_static_aad_fallback() {
         &dev_secrets::api_secret_inner_aad("sec-2"),
     )
     .is_err());
-    let mut legacy_sec = sec.clone();
-    legacy_sec.encrypted_value =
+    let mut downgraded_sec = sec.clone();
+    assert_eq!(
+        downgraded_sec.aad_version,
+        dev_secrets::INNER_AAD_VERSION_RECORD_BOUND
+    );
+    downgraded_sec.encrypted_value =
         crypto::encrypt_bytes_with_aad(b"legacy-val", &key, dev_secrets::API_SECRET_AAD).unwrap();
+    assert!(dev_secrets::decrypt_api_secret_with_key(&downgraded_sec, "ws-dev", &key).is_err());
+
+    let mut legacy_sec = downgraded_sec;
+    legacy_sec.aad_version = 0;
     assert_eq!(
         &*dev_secrets::decrypt_api_secret_with_key(&legacy_sec, "ws-dev", &key).unwrap(),
         "legacy-val"
     );
     dev_secrets::reencrypt_api_secret_value(&mut legacy_sec, &key, &key).unwrap();
+    assert_eq!(
+        legacy_sec.aad_version,
+        dev_secrets::INNER_AAD_VERSION_RECORD_BOUND
+    );
     assert!(crypto::decrypt_bytes_with_aad(
         &legacy_sec.encrypted_value,
         &key,

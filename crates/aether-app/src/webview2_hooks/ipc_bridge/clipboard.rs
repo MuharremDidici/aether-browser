@@ -1,15 +1,66 @@
 use super::super::AsWebViewRef;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 
-/// Writes UTF-16 text to the Windows clipboard, properly freeing `HGLOBAL` on any error
-/// and zeroizing the temporary UTF-16 buffer across all exit paths.
+/// Windows Clipboard privacy metadata formats that exclude copied secrets from
+/// clipboard monitors, Windows Clipboard History (`Win+V`), and Cloud Clipboard sync.
+pub(super) const CLIPBOARD_PRIVACY_FORMATS: [(&str, u32); 3] = [
+    ("ExcludeClipboardContentFromMonitorProcessing", 1),
+    ("CanIncludeInClipboardHistory", 0),
+    ("CanUploadToCloudClipboard", 0),
+];
+
+/// Places a 4-byte `DWORD` value under a registered custom Windows clipboard format on an
+/// already-open clipboard, freeing the `HGLOBAL` on any error path.
+///
+/// # Safety
+/// Caller must hold the Win32 clipboard open on the current thread via `OpenClipboard`.
+unsafe fn set_clipboard_dword_format(format_name: PCWSTR, value: u32) -> bool {
+    let fmt = RegisterClipboardFormatW(format_name);
+    if fmt == 0 {
+        return false;
+    }
+    let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) else {
+        return false;
+    };
+    let ptr = GlobalLock(hmem) as *mut u32;
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hmem));
+        return false;
+    }
+    *ptr = value;
+    let _ = GlobalUnlock(hmem);
+    if SetClipboardData(fmt, Some(HANDLE(hmem.0))).is_ok() {
+        true
+    } else {
+        let _ = GlobalFree(Some(hmem));
+        false
+    }
+}
+
+/// Attaches Windows clipboard privacy metadata (`ExcludeClipboardContentFromMonitorProcessing`,
+/// `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`) to the open clipboard.
+///
+/// # Safety
+/// Caller must hold the Win32 clipboard open on the current thread via `OpenClipboard`.
+unsafe fn apply_clipboard_privacy_metadata() {
+    for &(format_name, value) in &CLIPBOARD_PRIVACY_FORMATS {
+        let name_h = HSTRING::from(format_name);
+        let _ = set_clipboard_dword_format(PCWSTR(name_h.as_ptr()), value);
+    }
+}
+
+/// Writes UTF-16 text to the Windows clipboard with Windows clipboard privacy metadata
+/// (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`,
+/// `CanUploadToCloudClipboard = 0`), properly freeing `HGLOBAL` on any error and zeroizing
+/// the temporary UTF-16 buffer across all exit paths.
 pub fn write_text_to_clipboard(text: &str) -> bool {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
@@ -32,6 +83,7 @@ pub fn write_text_to_clipboard(text: &str) -> bool {
                     let _ = GlobalUnlock(hmem);
                     // CF_UNICODETEXT = 13; on success Windows owns hmem, on failure we must free it
                     if SetClipboardData(13, Some(HANDLE(hmem.0))).is_ok() {
+                        apply_clipboard_privacy_metadata();
                         copied = true;
                     } else {
                         let _ = GlobalFree(Some(hmem));
@@ -102,7 +154,8 @@ pub fn read_text_from_clipboard() -> Option<String> {
 }
 
 /// Clears the Windows clipboard (`EmptyClipboard`) only if its `CF_UNICODETEXT` matches `expected`.
-/// Opens the clipboard once so the read-compare-empty sequence is atomic against other clipboard writers.
+/// Opens the clipboard once so the read-compare-empty sequence is atomic against other clipboard writers,
+/// and zeroizes the temporary clipboard copy immediately after comparison.
 pub fn clear_clipboard_if_matches(expected: &str) -> bool {
     if expected.is_empty() {
         return false;
@@ -114,8 +167,12 @@ pub fn clear_clipboard_if_matches(expected: &str) -> bool {
             return false;
         }
         let cleared = match read_open_clipboard_text() {
-            Some(current) if current == expected => EmptyClipboard().is_ok(),
-            _ => false,
+            Some(mut current) => {
+                let matches = current == expected;
+                aether_vault::zeroize_string(&mut current);
+                matches && EmptyClipboard().is_ok()
+            }
+            None => false,
         };
         let _ = CloseClipboard();
         cleared
@@ -123,29 +180,34 @@ pub fn clear_clipboard_if_matches(expected: &str) -> bool {
 }
 
 /// Pastes clipboard text into the active focused element of `webview` via CDP `Input.insertText`,
-/// falling back to direct activeElement insertion for inputs, textareas, and contentEditable nodes.
+/// falling back to direct activeElement insertion for inputs, textareas, and contentEditable nodes,
+/// and zeroizing all temporary plaintext `String` copies immediately after use.
 pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(webview: &W) {
-    let Some(text) = read_text_from_clipboard() else {
+    let Some(mut text) = read_text_from_clipboard() else {
         return;
     };
     if text.is_empty() {
+        aether_vault::zeroize_string(&mut text);
         return;
     }
     // SAFETY: Invokes COM `ICoreWebView2::CallDevToolsProtocolMethod` on the live UI STA WebView2
     // instance with valid UTF-16 method and JSON parameter strings.
     let cdp_ok = unsafe {
         if let Some(core) = webview.wv_core() {
-            let params_json = serde_json::json!({ "text": text }).to_string();
-            let params_h = HSTRING::from(params_json);
-            core.CallDevToolsProtocolMethod(windows::core::w!("Input.insertText"), &params_h, None)
-                .is_ok()
+            let mut params_json = serde_json::json!({ "text": &text }).to_string();
+            let params_h = HSTRING::from(params_json.as_str());
+            let ok = core
+                .CallDevToolsProtocolMethod(windows::core::w!("Input.insertText"), &params_h, None)
+                .is_ok();
+            aether_vault::zeroize_string(&mut params_json);
+            ok
         } else {
             false
         }
     };
     if !cdp_ok {
-        let text_literal = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
-        let js = format!(
+        let mut text_literal = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
+        let mut js = format!(
             r#"(() => {{
   const text = {text_literal};
   const el = document.activeElement;
@@ -165,6 +227,9 @@ pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(webview: &W) {
   }}
 }})()"#
         );
+        aether_vault::zeroize_string(&mut text_literal);
         let _ = webview.wv_eval(&js);
+        aether_vault::zeroize_string(&mut js);
     }
+    aether_vault::zeroize_string(&mut text);
 }

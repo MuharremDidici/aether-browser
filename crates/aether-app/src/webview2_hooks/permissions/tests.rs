@@ -113,11 +113,29 @@ fn external_uri_action_never_silently_allows_unknown_or_unprompted_requests() {
         ExternalUriAction::Deny
     );
 
-    // Private tabs and dangerous schemes -> always denied
+    // Coarse "openExternal" allow must NOT authorize arbitrary schemes (must be per-scheme).
     store.insert(
         (
             "https://app.example.com".to_string(),
             "openExternal".to_string(),
+        ),
+        "allow".to_string(),
+    );
+    assert_eq!(
+        resolve_external_uri_action(
+            &store,
+            false,
+            "https://app.example.com",
+            "zoommtg://zoom.us/join"
+        ),
+        ExternalUriAction::Prompt("https://app.example.com".to_string())
+    );
+
+    // Scheme-scoped allow authorizes ONLY the granted scheme, never unrelated schemes.
+    store.insert(
+        (
+            "https://app.example.com".to_string(),
+            super::open_external_permission_key("zoommtg"),
         ),
         "allow".to_string(),
     );
@@ -143,11 +161,20 @@ fn external_uri_action_never_silently_allows_unknown_or_unprompted_requests() {
         ),
         ExternalUriAction::Allow
     );
+    assert_eq!(
+        resolve_external_uri_action(
+            &store,
+            false,
+            "https://app.example.com",
+            "vscode://file/C:/repo"
+        ),
+        ExternalUriAction::Prompt("https://app.example.com".to_string())
+    );
 
     store.insert(
         (
             "https://app.example.com".to_string(),
-            "openExternal".to_string(),
+            super::open_external_permission_key("zoommtg"),
         ),
         "deny".to_string(),
     );
@@ -241,8 +268,61 @@ fn launchable_external_protocol_uri_enforces_strict_allowlist() {
         );
     }
 
+    assert_eq!(MAX_EXTERNAL_URI_LEN, 4_096);
     let oversized = format!("mailto:{}", "a".repeat(MAX_EXTERNAL_URI_LEN));
     assert!(!is_launchable_external_protocol_uri(&oversized));
+}
+
+#[test]
+fn pending_permissions_deduplicate_and_enforce_per_tab_cap() {
+    use super::{can_enqueue_pending_permission, MAX_PENDING_PERMISSIONS_PER_TAB};
+
+    let existing = vec![("tab-1", "https://example.com", "camera")];
+    assert!(!can_enqueue_pending_permission(
+        &existing,
+        "tab-1",
+        "https://example.com",
+        "camera"
+    ));
+    assert!(can_enqueue_pending_permission(
+        &existing,
+        "tab-1",
+        "https://example.com",
+        "microphone"
+    ));
+    assert!(can_enqueue_pending_permission(
+        &existing,
+        "tab-2",
+        "https://example.com",
+        "camera"
+    ));
+
+    let full_tab: Vec<(String, String, String)> = (0..MAX_PENDING_PERMISSIONS_PER_TAB)
+        .map(|i| {
+            (
+                "tab-1".to_string(),
+                format!("https://s{i}.example"),
+                "camera".to_string(),
+            )
+        })
+        .collect();
+    let full_refs: Vec<(&str, &str, &str)> = full_tab
+        .iter()
+        .map(|(t, o, p)| (t.as_str(), o.as_str(), p.as_str()))
+        .collect();
+    assert!(!can_enqueue_pending_permission(
+        &full_refs,
+        "tab-1",
+        "https://overflow.example",
+        "geolocation"
+    ));
+    // Another tab retains its own independent cap.
+    assert!(can_enqueue_pending_permission(
+        &full_refs,
+        "tab-2",
+        "https://other.example",
+        "geolocation"
+    ));
 }
 
 #[test]
@@ -262,6 +342,7 @@ fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_o
         ExternalUriAction::Prompt("https://vault.example.com".to_string())
     );
 
+    // Coarse "openExternal" allow must NOT grant auto-launch across schemes.
     store.insert(
         (
             "https://vault.example.com".to_string(),
@@ -269,8 +350,26 @@ fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_o
         ),
         "allow".to_string(),
     );
+    assert_eq!(
+        resolve_external_uri_action_with_fallback(
+            &store,
+            false,
+            "https://vault.example.com/secrets",
+            "https://vault.example.com/secrets",
+            "zoommtg://zoom.us/join?confno=1",
+        ),
+        ExternalUriAction::Prompt("https://vault.example.com".to_string())
+    );
 
-    // Matching origin with stored allow succeeds.
+    store.insert(
+        (
+            "https://vault.example.com".to_string(),
+            super::open_external_permission_key("zoommtg"),
+        ),
+        "allow".to_string(),
+    );
+
+    // Matching origin with scheme-scoped allow succeeds for zoommtg only.
     assert_eq!(
         resolve_external_uri_action_with_fallback(
             &store,
@@ -280,6 +379,16 @@ fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_o
             "zoommtg://zoom.us/join?confno=1",
         ),
         ExternalUriAction::Allow
+    );
+    assert_eq!(
+        resolve_external_uri_action_with_fallback(
+            &store,
+            false,
+            "https://vault.example.com/secrets",
+            "https://vault.example.com/secrets",
+            "mailto:ops@vault.example.com",
+        ),
+        ExternalUriAction::Prompt("https://vault.example.com".to_string())
     );
 
     // Empty, about:blank, opaque "null", and cross-origin subframe initiators MUST fail closed.
@@ -341,7 +450,7 @@ fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_o
     store.insert(
         (
             "https://vault.example.com".to_string(),
-            "openExternal".to_string(),
+            super::open_external_permission_key("zoommtg"),
         ),
         "deny".to_string(),
     );
@@ -352,6 +461,25 @@ fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_o
             "https://vault.example.com/secrets",
             "https://vault.example.com/secrets",
             "zoommtg://zoom.us/join?confno=1",
+        ),
+        ExternalUriAction::Deny
+    );
+
+    // Coarse "openExternal" deny still blocks other undecided schemes for that origin.
+    store.insert(
+        (
+            "https://vault.example.com".to_string(),
+            "openExternal".to_string(),
+        ),
+        "deny".to_string(),
+    );
+    assert_eq!(
+        resolve_external_uri_action_with_fallback(
+            &store,
+            false,
+            "https://vault.example.com/secrets",
+            "https://vault.example.com/secrets",
+            "mailto:ops@vault.example.com",
         ),
         ExternalUriAction::Deny
     );

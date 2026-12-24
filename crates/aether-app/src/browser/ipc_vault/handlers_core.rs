@@ -1,14 +1,58 @@
-use super::super::{arg_str, BrowserEngine};
+use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::helpers::{
     enrich_hello_status_json, enriched_vault_status, generate_secret_from_args,
     is_vault_device_seamless, wipe_vault_hello_state, zeroize_imported_credential,
     zeroize_pending_prompt, zeroize_vault_entry,
 };
+use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, VaultAddress, VaultCard, VaultEntry};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+pub(crate) fn requires_reveal_verification(
+    profile_dir: &Path,
+    vault: &aether_vault::PasswordVault,
+) -> bool {
+    is_vault_device_seamless(profile_dir, vault)
+        && crate::vault_hello::require_verify_on_reveal(profile_dir)
+}
+
+/// Retrieves a full payment card (PAN + CVC) from `vault`, enforcing `require_verify_on_reveal`
+/// server-side before decrypting or returning sensitive card fields.
+pub(crate) fn get_card_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    id: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    let (is_unlocked, need_verify) = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        guard.touch(now_millis());
+        (
+            guard.is_unlocked(),
+            requires_reveal_verification(profile_dir, &guard),
+        )
+    };
+    if !is_unlocked {
+        return Ok(Value::Null);
+    }
+    if need_verify && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+        return Err("Identity verification required to reveal payment card details.".to_string());
+    }
+    let card = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return Ok(Value::Null);
+        }
+        guard.touch(now_millis());
+        guard.get_card(id)
+    };
+    Ok(json!(card))
+}
 
 impl BrowserEngine {
     pub(super) fn handle_vault_session_ipc(
@@ -739,9 +783,13 @@ impl BrowserEngine {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                let mut vault = self.vault_lock();
-                vault.touch(now_millis());
-                Ok(json!(vault.get_card(&id)))
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                get_card_with_verifier(&vault, &profile_dir, &id, || {
+                    crate::vault_hello::request_os_verification(
+                        crate::vault_hello::localized_hello_prompt_message(),
+                    )
+                })
             }
             "vault:save-card" => {
                 self.check_vault_auto_lock();
@@ -910,7 +958,7 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false, "reason": "tab-not-found" });
         };
-        if tab.is_private {
+        if tab.is_private || self.is_tor_ephemeral_private_active() {
             return json!({ "ok": false, "reason": "private-tab" });
         }
         let mut password = {
@@ -932,20 +980,183 @@ impl BrowserEngine {
         aether_vault::zeroize_string(&mut password);
         payload
     }
+
+    /// Deferred handler for `vault:get-card` so Windows Hello verification runs off the UI
+    /// thread whenever `require_verify_on_reveal` is active, while resolving immediately when off.
+    pub(super) fn handle_vault_get_card_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        let id = msg
+            .args
+            .first()
+            .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let profile_dir = self.runtime.data_dir.clone();
+        let vault = self.runtime.vault.clone();
+        let need_verify = {
+            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+            guard.is_unlocked() && requires_reveal_verification(&profile_dir, &guard)
+        };
+        if !need_verify {
+            return match get_card_with_verifier(&vault, &profile_dir, &id, || {
+                crate::vault_hello::HelloVerificationOutcome::Unavailable
+            }) {
+                Ok(val) => IpcReply::Immediate(msg.id.clone(), true, val),
+                Err(err) => IpcReply::Immediate(msg.id.clone(), false, json!(err)),
+            };
+        }
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let res = get_card_with_verifier(&vault, &profile_dir, &id, || {
+                crate::vault_hello::request_os_verification(
+                    crate::vault_hello::localized_hello_prompt_message(),
+                )
+            });
+            match res {
+                Ok(val) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: val,
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: json!(err),
+                    });
+                }
+            }
+        });
+        IpcReply::Deferred
+    }
 }
 
 pub(super) fn format_dotenv_value(value: &str) -> String {
     let needs_quotes = value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '\\' | '$' | '`' | '='));
+        || value.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '#' | '"'
+                        | '\''
+                        | '\\'
+                        | '$'
+                        | '`'
+                        | '='
+                        | ';'
+                        | '&'
+                        | '|'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '!'
+                )
+        });
     if !needs_quotes {
         return value.to_string();
     }
     let escaped = value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
         .replace('\n', "\\n")
         .replace('\r', "\\r");
     format!("\"{escaped}\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::ipc_vault::hello_workers::{setup_mode_off_lock, VaultSetupModeRequest};
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn format_dotenv_value_prevents_shell_expansion_in_double_quotes() {
+        assert_eq!(format_dotenv_value("$(rm -rf /)"), "\"\\$(rm -rf /)\"");
+        assert_eq!(format_dotenv_value("`whoami`"), "\"\\`whoami\\`\"");
+        assert_eq!(format_dotenv_value("${HOME}/key"), "\"\\${HOME}/key\"");
+        assert_eq!(format_dotenv_value("a\\$(b)`c`"), "\"a\\\\\\$(b)\\`c\\`\"");
+        assert_eq!(format_dotenv_value("plain_token_123"), "plain_token_123");
+    }
+
+    #[test]
+    fn get_card_enforces_require_verify_on_reveal_server_side() {
+        let dir = std::env::temp_dir().join(format!("aether-card-verify-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("vault.enc.json");
+        let vault = Arc::new(Mutex::new(aether_vault::PasswordVault::new(vault_path)));
+        let kdf_lock = Arc::new(Mutex::new(()));
+        let write_gen = Arc::new(AtomicU64::new(0));
+
+        let setup = setup_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            15,
+            VaultSetupModeRequest {
+                mode: "device-seamless".into(),
+                master_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: true,
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(setup.ok);
+
+        let saved_card = vault
+            .lock()
+            .unwrap()
+            .save_card(VaultCard {
+                id: String::new(),
+                label: "Corporate Visa".into(),
+                cardholder_name: "Ada Lovelace".into(),
+                brand: "visa".into(),
+                last4: "4242".into(),
+                card_number: "4242424242424242".into(),
+                exp_month: 12,
+                exp_year: 2029,
+                cvc: "987".into(),
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+
+        // Unverified reveal MUST fail when require_verify_on_reveal is enabled.
+        for outcome in [
+            crate::vault_hello::HelloVerificationOutcome::Canceled,
+            crate::vault_hello::HelloVerificationOutcome::AuthError,
+            crate::vault_hello::HelloVerificationOutcome::Unavailable,
+        ] {
+            let err = get_card_with_verifier(&vault, &dir, &saved_card.id, || outcome).expect_err(
+                "unverified vault:get-card must fail when require_verify_on_reveal=true",
+            );
+            assert!(err.contains("Identity verification required"));
+        }
+
+        // Verified reveal succeeds and returns the full card.
+        let ok = get_card_with_verifier(&vault, &dir, &saved_card.id, || {
+            crate::vault_hello::HelloVerificationOutcome::Verified
+        })
+        .expect("verified vault:get-card must succeed");
+        assert_eq!(ok["cardNumber"], json!("4242424242424242"));
+        assert_eq!(ok["cvc"], json!("987"));
+
+        // Turning off require_verify_on_reveal allows card retrieval without OS prompt.
+        let salt = vault.lock().unwrap().kdf_salt().unwrap();
+        crate::vault_hello::set_require_verify_on_reveal(&dir, &salt, false).unwrap();
+        let no_prompt = get_card_with_verifier(&vault, &dir, &saved_card.id, || {
+            panic!("OS verification must not be invoked when require_verify_on_reveal is false")
+        })
+        .expect("vault:get-card succeeds when require_verify_on_reveal=false");
+        assert_eq!(no_prompt["cardNumber"], json!("4242424242424242"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

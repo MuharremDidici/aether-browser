@@ -10,7 +10,8 @@
 //!   and not already installed) from the pinned `huggingface.co/ggerganov/whisper.cpp` URL with
 //!   a 512 MiB hard cap, and are hard-blocked in Pure mode.
 
-use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
+use aether_core::storage::harden_sensitive_file;
+use aether_core::sync::constant_time_eq;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -84,6 +85,7 @@ fn pinned_model_sha256(model_id: &str) -> Option<&'static str> {
         .map(|(_, digest)| *digest)
 }
 
+#[cfg(test)]
 fn verify_model_sha256(model_id: &str, bytes: &[u8]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let Some(expected_hex) = pinned_model_sha256(model_id) else {
@@ -97,11 +99,141 @@ fn verify_model_sha256(model_id: &str, bytes: &[u8]) -> Result<(), String> {
         use std::fmt::Write;
         let _ = write!(actual_hex, "{b:02x}");
     }
-    if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+    if !constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes()) {
         return Err(format!(
             "SHA-256 verification failed for '{model_id}': expected {expected_hex}, got {actual_hex}"
         ));
     }
+    Ok(())
+}
+
+/// Removes a staged `.tmp` model file on drop unless disarmed after atomic rename.
+struct TempModelFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempModelFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempModelFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn replace_file_atomic(tmp_path: &Path, dst_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_h = HSTRING::from(tmp_path.as_os_str());
+        let dst_h = HSTRING::from(dst_path.as_os_str());
+        // SAFETY: `src_h` and `dst_h` are valid null-terminated UTF-16 paths on the same volume.
+        unsafe {
+            MoveFileExW(
+                &src_h,
+                &dst_h,
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+            .map_err(|e| format!("MoveFileExW failed: {e}"))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        fs::rename(tmp_path, dst_path).map_err(|e| format!("Atomic rename failed: {e}"))
+    }
+}
+
+/// Streams a model response directly to a same-directory `.tmp` file in 64 KiB chunks while
+/// incrementally computing SHA-256, enforcing `max_bytes`, and atomically renaming to
+/// `model_path` ONLY after the pinned SHA-256 digest matches.
+fn stream_and_verify_model_to_path<R: Read>(
+    mut reader: R,
+    model_id: &str,
+    expected_sha256_hex: &str,
+    model_path: &Path,
+    max_bytes: u64,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let parent = model_path
+        .parent()
+        .ok_or_else(|| "Model path has no parent directory".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating local Whisper models directory: {e}"))?;
+
+    let tmp_path = parent.join(format!(".{model_id}.{}.tmp", Uuid::new_v4().simple()));
+    let mut tmp_guard = TempModelFileGuard::new(tmp_path.clone());
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Failed creating temporary model file: {e}"))?;
+
+    let mut hasher = Sha256::new();
+    let mut total_bytes: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading model stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes
+            .checked_add(n as u64)
+            .ok_or_else(|| "Model file size overflow".to_string())?;
+        if total_bytes > max_bytes {
+            return Err(format!(
+                "Model file exceeds the {} MiB hard cap",
+                MAX_VOICE_MODEL_BYTES / (1024 * 1024)
+            ));
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("Failed writing temporary model file: {e}"))?;
+    }
+    if total_bytes == 0 {
+        return Err("Downloaded model file was empty".to_string());
+    }
+    file.sync_all()
+        .map_err(|e| format!("Failed flushing temporary model file: {e}"))?;
+    drop(file);
+
+    let digest = hasher.finalize();
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(actual_hex, "{b:02x}");
+    }
+    let expected_lower = expected_sha256_hex.trim().to_ascii_lowercase();
+    if !constant_time_eq(actual_hex.as_bytes(), expected_lower.as_bytes()) {
+        return Err(format!(
+            "SHA-256 verification failed for '{model_id}': expected {expected_lower}, got {actual_hex}"
+        ));
+    }
+
+    replace_file_atomic(&tmp_path, model_path)?;
+    tmp_guard.disarm();
     Ok(())
 }
 
@@ -348,23 +480,16 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn find_whisper_binary(data_dir: &Path) -> Option<PathBuf> {
+    // Strictly restrict Whisper binary lookup to `<data_dir>/voice-models` (never search
+    // unverified `PATH` directories or follow symlinks outside the managed directory).
     let local_dir = data_dir.join(VOICE_MODELS_DIR);
     for candidate in WHISPER_BINARY_CANDIDATES {
         let local_bin = local_dir.join(candidate);
-        if is_executable_file(&local_bin) {
+        let is_non_symlink = fs::symlink_metadata(&local_bin)
+            .map(|m| !m.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_non_symlink && is_executable_file(&local_bin) {
             return Some(local_bin);
-        }
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        for candidate in WHISPER_BINARY_CANDIDATES {
-            let full = dir.join(candidate);
-            if is_executable_file(&full) {
-                return Some(full);
-            }
         }
     }
     None
@@ -571,7 +696,7 @@ fn is_allowed_model_download_url(raw: &str) -> bool {
     host == "huggingface.co" || host.ends_with(".huggingface.co") || host.ends_with(".hf.co")
 }
 
-fn build_model_download_agent() -> ureq::Agent {
+fn build_model_download_agent_with_proxy(proxy_url: Option<&str>) -> Result<ureq::Agent, String> {
     let mut builder = ureq::AgentBuilder::new()
         .redirects(0)
         .max_idle_connections(0)
@@ -579,17 +704,34 @@ fn build_model_download_agent() -> ureq::Agent {
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(30))
         .timeout(Duration::from_secs(300));
-    if let Some(raw_proxy) = crate::translator::active_proxy_url() {
-        if let Ok(proxy) = ureq::Proxy::new(&raw_proxy) {
-            return builder.proxy(proxy).build();
+    if let Some(raw_proxy) = proxy_url {
+        let trimmed = raw_proxy.trim();
+        if trimmed.is_empty() {
+            return Err(
+                "Configured proxy URL is empty; refusing direct clearnet download".to_string(),
+            );
         }
+        let proxy = ureq::Proxy::new(trimmed).map_err(|e| {
+            format!("Invalid configured proxy URL; refusing direct clearnet fallback: {e}")
+        })?;
+        return Ok(builder.proxy(proxy).build());
     }
     builder = builder.resolver(crate::updater::Ipv4FirstResolver);
-    builder.build()
+    Ok(builder.build())
 }
 
-fn download_pinned_model_bytes(model_id: &'static str) -> Result<Vec<u8>, String> {
-    let agent = build_model_download_agent();
+fn build_model_download_agent() -> Result<ureq::Agent, String> {
+    let proxy_url = crate::translator::active_proxy_url();
+    build_model_download_agent_with_proxy(proxy_url.as_deref())
+}
+
+fn download_pinned_model_to_path(model_id: &'static str, model_path: &Path) -> Result<(), String> {
+    let Some(expected_sha256) = pinned_model_sha256(model_id) else {
+        return Err(format!(
+            "No pinned SHA-256 digest registered for Whisper model '{model_id}'"
+        ));
+    };
+    let agent = build_model_download_agent()?;
     let initial_url = format!("{PINNED_MODEL_URL_PREFIX}{model_id}");
     let mut current_url =
         url::Url::parse(&initial_url).map_err(|e| format!("Invalid model URL: {e}"))?;
@@ -646,22 +788,13 @@ fn download_pinned_model_bytes(model_id: &'static str) -> Result<Vec<u8>, String
         }
     }
 
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(MAX_VOICE_MODEL_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed reading model stream: {e}"))?;
-    if bytes.is_empty() {
-        return Err("Downloaded model file was empty".to_string());
-    }
-    if bytes.len() as u64 > MAX_VOICE_MODEL_BYTES {
-        return Err(format!(
-            "Model file exceeds the {} MiB hard cap",
-            MAX_VOICE_MODEL_BYTES / (1024 * 1024)
-        ));
-    }
-    verify_model_sha256(model_id, &bytes)?;
-    Ok(bytes)
+    stream_and_verify_model_to_path(
+        resp.into_reader(),
+        model_id,
+        expected_sha256,
+        model_path,
+        MAX_VOICE_MODEL_BYTES,
+    )
 }
 
 /// Immediately kills any running local Whisper child process, zeroes and drops audio buffers,
@@ -719,8 +852,7 @@ pub(crate) fn voice_start(
     };
 
     let model_path = model_path_for(data_dir, model_id);
-    let binary_path = find_whisper_binary(data_dir);
-    if !model_path.is_file() || binary_path.is_none() {
+    let Some(binary_path) = find_whisper_binary(data_dir).filter(|_| model_path.is_file()) else {
         let state = with_controller(|ctrl| {
             ctrl.model_id = model_id;
             ctrl.enabled = false;
@@ -736,8 +868,7 @@ pub(crate) fn voice_start(
             }),
             None,
         );
-    }
-    let binary_path = binary_path.expect("checked above");
+    };
 
     let audio_b64 = args
         .first()
@@ -885,27 +1016,9 @@ pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value
         });
     }
 
-    let bytes = match download_pinned_model_bytes(model_id) {
-        Ok(b) => b,
-        Err(err) => {
-            let message =
-                format!("Offline or unable to download local Whisper model '{model_id}': {err}");
-            let state = with_controller(|ctrl| {
-                ctrl.model_id = model_id;
-                ctrl.error = Some(message.clone());
-                ctrl.snapshot(data_dir, false)
-            });
-            return json!({
-                "ok": false,
-                "installed": false,
-                "error": message,
-                "state": state,
-            });
-        }
-    };
-
-    if let Err(err) = write_bytes_atomic(&model_path, &bytes) {
-        let message = format!("Failed to persist local Whisper model '{model_id}': {err}");
+    if let Err(err) = download_pinned_model_to_path(model_id, &model_path) {
+        let message =
+            format!("Offline or unable to download local Whisper model '{model_id}': {err}");
         let state = with_controller(|ctrl| {
             ctrl.model_id = model_id;
             ctrl.error = Some(message.clone());
@@ -1133,5 +1246,106 @@ mod tests {
         }
         assert!(verify_model_sha256("ggml-tiny.en.bin", b"tampered-bytes").is_err());
         assert!(verify_model_sha256("unpinned-model.bin", b"anything").is_err());
+    }
+
+    #[test]
+    fn streaming_model_download_verifies_sha256_and_cleans_up_tmp_on_failure() {
+        use sha2::{Digest, Sha256};
+
+        let dir = temp_test_dir("stream-model");
+        let models_dir = dir.join(VOICE_MODELS_DIR);
+        let dst = models_dir.join("ggml-tiny.en.bin");
+        let payload = b"streaming-whisper-model-payload-test-bytes";
+        let digest = Sha256::digest(payload);
+        let mut expected_hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(expected_hex, "{b:02x}");
+        }
+
+        // Bad digest fails, never creates target file, and leaves zero .tmp files behind.
+        let bad = stream_and_verify_model_to_path(
+            payload.as_slice(),
+            "ggml-tiny.en.bin",
+            &"0".repeat(64),
+            &dst,
+            1024,
+        );
+        assert!(bad.is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(&models_dir).unwrap().count(), 0);
+
+        // Size cap violation fails and cleans up .tmp file.
+        let too_big = stream_and_verify_model_to_path(
+            payload.as_slice(),
+            "ggml-tiny.en.bin",
+            &expected_hex,
+            &dst,
+            8,
+        );
+        assert!(too_big.is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(&models_dir).unwrap().count(), 0);
+
+        // Empty stream fails and cleans up .tmp file.
+        let empty = stream_and_verify_model_to_path(
+            b"".as_slice(),
+            "ggml-tiny.en.bin",
+            &expected_hex,
+            &dst,
+            1024,
+        );
+        assert!(empty.is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(&models_dir).unwrap().count(), 0);
+
+        // Valid digest atomically renames .tmp -> destination with zero leftover .tmp files.
+        stream_and_verify_model_to_path(
+            payload.as_slice(),
+            "ggml-tiny.en.bin",
+            &expected_hex,
+            &dst,
+            1024,
+        )
+        .expect("matching digest must succeed");
+        assert_eq!(fs::read(&dst).unwrap(), payload);
+        assert_eq!(fs::read_dir(&models_dir).unwrap().count(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_download_agent_fails_closed_on_invalid_proxy_url() {
+        assert!(build_model_download_agent_with_proxy(Some("")).is_err());
+        assert!(build_model_download_agent_with_proxy(Some("   ")).is_err());
+        assert!(build_model_download_agent_with_proxy(Some("://not a valid proxy")).is_err());
+        assert!(build_model_download_agent_with_proxy(Some("http://127.0.0.1:8080")).is_ok());
+        assert!(build_model_download_agent_with_proxy(None).is_ok());
+    }
+
+    #[test]
+    fn find_whisper_binary_ignores_unverified_path_and_requires_voice_models_dir() {
+        let dir = temp_test_dir("bin-scope");
+        assert!(find_whisper_binary(&dir).is_none());
+
+        let models_dir = dir.join(VOICE_MODELS_DIR);
+        fs::create_dir_all(&models_dir).unwrap();
+        let bin_name = if cfg!(windows) {
+            "whisper-cli.exe"
+        } else {
+            "whisper-cli"
+        };
+        let bin_path = models_dir.join(bin_name);
+        fs::write(&bin_path, b"stub").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bin_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bin_path, perms).unwrap();
+        }
+        assert_eq!(find_whisper_binary(&dir), Some(bin_path));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

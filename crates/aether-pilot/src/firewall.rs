@@ -126,8 +126,10 @@ fn tag_breakout_regex() -> &'static Regex {
 fn markdown_beacon_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"!\[([^\]]*)\]\(\s*<?(?:https?:)?//[^\s)>]+>?\s*\)")
-            .expect("valid markdown beacon regex")
+        Regex::new(
+            r#"!\[([^\]]*)\]\(\s*<?(?:https?:)?//[^\s)>]+>?(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^)]*\)))?\s*\)"#,
+        )
+        .expect("valid markdown beacon regex")
     })
 }
 
@@ -141,16 +143,30 @@ fn markdown_ref_image_regex() -> &'static Regex {
 fn markdown_ref_def_beacon_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?im)^\s*\[[^\]]+\]:\s*<?(?:https?:)?//[^\s>]+>?")
-            .expect("valid markdown ref definition regex")
+        Regex::new(
+            r#"(?im)^\s*\[[^\]]+\]:\s*<?(?:https?:)?//[^\s>]+>?(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^)]*\)))?"#,
+        )
+        .expect("valid markdown ref definition regex")
     })
 }
 
 fn html_img_beacon_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?i)<\s*img\b[^>]*\bsrc\s*=\s*["']?\s*(?:https?:)?//[^"'>\s]+[^>]*>"#)
-            .expect("valid html img beacon regex")
+        Regex::new(
+            r#"(?i)<\s*(?:img|source)\b[^>]*\b(?:src|srcset)\s*=\s*(?:"[^"]*(?:https?:)?//[^"]*"|'[^']*(?:https?:)?//[^']*'|[^\s>]*?(?:https?:)?//[^\s>]*)[^>]*>"#,
+        )
+        .expect("valid html img/source beacon regex")
+    })
+}
+
+fn svg_image_beacon_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)<\s*image\b[^>]*\b(?:xlink:)?href\s*=\s*(?:"[^"]*(?:https?:)?//[^"]*"|'[^']*(?:https?:)?//[^']*'|[^\s>]*?(?:https?:)?//[^\s>]*)[^>]*>"#,
+        )
+        .expect("valid svg image beacon regex")
     })
 }
 
@@ -220,7 +236,14 @@ pub fn sanitize_hidden_unicode_and_beacons(raw: &str) -> (String, usize, usize) 
         })
         .into_owned();
 
-    (without_html, stripped_unicode, stripped_beacons)
+    let without_svg_image = svg_image_beacon_regex()
+        .replace_all(&without_html, |_caps: &regex::Captures<'_>| {
+            stripped_beacons += 1;
+            "[beacon-stripped]".to_string()
+        })
+        .into_owned();
+
+    (without_svg_image, stripped_unicode, stripped_beacons)
 }
 
 /// Layer 1 + Layer 4 combined spotlighting with a fresh 64-bit CSPRNG `nonce`.
@@ -380,5 +403,24 @@ mod tests {
         assert!(!out.wrapped_payload.contains("<<SYS>>"));
         assert!(out.wrapped_payload.contains("[image:px]"));
         assert!(out.wrapped_payload.contains("[image:refalt]"));
+    }
+
+    #[test]
+    fn firewall_strips_titled_markdown_picture_source_srcset_and_svg_image_beacons() {
+        let raw = r#"
+            ![titled](https://evil.example/px.png "hover title")
+            ![single](https://evil.example/s.png 'single title')
+            ![paren](<https://evil.example/p.png> (paren title))
+            <picture><source srcset="/local.webp 1x, https://evil.example/track.webp 2x" type="image/webp"><img src="/safe.png"></picture>
+            <svg><image href="https://evil.example/svg-beacon.png" width="1" height="1"/></svg>
+            <svg><image xlink:href="//evil.example/xlink-beacon.png"/></svg>
+        "#;
+        let (clean, _, beacons) = sanitize_hidden_unicode_and_beacons(raw);
+        assert_eq!(beacons, 6);
+        assert!(!clean.contains("evil.example"));
+        assert!(clean.contains("[image:titled]"));
+        assert!(clean.contains("[image:single]"));
+        assert!(clean.contains("[image:paren]"));
+        assert!(clean.contains(r#"<img src="/safe.png">"#));
     }
 }

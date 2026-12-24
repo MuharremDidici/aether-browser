@@ -281,28 +281,53 @@ pub(crate) fn validate_inline_autofill_request_context(
     aether_vault::origins_match(&tab_origin, &req_origin).then_some(tab_origin)
 }
 
-pub(super) fn fill_card_in_tab(wv: &TabWebView, card: &VaultCard) {
-    let name_json = serde_json::to_string(&card.cardholder_name).unwrap_or_else(|_| "\"\"".into());
-    let num_json = serde_json::to_string(&card.card_number).unwrap_or_else(|_| "\"\"".into());
-    let exp_mm_json =
-        serde_json::to_string(&format!("{:02}", card.exp_month)).unwrap_or_else(|_| "\"\"".into());
-    let exp_yy_json = if card.exp_year > 0 {
-        serde_json::to_string(&format!("{}", card.exp_year)).unwrap_or_else(|_| "\"\"".into())
+pub(super) fn build_fill_card_script(card: &VaultCard, expected_origin: &str) -> String {
+    let mut expected_origin_json =
+        serde_json::to_string(expected_origin).unwrap_or_else(|_| "\"\"".into());
+    let mut name_json =
+        serde_json::to_string(&card.cardholder_name).unwrap_or_else(|_| "\"\"".into());
+    let mut num_json = serde_json::to_string(&card.card_number).unwrap_or_else(|_| "\"\"".into());
+    let mut exp_mm_raw = format!("{:02}", card.exp_month);
+    let mut exp_mm_json = serde_json::to_string(&exp_mm_raw).unwrap_or_else(|_| "\"\"".into());
+    let mut exp_yy_raw = if card.exp_year > 0 {
+        format!("{}", card.exp_year)
+    } else {
+        String::new()
+    };
+    let mut exp_yy_json = if !exp_yy_raw.is_empty() {
+        serde_json::to_string(&exp_yy_raw).unwrap_or_else(|_| "\"\"".into())
     } else {
         "\"\"".to_string()
     };
-    let exp_mmyy_json = if card.exp_month > 0 && card.exp_year > 0 {
-        serde_json::to_string(&format!("{:02}/{:02}", card.exp_month, card.exp_year % 100))
-            .unwrap_or_else(|_| "\"\"".into())
+    let mut exp_mmyy_raw = if card.exp_month > 0 && card.exp_year > 0 {
+        format!("{:02}/{:02}", card.exp_month, card.exp_year % 100)
+    } else {
+        String::new()
+    };
+    let mut exp_mmyy_json = if !exp_mmyy_raw.is_empty() {
+        serde_json::to_string(&exp_mmyy_raw).unwrap_or_else(|_| "\"\"".into())
     } else {
         "\"\"".to_string()
     };
-    let cvc_json = serde_json::to_string(&card.cvc).unwrap_or_else(|_| "\"\"".into());
+    let mut cvc_json = serde_json::to_string(&card.cvc).unwrap_or_else(|_| "\"\"".into());
     let script = format!(
         r#"(() => {{
   if (window !== window.top) return false;
+  const expectedOrigin = {expected_origin_json};
+  if (!expectedOrigin || window.location.origin !== expectedOrigin) return false;
+  const isVisible = (el) => {{
+    if (!el || el.disabled || el.readOnly) return false;
+    if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'hidden') return false;
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const op = parseFloat(style.opacity);
+    if (Number.isFinite(op) && op <= 0.01) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
   const setVal = (el, val) => {{
-    if (!el || !val || el.disabled || el.readOnly) return;
+    if (!val || !isVisible(el)) return;
     const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && typeof desc.set === 'function') desc.set.call(el, val);
@@ -320,6 +345,7 @@ pub(super) fn fill_card_in_tab(wv: &TabWebView, card: &VaultCard) {
   ];
   const els = document.querySelectorAll('input, select');
   for (const el of els) {{
+    if (!isVisible(el)) continue;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     const nm = ((el.name || '') + ' ' + (el.id || '')).toLowerCase();
     for (const [token, val] of map) {{
@@ -333,10 +359,28 @@ pub(super) fn fill_card_in_tab(wv: &TabWebView, card: &VaultCard) {
   return true;
 }})()"#
     );
-    let _ = wv.evaluate_script(&script);
+    aether_vault::zeroize_string(&mut expected_origin_json);
+    aether_vault::zeroize_string(&mut name_json);
+    aether_vault::zeroize_string(&mut num_json);
+    aether_vault::zeroize_string(&mut exp_mm_raw);
+    aether_vault::zeroize_string(&mut exp_mm_json);
+    aether_vault::zeroize_string(&mut exp_yy_raw);
+    aether_vault::zeroize_string(&mut exp_yy_json);
+    aether_vault::zeroize_string(&mut exp_mmyy_raw);
+    aether_vault::zeroize_string(&mut exp_mmyy_json);
+    aether_vault::zeroize_string(&mut cvc_json);
+    script
 }
 
-pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress) {
+pub(super) fn fill_card_in_tab(wv: &TabWebView, card: &VaultCard, expected_origin: &str) {
+    let mut script = build_fill_card_script(card, expected_origin);
+    let _ = wv.evaluate_script(&script);
+    aether_vault::zeroize_string(&mut script);
+}
+
+pub(super) fn build_fill_address_script(addr: &VaultAddress, expected_origin: &str) -> String {
+    let mut expected_origin_json =
+        serde_json::to_string(expected_origin).unwrap_or_else(|_| "\"\"".into());
     let payload = json!({
         "name": addr.full_name,
         "email": addr.email,
@@ -349,14 +393,31 @@ pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress) {
         "postal-code": addr.postal_code,
         "country": addr.country,
     });
-    let map_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    let mut map_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
     let script = format!(
         r#"(() => {{
   if (window !== window.top) return false;
+  const expectedOrigin = {expected_origin_json};
+  if (!expectedOrigin || window.location.origin !== expectedOrigin) return false;
   const MAP = {map_json};
+  const isVisible = (el) => {{
+    if (!el || el.disabled || el.readOnly) return false;
+    if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'hidden') return false;
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const op = parseFloat(style.opacity);
+    if (Number.isFinite(op) && op <= 0.01) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
   const setVal = (el, val) => {{
-    if (!el || !val || el.disabled || el.readOnly) return;
-    const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    if (!val || !isVisible(el)) return;
+    const proto = el.tagName === 'SELECT'
+      ? window.HTMLSelectElement.prototype
+      : el.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && typeof desc.set === 'function') desc.set.call(el, val);
     else el.value = val;
@@ -365,6 +426,7 @@ pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress) {
   }};
   const els = document.querySelectorAll('input, select, textarea');
   for (const el of els) {{
+    if (!isVisible(el)) continue;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
     if (ac && MAP[ac]) {{
       setVal(el, MAP[ac]);
@@ -373,7 +435,15 @@ pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress) {
   return true;
 }})()"#
     );
+    aether_vault::zeroize_string(&mut expected_origin_json);
+    aether_vault::zeroize_string(&mut map_json);
+    script
+}
+
+pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress, expected_origin: &str) {
+    let mut script = build_fill_address_script(addr, expected_origin);
     let _ = wv.evaluate_script(&script);
+    aether_vault::zeroize_string(&mut script);
 }
 
 pub(super) fn zeroize_existing_pairs(pairs: &mut Vec<(String, String, String)>) {
@@ -447,4 +517,56 @@ pub fn should_auto_show_autofill_picker(
 pub(super) fn zeroize_pending_prompt(mut prompt: PendingPasswordPrompt) {
     aether_vault::zeroize_string(&mut prompt.username);
     aether_vault::zeroize_string(&mut prompt.password);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_and_address_fill_scripts_enforce_origin_visibility_and_non_hidden_inputs() {
+        let card = VaultCard {
+            id: "c1".into(),
+            label: "Visa".into(),
+            cardholder_name: "Jane Doe".into(),
+            brand: "visa".into(),
+            last4: "4242".into(),
+            card_number: "4242424242424242".into(),
+            exp_month: 8,
+            exp_year: 2029,
+            cvc: "123".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let card_js = build_fill_card_script(&card, "https://checkout.example");
+        assert!(card_js.contains("if (window !== window.top) return false;"));
+        assert!(card_js.contains("window.location.origin !== expectedOrigin"));
+        assert!(card_js.contains("\"https://checkout.example\""));
+        assert!(card_js.contains("const isVisible ="));
+        assert!(card_js.contains("(el.type || '').toLowerCase() === 'hidden'"));
+        assert!(card_js.contains("if (!isVisible(el)) continue;"));
+
+        let addr = VaultAddress {
+            id: "a1".into(),
+            label: "Home".into(),
+            full_name: "Jane Doe".into(),
+            email: "jane@example.com".into(),
+            phone: "+15551234567".into(),
+            line1: "123 Main St".into(),
+            line2: String::new(),
+            city: "Metropolis".into(),
+            state: "NY".into(),
+            postal_code: "10001".into(),
+            country: "US".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let addr_js = build_fill_address_script(&addr, "https://shop.example");
+        assert!(addr_js.contains("if (window !== window.top) return false;"));
+        assert!(addr_js.contains("window.location.origin !== expectedOrigin"));
+        assert!(addr_js.contains("\"https://shop.example\""));
+        assert!(addr_js.contains("const isVisible ="));
+        assert!(addr_js.contains("(el.type || '').toLowerCase() === 'hidden'"));
+        assert!(addr_js.contains("if (!isVisible(el)) continue;"));
+    }
 }

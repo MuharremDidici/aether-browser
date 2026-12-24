@@ -20,11 +20,14 @@ use aether_core::models::now_millis;
 
 use crate::crypto::{decrypt_bytes_with_aad, encrypt_bytes_with_aad, EncryptedBlob, KEY_LEN};
 
-/// Legacy static AES-256-GCM AAD for pre-record-ID-bound SSH private keys.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound SSH private keys (`aad_version == 0`).
 pub const SSH_KEY_AAD: &[u8] = b"aether-vault:v4:ssh";
 
-/// Legacy static AES-256-GCM AAD for pre-record-ID-bound workspace API secrets.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound workspace API secrets (`aad_version == 0`).
 pub const API_SECRET_AAD: &[u8] = b"aether-vault:v4:api-secret";
+
+/// Inner AAD schema version indicating record-ID-bound AAD (never falls back to static AAD).
+pub const INNER_AAD_VERSION_RECORD_BOUND: u8 = 2;
 
 pub(crate) fn ssh_key_inner_aad(id: &str) -> Vec<u8> {
     format!("aether-vault:v4:ssh:{id}").into_bytes()
@@ -38,12 +41,16 @@ fn decrypt_ssh_private_key_compat(
     blob: &EncryptedBlob,
     derived_key: &[u8; KEY_LEN],
     id: &str,
+    aad_version: u8,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let scoped_aad = ssh_key_inner_aad(id);
     if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
         return Ok(Zeroizing::new(pt));
     }
-    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    if aad_version != 0 {
+        return Err("SSH private key failed record-bound AAD authentication".to_string());
+    }
+    // Backward-compatible fallback strictly for legacy aad_version == 0 records.
     decrypt_bytes_with_aad(blob, derived_key, SSH_KEY_AAD).map(Zeroizing::new)
 }
 
@@ -51,12 +58,16 @@ fn decrypt_api_secret_compat(
     blob: &EncryptedBlob,
     derived_key: &[u8; KEY_LEN],
     id: &str,
+    aad_version: u8,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let scoped_aad = api_secret_inner_aad(id);
     if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
         return Ok(Zeroizing::new(pt));
     }
-    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    if aad_version != 0 {
+        return Err("API secret failed record-bound AAD authentication".to_string());
+    }
+    // Backward-compatible fallback strictly for legacy aad_version == 0 records.
     decrypt_bytes_with_aad(blob, derived_key, API_SECRET_AAD).map(Zeroizing::new)
 }
 
@@ -108,8 +119,11 @@ pub struct VaultSshKey {
     pub comment: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_scope: Option<String>,
-    /// Private key scalar/seed encrypted under `AES-256-GCM` with AAD `b"aether-vault:v4:ssh"`.
+    /// Private key scalar/seed encrypted under `AES-256-GCM` with record-bound AAD.
     pub encrypted_private_key: EncryptedBlob,
+    /// Inner AAD version (`0` = legacy static `SSH_KEY_AAD`, `2` = record-ID-bound AAD).
+    #[serde(default)]
+    pub aad_version: u8,
     pub created_at: u64,
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +141,7 @@ impl Zeroize for VaultSshKey {
             ws.zeroize();
         }
         self.encrypted_private_key.zeroize();
+        self.aad_version = 0;
         self.created_at = 0;
         self.updated_at = 0;
         self.last_used_at = None;
@@ -188,8 +203,11 @@ pub struct VaultApiSecret {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_var_name: Option<String>,
-    /// Secret value encrypted under `AES-256-GCM` with AAD `b"aether-vault:v4:api-secret"`.
+    /// Secret value encrypted under `AES-256-GCM` with record-bound AAD.
     pub encrypted_value: EncryptedBlob,
+    /// Inner AAD version (`0` = legacy static `API_SECRET_AAD`, `2` = record-ID-bound AAD).
+    #[serde(default)]
+    pub aad_version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     pub created_at: u64,
@@ -208,6 +226,7 @@ impl Zeroize for VaultApiSecret {
             env_name.zeroize();
         }
         self.encrypted_value.zeroize();
+        self.aad_version = 0;
         if let Some(ref mut notes) = self.notes {
             notes.zeroize();
         }
@@ -525,6 +544,7 @@ fn build_ssh_entry_from_private_bytes(
         comment: clean_comment,
         workspace_scope: clean_scope,
         encrypted_private_key,
+        aad_version: INNER_AAD_VERSION_RECORD_BOUND,
         created_at: now,
         updated_at: now,
         last_used_at: None,
@@ -667,6 +687,7 @@ pub(crate) fn generate_ssh_key_entry(
         comment: clean_comment,
         workspace_scope: clean_scope,
         encrypted_private_key,
+        aad_version: INNER_AAD_VERSION_RECORD_BOUND,
         created_at: now,
         updated_at: now,
         last_used_at: None,
@@ -678,12 +699,17 @@ pub(crate) fn reencrypt_ssh_private_key(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain =
-        decrypt_ssh_private_key_compat(&key_entry.encrypted_private_key, old_key, &key_entry.id)?;
+    let mut plain = decrypt_ssh_private_key_compat(
+        &key_entry.encrypted_private_key,
+        old_key,
+        &key_entry.id,
+        key_entry.aad_version,
+    )?;
     let aad = ssh_key_inner_aad(&key_entry.id);
     let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     key_entry.encrypted_private_key = next_blob;
+    key_entry.aad_version = INNER_AAD_VERSION_RECORD_BOUND;
     Ok(())
 }
 
@@ -696,6 +722,7 @@ pub(crate) fn sign_ssh_with_key(
         &key_entry.encrypted_private_key,
         derived_key,
         &key_entry.id,
+        key_entry.aad_version,
     )?;
 
     let sig_bytes = match key_entry.algorithm {
@@ -827,6 +854,7 @@ pub(crate) fn build_api_secret_entry(
         service: clean_service,
         env_var_name: clean_env,
         encrypted_value,
+        aad_version: INNER_AAD_VERSION_RECORD_BOUND,
         notes: input
             .notes
             .map(|n| n.trim().to_string())
@@ -849,8 +877,12 @@ pub(crate) fn decrypt_api_secret_with_key(
             secret.name, secret.workspace_id, clean_ws
         ));
     }
-    let mut plain_bytes =
-        decrypt_api_secret_compat(&secret.encrypted_value, derived_key, &secret.id)?;
+    let mut plain_bytes = decrypt_api_secret_compat(
+        &secret.encrypted_value,
+        derived_key,
+        &secret.id,
+        secret.aad_version,
+    )?;
     let text = String::from_utf8(std::mem::take(&mut *plain_bytes))
         .map_err(|_| "API secret payload is not valid UTF-8".to_string())?;
     Ok(Zeroizing::new(text))
@@ -861,11 +893,17 @@ pub(crate) fn reencrypt_api_secret_value(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain = decrypt_api_secret_compat(&secret.encrypted_value, old_key, &secret.id)?;
+    let mut plain = decrypt_api_secret_compat(
+        &secret.encrypted_value,
+        old_key,
+        &secret.id,
+        secret.aad_version,
+    )?;
     let aad = api_secret_inner_aad(&secret.id);
     let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     secret.encrypted_value = next_blob;
+    secret.aad_version = INNER_AAD_VERSION_RECORD_BOUND;
     Ok(())
 }
 

@@ -1,3 +1,11 @@
+//! Non-destructive find-in-page helper backed by the CSS Custom Highlight API.
+//!
+//! # Security Trust Boundary (WebView2 Main-World `ExecuteScript`)
+//! WebView2 `ExecuteScript` runs in the page's main JavaScript world rather than an isolated
+//! extension world. Storing find state under a non-enumerable per-session CSPRNG key avoids
+//! `window.__aether*` collisions and casual scraping, while all returned match counts are
+//! validated as bounded integers in Rust and no privileged capabilities are exposed to page JS.
+
 #[cfg(any(target_os = "windows", test))]
 fn find_store_key_json() -> String {
     use std::sync::LazyLock;

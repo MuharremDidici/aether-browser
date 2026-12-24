@@ -1565,7 +1565,12 @@ pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), Strin
     }
 
     drop(staged_file);
-    let _ = fs::remove_file(&args.staged_exe);
+    if let Err(err) = fs::remove_file(&args.staged_exe) {
+        eprintln!(
+            "[aether-updater] warning: failed to remove staged update '{}': {err}",
+            args.staged_exe.display()
+        );
+    }
     if fs::remove_file(&old_path).is_err() && args.elevated {
         #[cfg(target_os = "windows")]
         schedule_delete_on_reboot(&old_path);

@@ -12,6 +12,13 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
+pub(crate) fn is_password_autofill_blocked(
+    tab_is_private: bool,
+    tor_ephemeral_private: bool,
+) -> bool {
+    tab_is_private || tor_ephemeral_private
+}
+
 impl BrowserEngine {
     pub(in crate::browser) fn try_build_autofill_state_payload(
         &mut self,
@@ -24,6 +31,7 @@ impl BrowserEngine {
         let origin = target_tab
             .as_ref()
             .and_then(|tab| extract_origin_strict(&tab.url));
+        let tor_eph = self.is_tor_ephemeral_private_active();
 
         let profile_dir = self.runtime.data_dir.clone();
         let (auto_locked, status, protection_mode, entries) = {
@@ -40,7 +48,11 @@ impl BrowserEngine {
             let st = vault.status();
             let mode = vault_protection_mode(&profile_dir, &vault);
             let list = match (st.unlocked, target_tab.as_ref(), origin.as_ref()) {
-                (true, Some(tab), Some(orig)) if !tab.is_private => vault.list(Some(orig)),
+                (true, Some(tab), Some(orig))
+                    if !is_password_autofill_blocked(tab.is_private, tor_eph) =>
+                {
+                    vault.list(Some(orig))
+                }
                 _ => Vec::new(),
             };
             (locked_now, st, mode, list)
@@ -160,6 +172,8 @@ impl BrowserEngine {
             return;
         }
         self.vault_ui.password_form_tabs.insert(tab_id.clone());
+        let is_private_ctx =
+            is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active());
         let profile_dir = self.runtime.data_dir.clone();
         let Some((auto_locked, status, protection_mode, entries)) =
             self.try_vault_lock().map(|mut vault| {
@@ -174,7 +188,7 @@ impl BrowserEngine {
                 };
                 let st = vault.status();
                 let mode = vault_protection_mode(&profile_dir, &vault);
-                let list = if st.unlocked && !tab.is_private {
+                let list = if st.unlocked && !is_private_ctx {
                     vault.list(Some(&origin))
                 } else {
                     Vec::new()
@@ -196,7 +210,7 @@ impl BrowserEngine {
         if self.tab_state.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             let show_picker = should_auto_show_autofill_picker(
                 focused,
-                tab.is_private,
+                is_private_ctx,
                 status.unlocked,
                 entries.len(),
             );
@@ -233,7 +247,7 @@ impl BrowserEngine {
             aether_vault::zeroize_string(&mut password);
             return;
         };
-        if tab.is_private {
+        if is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active()) {
             aether_vault::zeroize_string(&mut password);
             return;
         }
@@ -485,7 +499,9 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false });
         };
-        if tab.is_private || !is_autofill_origin_allowed(&tab.url, "password") {
+        if is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active())
+            || !is_autofill_origin_allowed(&tab.url, "password")
+        {
             return json!({ "ok": false });
         }
         let Some(tab_origin) = extract_origin_strict(&tab.url) else {
@@ -745,7 +761,7 @@ impl BrowserEngine {
                 let Some(c) = card else {
                     return json!({ "ok": false, "reason": "card-not-found" });
                 };
-                fill_card_in_tab(wv, &c);
+                fill_card_in_tab(wv, &c, &tab_origin);
                 json!({ "ok": true, "kind": "card" })
             }
             "address" => {
@@ -760,10 +776,23 @@ impl BrowserEngine {
                 let Some(a) = addr else {
                     return json!({ "ok": false, "reason": "address-not-found" });
                 };
-                fill_address_in_tab(wv, &a);
+                fill_address_in_tab(wv, &a, &tab_origin);
                 json!({ "ok": true, "kind": "address" })
             }
             _ => json!({ "ok": false, "reason": "invalid-kind" }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_password_autofill_blocked;
+
+    #[test]
+    fn tor_ephemeral_private_blocks_password_autofill_and_save() {
+        assert!(!is_password_autofill_blocked(false, false));
+        assert!(is_password_autofill_blocked(true, false));
+        assert!(is_password_autofill_blocked(false, true));
+        assert!(is_password_autofill_blocked(true, true));
     }
 }

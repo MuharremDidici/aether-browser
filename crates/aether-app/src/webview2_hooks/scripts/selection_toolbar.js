@@ -13,6 +13,7 @@
   const jsonStringify = JSON.stringify;
   const jsonParse = JSON.parse;
   const objCreate = Object.create;
+  const objectKeys = Object.keys;
   const strFn = String;
   const strSlice = String.prototype.slice;
   const mathMax = Math.max;
@@ -129,7 +130,7 @@
     if (!postMsg || !tokenVal) return;
     const payload = objCreate(null);
     payload.__aetherToken = tokenVal;
-    const keys = Object.keys(fields);
+    const keys = objectKeys(fields);
     for (let i = 0; i < keys.length; i++) {
       payload[keys[i]] = fields[keys[i]];
     }
@@ -1238,9 +1239,9 @@
         showSelectionTranslation(typeof d.text === 'string' ? d.text : '');
       } else if (d.__aetherBridge === 'selection-labels' && d.labels && typeof d.labels === 'object') {
         const next = objCreate(null);
-        const curKeys = Object.keys(selectionLabels || {});
+        const curKeys = objectKeys(selectionLabels || {});
         for (let i = 0; i < curKeys.length; i++) next[curKeys[i]] = selectionLabels[curKeys[i]];
-        const inKeys = Object.keys(d.labels);
+        const inKeys = objectKeys(d.labels);
         for (let i = 0; i < inKeys.length; i++) {
           const k = inKeys[i];
           if (typeof d.labels[k] === 'string') next[k] = d.labels[k];

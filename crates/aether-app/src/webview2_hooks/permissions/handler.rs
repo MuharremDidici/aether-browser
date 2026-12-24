@@ -1,8 +1,9 @@
 use super::super::AsWebViewRef;
 use super::policy::{
-    canonical_permission_origin, extract_valid_external_scheme,
-    is_launchable_external_protocol_uri, resolve_external_uri_action_with_fallback,
-    resolve_permission_decision, ExternalUriAction, PermissionsStore, ResolvedPermissionInfo,
+    can_enqueue_pending_permission, canonical_permission_origin, extract_valid_external_scheme,
+    is_launchable_external_protocol_uri, open_external_permission_key,
+    resolve_external_uri_action_with_fallback, resolve_permission_decision, ExternalUriAction,
+    PermissionsStore, ResolvedPermissionInfo,
 };
 use super::protocol::{launch_external_uri_safely, lookup_registered_protocol_app};
 use crate::events::UserEvent;
@@ -29,7 +30,7 @@ use windows::core::{Interface, PWSTR};
 
 enum PendingPermissionTarget {
     Permission(ICoreWebView2PermissionRequestedEventArgs),
-    ExternalUriLaunch { uri: String, scheme: String },
+    ExternalUriLaunch { uri: String },
 }
 
 struct PendingPermission {
@@ -97,7 +98,7 @@ fn handle_external_uri_launch(
     perms_store: &PermissionsStore,
     is_private: bool,
     initiating_origin: &str,
-    fallback_source_url: &str,
+    top_frame_url: &str,
     uri: &str,
 ) {
     let Some(scheme) = extract_valid_external_scheme(uri) else {
@@ -109,13 +110,6 @@ fn handle_external_uri_launch(
     let Some(app_name) = lookup_registered_protocol_app(&scheme) else {
         return;
     };
-    let effective_fallback = if canonical_permission_origin(fallback_source_url).is_some() {
-        fallback_source_url.to_string()
-    } else {
-        tab_ctx
-            .and_then(|c| c.current_top_url.lock().ok().map(|s| s.clone()))
-            .unwrap_or_default()
-    };
     let action = perms_store
         .lock()
         .ok()
@@ -124,7 +118,7 @@ fn handle_external_uri_launch(
                 &map,
                 is_private,
                 initiating_origin,
-                &effective_fallback,
+                top_frame_url,
                 uri,
             )
         })
@@ -140,33 +134,31 @@ fn handle_external_uri_launch(
                 return;
             };
             let normalized_uri = uri.trim().to_string();
+            let scoped_permission = open_external_permission_key(&scheme);
             let mut should_emit = false;
             let request_id = uuid::Uuid::new_v4().to_string();
             if let Ok(mut map) = pending_registry().lock() {
-                let duplicate_exists = map.values().any(|entry| {
-                    entry.tab_id == ctx.tab_id
-                        && entry.origin == origin
-                        && matches!(
-                            &entry.target,
-                            PendingPermissionTarget::ExternalUriLaunch {
-                                scheme: existing_scheme,
-                                ..
-                            } if existing_scheme == &scheme
-                        )
-                });
-                // Reject duplicate pending prompts for the same (tab, origin, scheme) instead of
-                // mutating the URI the user is actively inspecting (TOCTOU defense).
-                if !duplicate_exists {
+                let existing: Vec<(&str, &str, &str)> = map
+                    .values()
+                    .map(|e| (e.tab_id.as_str(), e.origin.as_str(), e.permission.as_str()))
+                    .collect();
+                // Deduplicate by (tab_id, origin, openExternal:<scheme>) and cap per-tab pending
+                // prompts (TOCTOU + deferral exhaustion defense).
+                if can_enqueue_pending_permission(
+                    &existing,
+                    &ctx.tab_id,
+                    &origin,
+                    &scoped_permission,
+                ) {
                     map.insert(
                         request_id.clone(),
                         PendingPermission {
                             tab_id: ctx.tab_id.clone(),
                             origin: origin.clone(),
-                            permission: "openExternal".to_string(),
+                            permission: scoped_permission,
                             is_private,
                             target: PendingPermissionTarget::ExternalUriLaunch {
                                 uri: normalized_uri,
-                                scheme: scheme.clone(),
                             },
                             deferral: None,
                         },
@@ -195,7 +187,7 @@ fn handle_external_uri_launch(
 
 pub(in crate::webview2_hooks) fn handle_external_uri_from_new_window(
     core_ptr: usize,
-    fallback_source_url: &str,
+    initiator_source_url: &str,
     raw_uri: &str,
     is_private: bool,
 ) {
@@ -205,12 +197,20 @@ pub(in crate::webview2_hooks) fn handle_external_uri_from_new_window(
         .and_then(|map| map.get(&core_ptr).cloned());
     if let Some(ref ctx) = tab_ctx {
         if let Some(ref perms_store) = ctx.permissions_store {
+            // Pass the tracked top-frame URL separately from the `NewWindowRequested` sender
+            // source so a cross-origin or empty top-frame state never passes self-comparison.
+            let tracked_top_url = ctx
+                .current_top_url
+                .lock()
+                .ok()
+                .map(|s| s.clone())
+                .unwrap_or_default();
             handle_external_uri_launch(
                 Some(ctx),
                 perms_store,
                 is_private,
-                fallback_source_url,
-                fallback_source_url,
+                initiator_source_url,
+                &tracked_top_url,
                 raw_uri,
             );
         }
@@ -396,11 +396,56 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                 }
                 _ => {
                     if let Some(ref ctx) = tab_ctx {
+                        let can_enqueue = pending_registry()
+                            .lock()
+                            .map(|map| {
+                                let existing: Vec<(&str, &str, &str)> = map
+                                    .values()
+                                    .map(|e| {
+                                        (
+                                            e.tab_id.as_str(),
+                                            e.origin.as_str(),
+                                            e.permission.as_str(),
+                                        )
+                                    })
+                                    .collect();
+                                can_enqueue_pending_permission(
+                                    &existing,
+                                    &ctx.tab_id,
+                                    &origin,
+                                    perm_name,
+                                )
+                            })
+                            .unwrap_or(false);
+                        if !can_enqueue {
+                            // Deduplicate (tab_id, origin, permission) and cap per-tab deferrals
+                            // to prevent COM deferral exhaustion by hostile pages.
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            return Ok(());
+                        }
                         if let Ok(deferral) = args.GetDeferral() {
                             let request_id = uuid::Uuid::new_v4().to_string();
                             let inserted = pending_registry()
                                 .lock()
                                 .map(|mut map| {
+                                    let existing: Vec<(&str, &str, &str)> = map
+                                        .values()
+                                        .map(|e| {
+                                            (
+                                                e.tab_id.as_str(),
+                                                e.origin.as_str(),
+                                                e.permission.as_str(),
+                                            )
+                                        })
+                                        .collect();
+                                    if !can_enqueue_pending_permission(
+                                        &existing,
+                                        &ctx.tab_id,
+                                        &origin,
+                                        perm_name,
+                                    ) {
+                                        return false;
+                                    }
                                     map.insert(
                                         request_id.clone(),
                                         PendingPermission {
@@ -411,7 +456,7 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                                             target: PendingPermissionTarget::Permission(
                                                 args.clone(),
                                             ),
-                                            deferral: Some(deferral),
+                                            deferral: Some(deferral.clone()),
                                         },
                                     );
                                     true
@@ -434,6 +479,9 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                                 }
                                 return Ok(());
                             }
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            let _ = deferral.Complete();
+                            return Ok(());
                         }
                     }
                     let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
@@ -472,12 +520,20 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                             s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
                         })
                         .unwrap_or_default();
+                    let top_frame_url = if canonical_permission_origin(&sender_source).is_some() {
+                        sender_source
+                    } else {
+                        tab_ctx_ext
+                            .as_ref()
+                            .and_then(|c| c.current_top_url.lock().ok().map(|s| s.clone()))
+                            .unwrap_or_default()
+                    };
                     handle_external_uri_launch(
                         tab_ctx_ext.as_ref(),
                         &perms_ext,
                         is_private,
                         &initiating,
-                        &sender_source,
+                        &top_frame_url,
                         &uri,
                     );
                     Ok(())

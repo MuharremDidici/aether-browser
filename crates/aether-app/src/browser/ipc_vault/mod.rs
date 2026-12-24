@@ -41,6 +41,7 @@ impl BrowserEngine {
             }
             "vault:check-breaches" => Some(self.handle_vault_check_breaches_deferred(msg)),
             "vault:export-passwords" => Some(self.handle_vault_export_passwords_deferred(msg)),
+            "vault:get-card" => Some(self.handle_vault_get_card_deferred(msg)),
             _ => None,
         }
     }

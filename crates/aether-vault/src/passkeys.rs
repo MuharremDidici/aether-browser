@@ -23,8 +23,11 @@ use aether_core::net::registrable_domain;
 
 use crate::crypto::{decrypt_bytes_with_aad, encrypt_bytes_with_aad, EncryptedBlob, KEY_LEN};
 
-/// Legacy static AES-256-GCM AAD for pre-record-ID-bound passkey private keys.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound passkey private keys (`aad_version == 0`).
 pub const PASSKEY_PRIVATE_KEY_AAD: &[u8] = b"aether-vault:v4:passkey";
+
+/// Inner AAD schema version indicating record-ID-bound AAD (never falls back to static AAD).
+pub const PASSKEY_AAD_VERSION_RECORD_BOUND: u8 = 2;
 
 pub(crate) fn passkey_inner_aad(id: &str) -> Vec<u8> {
     format!("aether-vault:v4:passkey:{id}").into_bytes()
@@ -34,12 +37,16 @@ fn decrypt_passkey_private_key_compat(
     blob: &EncryptedBlob,
     derived_key: &[u8; KEY_LEN],
     id: &str,
+    aad_version: u8,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let scoped_aad = passkey_inner_aad(id);
     if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
         return Ok(Zeroizing::new(pt));
     }
-    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    if aad_version != 0 {
+        return Err("passkey private key failed record-bound AAD authentication".to_string());
+    }
+    // Backward-compatible fallback strictly for legacy aad_version == 0 records.
     decrypt_bytes_with_aad(blob, derived_key, PASSKEY_PRIVATE_KEY_AAD).map(Zeroizing::new)
 }
 
@@ -115,8 +122,11 @@ pub struct VaultPasskeyEntry {
     /// Base64-encoded public key (uncompressed 65-byte SEC1 point for `ES256`,
     /// or 32-byte verifying key for `EdDSA`).
     pub public_key_b64: String,
-    /// Private key scalar/seed encrypted under `AES-256-GCM` with AAD `b"aether-vault:v4:passkey"`.
+    /// Private key scalar/seed encrypted under `AES-256-GCM` with record-bound AAD.
     pub encrypted_private_key: EncryptedBlob,
+    /// Inner AAD version (`0` = legacy static `PASSKEY_PRIVATE_KEY_AAD`, `2` = record-ID-bound AAD).
+    #[serde(default)]
+    pub aad_version: u8,
 }
 
 impl Zeroize for VaultPasskeyEntry {
@@ -131,6 +141,7 @@ impl Zeroize for VaultPasskeyEntry {
         self.last_used_at = None;
         self.public_key_b64.zeroize();
         self.encrypted_private_key.zeroize();
+        self.aad_version = 0;
     }
 }
 
@@ -339,6 +350,7 @@ pub(crate) fn generate_passkey_entry(
         last_used_at: None,
         public_key_b64,
         encrypted_private_key,
+        aad_version: PASSKEY_AAD_VERSION_RECORD_BOUND,
     })
 }
 
@@ -348,12 +360,17 @@ pub(crate) fn reencrypt_passkey_private_key(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain =
-        decrypt_passkey_private_key_compat(&entry.encrypted_private_key, old_key, &entry.id)?;
+    let mut plain = decrypt_passkey_private_key_compat(
+        &entry.encrypted_private_key,
+        old_key,
+        &entry.id,
+        entry.aad_version,
+    )?;
     let aad = passkey_inner_aad(&entry.id);
     let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     entry.encrypted_private_key = next_blob;
+    entry.aad_version = PASSKEY_AAD_VERSION_RECORD_BOUND;
     Ok(())
 }
 
@@ -388,8 +405,12 @@ pub(crate) fn sign_passkey_assertion_with_key(
     signed_msg.extend_from_slice(&auth_data);
     signed_msg.extend_from_slice(client_data_hash);
 
-    let mut priv_plain =
-        decrypt_passkey_private_key_compat(&entry.encrypted_private_key, derived_key, &entry.id)?;
+    let mut priv_plain = decrypt_passkey_private_key_compat(
+        &entry.encrypted_private_key,
+        derived_key,
+        &entry.id,
+        entry.aad_version,
+    )?;
 
     let signature = match entry.algorithm {
         PasskeyAlgorithm::Es256 => {

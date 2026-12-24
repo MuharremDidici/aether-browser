@@ -2,10 +2,10 @@ use super::super::AsWebViewRef;
 use super::bridge::get_tab_bridge_tokens;
 
 /// Builds the zero-global closed-Shadow-DOM Element Zapper overlay script for a tab,
-/// using a dedicated `stop_nonce` for the teardown `CustomEvent` so the inbound
-/// `__aetherToken` is NEVER emitted in DOM events visible to page scripts.
-pub(super) fn build_element_zapper_js(auth_token: &str, stop_nonce: &str) -> String {
-    let token_literal = serde_json::to_string(auth_token).unwrap_or_else(|_| "\"\"".into());
+/// using a dedicated `zapper_token` (scoped strictly to `__aetherZapper`, NEVER the full
+/// `inbound_auth` bridge token) and a separate `stop_nonce` for the teardown `CustomEvent`.
+pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> String {
+    let token_literal = serde_json::to_string(zapper_token).unwrap_or_else(|_| "\"\"".into());
     let stop_literal = serde_json::to_string(stop_nonce).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(() => {{
@@ -215,12 +215,15 @@ pub(super) fn build_stop_element_zapper_js(stop_nonce: &str) -> String {
 }
 
 /// Injects and activates the Element Zapper overlay script inside the given tab WebView2.
+/// Passes ONLY `zapper_inbound_token` (never `inbound_auth`) into page `ExecuteScript`.
 pub fn start_element_zapper<W: AsWebViewRef + ?Sized>(webview: &W, tab_id: &str) -> bool {
     let Some(tokens) = get_tab_bridge_tokens(tab_id) else {
         return false;
     };
-    let js = build_element_zapper_js(&tokens.inbound_auth, &tokens.zapper_stop_nonce);
-    webview.wv_eval(&js).is_ok()
+    let mut js = build_element_zapper_js(&tokens.zapper_inbound_token, &tokens.zapper_stop_nonce);
+    let ok = webview.wv_eval(&js).is_ok();
+    aether_vault::zeroize_string(&mut js);
+    ok
 }
 
 /// Tears down the Element Zapper overlay inside the given tab WebView2.

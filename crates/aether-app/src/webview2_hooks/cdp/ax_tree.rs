@@ -1,5 +1,14 @@
 //! Live DOM / CDP Accessibility Tree extractor feeding `aether_pilot::SanitizedAxTree`
 //! plus TOCTOU-checked `click` and `type` handle action scripts.
+//!
+//! # Security Trust Boundary (WebView2 Main-World `ExecuteScript`)
+//! WebView2's `ICoreWebView2::ExecuteScript` executes inside the page's main JavaScript world
+//! (not an isolated extension content-script world). Non-enumerable CSPRNG property keys and
+//! closure-scoped helpers prevent namespace collisions and casual scraping, but a malicious
+//! page running earlier in the same main world can hook JS prototypes/DOM APIs. Therefore,
+//! every payload returned from `ExecuteScript` MUST be treated as untrusted input: all AX
+//! prompt-injection filtering, `dom_node_hash` TOCTOU verification, visibility checks, and
+//! action-tier policy enforcement are validated in trusted Rust (`aether-pilot`).
 
 use super::super::AetherWebView;
 #[cfg(target_os = "windows")]
@@ -407,7 +416,8 @@ pub fn parse_ax_tree_json_with_config(
     Ok(SanitizedAxTree::from_raw(&raw_nodes, config))
 }
 
-/// Builds a pre-action JS probe script checking `isConnected`, `elementFromPoint`, and capturing
+/// Builds a pre-action JS probe script checking `isConnected`, `elementFromPoint`, live
+/// visibility (`displayNone`, `visibilityHidden`, `opacity`, `ariaHidden`), and capturing
 /// live canonical fields so Rust can verify `dom_node_hash` before acting.
 pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y: f32) -> String {
     let cx = if center_x.is_finite() { center_x } else { 0.0 };
@@ -420,13 +430,28 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
   if (!el || !el.isConnected) {{
     return {{ ok: false, connected: false, hitMatches: false, reason: 'stale-node' }};
   }}
+  const style = getComputedStyle(el);
+  const displayNone = style.display === 'none';
+  const visibilityHidden = style.visibility === 'hidden' || style.visibility === 'collapse';
+  let opacity = 1.0;
+  let ariaHidden = false;
+  let cur = el;
+  while (cur && cur.nodeType === 1) {{
+    const cs = getComputedStyle(cur);
+    const val = parseFloat(cs.opacity);
+    if (Number.isFinite(val)) opacity *= val;
+    if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') ariaHidden = true;
+    cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+  }}
+  opacity = Math.max(0, Math.min(1, opacity));
   const hit = document.elementFromPoint({cx}, {cy});
   const hitMatches = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
   const rect = el.getBoundingClientRect();
   const explicitRole = (el.getAttribute && el.getAttribute('role') || '').trim().toLowerCase();
   const role = explicitRole || (el.tagName === 'A' ? 'link' : el.tagName === 'BUTTON' ? 'button' : (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'textbox' : el.tagName.toLowerCase()));
   const aria = el.getAttribute && el.getAttribute('aria-label');
-  const name = (aria && aria.trim() ? aria : (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim().slice(0, 200);
+  const ph = (el.getAttribute && el.getAttribute('placeholder')) || el.placeholder;
+  const liveName = (aria && aria.trim() ? aria : (ph && String(ph).trim() ? ph : (el.innerText || el.textContent || ''))).replace(/\s+/g, ' ').trim().slice(0, 200);
   const val = (el.tagName === 'INPUT' && (el.type || '').toLowerCase() !== 'password') || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
     ? (el.value ? String(el.value).slice(0, 200) : null)
     : null;
@@ -448,16 +473,16 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
     node: {{
       backendNodeId: {backend_node_id},
       role,
-      name,
+      name: liveName,
       value: val,
       href,
       formAction,
       inputType,
       bounds: {{ x: Math.round(rect.x * 100) / 100, y: Math.round(rect.y * 100) / 100, width: Math.round(rect.width * 100) / 100, height: Math.round(rect.height * 100) / 100 }},
-      displayNone: false,
-      visibilityHidden: false,
-      opacity: 1.0,
-      ariaHidden: false,
+      displayNone,
+      visibilityHidden,
+      opacity,
+      ariaHidden,
       isInteractive: true,
       children: []
     }}
@@ -495,6 +520,16 @@ pub fn verify_live_node_against_binding(
         ));
     };
     let live_raw: RawAxNode = dto.into();
+    if live_raw.display_none
+        || live_raw.visibility_hidden
+        || live_raw.opacity < 0.05
+        || live_raw.aria_hidden
+    {
+        return Err(format!(
+            "TOCTOU check failed: handle '{handle}' is no longer visible (display_none={}, visibility_hidden={}, opacity={}, aria_hidden={})",
+            live_raw.display_none, live_raw.visibility_hidden, live_raw.opacity, live_raw.aria_hidden
+        ));
+    }
     let live_hash = compute_dom_node_hash(&live_raw, tree_path);
     if !tree.verify_element_at_point(handle, live_raw.backend_node_id, &live_hash) {
         return Err(format!(
@@ -542,7 +577,8 @@ pub fn build_click_handle_script(
     return {{ ok: false, error: 'toctou-hit-mismatch', expectedHash, treePath }};
   }}
   const aria = el.getAttribute && el.getAttribute('aria-label');
-  const liveName = (aria && aria.trim() ? aria : (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim().slice(0, 200);
+  const ph = (el.getAttribute && el.getAttribute('placeholder')) || el.placeholder;
+  const liveName = (aria && aria.trim() ? aria : (ph && String(ph).trim() ? ph : (el.innerText || el.textContent || ''))).replace(/\s+/g, ' ').trim().slice(0, 200);
   if (liveName !== {name_json}) {{
     return {{ ok: false, error: 'toctou-name-changed', expectedHash, treePath }};
   }}
@@ -1009,7 +1045,8 @@ mod tests {
                 .expect_err("missing node must fail");
         assert!(err.contains("Missing live node"));
 
-        // Probe script sanitizes non-finite coords and avoids global Symbol.for('aether.ax.v1').
+        // Probe script sanitizes non-finite coords, computes live visibility + placeholder liveName,
+        // and avoids global Symbol.for('aether.ax.v1').
         let probe_js = build_verify_handle_script(42, f32::NAN, f32::INFINITY);
         assert!(!probe_js.contains("Symbol.for('aether.ax.v1')"));
         assert!(probe_js.contains(AX_STORE_NONCE_KEY.as_str()));
@@ -1017,5 +1054,53 @@ mod tests {
         assert!(probe_js.contains("inputType"));
         assert!(probe_js.contains("isConnected"));
         assert!(probe_js.contains("elementFromPoint(0, 0)"));
+        assert!(probe_js.contains("const displayNone = style.display === 'none';"));
+        assert!(probe_js.contains("const visibilityHidden = style.visibility === 'hidden'"));
+        assert!(probe_js.contains("parseFloat(cs.opacity)"));
+        assert!(probe_js.contains("el.getAttribute('placeholder')"));
+        assert!(!probe_js.contains("displayNone: false"));
+        assert!(!probe_js.contains("visibilityHidden: false"));
+        assert!(!probe_js.contains("opacity: 1.0"));
+
+        // Live probes that became hidden/transparent/aria-hidden after extraction MUST fail TOCTOU.
+        for hidden_probe in [
+            json!({
+                "ok": true, "connected": true, "hitMatches": true,
+                "node": {
+                    "backendNodeId": 42, "role": "button", "name": "Save Changes",
+                    "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                    "displayNone": true, "visibilityHidden": false, "opacity": 1.0, "ariaHidden": false,
+                    "isInteractive": true
+                }
+            }),
+            json!({
+                "ok": true, "connected": true, "hitMatches": true,
+                "node": {
+                    "backendNodeId": 42, "role": "button", "name": "Save Changes",
+                    "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                    "displayNone": false, "visibilityHidden": true, "opacity": 1.0, "ariaHidden": false,
+                    "isInteractive": true
+                }
+            }),
+            json!({
+                "ok": true, "connected": true, "hitMatches": true,
+                "node": {
+                    "backendNodeId": 42, "role": "button", "name": "Save Changes",
+                    "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                    "displayNone": false, "visibilityHidden": false, "opacity": 0.0, "ariaHidden": false,
+                    "isInteractive": true
+                }
+            }),
+        ] {
+            let err = verify_live_node_against_binding(
+                &tree,
+                "e1",
+                binding,
+                "0",
+                &hidden_probe.to_string(),
+            )
+            .expect_err("hidden live node must fail TOCTOU");
+            assert!(err.contains("no longer visible"));
+        }
     }
 }
