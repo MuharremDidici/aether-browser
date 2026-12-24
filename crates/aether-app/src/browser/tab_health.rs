@@ -12,6 +12,7 @@ use tao::window::Window;
 const RELOAD_ZOOM_GUARD_TTL: Duration = Duration::from_secs(15);
 const RELOAD_ZOOM_SETTLE_TTL: Duration = Duration::from_millis(450);
 const TRANSIENT_STARTUP_RETRY_WINDOW: Duration = Duration::from_secs(6);
+const TRANSIENT_STARTUP_RETRY_MIN_INTERVAL: Duration = Duration::from_millis(350);
 const MAX_TRANSIENT_STARTUP_RETRIES: u8 = 2;
 
 const TRANSIENT_STARTUP_ERROR_CODES: &[&str] = &[
@@ -27,6 +28,7 @@ const TRANSIENT_STARTUP_ERROR_CODES: &[&str] = &[
 struct TabStartupHealthState {
     created_at: Instant,
     transient_retries: u8,
+    last_retry_at: Option<Instant>,
 }
 
 static RELOAD_ZOOM_GUARDS: OnceLock<Mutex<HashMap<String, (f64, Instant)>>> = OnceLock::new();
@@ -50,6 +52,7 @@ pub(super) fn record_tab_webview_created(tab_id: &str) {
         TabStartupHealthState {
             created_at: Instant::now(),
             transient_retries: 0,
+            last_retry_at: None,
         },
     );
 }
@@ -88,8 +91,18 @@ fn should_retry_transient_startup_error_at(
     if state.transient_retries >= MAX_TRANSIENT_STARTUP_RETRIES {
         return false;
     }
+    if state.last_retry_at.is_some_and(|prev| {
+        now.saturating_duration_since(prev) < TRANSIENT_STARTUP_RETRY_MIN_INTERVAL
+    }) {
+        return false;
+    }
     state.transient_retries = state.transient_retries.saturating_add(1);
+    state.last_retry_at = Some(now);
     true
+}
+
+fn should_short_circuit_after_retry_load(load_result: Result<(), String>) -> bool {
+    load_result.is_ok()
 }
 
 fn take_transient_startup_retry(tab_id: &str, code: &str, url: &str) -> bool {
@@ -316,14 +329,19 @@ impl BrowserEngine {
             && self.tab_state.tab_webviews.contains_key(&tab_id)
             && take_transient_startup_retry(&tab_id, &code, &url)
         {
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                tab.is_loading = true;
+            let retry_res = self
+                .tab_state
+                .tab_webviews
+                .get(&tab_id)
+                .map(|wv| wv.load_url(&url))
+                .unwrap_or_else(|| Err("tab webview missing".to_string()));
+            if should_short_circuit_after_retry_load(retry_res) {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.is_loading = true;
+                }
+                self.emit_tabs_now();
+                return;
             }
-            if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                let _ = wv.load_url(&url);
-            }
-            self.emit_tabs_now();
-            return;
         }
         if self.tab_state.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             self.exit_html_fullscreen_if_active(window);
@@ -606,6 +624,7 @@ mod tests {
         let mut state = TabStartupHealthState {
             created_at,
             transient_retries: 0,
+            last_retry_at: None,
         };
         let url = "https://example.com/";
         assert!(should_retry_transient_startup_error_at(
@@ -614,6 +633,14 @@ mod tests {
             url,
             created_at + Duration::from_millis(500),
         ));
+        // Zero-delay / rapid back-to-back ERR_NAME_NOT_RESOLVED (< 350ms) must NOT spin.
+        assert!(!should_retry_transient_startup_error_at(
+            &mut state,
+            "ERR_NAME_NOT_RESOLVED",
+            url,
+            created_at + Duration::from_millis(520),
+        ));
+        assert_eq!(state.transient_retries, 1);
         assert!(should_retry_transient_startup_error_at(
             &mut state,
             "ERR_NAME_NOT_RESOLVED",
@@ -631,6 +658,7 @@ mod tests {
         let mut expired = TabStartupHealthState {
             created_at,
             transient_retries: 0,
+            last_retry_at: None,
         };
         assert!(!should_retry_transient_startup_error_at(
             &mut expired,
@@ -642,6 +670,7 @@ mod tests {
         let mut internal_state = TabStartupHealthState {
             created_at,
             transient_retries: 0,
+            last_retry_at: None,
         };
         assert!(!should_retry_transient_startup_error_at(
             &mut internal_state,
@@ -649,6 +678,11 @@ mod tests {
             "aether://newtab",
             created_at + Duration::from_millis(100),
         ));
+
+        assert!(super::should_short_circuit_after_retry_load(Ok(())));
+        assert!(!super::should_short_circuit_after_retry_load(Err(
+            "webview closed".into()
+        )));
 
         let tab_id = "test-startup-health-cleanup";
         record_tab_webview_created(tab_id);

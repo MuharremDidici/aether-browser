@@ -17,13 +17,43 @@ pub(in crate::browser) fn resolve_tunnel_env_target(
     mode: TunnelMode,
     proxy_port: u16,
 ) -> TunnelEnvTarget {
-    if mode == TunnelMode::Off {
+    resolve_tunnel_env_target_with_lanes(mode, false, proxy_port)
+}
+
+pub(in crate::browser) fn resolve_tunnel_env_target_with_lanes(
+    mode: TunnelMode,
+    has_active_workspace_lanes: bool,
+    proxy_port: u16,
+) -> TunnelEnvTarget {
+    if mode == TunnelMode::Off && !has_active_workspace_lanes {
         TunnelEnvTarget::DirectQuic
     } else if proxy_port > 0 {
         TunnelEnvTarget::Tunneled { proxy_port }
     } else {
         TunnelEnvTarget::FailClosedWaiting
     }
+}
+
+pub(in crate::browser) fn is_tor_ephemeral_private_for_workspace_policy(
+    global_mode: TunnelMode,
+    ws_lane_mode: Option<aether_tunnel::WorkspaceRouteMode>,
+    tor_ephemeral_private_setting: bool,
+) -> bool {
+    if !tor_ephemeral_private_setting {
+        return false;
+    }
+    match ws_lane_mode {
+        Some(aether_tunnel::WorkspaceRouteMode::Tor) => true,
+        Some(aether_tunnel::WorkspaceRouteMode::Direct) | None => global_mode == TunnelMode::Tor,
+        Some(_) => false,
+    }
+}
+
+pub(in crate::browser) fn should_mark_tunnel_retry_tab_loading(
+    is_visible: bool,
+    is_mounted: bool,
+) -> bool {
+    is_visible && is_mounted
 }
 
 pub(in crate::browser) fn tab_needs_env_migration(
@@ -153,5 +183,86 @@ pub(crate) fn sanitize_and_validate_url_with_shield(
         Some((clean, stripped))
     } else {
         Some((candidate, 0))
+    }
+}
+
+#[cfg(test)]
+mod v3_helpers_tests {
+    use super::*;
+    use aether_tunnel::WorkspaceRouteMode;
+
+    #[test]
+    fn resolve_tunnel_env_target_with_lanes_routes_tunneled_when_any_workspace_lane_is_active() {
+        assert_eq!(
+            resolve_tunnel_env_target_with_lanes(TunnelMode::Off, false, 0),
+            TunnelEnvTarget::DirectQuic
+        );
+        assert_eq!(
+            resolve_tunnel_env_target_with_lanes(TunnelMode::Off, true, 47189),
+            TunnelEnvTarget::Tunneled { proxy_port: 47189 }
+        );
+        assert_eq!(
+            resolve_tunnel_env_target_with_lanes(TunnelMode::Off, true, 0),
+            TunnelEnvTarget::FailClosedWaiting
+        );
+        assert_eq!(
+            resolve_tunnel_env_target_with_lanes(TunnelMode::Doh, false, 47189),
+            TunnelEnvTarget::Tunneled { proxy_port: 47189 }
+        );
+    }
+
+    #[test]
+    fn tor_ephemeral_private_is_scoped_per_workspace_lane() {
+        // Global Off + Tor workspace lane -> only Tor workspace is ephemeral private.
+        assert!(is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Off,
+            Some(WorkspaceRouteMode::Tor),
+            true
+        ));
+        assert!(!is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Off,
+            Some(WorkspaceRouteMode::Direct),
+            true
+        ));
+        assert!(!is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Off,
+            None,
+            true
+        ));
+        assert!(!is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Off,
+            Some(WorkspaceRouteMode::CustomProxy),
+            true
+        ));
+        // Respects tor_ephemeral_private_setting = false.
+        assert!(!is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Off,
+            Some(WorkspaceRouteMode::Tor),
+            false
+        ));
+        // Global Tor applies to Direct/unbound workspaces, while explicit non-Tor workspace lanes override.
+        assert!(is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Tor,
+            None,
+            true
+        ));
+        assert!(is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Tor,
+            Some(WorkspaceRouteMode::Direct),
+            true
+        ));
+        assert!(!is_tor_ephemeral_private_for_workspace_policy(
+            TunnelMode::Tor,
+            Some(WorkspaceRouteMode::CustomProxy),
+            true
+        ));
+    }
+
+    #[test]
+    fn tunnel_retry_tab_loading_flag_requires_visible_and_mounted() {
+        assert!(should_mark_tunnel_retry_tab_loading(true, true));
+        assert!(!should_mark_tunnel_retry_tab_loading(false, true));
+        assert!(!should_mark_tunnel_retry_tab_loading(true, false));
+        assert!(!should_mark_tunnel_retry_tab_loading(false, false));
     }
 }

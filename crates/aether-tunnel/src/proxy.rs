@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 use crate::doh::DohResolver;
 use crate::lanes::WorkspaceLaneRouter;
@@ -26,7 +26,10 @@ use crate::security::{is_onion_host, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTE
 use crate::tor::{TorConnectError, TorEngine};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
-use self::auth::{check_proxy_auth_header, write_proxy_auth_required, ProxyAuthCheck};
+use self::auth::{
+    check_proxy_auth_header, write_proxy_auth_required, MissingAuthRateBudget, ProxyAuthCheck,
+    MAX_CONCURRENT_INVALID_BACKOFF, MAX_CONCURRENT_MISSING_AUTH,
+};
 use self::connect::{connect_via_addrs, ConnectError};
 use self::handlers::{
     connect_doh_upstream, connect_off_upstream, connect_proxy_upstream, handle_connect,
@@ -116,6 +119,9 @@ pub fn spawn_listener_accept_loop(
 ) {
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     let overload_semaphore = Arc::new(Semaphore::new(MAX_OVERLOAD_RESPONDER_TASKS));
+    let missing_auth_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_MISSING_AUTH));
+    let invalid_backoff_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_INVALID_BACKOFF));
+    let missing_auth_budget = Arc::new(MissingAuthRateBudget::new());
 
     tokio::spawn(async move {
         loop {
@@ -150,12 +156,21 @@ pub fn spawn_listener_accept_loop(
 
                             let conn_state = Arc::clone(&state);
                             let mut conn_shutdown = shutdown_rx.clone();
+                            let conn_missing_sem = Arc::clone(&missing_auth_semaphore);
+                            let conn_invalid_sem = Arc::clone(&invalid_backoff_semaphore);
+                            let conn_missing_budget = Arc::clone(&missing_auth_budget);
                             tokio::spawn(async move {
-                                let _permit = permit;
                                 let _guard = ActiveConnGuard::enter(Arc::clone(&conn_state));
                                 tokio::select! {
                                     _ = wait_for_shutdown(&mut conn_shutdown) => {}
-                                    _ = handle_client(stream, conn_state) => {}
+                                    _ = handle_client(
+                                        stream,
+                                        conn_state,
+                                        permit,
+                                        conn_missing_sem,
+                                        conn_invalid_sem,
+                                        conn_missing_budget,
+                                    ) => {}
                                 }
                             });
                         }
@@ -208,7 +223,14 @@ pub(crate) fn bind_std_loopback_listener(
     Ok((listener, port))
 }
 
-async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> std::io::Result<()> {
+async fn handle_client(
+    mut client: TcpStream,
+    state: Arc<ProxySharedState>,
+    conn_permit: OwnedSemaphorePermit,
+    missing_auth_semaphore: Arc<Semaphore>,
+    invalid_backoff_semaphore: Arc<Semaphore>,
+    missing_auth_budget: Arc<MissingAuthRateBudget>,
+) -> std::io::Result<()> {
     let _ = client.set_nodelay(true);
     let peer_ip = client
         .peer_addr()
@@ -253,22 +275,47 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
     if let Some(expected_token) = state.current_proxy_auth_token() {
         match check_proxy_auth_header(&header_lines, &expected_token) {
             ProxyAuthCheck::Valid => {
-                state.clear_auth_failures(peer_ip);
+                state.record_auth_success(peer_ip);
             }
             ProxyAuthCheck::Missing => {
-                // Normal RFC 7235 cold-start 407 challenge; never increment failure count or lock out.
+                // Normal RFC 7235 cold-start 407 challenge; release the main 512-permit slot
+                // immediately and enforce a separate soft concurrency/rate budget so an
+                // unauthenticated local flood cannot exhaust connection permits or trigger lockout.
+                drop(conn_permit);
+                let Ok(_missing_permit) = missing_auth_semaphore.try_acquire_owned() else {
+                    return Ok(());
+                };
+                if !missing_auth_budget.allow(peer_ip) {
+                    let _ = write_http_error(
+                        &mut client,
+                        503,
+                        "Service Unavailable",
+                        "Too many unauthenticated proxy challenges",
+                    )
+                    .await;
+                    return Ok(());
+                }
                 let realm = state.current_proxy_auth_realm();
                 write_proxy_auth_required(&mut client, realm.as_deref()).await?;
                 return Ok(());
             }
             ProxyAuthCheck::Invalid => {
+                // Release the main MAX_CONCURRENT_CONNECTIONS permit BEFORE sleeping on backoff
+                // so invalid-credential floods cannot hold all 512 permits while sleeping.
+                drop(conn_permit);
                 if let Some(backoff) = state.check_auth_rate_limit(peer_ip) {
-                    tokio::time::sleep(backoff).await;
+                    if let Ok(_backoff_permit) = invalid_backoff_semaphore.try_acquire_owned() {
+                        tokio::time::sleep(backoff).await;
+                    }
                     return Ok(());
                 }
                 let (should_close, backoff) = state.record_auth_failure(peer_ip);
                 if !backoff.is_zero() {
-                    tokio::time::sleep(backoff).await;
+                    if let Ok(_backoff_permit) = invalid_backoff_semaphore.try_acquire_owned() {
+                        tokio::time::sleep(backoff).await;
+                    } else if should_close {
+                        return Ok(());
+                    }
                 }
                 if should_close {
                     return Ok(());
@@ -280,6 +327,7 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
         }
     }
 
+    let _conn_permit = conn_permit;
     let workspace_id = extract_workspace_from_headers(&header_lines);
     if method.eq_ignore_ascii_case("CONNECT") {
         let strict_no_lan = has_strict_no_lan_header(&header_lines);
@@ -322,7 +370,12 @@ async fn connect_upstream_for_mode(
 ) -> std::io::Result<Option<ConnectedUpstream>> {
     let mode_rx = state.subscribe_mode_epoch();
     let initial_mode_epoch = *mode_rx.borrow();
-    let ws_policy = workspace_id.and_then(|id| state.lane_router.get_policy(id));
+    // Explicit non-`Direct` workspace policies override the global switchboard mode;
+    // workspaces with no policy or an explicit `Direct` policy follow `state.current_mode()`
+    // (connecting directly upstream when global mode is `Off`, without failing closed).
+    let ws_policy = workspace_id
+        .and_then(|id| state.lane_router.get_policy_for_isolation_id(id))
+        .filter(|pol| pol.mode != crate::lanes::WorkspaceRouteMode::Direct);
     let mut cfg = state.current_config();
     let (mode, effective_strict_no_lan, effective_first_party) = if let Some(ref pol) = ws_policy {
         if let Err(sec_err) = pol.validate_target(host, port) {
@@ -332,6 +385,8 @@ async fn connect_upstream_for_mode(
         }
         if let Some(ref custom_proxy) = pol.custom_proxy_url {
             cfg.custom_proxy_url = custom_proxy.clone();
+        } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
+            cfg.custom_proxy_url.clear();
         }
         let isolated_fp = if pol.mode == crate::lanes::WorkspaceRouteMode::Tor {
             let base = first_party
@@ -749,4 +804,216 @@ pub(super) async fn write_http_error(
         body.len()
     );
     write_with_handshake_timeout(stream, resp.as_bytes(), true).await
+}
+
+#[cfg(test)]
+mod v3_lane_and_hardening_tests {
+    use super::*;
+    use crate::lanes::{WorkspaceRouteMode, WorkspaceRoutePolicy};
+    use base64::Engine as _;
+
+    fn basic_header(user: &str, pass: &str) -> String {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+        format!("Proxy-Authorization: Basic {encoded}")
+    }
+
+    fn test_state(mode: TunnelMode, auth_token: Option<&str>) -> Arc<ProxySharedState> {
+        let (mode_epoch_tx, _) = watch::channel(1u64);
+        Arc::new(ProxySharedState {
+            mode: RwLock::new(mode),
+            config: RwLock::new(TunnelRuntimeConfig::default()),
+            doh: Arc::new(DohResolver::new("cloudflare", "")),
+            tor: Arc::new(TorEngine::new(
+                std::env::temp_dir().join("aether-v3-proxy-lane-test-tor"),
+            )),
+            lane_router: Arc::new(WorkspaceLaneRouter::new()),
+            active_connections: AtomicU32::new(0),
+            bytes_proxied: AtomicU64::new(0),
+            blocked_leaks: AtomicU64::new(0),
+            shutting_down: AtomicBool::new(false),
+            mode_epoch: AtomicU64::new(1),
+            mode_epoch_tx,
+            local_proxy_port: AtomicU16::new(0),
+            bound_proxy_ports: RwLock::new(Vec::new()),
+            proxy_auth_token: RwLock::new(auth_token.map(String::from)),
+            proxy_auth_realm: RwLock::new(Some("aether-v3-test".into())),
+            proxy_config_error: RwLock::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+        })
+    }
+
+    #[tokio::test]
+    async fn global_off_with_workspace_lanes_routes_direct_and_enforces_tor_fail_closed() {
+        // Local echo server proving direct/unbound workspaces connect upstream without failing closed.
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = echo_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4];
+                    if s.read_exact(&mut buf).await.is_ok() {
+                        let _ = s.write_all(&buf).await;
+                    }
+                });
+            }
+        });
+
+        let state = test_state(TunnelMode::Off, Some("aether:secret-pw"));
+        state
+            .lane_router
+            .set_workspace_mode("ws-research", WorkspaceRouteMode::Tor)
+            .unwrap();
+        state
+            .lane_router
+            .set_workspace_mode("ws-default", WorkspaceRouteMode::Direct)
+            .unwrap();
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let proxy_port = start_loopback_proxy(Arc::clone(&state), shutdown_rx)
+            .await
+            .unwrap();
+        state.local_proxy_port.store(proxy_port, Ordering::Release);
+        state.add_bound_proxy_port(proxy_port);
+
+        // 1. Default aether user (no ws_policy) connects directly upstream with global Off.
+        let mut s_default = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_default = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n{}\r\n\r\n",
+            basic_header("aether", "secret-pw")
+        );
+        s_default.write_all(req_default.as_bytes()).await.unwrap();
+        let mut hdr = [0u8; 64];
+        let n = s_default.read(&mut hdr).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&hdr[..n]).starts_with("HTTP/1.1 200 Connection Established"),
+            "expected 200 for unbound user in global Off, got: {}",
+            String::from_utf8_lossy(&hdr[..n])
+        );
+        s_default.write_all(b"PING").await.unwrap();
+        let mut pong = [0u8; 4];
+        s_default.read_exact(&mut pong).await.unwrap();
+        assert_eq!(&pong, b"PING");
+
+        // 2. Explicit Direct workspace (ws-ws-default) also connects directly upstream without failing closed.
+        let mut s_direct = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_direct = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n{}\r\n\r\n",
+            basic_header("ws-ws-default", "secret-pw")
+        );
+        s_direct.write_all(req_direct.as_bytes()).await.unwrap();
+        let n = s_direct.read(&mut hdr).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&hdr[..n]).starts_with("HTTP/1.1 200 Connection Established"),
+            "expected 200 for Direct workspace in global Off, got: {}",
+            String::from_utf8_lossy(&hdr[..n])
+        );
+
+        // 3. Tor workspace (ws-ws-research) blocks LAN IP with 403 AND fails closed (503) for public host while Tor is unbootstrapped!
+        let mut s_tor_lan = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_tor_lan = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n{}\r\n\r\n",
+            basic_header("ws-ws-research", "secret-pw")
+        );
+        s_tor_lan.write_all(req_tor_lan.as_bytes()).await.unwrap();
+        let mut resp_buf = [0u8; 512];
+        let n = s_tor_lan.read(&mut resp_buf).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 403 Forbidden"),
+            "Tor workspace must block loopback target with 403, got: {}",
+            String::from_utf8_lossy(&resp_buf[..n])
+        );
+
+        let mut s_tor_pub = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_tor_pub = format!(
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n{}\r\n\r\n",
+            basic_header("ws-ws-research", "secret-pw")
+        );
+        s_tor_pub.write_all(req_tor_pub.as_bytes()).await.unwrap();
+        let n = s_tor_pub.read(&mut resp_buf).await.unwrap();
+        let tor_pub_resp = String::from_utf8_lossy(&resp_buf[..n]);
+        assert!(
+            tor_pub_resp.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "Tor workspace must fail closed 503 when unbootstrapped even in global Off, got: {tor_pub_resp}"
+        );
+
+        // 4. CustomProxy workspace enforces its bound upstream policy cleanly.
+        let mut custom =
+            WorkspaceRoutePolicy::new("ws-custom", WorkspaceRouteMode::CustomProxy).unwrap();
+        custom.custom_proxy_url = Some("http://proxy.example.net:8080".into());
+        custom.block_lan_ssrf = true;
+        state.lane_router.bind_workspace(custom).unwrap();
+        let mut s_custom_lan = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_custom_lan = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n{}\r\n\r\n",
+            basic_header("ws-ws-custom", "secret-pw")
+        );
+        s_custom_lan
+            .write_all(req_custom_lan.as_bytes())
+            .await
+            .unwrap();
+        let n = s_custom_lan.read(&mut resp_buf).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 403 Forbidden"),
+            "CustomProxy workspace with block_lan_ssrf must reject loopback with 403"
+        );
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn invalid_auth_releases_connection_permit_before_backoff_sleep() {
+        // Test directly with a 1-permit main semaphore: an Invalid credential entering backoff
+        // MUST release its main connection permit BEFORE sleeping so a second request can acquire it immediately.
+        let main_sem = Arc::new(Semaphore::new(1));
+        let missing_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_MISSING_AUTH));
+        let backoff_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_INVALID_BACKOFF));
+        let missing_budget = Arc::new(MissingAuthRateBudget::new());
+        let state = test_state(TunnelMode::Off, Some("aether:secret-pw"));
+
+        // Pre-populate 4 prior failures so the next invalid attempt triggers 150ms backoff sleep.
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for _ in 0..4 {
+            let _ = state.record_auth_failure(localhost);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let permit = Arc::clone(&main_sem).try_acquire_owned().unwrap();
+        assert_eq!(main_sem.available_permits(), 0);
+
+        let state_srv = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let _ = handle_client(
+                sock,
+                state_srv,
+                permit,
+                missing_sem,
+                backoff_sem,
+                missing_budget,
+            )
+            .await;
+        });
+
+        let mut cli = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let bad_req = format!(
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n{}\r\n\r\n",
+            basic_header("aether", "wrong-pw")
+        );
+        cli.write_all(bad_req.as_bytes()).await.unwrap();
+
+        // While server_task is still sleeping its 150ms backoff, the main semaphore permit MUST
+        // already be released (well under 100ms).
+        let start = std::time::Instant::now();
+        let reacquired = tokio::time::timeout(
+            Duration::from_millis(100),
+            Arc::clone(&main_sem).acquire_owned(),
+        )
+        .await
+        .expect("main connection permit must be released before invalid-auth backoff sleep")
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        drop(reacquired);
+        let _ = server_task.await;
+    }
 }

@@ -46,46 +46,91 @@ pub fn active_proxy_url() -> Option<String> {
     ACTIVE_PROXY_URL.lock().ok().and_then(|g| g.clone())
 }
 
+/// Fail-closed `ureq::Resolver` used when a proxy URL is configured but fails parsing,
+/// guaranteeing requests NEVER silently fall through to direct clearnet DNS or TCP.
+struct FailClosedProxyResolver(String);
+
+impl ureq::Resolver for FailClosedProxyResolver {
+    fn resolve(&self, _netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Proxy configuration failed (fail-closed): {}", self.0),
+        ))
+    }
+}
+
 /// Builds or retrieves a cached `ureq::Agent` optionally routed through `proxy_url`,
-/// with explicit redirect limit.
-pub fn build_proxy_ureq_agent(
+/// returning `Err(...)` fail-closed if a non-empty `proxy_url` fails `ureq::Proxy::new`
+/// instead of silently falling back to direct clearnet.
+pub fn try_build_proxy_ureq_agent(
     proxy_url: Option<&str>,
     timeout_secs: u64,
     redirects: u32,
-) -> ureq::Agent {
+) -> Result<ureq::Agent, String> {
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let key = (raw_proxy.to_string(), timeout_secs, redirects);
         if let Ok(guard) = PROXY_AGENT_CACHE.lock() {
             if let Some(cached) = guard.get(&key) {
-                return cached.clone();
+                return Ok(cached.clone());
             }
         }
-        if let Ok(proxy) = ureq::Proxy::new(raw_proxy) {
-            let agent = ureq::AgentBuilder::new()
-                .redirects(redirects)
-                .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
-                .timeout_read(Duration::from_secs(timeout_secs.max(5)))
-                .timeout_write(Duration::from_secs(8))
-                .timeout(Duration::from_secs(timeout_secs.max(5)))
-                .proxy(proxy)
-                .build();
-            if let Ok(mut guard) = PROXY_AGENT_CACHE.lock() {
-                if guard.len() >= 16 {
-                    guard.clear();
-                }
-                guard.insert(key, agent.clone());
-            }
-            return agent;
+        let parsed_url = url::Url::parse(raw_proxy)
+            .map_err(|e| format!("Invalid proxy URL configured (fail-closed): {e}"))?;
+        if !matches!(parsed_url.scheme(), "http" | "https" | "socks5" | "socks5h")
+            || parsed_url.host_str().is_none_or(str::is_empty)
+        {
+            return Err(
+                "Invalid proxy URL configured (fail-closed): unsupported scheme or missing host"
+                    .to_string(),
+            );
         }
+        let proxy = ureq::Proxy::new(raw_proxy)
+            .map_err(|e| format!("Invalid proxy URL configured (fail-closed): {e}"))?;
+        let agent = ureq::AgentBuilder::new()
+            .redirects(redirects)
+            .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
+            .timeout_read(Duration::from_secs(timeout_secs.max(5)))
+            .timeout_write(Duration::from_secs(8))
+            .timeout(Duration::from_secs(timeout_secs.max(5)))
+            .proxy(proxy)
+            .build();
+        if let Ok(mut guard) = PROXY_AGENT_CACHE.lock() {
+            if guard.len() >= 16 {
+                guard.clear();
+            }
+            guard.insert(key, agent.clone());
+        }
+        return Ok(agent);
     }
-    ureq::AgentBuilder::new()
+    Ok(ureq::AgentBuilder::new()
         .redirects(redirects)
         .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
         .timeout_read(Duration::from_secs(timeout_secs.max(5)))
         .timeout_write(Duration::from_secs(8))
         .timeout(Duration::from_secs(timeout_secs.max(5)))
         .resolver(SsrfSafePublicResolver)
-        .build()
+        .build())
+}
+
+/// Builds or retrieves a cached `ureq::Agent` optionally routed through `proxy_url`,
+/// with explicit redirect limit. If a non-empty `proxy_url` fails to parse, returns a
+/// fail-closed agent whose resolver rejects all requests rather than leaking direct clearnet.
+pub fn build_proxy_ureq_agent(
+    proxy_url: Option<&str>,
+    timeout_secs: u64,
+    redirects: u32,
+) -> ureq::Agent {
+    match try_build_proxy_ureq_agent(proxy_url, timeout_secs, redirects) {
+        Ok(agent) => agent,
+        Err(err) => ureq::AgentBuilder::new()
+            .redirects(redirects)
+            .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
+            .timeout_read(Duration::from_secs(timeout_secs.max(5)))
+            .timeout_write(Duration::from_secs(8))
+            .timeout(Duration::from_secs(timeout_secs.max(5)))
+            .resolver(FailClosedProxyResolver(err))
+            .build(),
+    }
 }
 
 /// Verifies that all resolved socket addresses for a local/loopback target are strictly
@@ -443,4 +488,42 @@ pub(super) fn validate_public_http_url_with_proxy(
         return Err("Host resolved to no IP addresses".into());
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod fail_closed_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_proxy_url_fails_closed_without_direct_clearnet_fallback() {
+        for bad_url in [
+            "http://[::1:invalid-proxy-url",
+            "ftp://127.0.0.1:8080",
+            "http://127.0.0.1:99999",
+            "http://",
+        ] {
+            let err = try_build_proxy_ureq_agent(Some(bad_url), 5, 0)
+                .expect_err("malformed proxy URL must return Err");
+            assert!(
+                err.contains("fail-closed"),
+                "expected fail-closed error for {bad_url}, got: {err}"
+            );
+
+            let agent = build_proxy_ureq_agent(Some(bad_url), 5, 0);
+            for target in ["https://example.com/", "https://1.1.1.1/"] {
+                let req_err = agent.get(target).call().expect_err(
+                    "fail-closed agent must reject requests instead of hitting clearnet",
+                );
+                let msg = req_err.to_string();
+                assert!(
+                    msg.contains("fail-closed"),
+                    "expected fail-closed error for {bad_url} -> {target}, got: {msg}"
+                );
+            }
+        }
+
+        // Valid proxy URL and None still succeed normally.
+        assert!(try_build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 5, 0).is_ok());
+        assert!(try_build_proxy_ureq_agent(None, 5, 0).is_ok());
+    }
 }

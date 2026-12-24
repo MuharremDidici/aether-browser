@@ -50,7 +50,14 @@ impl AppRuntime {
             .tunnel
             .as_ref()
             .is_some_and(|t| t.status().mode == TunnelMode::Tor);
+        let has_private_ws_lane = self
+            .tunnel
+            .as_ref()
+            .is_some_and(|t| t.has_active_tor_or_proxy_workspace_lane());
         translator::set_active_proxy_mode(self.active_http_proxy_url(), is_tor);
+        crate::webview2_hooks::resource_filter::set_workspace_private_lane_active(
+            has_private_ws_lane,
+        );
     }
 
     pub fn sync_shortcuts_and_locale(&self, overrides: &HashMap<String, String>, language: &str) {

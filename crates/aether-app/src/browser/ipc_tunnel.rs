@@ -79,6 +79,29 @@ pub(crate) fn parse_tunnel_config_update(
     Ok((parsed.sanitized(), mode_in_patch))
 }
 
+const WIREGUARD_UNIMPLEMENTED_ERR: &str =
+    "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
+
+/// Returns `true` when `raw` carries redacted proxy credentials (`***:***`, `***@`, or
+/// URL userinfo equal to `"***"`) echoed back from the UI settings payload.
+pub(crate) fn custom_proxy_url_has_redacted_credentials(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.contains("***:***") || trimmed.contains("***@") {
+        return true;
+    }
+    url::Url::parse(trimmed)
+        .is_ok_and(|parsed| parsed.username() == "***" || parsed.password() == Some("***"))
+}
+
+pub(crate) fn should_reconcile_workspace_lane_change(
+    had_active_lanes: bool,
+    has_active_lanes: bool,
+    prev_mode: Option<WorkspaceRouteMode>,
+    next_mode: Option<WorkspaceRouteMode>,
+) -> bool {
+    had_active_lanes != has_active_lanes || prev_mode != next_mode
+}
+
 /// Parses and validates a `tunnel:set-workspace-lane` IPC payload into a `WorkspaceRoutePolicy`,
 /// optionally falling back to persisted `settings.tunnel.custom_proxy_url` for `custom-proxy`.
 pub(crate) fn parse_workspace_lane_arg_with_fallback(
@@ -101,9 +124,12 @@ pub(crate) fn parse_workspace_lane_arg_with_fallback(
         .ok_or_else(|| "mode is required for tunnel:set-workspace-lane".to_string())?;
     let mode = WorkspaceRouteMode::parse_str(mode_raw).ok_or_else(|| {
         format!(
-            "Invalid workspace route mode '{mode_raw}'; expected 'direct', 'doh3-only', 'dpi-ech-bypass', 'tor', 'wire-guard', or 'custom-proxy'"
+            "Invalid workspace route mode '{mode_raw}'; expected 'direct', 'doh3-only', 'dpi-ech-bypass', 'tor', or 'custom-proxy'"
         )
     })?;
+    if mode == WorkspaceRouteMode::WireGuard {
+        return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
+    }
     let mut policy = WorkspaceRoutePolicy::new(workspace_id, mode)?;
     if let Some(block_lan) = obj.get("blockLanSsrf").and_then(|v| v.as_bool()) {
         policy.block_lan_ssrf = block_lan;
@@ -116,16 +142,17 @@ pub(crate) fn parse_workspace_lane_arg_with_fallback(
     }
     if let Some(custom_proxy) = obj.get("customProxyUrl").and_then(|v| v.as_str()) {
         let trimmed = custom_proxy.trim();
-        policy.custom_proxy_url = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
+        policy.custom_proxy_url =
+            if trimmed.is_empty() || custom_proxy_url_has_redacted_credentials(trimmed) {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
     }
     if mode == WorkspaceRouteMode::CustomProxy && policy.custom_proxy_url.is_none() {
         policy.custom_proxy_url = fallback_custom_proxy_url
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !custom_proxy_url_has_redacted_credentials(s))
             .map(String::from);
     }
     if let Some(country) = obj.get("torExitCountry").and_then(|v| v.as_str()) {
@@ -375,19 +402,24 @@ impl BrowserEngine {
                 Ok(json!(tunnel.list_workspace_lanes()))
             }
             "tunnel:set-workspace-lane" => {
-                let Some(ref tunnel) = self.tunnel else {
+                let Some(tunnel) = self.tunnel.clone() else {
                     return Some(Err("Tunnel engine is unavailable".into()));
                 };
                 let fallback_custom_proxy = {
                     let storage = self.storage_lock();
                     storage.settings_ref().tunnel.custom_proxy_url.clone()
                 };
-                match parse_workspace_lane_arg_with_fallback(
+                let had_active_lanes = tunnel.has_active_workspace_lanes();
+                let parsed = parse_workspace_lane_arg_with_fallback(
                     args,
                     Some(fallback_custom_proxy.as_str()),
-                )
-                .and_then(|pol| tunnel.set_workspace_lane(pol))
-                {
+                );
+                let prev_mode = parsed
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| tunnel.get_workspace_lane(&p.workspace_id))
+                    .map(|p| p.mode);
+                match parsed.and_then(|pol| tunnel.set_workspace_lane(pol)) {
                     Ok(policy) => {
                         let mut changed = false;
                         for ws in &mut self.tab_state.workspaces {
@@ -408,17 +440,34 @@ impl BrowserEngine {
                                     deleted_workspace_id: None,
                                 });
                         }
+                        let status = tunnel.status();
+                        let has_active_lanes = tunnel.has_active_workspace_lanes();
+                        self.set_effective_proxy_port(status.proxy_port);
+                        if should_reconcile_workspace_lane_change(
+                            had_active_lanes,
+                            has_active_lanes,
+                            prev_mode,
+                            Some(policy.mode),
+                        ) {
+                            self.reconcile_tunnel_tab_migration(
+                                status.mode,
+                                status.proxy_port,
+                                window,
+                            );
+                        }
                         Ok(json!(policy))
                     }
                     Err(err) => Err(err),
                 }
             }
             "tunnel:remove-workspace-lane" => {
-                let Some(ref tunnel) = self.tunnel else {
+                let Some(tunnel) = self.tunnel.clone() else {
                     return Some(Err("Tunnel engine is unavailable".into()));
                 };
                 match parse_workspace_id_arg(args) {
                     Ok(ws_id) => {
+                        let had_active_lanes = tunnel.has_active_workspace_lanes();
+                        let prev_mode = tunnel.get_workspace_lane(&ws_id).map(|p| p.mode);
                         let removed = tunnel.remove_workspace_lane(&ws_id);
                         let mut changed = false;
                         for ws in &mut self.tab_state.workspaces {
@@ -438,6 +487,23 @@ impl BrowserEngine {
                                     workspaces: self.tab_state.workspaces.clone(),
                                     deleted_workspace_id: None,
                                 });
+                        }
+                        let status = tunnel.status();
+                        let has_active_lanes = tunnel.has_active_workspace_lanes();
+                        self.set_effective_proxy_port(status.proxy_port);
+                        if removed
+                            || should_reconcile_workspace_lane_change(
+                                had_active_lanes,
+                                has_active_lanes,
+                                prev_mode,
+                                None,
+                            )
+                        {
+                            self.reconcile_tunnel_tab_migration(
+                                status.mode,
+                                status.proxy_port,
+                                window,
+                            );
                         }
                         Ok(json!({ "ok": removed, "workspaceId": ws_id }))
                     }
@@ -690,5 +756,77 @@ mod tests {
             "research"
         );
         assert!(parse_workspace_id_arg(&[json!("   ")]).is_err());
+    }
+
+    #[test]
+    fn workspace_lane_ipc_rejects_wireguard_and_falls_back_on_redacted_proxy_credentials() {
+        for wg in ["wire-guard", "wireguard", "wg", "WG"] {
+            let err = parse_workspace_lane_arg(&[json!({
+                "workspaceId": "ws-work",
+                "mode": wg
+            })])
+            .unwrap_err();
+            assert!(
+                err.contains("WireGuard"),
+                "expected WireGuard rejection for '{wg}', got: {err}"
+            );
+        }
+
+        let real_stored = "socks5h://alice:real-secret@proxy.example.net:1080";
+        for redacted in [
+            "socks5h://***:***@proxy.example.net:1080",
+            "socks5h://***@proxy.example.net:1080",
+            "http://user:***@proxy.example.net:8080",
+            "http://***:pass@proxy.example.net:8080",
+        ] {
+            assert!(custom_proxy_url_has_redacted_credentials(redacted));
+            let pol = parse_workspace_lane_arg_with_fallback(
+                &[json!({
+                    "workspaceId": "ws-dev",
+                    "mode": "custom-proxy",
+                    "customProxyUrl": redacted
+                })],
+                Some(real_stored),
+            )
+            .expect("redacted IPC URL must fall back to unredacted stored proxy URL");
+            assert_eq!(pol.custom_proxy_url.as_deref(), Some(real_stored));
+        }
+
+        // If IPC sends redacted credentials and fallback is also empty/redacted, fail closed.
+        assert!(parse_workspace_lane_arg_with_fallback(
+            &[json!({
+                "workspaceId": "ws-dev",
+                "mode": "custom-proxy",
+                "customProxyUrl": "socks5h://***:***@proxy.example.net:1080"
+            })],
+            Some("socks5h://***:***@proxy.example.net:1080"),
+        )
+        .is_err());
+
+        // Reconciliation trigger matrix
+        assert!(should_reconcile_workspace_lane_change(
+            false,
+            true,
+            None,
+            Some(WorkspaceRouteMode::Tor)
+        ));
+        assert!(should_reconcile_workspace_lane_change(
+            true,
+            false,
+            Some(WorkspaceRouteMode::Tor),
+            None
+        ));
+        assert!(should_reconcile_workspace_lane_change(
+            true,
+            true,
+            Some(WorkspaceRouteMode::Doh3Only),
+            Some(WorkspaceRouteMode::Tor)
+        ));
+        assert!(!should_reconcile_workspace_lane_change(
+            true,
+            true,
+            Some(WorkspaceRouteMode::Tor),
+            Some(WorkspaceRouteMode::Tor)
+        ));
     }
 }

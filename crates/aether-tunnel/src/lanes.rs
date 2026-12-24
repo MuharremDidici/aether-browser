@@ -352,6 +352,55 @@ impl WorkspaceLaneRouter {
         Some(policy)
     }
 
+    /// Resolves an explicit workspace route binding from an identifier extracted out of a
+    /// `Proxy-Authorization` `ws-<id>` username. Checks exact `extracted_id` first (e.g.
+    /// `"ws-work"` from `"ws-ws-work"`, or `"research"` from `"ws-research"`), and falls back
+    /// to `"ws-<id>"` when `extracted_id` does not already carry the `"ws-"` prefix.
+    pub fn get_policy_for_isolation_id(&self, extracted_id: &str) -> Option<WorkspaceRoutePolicy> {
+        let id = normalize_workspace_id(extracted_id).ok()?;
+        if let Some(pol) = self.get_policy(&id) {
+            return Some(pol);
+        }
+        if !id.starts_with("ws-") {
+            let prefixed = format!("ws-{id}");
+            if prefixed.len() <= 64 {
+                return self.get_policy(&prefixed);
+            }
+        }
+        None
+    }
+
+    /// Returns `true` when at least one workspace has an explicit non-`Direct` lane bound.
+    pub fn has_active_non_direct_lane(&self) -> bool {
+        self.bindings
+            .read()
+            .map(|g| g.values().any(|p| p.mode != WorkspaceRouteMode::Direct))
+            .unwrap_or(false)
+    }
+
+    /// Returns `true` when at least one workspace has an explicit `Tor` or `CustomProxy` lane bound.
+    pub fn has_active_tor_or_proxy_lane(&self) -> bool {
+        self.bindings
+            .read()
+            .map(|g| {
+                g.values().any(|p| {
+                    matches!(
+                        p.mode,
+                        WorkspaceRouteMode::Tor | WorkspaceRouteMode::CustomProxy
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns `true` when at least one workspace has an explicit binding for `mode`.
+    pub fn has_active_mode(&self, mode: WorkspaceRouteMode) -> bool {
+        self.bindings
+            .read()
+            .map(|g| g.values().any(|p| p.mode == mode))
+            .unwrap_or(false)
+    }
+
     /// Returns the effective `WorkspaceRoutePolicy` for `workspace_id`, falling back to
     /// a safe `Direct` policy (with `block_lan_ssrf = true`) if not explicitly bound.
     pub fn policy_for(&self, workspace_id: &str) -> WorkspaceRoutePolicy {
@@ -550,7 +599,7 @@ pub fn extract_workspace_from_proxy_auth_header(header_value: &str) -> Option<St
     if !scheme.eq_ignore_ascii_case("basic") || encoded.is_empty() {
         return None;
     }
-    let decoded_bytes = B64.decode(encoded).ok()?;
+    let decoded_bytes = zeroize::Zeroizing::new(B64.decode(encoded).ok()?);
     let decoded = std::str::from_utf8(&decoded_bytes).ok()?;
     let username = decoded.split(':').next()?;
     parse_workspace_isolation_key(username)
@@ -756,5 +805,59 @@ mod tests {
             Some("work")
         );
         assert!(parse_workspace_isolation_key("bad user").is_none());
+    }
+
+    #[test]
+    fn isolation_lookup_and_active_lane_queries_handle_ws_prefixed_ids() {
+        let router = WorkspaceLaneRouter::new();
+        assert!(!router.has_active_non_direct_lane());
+        assert!(!router.has_active_tor_or_proxy_lane());
+
+        router
+            .set_workspace_mode("ws-default", WorkspaceRouteMode::Direct)
+            .unwrap();
+        assert!(!router.has_active_non_direct_lane());
+        assert!(!router.has_active_tor_or_proxy_lane());
+
+        router
+            .set_workspace_mode("ws-work", WorkspaceRouteMode::Doh3Only)
+            .unwrap();
+        assert!(router.has_active_non_direct_lane());
+        assert!(!router.has_active_tor_or_proxy_lane());
+
+        // Both exact extracted `"ws-work"` (from `"ws-ws-work"`) and stripped `"work"` (from `"ws-work"`) resolve.
+        assert_eq!(
+            router
+                .get_policy_for_isolation_id("ws-work")
+                .map(|p| p.mode),
+            Some(WorkspaceRouteMode::Doh3Only)
+        );
+        assert_eq!(
+            router.get_policy_for_isolation_id("work").map(|p| p.mode),
+            Some(WorkspaceRouteMode::Doh3Only)
+        );
+
+        // When both `"work"` and `"ws-work"` exist, exact match wins without collision.
+        router
+            .set_workspace_mode("work", WorkspaceRouteMode::Tor)
+            .unwrap();
+        assert!(router.has_active_tor_or_proxy_lane());
+        assert!(router.has_active_mode(WorkspaceRouteMode::Tor));
+        assert_eq!(
+            router.get_policy_for_isolation_id("work").map(|p| p.mode),
+            Some(WorkspaceRouteMode::Tor)
+        );
+        assert_eq!(
+            router
+                .get_policy_for_isolation_id("ws-work")
+                .map(|p| p.mode),
+            Some(WorkspaceRouteMode::Doh3Only)
+        );
+
+        let double_prefixed = format!("Basic {}", B64.encode("ws-ws-work:secret"));
+        assert_eq!(
+            extract_workspace_from_proxy_auth_header(&double_prefixed).as_deref(),
+            Some("ws-work")
+        );
     }
 }

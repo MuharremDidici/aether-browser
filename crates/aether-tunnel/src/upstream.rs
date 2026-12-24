@@ -299,6 +299,26 @@ pub async fn connect_via_upstream_ports(
     .await
 }
 
+/// Typed error returned by upstream proxy connection attempts so callers can handle
+/// strict no-LAN policy blocks without fragile string matching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamConnectError {
+    /// Upstream proxy host or resolved IP was blocked by strict no-LAN SSRF policy.
+    BlockedByNoLan(String),
+    /// Any other upstream validation, DNS/DoH, TCP, TLS, or SOCKS5/HTTP CONNECT failure.
+    Other(String),
+}
+
+impl fmt::Display for UpstreamConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockedByNoLan(msg) | Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for UpstreamConnectError {}
+
 pub async fn connect_via_upstream_ports_with_policy(
     cfg: &UpstreamProxyConfig,
     target_host: &str,
@@ -307,8 +327,30 @@ pub async fn connect_via_upstream_ports_with_policy(
     local_proxy_ports: &[u16],
     block_private: bool,
 ) -> Result<UpstreamStream, String> {
+    connect_via_upstream_ports_with_policy_typed(
+        cfg,
+        target_host,
+        target_port,
+        doh,
+        local_proxy_ports,
+        block_private,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn connect_via_upstream_ports_with_policy_typed(
+    cfg: &UpstreamProxyConfig,
+    target_host: &str,
+    target_port: u16,
+    doh: &DohResolver,
+    local_proxy_ports: &[u16],
+    block_private: bool,
+) -> Result<UpstreamStream, UpstreamConnectError> {
     if cfg.is_self_loop_ports(local_proxy_ports) {
-        return Err("Upstream proxy cannot point to Aether's local proxy port".into());
+        return Err(UpstreamConnectError::Other(
+            "Upstream proxy cannot point to Aether's local proxy port".into(),
+        ));
     }
 
     let clean_target = target_host
@@ -321,23 +363,32 @@ pub async fn connect_via_upstream_ports_with_policy(
             .chars()
             .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control() || c.is_whitespace())
     {
-        return Err("Invalid tunnel target".into());
+        return Err(UpstreamConnectError::Other("Invalid tunnel target".into()));
     }
     if clean_target.parse::<IpAddr>().is_err() && !is_valid_hostname(clean_target) {
-        return Err("Invalid tunnel target hostname".into());
+        return Err(UpstreamConnectError::Other(
+            "Invalid tunnel target hostname".into(),
+        ));
     }
 
     let tcp = connect_proxy_tcp(cfg, doh, local_proxy_ports, block_private).await?;
     let mut stream = match cfg.scheme {
         UpstreamProxyScheme::Https => {
             let connector = build_strict_tls_connector();
-            let server_name = ServerName::try_from(cfg.host.clone())
-                .map_err(|_| "Invalid TLS server name for HTTPS proxy".to_string())?;
+            let server_name = ServerName::try_from(cfg.host.clone()).map_err(|_| {
+                UpstreamConnectError::Other("Invalid TLS server name for HTTPS proxy".to_string())
+            })?;
             let tls =
                 tokio::time::timeout(UPSTREAM_IO_TIMEOUT, connector.connect(server_name, tcp))
                     .await
-                    .map_err(|_| "HTTPS proxy TLS handshake timeout".to_string())?
-                    .map_err(|e| format!("HTTPS proxy TLS handshake failed: {e}"))?;
+                    .map_err(|_| {
+                        UpstreamConnectError::Other("HTTPS proxy TLS handshake timeout".to_string())
+                    })?
+                    .map_err(|e| {
+                        UpstreamConnectError::Other(format!(
+                            "HTTPS proxy TLS handshake failed: {e}"
+                        ))
+                    })?;
             UpstreamStream::tls(tls)
         }
         UpstreamProxyScheme::Socks5 | UpstreamProxyScheme::Http => UpstreamStream::plain(tcp),
@@ -354,7 +405,8 @@ pub async fn connect_via_upstream_ports_with_policy(
         }
     })
     .await
-    .map_err(|_| "Upstream proxy handshake timeout".to_string())??;
+    .map_err(|_| UpstreamConnectError::Other("Upstream proxy handshake timeout".to_string()))?
+    .map_err(UpstreamConnectError::Other)?;
 
     Ok(stream)
 }
@@ -364,42 +416,66 @@ async fn connect_proxy_tcp(
     doh: &DohResolver,
     local_proxy_ports: &[u16],
     block_private: bool,
-) -> Result<TcpStream, String> {
+) -> Result<TcpStream, UpstreamConnectError> {
     if let Ok(ip) = cfg.host.parse::<IpAddr>() {
         let addr = SocketAddr::new(ip, cfg.port);
-        check_resolved_socket_addr_ports(addr, local_proxy_ports)
-            .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
+        check_resolved_socket_addr_ports(addr, local_proxy_ports).map_err(|e| {
+            UpstreamConnectError::Other(format!("Upstream proxy target blocked: {e}"))
+        })?;
         if block_private && is_blocked_ip(ip) {
-            return Err(format!(
+            return Err(UpstreamConnectError::BlockedByNoLan(format!(
                 "Upstream proxy target blocked: private/local IP {ip} blocked by strict no-LAN policy"
-            ));
+            )));
         }
         let stream = tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr))
             .await
-            .map_err(|_| "Upstream proxy connect timeout".to_string())?
-            .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+            .map_err(|_| UpstreamConnectError::Other("Upstream proxy connect timeout".to_string()))?
+            .map_err(|e| {
+                UpstreamConnectError::Other(format!("Upstream proxy connect failed: {e}"))
+            })?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
     }
 
     if !is_lan_or_local_host(&cfg.host) {
-        let ips = if doh.is_enabled() {
-            doh.resolve_host(&cfg.host)
-                .await
-                .map_err(|e| format!("DoH resolution failed for upstream proxy: {e}"))?
+        let ips: Vec<IpAddr> = if doh.is_enabled() {
+            doh.resolve_host(&cfg.host).await.map_err(|e| {
+                UpstreamConnectError::Other(format!(
+                    "DoH resolution failed for upstream proxy: {e}"
+                ))
+            })?
         } else {
             tokio::time::timeout(
                 UPSTREAM_IO_TIMEOUT,
                 tokio::net::lookup_host((cfg.host.as_str(), cfg.port)),
             )
             .await
-            .map_err(|_| "Upstream proxy DNS lookup timeout".to_string())?
-            .map_err(|e| format!("Upstream proxy DNS lookup failed: {e}"))?
+            .map_err(|_| {
+                UpstreamConnectError::Other("Upstream proxy DNS lookup timeout".to_string())
+            })?
+            .map_err(|e| {
+                UpstreamConnectError::Other(format!("Upstream proxy DNS lookup failed: {e}"))
+            })?
             .map(|a| a.ip())
             .collect()
         };
         if ips.is_empty() {
-            return Err("Resolution returned no IPs for upstream proxy".into());
+            return Err(UpstreamConnectError::Other(
+                "Resolution returned no IPs for upstream proxy".into(),
+            ));
+        }
+        if block_private {
+            for &ip in &ips {
+                check_resolved_socket_addr_ports(SocketAddr::new(ip, cfg.port), local_proxy_ports)
+                    .map_err(|e| {
+                        UpstreamConnectError::Other(format!("Upstream proxy target blocked: {e}"))
+                    })?;
+                if is_blocked_ip(ip) {
+                    return Err(UpstreamConnectError::BlockedByNoLan(format!(
+                        "Upstream proxy target blocked: private/local IP {ip} blocked by strict no-LAN policy"
+                    )));
+                }
+            }
         }
         let stream = connect_ips_happy_eyeballs_ports_with_policy(
             &ips,
@@ -408,16 +484,16 @@ async fn connect_proxy_tcp(
             block_private,
         )
         .await
-        .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+        .map_err(|e| UpstreamConnectError::Other(format!("Upstream proxy connect failed: {e}")))?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
     }
 
     if block_private {
-        return Err(format!(
+        return Err(UpstreamConnectError::BlockedByNoLan(format!(
             "Upstream proxy target blocked: private/local host {} blocked by strict no-LAN policy",
             cfg.host
-        ));
+        )));
     }
 
     let addrs: Vec<SocketAddr> = tokio::time::timeout(
@@ -425,29 +501,31 @@ async fn connect_proxy_tcp(
         tokio::net::lookup_host((cfg.host.as_str(), cfg.port)),
     )
     .await
-    .map_err(|_| "Upstream proxy DNS lookup timeout".to_string())?
-    .map_err(|e| format!("Upstream proxy DNS lookup failed: {e}"))?
+    .map_err(|_| UpstreamConnectError::Other("Upstream proxy DNS lookup timeout".to_string()))?
+    .map_err(|e| UpstreamConnectError::Other(format!("Upstream proxy DNS lookup failed: {e}")))?
     .collect();
     if addrs.is_empty() {
-        return Err("Upstream proxy DNS lookup returned no addresses".into());
+        return Err(UpstreamConnectError::Other(
+            "Upstream proxy DNS lookup returned no addresses".into(),
+        ));
     }
-    let mut last_err = String::from("Upstream proxy connect failed");
+    let mut last_err = UpstreamConnectError::Other(String::from("Upstream proxy connect failed"));
     for addr in addrs {
-        check_resolved_socket_addr_ports(addr, local_proxy_ports)
-            .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
-        if block_private && is_blocked_ip(addr.ip()) {
-            return Err(format!(
-                "Upstream proxy target blocked: private/local IP {} blocked by strict no-LAN policy",
-                addr.ip()
-            ));
-        }
+        check_resolved_socket_addr_ports(addr, local_proxy_ports).map_err(|e| {
+            UpstreamConnectError::Other(format!("Upstream proxy target blocked: {e}"))
+        })?;
         match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
-            Ok(Err(e)) => last_err = format!("Upstream proxy connect failed: {e}"),
-            Err(_) => last_err = "Upstream proxy connect timeout".to_string(),
+            Ok(Err(e)) => {
+                last_err =
+                    UpstreamConnectError::Other(format!("Upstream proxy connect failed: {e}"));
+            }
+            Err(_) => {
+                last_err = UpstreamConnectError::Other("Upstream proxy connect timeout".to_string())
+            }
         }
     }
     Err(last_err)
@@ -954,6 +1032,22 @@ mod tests {
             "http://localhost:8080",
         ] {
             let cfg = parse_upstream_proxy_url(raw).unwrap();
+            let Err(typed_err) = connect_via_upstream_ports_with_policy_typed(
+                &cfg,
+                "example.com",
+                443,
+                &doh,
+                &[47189],
+                true,
+            )
+            .await
+            else {
+                panic!("strict_no_lan must block private/local upstream proxy: {raw}");
+            };
+            assert!(
+                matches!(typed_err, UpstreamConnectError::BlockedByNoLan(_)),
+                "expected UpstreamConnectError::BlockedByNoLan for {raw}, got: {typed_err:?}"
+            );
             let Err(err) = connect_via_upstream_ports_with_policy(
                 &cfg,
                 "example.com",

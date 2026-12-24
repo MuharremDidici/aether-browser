@@ -31,6 +31,34 @@ pub(crate) fn should_release_managed_env(has_env: bool, live_controllers: usize)
     has_env && live_controllers == 0
 }
 
+/// Classifies whether a cached `ManagedEnv` can be determined exited without probing an OS PID:
+/// - `Some(true)` if `exited_flag` is already set, or if `browser_pid == 0 && live_controllers == 0`
+///   (no controller ever recorded a valid PID on this environment, so it cannot be verified live).
+/// - `Some(false)` if `browser_pid == 0 && live_controllers > 0` (active controllers still live).
+/// - `None` if `browser_pid != 0` and the caller must probe OS process liveness.
+pub(crate) fn classify_managed_env_exit_without_pid_probe(
+    exited_flag: bool,
+    browser_pid: u32,
+    live_controllers: usize,
+) -> Option<bool> {
+    if exited_flag {
+        return Some(true);
+    }
+    if browser_pid == 0 {
+        return Some(live_controllers == 0);
+    }
+    None
+}
+
+/// Returns `true` when controller creation failed on a reused cached environment with zero live
+/// controllers, meaning the caller should invalidate that environment and retry once cleanly.
+pub(crate) fn should_retry_stale_cached_env(
+    reused_cached_env: bool,
+    live_controllers: usize,
+) -> bool {
+    reused_cached_env && live_controllers == 0
+}
+
 /// Custom scheme registration descriptor for `ICoreWebView2EnvironmentOptions4`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomSchemeConfig {

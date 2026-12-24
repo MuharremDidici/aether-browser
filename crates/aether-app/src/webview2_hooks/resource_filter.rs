@@ -10,6 +10,26 @@ use tao::event_loop::EventLoopProxy;
 
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
 static SHIELD_COSMETIC_GENERATION: AtomicU64 = AtomicU64::new(1);
+static WORKSPACE_PRIVATE_LANE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_LANE_ROUTER: LazyLock<
+    Mutex<Option<std::sync::Weak<aether_tunnel::WorkspaceLaneRouter>>>,
+> = LazyLock::new(|| Mutex::new(None));
+
+/// Updates whether any workspace currently has an active `Tor` or `CustomProxy` lane,
+/// disabling clearnet CNAME DoH probes so workspace-tunneled hostnames never leak over ISP DNS.
+pub(crate) fn set_workspace_private_lane_active(active: bool) {
+    WORKSPACE_PRIVATE_LANE_ACTIVE.store(active, Ordering::Release);
+}
+
+/// Registers a weak handle to the active `WorkspaceLaneRouter` so CNAME DoH checks
+/// observe per-workspace `Tor`/`CustomProxy` lane bindings immediately across all callers.
+pub(crate) fn bind_cname_doh_lane_router(
+    router: Option<std::sync::Weak<aether_tunnel::WorkspaceLaneRouter>>,
+) {
+    if let Ok(mut guard) = ACTIVE_LANE_ROUTER.lock() {
+        *guard = router;
+    }
+}
 
 const MAX_CNAME_CACHE_ENTRIES: usize = 2048;
 const CNAME_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -356,8 +376,17 @@ fn build_blocked_204_headers() -> &'static str {
     "Access-Control-Allow-Origin: *\r\nCache-Control: no-store"
 }
 
-fn should_skip_cname_doh_for_proxy() -> bool {
-    crate::translator::is_proxy_or_tor_active()
+pub(crate) fn should_skip_cname_doh_for_proxy() -> bool {
+    if crate::translator::is_proxy_or_tor_active()
+        || WORKSPACE_PRIVATE_LANE_ACTIVE.load(Ordering::Acquire)
+    {
+        return true;
+    }
+    ACTIVE_LANE_ROUTER
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|w| w.upgrade()))
+        .is_some_and(|router| router.has_active_tor_or_proxy_lane())
 }
 
 fn resolve_cname_chain_via_doh(
@@ -1632,5 +1661,57 @@ mod tests {
 
         crate::translator::set_active_proxy_mode(None, false);
         assert!(!should_skip_cname_doh_for_proxy());
+    }
+
+    #[test]
+    fn cname_doh_skips_when_any_workspace_has_active_tor_or_custom_proxy_lane() {
+        use aether_tunnel::{WorkspaceLaneRouter, WorkspaceRouteMode, WorkspaceRoutePolicy};
+
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                crate::translator::set_active_proxy_mode(None, false);
+                set_workspace_private_lane_active(false);
+                bind_cname_doh_lane_router(None);
+            }
+        }
+        let _reset = ResetGuard;
+
+        crate::translator::set_active_proxy_mode(None, false);
+        set_workspace_private_lane_active(false);
+        let router = Arc::new(WorkspaceLaneRouter::new());
+        bind_cname_doh_lane_router(Some(Arc::downgrade(&router)));
+
+        assert!(!should_skip_cname_doh_for_proxy());
+
+        // Direct / DoH3-only lanes do not force CNAME DoH skip on their own.
+        router
+            .set_workspace_mode("ws-work", WorkspaceRouteMode::Doh3Only)
+            .unwrap();
+        assert!(!should_skip_cname_doh_for_proxy());
+
+        // Binding a Tor workspace lane immediately skips clearnet CNAME DoH even with global mode Off.
+        router
+            .set_workspace_mode("ws-research", WorkspaceRouteMode::Tor)
+            .unwrap();
+        assert!(should_skip_cname_doh_for_proxy());
+        assert!(resolve_cname_chain_via_doh("tracker.example", "cloudflare", "").is_none());
+
+        router.unbind_workspace("ws-research");
+        assert!(!should_skip_cname_doh_for_proxy());
+
+        // Binding a CustomProxy workspace lane also skips clearnet CNAME DoH.
+        let mut custom =
+            WorkspaceRoutePolicy::new("ws-dev", WorkspaceRouteMode::CustomProxy).unwrap();
+        custom.custom_proxy_url = Some("socks5h://proxy.example.net:1080".into());
+        router.bind_workspace(custom).unwrap();
+        assert!(should_skip_cname_doh_for_proxy());
+
+        router.unbind_workspace("ws-dev");
+        assert!(!should_skip_cname_doh_for_proxy());
+
+        // Explicit flag fallback also works independently.
+        set_workspace_private_lane_active(true);
+        assert!(should_skip_cname_doh_for_proxy());
     }
 }

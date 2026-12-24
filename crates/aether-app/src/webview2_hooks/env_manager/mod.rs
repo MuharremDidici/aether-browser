@@ -32,8 +32,9 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use config::{
-    env_custom_schemes, resolve_com_completion, should_release_managed_env, ManagedEnvKind,
-    CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
+    classify_managed_env_exit_without_pid_probe, env_custom_schemes, resolve_com_completion,
+    should_release_managed_env, should_retry_stale_cached_env, ManagedEnvKind, CHROME_PROFILE_NAME,
+    MAX_PUMP_MSGS_PER_SLICE,
 };
 pub use config::{
     ChromeWebViewSpec, CustomSchemeConfig, TabEnvConfig, TabWebViewSpec,
@@ -48,7 +49,10 @@ pub(crate) use profile::{
 #[cfg(target_os = "windows")]
 pub use win_lifecycle::wait_for_browser_pid_exit;
 #[cfg(target_os = "windows")]
-pub use win_manager::SharedTabEnvManager;
+pub use win_manager::{
+    take_or_create_tab_webview_unlocked, wait_for_envs_shutdown, warm_spare_if_idle_unlocked,
+    SharedTabEnvManager,
+};
 #[cfg(target_os = "windows")]
 pub use win_webview::{set_webview_transparent_background, AetherWebView};
 

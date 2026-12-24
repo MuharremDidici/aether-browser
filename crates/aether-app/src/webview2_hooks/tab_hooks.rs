@@ -21,6 +21,23 @@ pub(crate) fn map_process_failed_kind_raw(kind_raw: i32) -> Option<&'static str>
     }
 }
 
+/// Builds the per-workspace `Proxy-Authorization` Basic username (`ws-<id>`) supplied by
+/// WebView2's `BasicAuthenticationRequested` handler so the local switchboard proxy routes
+/// each workspace through its bound lane without credential collisions across profiles.
+pub(crate) fn proxy_auth_username_for_workspace(workspace_id: &str) -> String {
+    let clean = workspace_id.trim().to_ascii_lowercase();
+    if !clean.is_empty()
+        && clean.len() <= 64
+        && clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        format!("ws-{clean}")
+    } else {
+        "aether".to_string()
+    }
+}
+
 /// Validates that a WebView2 `BasicAuthenticationRequested` challenge exactly matches
 /// `Basic realm="{realm}"` for the local per-session proxy, rejecting all other realms/sites.
 pub(crate) fn challenge_matches_proxy_realm(challenge: &str, realm: &str) -> bool {
@@ -144,7 +161,7 @@ mod imp {
         StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler,
         WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     };
-    use windows::core::{w, Interface, HSTRING, PWSTR};
+    use windows::core::{Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -407,6 +424,7 @@ mod imp {
                 let _ = core.add_WebMessageReceived(&link_msg_handler, &mut token);
             }
 
+            let proxy_auth_user = proxy_auth_username_for_workspace(&workspace_id);
             let pending_main_nav =
                 Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
             let main_nav_active = Arc::new(AtomicBool::new(false));
@@ -650,7 +668,8 @@ mod imp {
                             let challenge = take_pwstr(challenge_raw);
                             if challenge_matches_proxy_realm(&challenge, &auth_realm) {
                                 if let Ok(resp) = args.Response() {
-                                    let _ = resp.SetUserName(w!("aether"));
+                                    let _ =
+                                        resp.SetUserName(&HSTRING::from(proxy_auth_user.as_str()));
                                     let _ =
                                         resp.SetPassword(&HSTRING::from(auth_password.as_str()));
                                 }
@@ -839,5 +858,37 @@ mod tests {
         assert!(js.contains("a[href], area[href]"));
         assert!(js.contains("mousedown"));
         assert!(js.contains("auxclick"));
+    }
+
+    #[test]
+    fn proxy_auth_username_for_workspace_encodes_ws_prefix_and_roundtrips() {
+        assert_eq!(
+            super::proxy_auth_username_for_workspace("ws-work"),
+            "ws-ws-work"
+        );
+        assert_eq!(
+            aether_tunnel::lanes::parse_workspace_isolation_key(
+                &super::proxy_auth_username_for_workspace("ws-work")
+            )
+            .as_deref(),
+            Some("ws-work")
+        );
+        assert_eq!(
+            super::proxy_auth_username_for_workspace("Research"),
+            "ws-research"
+        );
+        assert_eq!(
+            aether_tunnel::lanes::parse_workspace_isolation_key(
+                &super::proxy_auth_username_for_workspace("Research")
+            )
+            .as_deref(),
+            Some("research")
+        );
+        // Empty or unsafe workspace IDs fall back to default "aether".
+        assert_eq!(super::proxy_auth_username_for_workspace(""), "aether");
+        assert_eq!(
+            super::proxy_auth_username_for_workspace("bad:user"),
+            "aether"
+        );
     }
 }

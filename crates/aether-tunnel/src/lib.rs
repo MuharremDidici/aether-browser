@@ -322,6 +322,8 @@ impl TunnelManager {
         if self.shutdown_called.load(Ordering::Acquire) {
             return Err("tunnel manager has been shut down".into());
         }
+        let prev_policy = self.lane_router.get_policy(&policy.workspace_id);
+        let prev_port = self.proxy_port();
         let mut bound = self.lane_router.bind_workspace(policy)?;
         if bound.mode != WorkspaceRouteMode::Direct {
             self.slot.ensure_runtime_handle()?;
@@ -333,8 +335,36 @@ impl TunnelManager {
             if bound.mode == WorkspaceRouteMode::Tor {
                 self.trigger_tor_bootstrap();
             }
+        } else if self.state.current_mode() != TunnelMode::Tor
+            && !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor)
+        {
+            self.state.tor.pause();
+        }
+        let policy_changed = prev_policy
+            .as_ref()
+            .map(|p| (&p.mode, &p.custom_proxy_url, &p.tor_exit_country))
+            != Some((
+                &bound.mode,
+                &bound.custom_proxy_url,
+                &bound.tor_exit_country,
+            ));
+        if policy_changed {
+            self.state.bump_mode_epoch();
+        }
+        if prev_port != self.proxy_port() {
+            self.emit_status();
         }
         Ok(bound)
+    }
+
+    /// Returns `true` when at least one workspace has an active non-`Direct` lane bound.
+    pub fn has_active_workspace_lanes(&self) -> bool {
+        self.lane_router.has_active_non_direct_lane()
+    }
+
+    /// Returns `true` when at least one workspace has an active `Tor` or `CustomProxy` lane bound.
+    pub fn has_active_tor_or_proxy_workspace_lane(&self) -> bool {
+        self.lane_router.has_active_tor_or_proxy_lane()
     }
 
     /// Convenience helper binding `workspace_id` to `mode` with fail-closed defaults.
@@ -364,7 +394,16 @@ impl TunnelManager {
 
     /// Removes a workspace route binding and clears its cached circuit isolation tokens.
     pub fn remove_workspace_lane(&self, workspace_id: &str) -> bool {
-        self.lane_router.unbind_workspace(workspace_id)
+        let removed = self.lane_router.unbind_workspace(workspace_id);
+        if removed {
+            self.state.bump_mode_epoch();
+            if self.state.current_mode() != TunnelMode::Tor
+                && !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor)
+            {
+                self.state.tor.pause();
+            }
+        }
+        removed
     }
 
     /// Returns the canonical `ws-<id>` circuit/proxy isolation key for `workspace_id`.
@@ -434,11 +473,15 @@ impl TunnelManager {
         match mode {
             TunnelMode::Tor => self.trigger_tor_bootstrap(),
             TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
-                self.state.tor.pause();
+                if !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor) {
+                    self.state.tor.pause();
+                }
                 self.slot.ensure_runtime_handle()?;
             }
             TunnelMode::Off => {
-                self.state.tor.pause();
+                if !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor) {
+                    self.state.tor.pause();
+                }
             }
         }
 
@@ -535,11 +578,15 @@ impl TunnelManager {
             match target_mode {
                 TunnelMode::Tor => self.trigger_tor_bootstrap(),
                 TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
-                    self.state.tor.pause();
+                    if !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor) {
+                        self.state.tor.pause();
+                    }
                     self.slot.ensure_runtime_handle()?;
                 }
                 TunnelMode::Off => {
-                    self.state.tor.pause();
+                    if !self.lane_router.has_active_mode(WorkspaceRouteMode::Tor) {
+                        self.state.tor.pause();
+                    }
                 }
             }
         } else if (next_mode == Some(TunnelMode::Tor) || bridges_changed)
@@ -596,10 +643,13 @@ impl TunnelManager {
         if self.shutdown_called.load(Ordering::Acquire) {
             return Err("tunnel manager has been shut down".into());
         }
-        if self.state.current_mode() != TunnelMode::Tor {
+        let tor_active = self.state.current_mode() == TunnelMode::Tor
+            || self.lane_router.has_active_mode(WorkspaceRouteMode::Tor);
+        if !tor_active {
             return Ok(0);
         }
         let next_gen = self.state.tor.rotate_circuit();
+        self.lane_router.rotate_all_circuits();
         if !self.state.tor.is_ready() {
             self.trigger_tor_bootstrap();
         }

@@ -5,6 +5,57 @@
 
 mod unit;
 
+#[test]
+fn managed_env_exit_classification_handles_zero_pid_and_retry_predicate() {
+    use super::{classify_managed_env_exit_without_pid_probe, should_retry_stale_cached_env};
+
+    // Exited flag always resolves as exited regardless of PID or live controller count.
+    assert_eq!(
+        classify_managed_env_exit_without_pid_probe(true, 0, 0),
+        Some(true)
+    );
+    assert_eq!(
+        classify_managed_env_exit_without_pid_probe(true, 4242, 2),
+        Some(true)
+    );
+
+    // browser_pid == 0 with zero live controllers is treated as exited/unverified (no zombie reuse).
+    assert_eq!(
+        classify_managed_env_exit_without_pid_probe(false, 0, 0),
+        Some(true)
+    );
+    // browser_pid == 0 with active controllers is NOT evicted while controllers are live.
+    assert_eq!(
+        classify_managed_env_exit_without_pid_probe(false, 0, 1),
+        Some(false)
+    );
+    // Non-zero PID defers to live OS process handle probe.
+    assert_eq!(
+        classify_managed_env_exit_without_pid_probe(false, 1234, 0),
+        None
+    );
+
+    // Reused cached env with zero live controllers retries once on failure; fresh or active envs do not.
+    assert!(should_retry_stale_cached_env(true, 0));
+    assert!(!should_retry_stale_cached_env(true, 1));
+    assert!(!should_retry_stale_cached_env(false, 0));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn take_for_shutdown_helpers_return_empty_when_idle_and_never_mix_env_invalidations() {
+    use super::{SharedTabEnvManager, TabEnvConfig};
+
+    let mut mgr = SharedTabEnvManager::new(TabEnvConfig::default());
+    assert!(mgr.take_chrome_env_for_shutdown().is_none());
+    assert!(mgr.take_direct_env_for_shutdown().is_none());
+    assert!(mgr.take_tunneled_env_for_shutdown().is_none());
+    assert!(mgr.take_all_for_shutdown().is_empty());
+    assert!(!mgr.invalidate_direct_env_if_exited());
+    assert!(!mgr.invalidate_tunneled_env_if_exited());
+    assert!(!mgr.invalidate_chrome_env_if_exited());
+}
+
 /// Real Edge WebView2 end-to-end persistence gate (isolated in `%TEMP%`, never touches
 /// `%APPDATA%\AetherBrowser`). Run explicitly with:
 /// `cargo test -p aether-app live_shared_tab_env_persists_cookies -- --ignored --nocapture`

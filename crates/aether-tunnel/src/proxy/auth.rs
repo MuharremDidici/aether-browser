@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use subtle::ConstantTimeEq;
@@ -8,15 +10,88 @@ use super::handlers::write_with_handshake_timeout;
 use super::ProxySharedState;
 
 const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(30);
+const AUTH_FAILURE_QUIET_DECAY: Duration = Duration::from_secs(5);
 const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(10);
 const AUTH_MAX_FAILURES_BEFORE_CLOSE: u32 = 5;
 const AUTH_MAX_TRACKED_SOURCES: usize = 1024;
+
+/// Maximum concurrent unauthenticated `ProxyAuthCheck::Missing` 407 challenge writers
+/// so a local flood cannot exhaust `MAX_CONCURRENT_CONNECTIONS` (512) while still handling
+/// legitimate WebView2 cold-start bursts cleanly.
+pub(super) const MAX_CONCURRENT_MISSING_AUTH: usize = 64;
+
+/// Maximum concurrent sleeping `ProxyAuthCheck::Invalid` backoff tasks after releasing
+/// their main connection semaphore permit.
+pub(super) const MAX_CONCURRENT_INVALID_BACKOFF: usize = 64;
+
+const MISSING_AUTH_WINDOW: Duration = Duration::from_secs(2);
+const MISSING_AUTH_MAX_PER_WINDOW: u32 = 256;
+const MISSING_AUTH_MAX_TRACKED_SOURCES: usize = 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct AuthFailureEntry {
     failures: u32,
     window_started: Instant,
+    last_failure: Instant,
     locked_until: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MissingAuthWindowEntry {
+    count: u32,
+    window_started: Instant,
+}
+
+/// Soft per-peer rate budget for `ProxyAuthCheck::Missing` (407 challenge) requests.
+/// Sheds unauthenticated local floods without EVER incrementing `auth_failures` or
+/// triggering brute-force lockout for legitimate WebView2 cold-start handshakes.
+pub(super) struct MissingAuthRateBudget {
+    entries: Mutex<HashMap<IpAddr, MissingAuthWindowEntry>>,
+    max_per_window: u32,
+    window: Duration,
+}
+
+impl MissingAuthRateBudget {
+    pub(super) fn new() -> Self {
+        Self::with_limits(MISSING_AUTH_MAX_PER_WINDOW, MISSING_AUTH_WINDOW)
+    }
+
+    pub(super) fn with_limits(max_per_window: u32, window: Duration) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_per_window,
+            window,
+        }
+    }
+
+    pub(super) fn allow_at(&self, peer_ip: IpAddr, now: Instant) -> bool {
+        let Ok(mut guard) = self.entries.lock() else {
+            return true;
+        };
+        if guard.len() >= MISSING_AUTH_MAX_TRACKED_SOURCES && !guard.contains_key(&peer_ip) {
+            guard.retain(|_, v| now.saturating_duration_since(v.window_started) < self.window);
+            if guard.len() >= MISSING_AUTH_MAX_TRACKED_SOURCES {
+                guard.clear();
+            }
+        }
+        let entry = guard.entry(peer_ip).or_insert(MissingAuthWindowEntry {
+            count: 0,
+            window_started: now,
+        });
+        if now.saturating_duration_since(entry.window_started) >= self.window {
+            entry.count = 0;
+            entry.window_started = now;
+        }
+        if entry.count >= self.max_per_window {
+            return false;
+        }
+        entry.count = entry.count.saturating_add(1);
+        true
+    }
+
+    pub(super) fn allow(&self, peer_ip: IpAddr) -> bool {
+        self.allow_at(peer_ip, Instant::now())
+    }
 }
 
 impl ProxySharedState {
@@ -38,20 +113,37 @@ impl ProxySharedState {
     }
 
     pub(crate) fn check_auth_rate_limit(&self, peer_ip: IpAddr) -> Option<Duration> {
-        let now = Instant::now();
+        self.check_auth_rate_limit_at(peer_ip, Instant::now())
+    }
+
+    pub(crate) fn check_auth_rate_limit_at(
+        &self,
+        peer_ip: IpAddr,
+        now: Instant,
+    ) -> Option<Duration> {
         let mut guard = self.auth_failures.lock().ok()?;
-        let entry = guard.get(&peer_ip).copied()?;
+        let entry = guard.get_mut(&peer_ip)?;
         if let Some(until) = entry.locked_until {
             if until > now {
                 return Some(Duration::from_millis(150));
             }
-            guard.remove(&peer_ip);
+            if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
+                guard.remove(&peer_ip);
+            } else {
+                // Keep failure count at the threshold across the active 30s window so another
+                // invalid credential immediately re-engages lockout instead of granting free tries.
+                entry.locked_until = None;
+                entry.failures = entry.failures.min(AUTH_MAX_FAILURES_BEFORE_CLOSE);
+            }
         }
         None
     }
 
     pub(crate) fn record_auth_failure(&self, peer_ip: IpAddr) -> (bool, Duration) {
-        let now = Instant::now();
+        self.record_auth_failure_at(peer_ip, Instant::now())
+    }
+
+    pub(crate) fn record_auth_failure_at(&self, peer_ip: IpAddr, now: Instant) -> (bool, Duration) {
         let Ok(mut guard) = self.auth_failures.lock() else {
             return (false, Duration::ZERO);
         };
@@ -67,6 +159,7 @@ impl ProxySharedState {
         let entry = guard.entry(peer_ip).or_insert(AuthFailureEntry {
             failures: 0,
             window_started: now,
+            last_failure: now,
             locked_until: None,
         });
         if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
@@ -74,6 +167,7 @@ impl ProxySharedState {
             entry.window_started = now;
             entry.locked_until = None;
         }
+        entry.last_failure = now;
         entry.failures = entry.failures.saturating_add(1);
         if entry.failures > AUTH_MAX_FAILURES_BEFORE_CLOSE {
             entry.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
@@ -89,9 +183,36 @@ impl ProxySharedState {
         }
     }
 
-    pub(crate) fn clear_auth_failures(&self, peer_ip: IpAddr) {
-        if let Ok(mut guard) = self.auth_failures.lock() {
+    /// Records a valid authentication without letting a single valid loopback request
+    /// trivially wipe an ongoing brute-force failure window back to zero.
+    ///
+    /// Clears any active `locked_until` deadline (so legitimate rescue traffic is never
+    /// wedged) while preserving `failures` up to `AUTH_MAX_FAILURES_BEFORE_CLOSE` during
+    /// active brute-force attempts; failures decay only after `AUTH_FAILURE_QUIET_DECAY`
+    /// without new failures or once `AUTH_FAILURE_WINDOW` expires.
+    pub(crate) fn record_auth_success(&self, peer_ip: IpAddr) {
+        self.record_auth_success_at(peer_ip, Instant::now());
+    }
+
+    pub(crate) fn record_auth_success_at(&self, peer_ip: IpAddr, now: Instant) {
+        let Ok(mut guard) = self.auth_failures.lock() else {
+            return;
+        };
+        let Some(entry) = guard.get_mut(&peer_ip) else {
+            return;
+        };
+        if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
             guard.remove(&peer_ip);
+            return;
+        }
+        entry.locked_until = None;
+        entry.failures = entry.failures.min(AUTH_MAX_FAILURES_BEFORE_CLOSE);
+        if now.saturating_duration_since(entry.last_failure) >= AUTH_FAILURE_QUIET_DECAY {
+            entry.failures = entry.failures.saturating_sub(1);
+            entry.last_failure = now;
+            if entry.failures == 0 {
+                guard.remove(&peer_ip);
+            }
         }
     }
 
@@ -162,6 +283,13 @@ pub(crate) enum ProxyAuthCheck {
     Invalid,
 }
 
+fn is_valid_workspace_auth_user(user_bytes: &[u8]) -> bool {
+    std::str::from_utf8(user_bytes)
+        .ok()
+        .and_then(crate::lanes::parse_workspace_isolation_key)
+        .is_some()
+}
+
 pub(crate) fn check_proxy_auth_header(
     header_lines: &[&str],
     expected_token: &str,
@@ -190,12 +318,32 @@ pub(crate) fn check_proxy_auth_header(
         return ProxyAuthCheck::Invalid;
     };
     let expected = expected_token.as_bytes();
-    let ok = if expected.contains(&b':') {
-        constant_time_eq(&decoded, expected)
+    let ok = if let Some((exp_user, exp_pass)) = expected_token.split_once(':') {
+        if exp_pass.is_empty() {
+            constant_time_eq(&decoded, expected)
+        } else if let Some(pos) = decoded.iter().position(|&b| b == b':') {
+            let user_bytes = &decoded[..pos];
+            let pass_bytes = &decoded[pos + 1..];
+            // Always compare the password in constant time before combining with username checks.
+            let pass_ok = constant_time_eq(pass_bytes, exp_pass.as_bytes());
+            let exact_user = constant_time_eq(user_bytes, exp_user.as_bytes());
+            let ws_user = is_valid_workspace_auth_user(user_bytes);
+            pass_ok & (exact_user | ws_user)
+        } else {
+            false
+        }
     } else {
         let exact_match = constant_time_eq(&decoded, expected);
         let pass_match = match decoded.iter().position(|&b| b == b':') {
-            Some(pos) => constant_time_eq(&decoded[pos + 1..], expected),
+            Some(pos) => {
+                let user_bytes = &decoded[..pos];
+                let pass_bytes = &decoded[pos + 1..];
+                let pass_ok = constant_time_eq(pass_bytes, expected);
+                let user_ok = user_bytes.is_empty()
+                    | constant_time_eq(user_bytes, b"aether")
+                    | is_valid_workspace_auth_user(user_bytes);
+                pass_ok & user_ok
+            }
             None => false,
         };
         exact_match | pass_match
@@ -210,4 +358,133 @@ pub(crate) fn check_proxy_auth_header(
 #[cfg(test)]
 pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> bool {
     check_proxy_auth_header(header_lines, expected_token) == ProxyAuthCheck::Valid
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use base64::Engine as _;
+    use std::net::Ipv4Addr;
+
+    fn basic_hdr(creds: &str) -> String {
+        format!(
+            "Proxy-Authorization: Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(creds)
+        )
+    }
+
+    #[test]
+    fn check_proxy_auth_accepts_aether_and_valid_ws_usernames_with_same_password() {
+        let expected = "aether:s3cr3t-pw";
+        for good in [
+            "aether:s3cr3t-pw",
+            "ws-work:s3cr3t-pw",
+            "ws-ws-research:s3cr3t-pw",
+            "WS-Alpha_1:s3cr3t-pw",
+        ] {
+            let hdr = basic_hdr(good);
+            assert_eq!(
+                check_proxy_auth_header(&[hdr.as_str()], expected),
+                ProxyAuthCheck::Valid,
+                "expected valid for {good}"
+            );
+        }
+        for bad in [
+            "aether:wrong",
+            "ws-work:wrong",
+            "other:s3cr3t-pw",
+            "ws-:s3cr3t-pw",
+            "ws-bad user:s3cr3t-pw",
+            "s3cr3t-pw",
+        ] {
+            let hdr = basic_hdr(bad);
+            assert_eq!(
+                check_proxy_auth_header(&[hdr.as_str()], expected),
+                ProxyAuthCheck::Invalid,
+                "expected invalid for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_auth_rate_budget_sheds_flood_without_locking_out() {
+        let budget = MissingAuthRateBudget::with_limits(4, Duration::from_secs(2));
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            assert!(budget.allow_at(ip, t0));
+        }
+        assert!(!budget.allow_at(ip, t0 + Duration::from_millis(500)));
+        assert!(budget.allow_at(ip, t0 + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn valid_auth_does_not_wipe_active_brute_force_window_and_decays_after_quiet() {
+        use crate::doh::DohResolver;
+        use crate::lanes::WorkspaceLaneRouter;
+        use crate::tor::TorEngine;
+        use crate::{TunnelMode, TunnelRuntimeConfig};
+        use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64};
+        use std::sync::{Arc, RwLock};
+        use tokio::sync::watch;
+
+        let (tx, _) = watch::channel(0u64);
+        let state = ProxySharedState {
+            mode: RwLock::new(TunnelMode::Off),
+            config: RwLock::new(TunnelRuntimeConfig::default()),
+            doh: Arc::new(DohResolver::new("cloudflare", "")),
+            tor: Arc::new(TorEngine::new(
+                std::env::temp_dir().join("aether-auth-decay-unit"),
+            )),
+            lane_router: Arc::new(WorkspaceLaneRouter::new()),
+            active_connections: AtomicU32::new(0),
+            bytes_proxied: AtomicU64::new(0),
+            blocked_leaks: AtomicU64::new(0),
+            shutting_down: AtomicBool::new(false),
+            mode_epoch: AtomicU64::new(0),
+            mode_epoch_tx: tx,
+            local_proxy_port: AtomicU16::new(0),
+            bound_proxy_ports: RwLock::new(Vec::new()),
+            proxy_auth_token: RwLock::new(Some("aether:pw".into())),
+            proxy_auth_realm: RwLock::new(Some("realm".into())),
+            proxy_config_error: RwLock::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+        };
+
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let t0 = Instant::now();
+        // 5 invalid attempts bring us right to the lockout threshold.
+        for i in 0..5 {
+            let (should_close, _) =
+                state.record_auth_failure_at(ip, t0 + Duration::from_millis(i * 10));
+            assert!(!should_close);
+        }
+        // A valid loopback request 50ms later MUST NOT wipe the 5 accumulated failures.
+        state.record_auth_success_at(ip, t0 + Duration::from_millis(100));
+        // The very next invalid attempt immediately triggers close + lockout!
+        let (should_close, backoff) =
+            state.record_auth_failure_at(ip, t0 + Duration::from_millis(120));
+        assert!(should_close);
+        assert!(!backoff.is_zero());
+        assert!(state
+            .check_auth_rate_limit_at(ip, t0 + Duration::from_millis(130))
+            .is_some());
+
+        // Valid rescue clears locked_until so rescue succeeds, while keeping threshold failures.
+        state.record_auth_success_at(ip, t0 + Duration::from_millis(140));
+        assert!(state
+            .check_auth_rate_limit_at(ip, t0 + Duration::from_millis(150))
+            .is_none());
+        let (re_locked, _) = state.record_auth_failure_at(ip, t0 + Duration::from_millis(160));
+        assert!(re_locked);
+
+        // After quiet period (>= AUTH_FAILURE_QUIET_DECAY), valid auth decays failures by 1.
+        state.record_auth_success_at(ip, t0 + Duration::from_secs(6));
+        let (not_locked_yet, _) = state.record_auth_failure_at(ip, t0 + Duration::from_secs(7));
+        assert!(!not_locked_yet);
+
+        // After full AUTH_FAILURE_WINDOW expires, valid auth removes the entry cleanly.
+        state.record_auth_success_at(ip, t0 + AUTH_FAILURE_WINDOW + Duration::from_secs(1));
+        assert!(state.auth_failures.lock().unwrap().get(&ip).is_none());
+    }
 }

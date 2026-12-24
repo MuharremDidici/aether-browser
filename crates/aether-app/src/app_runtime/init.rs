@@ -231,6 +231,40 @@ impl AppRuntime {
             t.set_doh_enabled(settings.shield.doh_enabled);
             let basic_token = format!("aether:{proxy_auth_password}");
             t.set_proxy_auth_credentials(Some(basic_token), Some(proxy_auth_realm.clone()));
+            crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(Some(
+                Arc::downgrade(t.lane_router()),
+            ));
+            // Hydrate persisted per-workspace non-Direct lanes so the loopback proxy starts
+            // immediately when any workspace requires Tor/CustomProxy/DoH/FastDPI even if
+            // global TunnelMode is Off.
+            for ws in storage_mgr.workspaces() {
+                let Some(route_mode) = aether_tunnel::WorkspaceRouteMode::parse_str(&ws.route_mode)
+                else {
+                    continue;
+                };
+                if matches!(
+                    route_mode,
+                    aether_tunnel::WorkspaceRouteMode::Direct
+                        | aether_tunnel::WorkspaceRouteMode::WireGuard
+                ) {
+                    continue;
+                }
+                if let Ok(mut pol) = aether_tunnel::WorkspaceRoutePolicy::new(&ws.id, route_mode) {
+                    if route_mode == aether_tunnel::WorkspaceRouteMode::CustomProxy
+                        && !clean_tunnel_cfg.custom_proxy_url.trim().is_empty()
+                    {
+                        pol.custom_proxy_url = Some(clean_tunnel_cfg.custom_proxy_url.clone());
+                    }
+                    if let Err(err) = t.set_workspace_lane(pol) {
+                        eprintln!(
+                            "[aether] failed to hydrate workspace lane '{}' ({}): {err}",
+                            ws.id, ws.route_mode
+                        );
+                    }
+                }
+            }
+        } else {
+            crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(None);
         }
         let proxy_port = tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0);
         if proxy_port > 0 {

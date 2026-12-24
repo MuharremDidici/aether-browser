@@ -3,8 +3,10 @@
 use super::super::ipc_tabs;
 use super::super::BrowserEngine;
 use super::helpers::{
-    extract_tunnel_connecting_retry_url, resolve_tunnel_env_target, should_warm_spare_tab,
-    tab_needs_env_migration, window_raw_hwnd, TunnelEnvTarget,
+    extract_tunnel_connecting_retry_url, is_tor_ephemeral_private_for_workspace_policy,
+    resolve_tunnel_env_target, resolve_tunnel_env_target_with_lanes,
+    should_mark_tunnel_retry_tab_loading, should_warm_spare_tab, tab_needs_env_migration,
+    window_raw_hwnd, TunnelEnvTarget,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
@@ -24,6 +26,12 @@ impl BrowserEngine {
         self.runtime.update_tab_env_config(cfg);
     }
 
+    pub(in crate::browser) fn has_active_workspace_lanes(&self) -> bool {
+        self.tunnel
+            .as_ref()
+            .is_some_and(|t| t.has_active_workspace_lanes())
+    }
+
     pub(in crate::browser) fn is_tor_ephemeral_private_active(&self) -> bool {
         let tor_active = self
             .tunnel
@@ -35,20 +43,52 @@ impl BrowserEngine {
         self.storage_lock().settings().tunnel.tor_ephemeral_private
     }
 
+    pub(in crate::browser) fn is_tor_ephemeral_private_active_for_workspace(
+        &self,
+        ws_id: &str,
+    ) -> bool {
+        let setting_enabled = self
+            .storage_lock()
+            .settings_ref()
+            .tunnel
+            .tor_ephemeral_private;
+        if !setting_enabled {
+            return false;
+        }
+        let Some(ref tunnel) = self.tunnel else {
+            return false;
+        };
+        let global_mode = tunnel.status().mode;
+        let ws_lane_mode = tunnel.get_workspace_lane(ws_id).map(|p| p.mode);
+        is_tor_ephemeral_private_for_workspace_policy(global_mode, ws_lane_mode, setting_enabled)
+    }
+
+    /// Returns the effective WebView2 tunnel environment routing mode and loopback proxy port.
+    /// Whenever any workspace has an active non-`Direct` lane (even when global `TunnelMode::Off`),
+    /// routes tabs through the shared `tunneled_env` on `primary_user_data_dir` so per-workspace
+    /// `Proxy-Authorization: Basic ws-<id>` lane enforcement applies while preserving cookies.
     pub(in crate::browser) fn current_tunnel_mode_and_port(&self) -> (TunnelMode, u16) {
-        let mode = self
+        let global_mode = self
             .tunnel
             .as_ref()
             .map(|t| t.status().mode)
             .unwrap_or(TunnelMode::Off);
+        let has_lanes = self.has_active_workspace_lanes();
+        let mode = if global_mode == TunnelMode::Off && has_lanes {
+            TunnelMode::Proxy
+        } else {
+            global_mode
+        };
         let runtime_port = self
             .runtime
             .effective_proxy_port
             .load(std::sync::atomic::Ordering::Acquire);
         let port = if runtime_port > 0 {
             runtime_port
-        } else {
+        } else if self.security.effective_proxy_port > 0 {
             self.security.effective_proxy_port
+        } else {
+            self.tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0)
         };
         (mode, port)
     }
@@ -56,7 +96,8 @@ impl BrowserEngine {
     pub(in crate::browser) fn current_tunnel_env_target(&self) -> (bool, u16, bool) {
         let (mode, port) = self.current_tunnel_mode_and_port();
         let want_tunneled = mode != TunnelMode::Off;
-        let tor_ephemeral = self.is_tor_ephemeral_private_active();
+        let tor_ephemeral =
+            self.is_tor_ephemeral_private_active_for_workspace(&self.tab_state.active_workspace_id);
         (want_tunneled, port, tor_ephemeral)
     }
 
@@ -94,18 +135,26 @@ impl BrowserEngine {
             .iter()
             .find(|w| w.id == self.tab_state.active_workspace_id)
             .is_some_and(|w| w.is_private);
-        let is_private = active_ws_private || self.is_tor_ephemeral_private_active();
         let ws_id = self.tab_state.active_workspace_id.clone();
+        let is_private =
+            active_ws_private || self.is_tor_ephemeral_private_active_for_workspace(&ws_id);
         let raw_hwnd = window_raw_hwnd(window);
         let env_mgr = self.runtime.get_or_init_tab_env_manager(raw_hwnd, None);
-        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_os = "windows")]
         {
             let parent = windows::Win32::Foundation::HWND(raw_hwnd as *mut _);
-            let _ = mgr.warm_spare_if_idle(parent, &ws_id, is_private, use_tunneled_env, port);
+            let _ = webview2_hooks::env_manager::warm_spare_if_idle_unlocked(
+                &env_mgr,
+                parent,
+                &ws_id,
+                is_private,
+                use_tunneled_env,
+                port,
+            );
         }
         #[cfg(not(target_os = "windows"))]
         {
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
             let _ = mgr.warm_spare_if_idle(raw_hwnd, &ws_id, is_private, use_tunneled_env, port);
         }
     }
@@ -138,7 +187,18 @@ impl BrowserEngine {
         proxy_port: u16,
         window: &Window,
     ) {
-        let target = resolve_tunnel_env_target(mode, proxy_port);
+        let has_lanes = self.has_active_workspace_lanes();
+        let effective_port = if proxy_port > 0 {
+            proxy_port
+        } else {
+            self.tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0)
+        };
+        let target = resolve_tunnel_env_target_with_lanes(mode, has_lanes, effective_port);
+        let sidebar_mode = if mode == TunnelMode::Off && has_lanes {
+            TunnelMode::Proxy
+        } else {
+            mode
+        };
         if target == TunnelEnvTarget::FailClosedWaiting {
             if self.runtime.has_tab_env_manager() {
                 let env_mgr = self
@@ -146,15 +206,14 @@ impl BrowserEngine {
                     .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
                 let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
                 mgr.invalidate_spare();
-                if mode == TunnelMode::Off || proxy_port == 0 {
+                if (mode == TunnelMode::Off && !has_lanes) || effective_port == 0 {
                     mgr.invalidate_tunneled_env();
                 }
             }
-            self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
+            self.reconcile_sidebar_tunnel_env(sidebar_mode, effective_port, window);
             return;
         }
 
-        let force_private = self.is_tor_ephemeral_private_active();
         let mut migrating_ids: Vec<String> = Vec::new();
         let live_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         for tid in live_ids {
@@ -170,11 +229,13 @@ impl BrowserEngine {
                 .get(&tid)
                 .copied()
                 .unwrap_or(0);
-            let tab_is_private = self
+            let (tab_is_private, tab_ws_id) = self
                 .tabs
                 .iter()
                 .find(|t| t.id == tid)
-                .is_some_and(|t| t.is_private);
+                .map(|t| (t.is_private, t.workspace_id.clone()))
+                .unwrap_or_else(|| (false, self.tab_state.active_workspace_id.clone()));
+            let force_private = self.is_tor_ephemeral_private_active_for_workspace(&tab_ws_id);
             if tab_needs_env_migration(
                 current_tunneled,
                 current_port,
@@ -190,13 +251,15 @@ impl BrowserEngine {
         }
 
         #[cfg(target_os = "windows")]
+        let sidebar_force_private = self.is_tor_ephemeral_private_active_for_workspace("sidebar");
+        #[cfg(target_os = "windows")]
         let sidebar_needs_migration = self.sidebar.webview.as_ref().is_some_and(|swv| {
             tab_needs_env_migration(
                 swv.is_tunneled(),
                 self.sidebar.proxy_port,
                 swv.is_private(),
                 false,
-                force_private,
+                sidebar_force_private,
                 target,
             )
         });
@@ -238,20 +301,53 @@ impl BrowserEngine {
             let env_mgr = self
                 .runtime
                 .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
-            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.invalidate_spare();
             let timeout = webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
-            match target {
-                TunnelEnvTarget::DirectQuic => {
-                    let _ = mgr.shutdown_tunneled_env_and_wait(timeout);
-                }
-                TunnelEnvTarget::Tunneled { proxy_port: next } => {
-                    let _ = mgr.shutdown_direct_env_and_wait(timeout);
-                    if mgr.tunneled_proxy_port().is_some_and(|p| p != next) {
+            #[cfg(target_os = "windows")]
+            {
+                // Extract detached environment handles under lock, drop the MutexGuard, and
+                // pump Win32 shutdown messages strictly OUTSIDE the lock to prevent re-entrant deadlocks.
+                let shutdown_handles = {
+                    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.invalidate_spare();
+                    let mut handles = Vec::new();
+                    match target {
+                        TunnelEnvTarget::DirectQuic => {
+                            if let Some(h) = mgr.take_tunneled_env_for_shutdown() {
+                                handles.push(h);
+                            }
+                        }
+                        TunnelEnvTarget::Tunneled { proxy_port: next } => {
+                            if let Some(h) = mgr.take_direct_env_for_shutdown() {
+                                handles.push(h);
+                            }
+                            if mgr.tunneled_proxy_port().is_some_and(|p| p != next) {
+                                if let Some(h) = mgr.take_tunneled_env_for_shutdown() {
+                                    handles.push(h);
+                                }
+                            }
+                        }
+                        TunnelEnvTarget::FailClosedWaiting => {}
+                    }
+                    handles
+                };
+                webview2_hooks::env_manager::wait_for_envs_shutdown(shutdown_handles, timeout);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.invalidate_spare();
+                match target {
+                    TunnelEnvTarget::DirectQuic => {
                         let _ = mgr.shutdown_tunneled_env_and_wait(timeout);
                     }
+                    TunnelEnvTarget::Tunneled { proxy_port: next } => {
+                        let _ = mgr.shutdown_direct_env_and_wait(timeout);
+                        if mgr.tunneled_proxy_port().is_some_and(|p| p != next) {
+                            let _ = mgr.shutdown_tunneled_env_and_wait(timeout);
+                        }
+                    }
+                    TunnelEnvTarget::FailClosedWaiting => {}
                 }
-                TunnelEnvTarget::FailClosedWaiting => {}
             }
         }
 
@@ -272,13 +368,20 @@ impl BrowserEngine {
             .collect();
         let retried_any = !tunnel_retry_tabs.is_empty();
         for (tid, retry_url) in tunnel_retry_tabs {
+            let is_visible = visible_ids.contains(&tid);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tid) {
                 tab.url = retry_url.clone();
-                tab.is_loading = true;
+                tab.is_loading = false;
             }
-            if visible_ids.contains(&tid) && !self.tab_state.tab_webviews.contains_key(&tid) {
+            if is_visible && !self.tab_state.tab_webviews.contains_key(&tid) {
                 self.ensure_tab_webview(&tid, &retry_url, window);
-                migrated_any = true;
+                let is_mounted = self.tab_state.tab_webviews.contains_key(&tid);
+                if should_mark_tunnel_retry_tab_loading(is_visible, is_mounted) {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tid) {
+                        tab.is_loading = true;
+                    }
+                    migrated_any = true;
+                }
             }
         }
         if migrated_any {
@@ -294,7 +397,7 @@ impl BrowserEngine {
                 window,
             );
         } else if !sidebar_needs_migration {
-            self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
+            self.reconcile_sidebar_tunnel_env(sidebar_mode, effective_port, window);
         }
         self.warm_spare_tab_if_idle(window);
     }
@@ -406,13 +509,28 @@ impl BrowserEngine {
         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
         if self.runtime.has_tab_env_manager() {
             let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
-            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            if sync_remove {
-                mgr.shutdown_all_and_wait(
-                    webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT,
-                );
-            } else {
-                mgr.invalidate_spare();
+            let timeout = webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
+            #[cfg(target_os = "windows")]
+            {
+                let handles = {
+                    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                    if sync_remove {
+                        mgr.take_all_for_shutdown()
+                    } else {
+                        mgr.invalidate_spare();
+                        Vec::new()
+                    }
+                };
+                webview2_hooks::env_manager::wait_for_envs_shutdown(handles, timeout);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                if sync_remove {
+                    mgr.shutdown_all_and_wait(timeout);
+                } else {
+                    mgr.invalidate_spare();
+                }
             }
         }
     }
@@ -425,7 +543,17 @@ impl BrowserEngine {
         &mut self,
         _sync_remove: bool,
     ) {
-        if self.tabs.iter().any(|t| t.is_private) || self.is_tor_ephemeral_private_active() {
+        let any_tor_ephemeral = self.is_tor_ephemeral_private_active()
+            || (self
+                .storage_lock()
+                .settings_ref()
+                .tunnel
+                .tor_ephemeral_private
+                && self.tunnel.as_ref().is_some_and(|t| {
+                    t.lane_router()
+                        .has_active_mode(aether_tunnel::WorkspaceRouteMode::Tor)
+                }));
+        if self.tabs.iter().any(|t| t.is_private) || any_tor_ephemeral {
             return;
         }
         if self.runtime.has_tab_env_manager() {
