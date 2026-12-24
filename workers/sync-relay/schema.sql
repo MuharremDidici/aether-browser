@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS pairing_rooms (
 CREATE INDEX IF NOT EXISTS idx_pairing_rooms_expires
   ON pairing_rooms (expires_at_ms);
 
+CREATE INDEX IF NOT EXISTS idx_pairing_rooms_created
+  ON pairing_rooms (created_at_ms);
+
 CREATE TABLE IF NOT EXISTS pairing_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id TEXT NOT NULL,
@@ -44,6 +47,9 @@ CREATE TABLE IF NOT EXISTS namespaces (
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_namespaces_updated
+  ON namespaces (updated_at_ms);
 
 CREATE TABLE IF NOT EXISTS sync_deltas (
   namespace_id TEXT NOT NULL,

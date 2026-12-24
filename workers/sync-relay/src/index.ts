@@ -22,11 +22,16 @@ export interface Env {
   PAIR_TTL_SECS?: string;
   PAIR_MAX_ATTEMPTS?: string;
   MAX_PAIR_MSG_BYTES?: string;
+  MAX_ACTIVE_PAIR_ROOMS?: string;
+  PAIR_CREATE_RATE_WINDOW_SECS?: string;
+  PAIR_CREATE_RATE_LIMIT?: string;
+  PAIR_CREATE_PER_IP_LIMIT?: string;
   MAX_DELTA_BYTES?: string;
   MAX_CHECKPOINT_BYTES?: string;
   MAX_SEND_TAB_BYTES?: string;
   MAX_SEND_TAB_INBOX?: string;
   MAX_OPEN_NAMESPACES?: string;
+  OPEN_NAMESPACE_IDLE_TTL_SECS?: string;
 }
 
 const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -34,13 +39,30 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const DEFAULT_PAIR_TTL_SECS = 180;
 const DEFAULT_PAIR_MAX_ATTEMPTS = 3;
 const DEFAULT_MAX_PAIR_MSG_BYTES = 16 * 1024;
+const DEFAULT_MAX_ACTIVE_PAIR_ROOMS = 1000;
+const DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS = 60;
+const DEFAULT_PAIR_CREATE_RATE_LIMIT = 120;
+const DEFAULT_PAIR_CREATE_PER_IP_LIMIT = 20;
+const MAX_PAIR_ROOM_MESSAGES = 16;
+const MAX_PAIR_RATE_MAP_ENTRIES = 4096;
 const DEFAULT_MAX_DELTA_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_SEND_TAB_BYTES = 64 * 1024;
 const DEFAULT_MAX_SEND_TAB_INBOX = 100;
 const DEFAULT_MAX_OPEN_NAMESPACES = 1000;
+const DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS = 30 * 24 * 60 * 60;
+const NAMESPACE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+const OPEN_NAMESPACE_EVICT_BATCH = 16;
+const R2_DELETE_BATCH_SIZE = 500;
 const MAX_DELTAS_PER_PULL = 500;
 const DEFAULT_DELTAS_PER_PULL = 100;
+
+interface RateWindowEntry {
+  windowStartMs: number;
+  count: number;
+}
+
+const pairCreateRateBuckets = new Map<string, RateWindowEntry>();
 
 interface PairingRoomRow {
   room_id: string;
@@ -62,6 +84,15 @@ interface NamespaceRow {
   checkpoint_bytes: number;
   checkpoint_updated_at_ms: number | null;
   send_tab_head_seq: number;
+  updated_at_ms: number;
+}
+
+interface SendTabRow {
+  seq: number;
+  item_id: string;
+  target_device_id: string | null;
+  payload_json: string;
+  created_at_ms: number;
 }
 
 interface DeltaRow {
@@ -274,6 +305,127 @@ function extractBearerToken(request: Request): string | null {
   return token.length > 0 && token.length <= 512 ? token : null;
 }
 
+async function deleteR2KeysInBatches(bucket: R2Bucket, keys: string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += R2_DELETE_BATCH_SIZE) {
+    const batch = keys.slice(i, i + R2_DELETE_BATCH_SIZE);
+    if (batch.length > 0) {
+      await bucket.delete(batch);
+    }
+  }
+}
+
+async function evictIdleOpenNamespaces(
+  env: Env,
+  nowMs: number,
+  maxToEvict: number,
+): Promise<number> {
+  const idleTtlSecs = parsePositiveInt(
+    env.OPEN_NAMESPACE_IDLE_TTL_SECS,
+    DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS,
+  );
+  const cutoffMs = nowMs - idleTtlSecs * 1000;
+  const { results: stale } = await env.SYNC_DB.prepare(
+    `SELECT namespace_id, checkpoint_etag, checkpoint_r2_key
+     FROM namespaces
+     WHERE updated_at_ms <= ?
+     ORDER BY updated_at_ms ASC
+     LIMIT ?`,
+  )
+    .bind(cutoffMs, maxToEvict)
+    .all<{
+      namespace_id: string;
+      checkpoint_etag: string | null;
+      checkpoint_r2_key: string | null;
+    }>();
+
+  let evicted = 0;
+  for (const row of stale) {
+    // Snapshot delta R2 keys before deleting the namespace row (ON DELETE CASCADE removes child rows).
+    const { results: deltaRows } = await env.SYNC_DB.prepare(
+      "SELECT r2_key FROM sync_deltas WHERE namespace_id = ?",
+    )
+      .bind(row.namespace_id)
+      .all<{ r2_key: string }>();
+
+    // Atomically delete only if the namespace is still idle (prevents evicting a newly active namespace).
+    const delNs = await env.SYNC_DB.prepare(
+      "DELETE FROM namespaces WHERE namespace_id = ? AND updated_at_ms <= ?",
+    )
+      .bind(row.namespace_id, cutoffMs)
+      .run();
+    if ((delNs.meta?.changes ?? 0) === 0) {
+      continue;
+    }
+    evicted++;
+
+    const r2Keys: string[] = deltaRows.map((d) => d.r2_key);
+    if (row.checkpoint_r2_key) {
+      r2Keys.push(row.checkpoint_r2_key);
+    } else if (row.checkpoint_etag) {
+      r2Keys.push(`namespaces/${row.namespace_id}/checkpoint.bin`);
+    }
+    if (r2Keys.length > 0) {
+      await deleteR2KeysInBatches(env.SYNC_BUCKET, r2Keys).catch(() => undefined);
+    }
+    if (deltaRows.length > 0) {
+      await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ?")
+        .bind(row.namespace_id)
+        .run()
+        .catch(() => undefined);
+    }
+    await env.SYNC_DB.prepare("DELETE FROM send_tab_inbox WHERE namespace_id = ?")
+      .bind(row.namespace_id)
+      .run()
+      .catch(() => undefined);
+  }
+  return evicted;
+}
+
+function checkPairCreateIpRateLimit(
+  request: Request,
+  env: Env,
+  nowMs: number,
+): { allowed: true } | { allowed: false; retryAfterSecs: number } {
+  const windowSecs = parsePositiveInt(
+    env.PAIR_CREATE_RATE_WINDOW_SECS,
+    DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
+  );
+  const windowMs = windowSecs * 1000;
+  const perIpLimit = parsePositiveInt(
+    env.PAIR_CREATE_PER_IP_LIMIT,
+    DEFAULT_PAIR_CREATE_PER_IP_LIMIT,
+  );
+  // Trust only Cloudflare edge-injected CF-Connecting-IP (never client-spoofable X-Forwarded-For).
+  const clientKey = request.headers.get("CF-Connecting-IP")?.trim() || "anonymous";
+
+  const existing = pairCreateRateBuckets.get(clientKey);
+  if (!existing || nowMs - existing.windowStartMs >= windowMs || nowMs < existing.windowStartMs) {
+    if (!existing && pairCreateRateBuckets.size >= MAX_PAIR_RATE_MAP_ENTRIES) {
+      for (const [key, entry] of pairCreateRateBuckets) {
+        if (nowMs - entry.windowStartMs >= windowMs || nowMs < entry.windowStartMs) {
+          pairCreateRateBuckets.delete(key);
+        }
+      }
+      if (pairCreateRateBuckets.size >= MAX_PAIR_RATE_MAP_ENTRIES) {
+        const oldestKey = pairCreateRateBuckets.keys().next().value;
+        if (oldestKey !== undefined) {
+          pairCreateRateBuckets.delete(oldestKey);
+        }
+      }
+    }
+    pairCreateRateBuckets.set(clientKey, { windowStartMs: nowMs, count: 1 });
+    return { allowed: true };
+  }
+
+  if (existing.count >= perIpLimit) {
+    const remainingMs = Math.max(1000, windowMs - (nowMs - existing.windowStartMs));
+    return { allowed: false, retryAfterSecs: Math.ceil(remainingMs / 1000) };
+  }
+
+  existing.count += 1;
+  return { allowed: true };
+}
+
 async function authorizeNamespace(
   env: Env,
   ns: string,
@@ -299,7 +451,7 @@ async function authorizeNamespace(
 
   const presentedMac = await hmacSha256Hex(pepper, `aether-sync:v2:bearer:${ns}:${token}`);
   const existing = await env.SYNC_DB.prepare(
-    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
+    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq, updated_at_ms FROM namespaces WHERE namespace_id = ?",
   )
     .bind(ns)
     .first<NamespaceRow>();
@@ -310,6 +462,15 @@ async function authorizeNamespace(
         ok: false,
         response: jsonResponse(403, { error: "invalid bearer credential" }),
       };
+    }
+    // Periodically refresh updated_at_ms for read-active namespaces so they are not evicted as idle.
+    if (nowMs - existing.updated_at_ms >= NAMESPACE_TOUCH_INTERVAL_MS) {
+      await env.SYNC_DB.prepare(
+        "UPDATE namespaces SET updated_at_ms = ? WHERE namespace_id = ? AND updated_at_ms < ?",
+      )
+        .bind(nowMs, ns, nowMs)
+        .run()
+        .catch(() => undefined);
     }
     return { ok: true, row: existing };
   }
@@ -332,26 +493,43 @@ async function authorizeNamespace(
       .bind(ns, presentedMac, nowMs, nowMs)
       .run();
   } else {
-    // Guard open self-hosted mode against unbounded namespace creation when SYNC_CAPABILITY_SECRET is unset.
+    // Guard open self-hosted mode against unbounded namespace creation when SYNC_CAPABILITY_SECRET is unset,
+    // while allowing abandoned namespaces past OPEN_NAMESPACE_IDLE_TTL_SECS to be reclaimed.
     const maxOpenNamespaces = parsePositiveInt(
       env.MAX_OPEN_NAMESPACES,
       DEFAULT_MAX_OPEN_NAMESPACES,
     );
-    await env.SYNC_DB.prepare(
-      `INSERT OR IGNORE INTO namespaces (
-         namespace_id, auth_hmac, head_seq, compacted_before_seq,
-         checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms,
-         send_tab_head_seq, created_at_ms, updated_at_ms
-       )
-       SELECT ?, ?, 0, 0, NULL, NULL, 0, NULL, 0, ?, ?
-       WHERE (SELECT COUNT(*) FROM namespaces) < ?`,
-    )
-      .bind(ns, presentedMac, nowMs, nowMs, maxOpenNamespaces)
-      .run();
+    const insertOpen = async (): Promise<D1Result> =>
+      env.SYNC_DB.prepare(
+        `INSERT OR IGNORE INTO namespaces (
+           namespace_id, auth_hmac, head_seq, compacted_before_seq,
+           checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms,
+           send_tab_head_seq, created_at_ms, updated_at_ms
+         )
+         SELECT ?, ?, 0, 0, NULL, NULL, 0, NULL, 0, ?, ?
+         WHERE (SELECT COUNT(*) FROM namespaces) < ?`,
+      )
+        .bind(ns, presentedMac, nowMs, nowMs, maxOpenNamespaces)
+        .run();
+
+    const firstInsert = await insertOpen();
+    if ((firstInsert.meta?.changes ?? 0) === 0) {
+      const raced = await env.SYNC_DB.prepare(
+        "SELECT 1 AS exists_flag FROM namespaces WHERE namespace_id = ?",
+      )
+        .bind(ns)
+        .first<{ exists_flag: number }>();
+      if (!raced) {
+        const evicted = await evictIdleOpenNamespaces(env, nowMs, OPEN_NAMESPACE_EVICT_BATCH);
+        if (evicted > 0) {
+          await insertOpen();
+        }
+      }
+    }
   }
 
   const created = await env.SYNC_DB.prepare(
-    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
+    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq, updated_at_ms FROM namespaces WHERE namespace_id = ?",
   )
     .bind(ns)
     .first<NamespaceRow>();
@@ -374,6 +552,16 @@ async function authorizeNamespace(
 }
 
 async function handlePairCreate(request: Request, env: Env, nowMs: number): Promise<Response> {
+  const pepper = requireHmacPepper(env);
+  const rateCheck = checkPairCreateIpRateLimit(request, env, nowMs);
+  if (!rateCheck.allowed) {
+    return jsonResponse(
+      429,
+      { error: "pairing room creation rate limit exceeded" },
+      { "Retry-After": String(rateCheck.retryAfterSecs) },
+    );
+  }
+
   const maxPairBytes = parsePositiveInt(env.MAX_PAIR_MSG_BYTES, DEFAULT_MAX_PAIR_MSG_BYTES);
   const rawBody = await readBoundedBody(request, maxPairBytes);
   if (rawBody === null) {
@@ -413,7 +601,6 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
   const roomId = generateRoomId();
   const pairingCode = generatePairingCode();
   const expiresAtMs = nowMs + ttlSecs * 1000;
-  const pepper = requireHmacPepper(env);
   const codeHmac = await hmacSha256Hex(pepper, `aether-sync:v2:pair:${roomId}:${pairingCode}`);
 
   // Opportunistic cleanup of expired rooms (free-tier friendly without cron overhead)
@@ -421,13 +608,49 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
     .bind(nowMs)
     .run();
 
-  await env.SYNC_DB.prepare(
+  const maxActiveRooms = parsePositiveInt(
+    env.MAX_ACTIVE_PAIR_ROOMS,
+    DEFAULT_MAX_ACTIVE_PAIR_ROOMS,
+  );
+  const rateWindowSecs = parsePositiveInt(
+    env.PAIR_CREATE_RATE_WINDOW_SECS,
+    DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
+  );
+  const globalRateLimit = parsePositiveInt(
+    env.PAIR_CREATE_RATE_LIMIT,
+    DEFAULT_PAIR_CREATE_RATE_LIMIT,
+  );
+  const rateWindowStartMs = nowMs - rateWindowSecs * 1000;
+
+  // Atomically cap total active pairing rooms and global creation rate in D1.
+  const insertRes = await env.SYNC_DB.prepare(
     `INSERT INTO pairing_rooms (
        room_id, code_hmac, failed_attempts, max_attempts, created_at_ms, expires_at_ms, locked
-     ) VALUES (?, ?, 0, ?, ?, ?, 0)`,
+     )
+     SELECT ?, ?, 0, ?, ?, ?, 0
+     WHERE (SELECT COUNT(*) FROM pairing_rooms WHERE expires_at_ms > ?) < ?
+       AND (SELECT COUNT(*) FROM pairing_rooms WHERE created_at_ms >= ?) < ?`,
   )
-    .bind(roomId, codeHmac, maxAttempts, nowMs, expiresAtMs)
+    .bind(
+      roomId,
+      codeHmac,
+      maxAttempts,
+      nowMs,
+      expiresAtMs,
+      nowMs,
+      maxActiveRooms,
+      rateWindowStartMs,
+      globalRateLimit,
+    )
     .run();
+
+  if (!insertRes.meta || (insertRes.meta.changes ?? 0) === 0) {
+    return jsonResponse(
+      429,
+      { error: "pairing room capacity or rate limit reached" },
+      { "Retry-After": String(rateWindowSecs) },
+    );
+  }
 
   const initPayload = body.payloadB64 ?? body.message;
   if (typeof initPayload === "string" && initPayload.length > 0) {
@@ -567,26 +790,54 @@ async function handlePairPostMsg(
   }
   const role = (body.senderRole ?? body.role ?? "peer").slice(0, 32);
 
-  const existingCount = await env.SYNC_DB.prepare(
-    "SELECT COALESCE(MAX(seq), 0) AS max_seq, COUNT(*) AS cnt FROM pairing_messages WHERE room_id = ?",
+  // Atomically gate on unlocked/unexpired room, enforce mailbox cap, and allocate next seq in one statement.
+  const inserted = await env.SYNC_DB.prepare(
+    `INSERT INTO pairing_messages (room_id, seq, sender_role, payload_b64, created_at_ms)
+     SELECT
+       r.room_id,
+       COALESCE((SELECT MAX(seq) FROM pairing_messages WHERE room_id = r.room_id), 0) + 1,
+       ?,
+       ?,
+       ?
+     FROM pairing_rooms r
+     WHERE r.room_id = ?
+       AND r.locked = 0
+       AND r.failed_attempts < r.max_attempts
+       AND r.expires_at_ms >= ?
+       AND (SELECT COUNT(*) FROM pairing_messages WHERE room_id = r.room_id) < ?
+     RETURNING seq`,
   )
-    .bind(roomId)
-    .first<{ max_seq: number; cnt: number }>();
+    .bind(role, payload, nowMs, roomId, nowMs, MAX_PAIR_ROOM_MESSAGES)
+    .first<{ seq: number }>();
 
-  if ((existingCount?.cnt ?? 0) >= 16) {
+  if (!inserted) {
+    const latestRoom = await env.SYNC_DB.prepare(
+      "SELECT failed_attempts, max_attempts, expires_at_ms, locked FROM pairing_rooms WHERE room_id = ?",
+    )
+      .bind(roomId)
+      .first<
+        Pick<PairingRoomRow, "failed_attempts" | "max_attempts" | "expires_at_ms" | "locked">
+      >();
+
+    if (!latestRoom) {
+      return jsonResponse(404, { error: "pairing room not found" });
+    }
+    if (nowMs > latestRoom.expires_at_ms) {
+      await env.SYNC_DB.prepare("DELETE FROM pairing_rooms WHERE room_id = ?").bind(roomId).run();
+      return jsonResponse(410, { error: "pairing room expired" });
+    }
+    if (latestRoom.locked !== 0 || latestRoom.failed_attempts >= latestRoom.max_attempts) {
+      return jsonResponse(429, {
+        error: "pairing room locked after max failed attempts",
+        attemptsRemaining: 0,
+      });
+    }
     return jsonResponse(429, { error: "pairing room mailbox full" });
   }
-  const nextSeq = (existingCount?.max_seq ?? 0) + 1;
-  await env.SYNC_DB.prepare(
-    `INSERT INTO pairing_messages (room_id, seq, sender_role, payload_b64, created_at_ms)
-     VALUES (?, ?, ?, ?, ?)`,
-  )
-    .bind(roomId, nextSeq, role, payload, nowMs)
-    .run();
 
   return jsonResponse(201, {
     roomId,
-    seq: nextSeq,
+    seq: inserted.seq,
     expiresAtMs: check.room.expires_at_ms,
   });
 }
@@ -603,24 +854,76 @@ async function handlePairGetMsg(
   if (!check.ok) return check.response;
 
   const sinceSeq = Math.max(0, Number.parseInt(url.searchParams.get("since_seq") ?? "0", 10) || 0);
+  // Atomically check room lock/expiry in the same snapshot as reading pairing messages.
   const { results } = await env.SYNC_DB.prepare(
-    `SELECT seq, sender_role, payload_b64, created_at_ms
-     FROM pairing_messages
-     WHERE room_id = ? AND seq > ?
-     ORDER BY seq ASC`,
+    `SELECT
+       r.expires_at_ms,
+       r.locked,
+       r.failed_attempts,
+       r.max_attempts,
+       m.seq,
+       m.sender_role,
+       m.payload_b64,
+       m.created_at_ms
+     FROM pairing_rooms r
+     LEFT JOIN pairing_messages m
+       ON m.room_id = r.room_id AND m.seq > ?
+     WHERE r.room_id = ?
+     ORDER BY m.seq ASC`,
   )
-    .bind(roomId, sinceSeq)
-    .all<{ seq: number; sender_role: string; payload_b64: string; created_at_ms: number }>();
+    .bind(sinceSeq, roomId)
+    .all<{
+      expires_at_ms: number;
+      locked: number;
+      failed_attempts: number;
+      max_attempts: number;
+      seq: number | null;
+      sender_role: string | null;
+      payload_b64: string | null;
+      created_at_ms: number | null;
+    }>();
+
+  const roomRow = results[0];
+  if (!roomRow) {
+    return jsonResponse(404, { error: "pairing room not found" });
+  }
+  if (nowMs > roomRow.expires_at_ms) {
+    await env.SYNC_DB.prepare("DELETE FROM pairing_rooms WHERE room_id = ?").bind(roomId).run();
+    return jsonResponse(410, { error: "pairing room expired" });
+  }
+  if (roomRow.locked !== 0 || roomRow.failed_attempts >= roomRow.max_attempts) {
+    return jsonResponse(429, {
+      error: "pairing room locked after max failed attempts",
+      attemptsRemaining: 0,
+    });
+  }
+
+  const messages: Array<{
+    seq: number;
+    senderRole: string;
+    payloadB64: string;
+    createdAtMs: number;
+  }> = [];
+  for (const r of results) {
+    if (
+      r.seq !== null &&
+      r.sender_role !== null &&
+      r.payload_b64 !== null &&
+      r.created_at_ms !== null
+    ) {
+      messages.push({
+        seq: r.seq,
+        senderRole: r.sender_role,
+        payloadB64: r.payload_b64,
+        createdAtMs: r.created_at_ms,
+      });
+    }
+  }
 
   return jsonResponse(200, {
     roomId,
-    expiresAtMs: check.room.expires_at_ms,
-    messages: results.map((r) => ({
-      seq: r.seq,
-      senderRole: r.sender_role,
-      payloadB64: r.payload_b64,
-      createdAtMs: r.created_at_ms,
-    })),
+    expiresAtMs: roomRow.expires_at_ms,
+    messages,
   });
 }
 
@@ -634,6 +937,10 @@ async function handlePushDelta(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
+  // Authenticate Bearer credential BEFORE buffering up to 4 MiB request body.
+  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
+  if (!auth.ok) return auth.response;
+
   const maxDelta = parsePositiveInt(env.MAX_DELTA_BYTES, DEFAULT_MAX_DELTA_BYTES);
   const rawBody = await readBoundedBody(request, maxDelta);
   if (rawBody === null) {
@@ -665,9 +972,6 @@ async function handlePushDelta(
       return jsonResponse(400, { error: "invalid JSON delta body" });
     }
   }
-
-  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
-  if (!auth.ok) return auth.response;
 
   const updated = await env.SYNC_DB.prepare(
     `UPDATE namespaces
@@ -821,15 +1125,7 @@ async function handlePutCheckpoint(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  const maxCkpt = parsePositiveInt(env.MAX_CHECKPOINT_BYTES, DEFAULT_MAX_CHECKPOINT_BYTES);
-  const body = await readBoundedBody(request, maxCkpt);
-  if (body === null) {
-    return jsonResponse(413, { error: "checkpoint payload exceeds size cap" });
-  }
-  if (body.byteLength === 0) {
-    return jsonResponse(400, { error: "empty checkpoint payload" });
-  }
-
+  // Authenticate Bearer credential and verify If-Match BEFORE buffering up to 32 MiB request body.
   const auth = await authorizeNamespace(env, ns, token, true, nowMs);
   if (!auth.ok) return auth.response;
 
@@ -847,6 +1143,15 @@ async function handlePutCheckpoint(
     return jsonResponse(412, { error: "checkpoint does not exist yet" });
   }
 
+  const maxCkpt = parsePositiveInt(env.MAX_CHECKPOINT_BYTES, DEFAULT_MAX_CHECKPOINT_BYTES);
+  const body = await readBoundedBody(request, maxCkpt);
+  if (body === null) {
+    return jsonResponse(413, { error: "checkpoint payload exceeds size cap" });
+  }
+  if (body.byteLength === 0) {
+    return jsonResponse(400, { error: "empty checkpoint payload" });
+  }
+
   const throughRaw =
     request.headers.get("X-Compacted-Through-Seq") ??
     url.searchParams.get("through_seq") ??
@@ -857,8 +1162,11 @@ async function handlePutCheckpoint(
   );
 
   const bodyHash = await sha256Hex(body);
-  const nextEtag = `"ckpt-${throughSeq}-${nowMs}-${bodyHash.slice(0, 16)}"`;
-  const ckptKey = `checkpoints/${ns}/${bodyHash}.bin`;
+  const versionUuid = crypto.randomUUID();
+  const nextEtag = `"ckpt-${throughSeq}-${nowMs}-${bodyHash.slice(0, 16)}-${versionUuid.slice(0, 8)}"`;
+  // Unique per-version key guarantees previousKey can never be re-activated by a concurrent writer
+  // with identical checkpoint content (eliminating the ABA same-hash delete race).
+  const ckptKey = `checkpoints/${ns}/${nowMs}-${versionUuid}.bin`;
   const previousKey =
     auth.row.checkpoint_r2_key ?? (currentEtag !== null ? `namespaces/${ns}/checkpoint.bin` : null);
 
@@ -867,6 +1175,7 @@ async function handlePutCheckpoint(
       namespaceId: ns,
       etag: nextEtag,
       compactedThroughSeq: String(throughSeq),
+      sha256: bodyHash,
     },
   });
 
@@ -892,20 +1201,35 @@ async function handlePutCheckpoint(
             .bind(nextEtag, ckptKey, body.byteLength, nowMs, throughSeq, nowMs, ns)
             .run();
   } catch (err) {
-    if (previousKey !== ckptKey) {
-      await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+    // Only delete ckptKey if D1 explicitly confirms another key is active; if D1 is unreachable,
+    // leave ckptKey as an orphan for GC rather than risking deletion of a committed checkpoint.
+    try {
+      const latest = await env.SYNC_DB.prepare(
+        "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
+      )
+        .bind(ns)
+        .first<{ checkpoint_r2_key: string | null }>();
+      if (latest?.checkpoint_r2_key !== ckptKey) {
+        await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+      }
+    } catch {
+      // D1 unreachable: intentionally leave orphan for GC.
     }
     throw err;
   }
 
   if (!casUpdate.meta || (casUpdate.meta.changes ?? 0) === 0) {
-    const latest = await env.SYNC_DB.prepare(
-      "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
-    )
-      .bind(ns)
-      .first<{ checkpoint_r2_key: string | null }>();
-    if (latest?.checkpoint_r2_key !== ckptKey) {
-      await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+    try {
+      const latest = await env.SYNC_DB.prepare(
+        "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
+      )
+        .bind(ns)
+        .first<{ checkpoint_r2_key: string | null }>();
+      if (latest?.checkpoint_r2_key !== ckptKey) {
+        await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+      }
+    } catch {
+      // D1 unreachable: intentionally leave orphan for GC.
     }
     return jsonResponse(412, { error: "concurrent checkpoint CAS conflict" });
   }
@@ -922,7 +1246,10 @@ async function handlePutCheckpoint(
     .all<{ seq: number; r2_key: string }>();
 
   if (toPrune.length > 0) {
-    await env.SYNC_BUCKET.delete(toPrune.map((d) => d.r2_key));
+    await deleteR2KeysInBatches(
+      env.SYNC_BUCKET,
+      toPrune.map((d) => d.r2_key),
+    );
     await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ? AND seq <= ?")
       .bind(ns, throughSeq)
       .run();
@@ -951,6 +1278,10 @@ async function handlePostSendTab(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
+  // Authenticate Bearer credential BEFORE buffering/parsing request body.
+  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
+  if (!auth.ok) return auth.response;
+
   const maxBytes = parsePositiveInt(env.MAX_SEND_TAB_BYTES, DEFAULT_MAX_SEND_TAB_BYTES);
   const rawBody = await readBoundedBody(request, maxBytes);
   if (rawBody === null) {
@@ -981,9 +1312,6 @@ async function handlePostSendTab(
     typeof parsed.targetDeviceId === "string" && parsed.targetDeviceId.trim().length > 0
       ? parsed.targetDeviceId.trim().slice(0, 128)
       : null;
-
-  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
-  if (!auth.ok) return auth.response;
 
   const updated = await env.SYNC_DB.prepare(
     `UPDATE namespaces
@@ -1022,6 +1350,92 @@ async function handlePostSendTab(
   });
 }
 
+async function querySendTabRows(
+  env: Env,
+  ns: string,
+  sinceSeq: number,
+  targetDevice: string | null,
+  consume: boolean,
+): Promise<SendTabRow[]> {
+  if (!consume) {
+    const { results } = targetDevice
+      ? await env.SYNC_DB.prepare(
+          `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
+           FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ? AND (target_device_id IS NULL OR target_device_id = ?)
+           ORDER BY seq ASC`,
+        )
+          .bind(ns, sinceSeq, targetDevice)
+          .all<SendTabRow>()
+      : await env.SYNC_DB.prepare(
+          `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
+           FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ?
+           ORDER BY seq ASC`,
+        )
+          .bind(ns, sinceSeq)
+          .all<SendTabRow>();
+    return results;
+  }
+
+  // Atomic consume via SQLite/D1 DELETE ... RETURNING prevents duplicate delivery under concurrency.
+  try {
+    const { results } = targetDevice
+      ? await env.SYNC_DB.prepare(
+          `DELETE FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ? AND (target_device_id IS NULL OR target_device_id = ?)
+           RETURNING seq, item_id, target_device_id, payload_json, created_at_ms`,
+        )
+          .bind(ns, sinceSeq, targetDevice)
+          .all<SendTabRow>()
+      : await env.SYNC_DB.prepare(
+          `DELETE FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ?
+           RETURNING seq, item_id, target_device_id, payload_json, created_at_ms`,
+        )
+          .bind(ns, sinceSeq)
+          .all<SendTabRow>();
+    return [...results].sort((a, b) => a.seq - b.seq);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (!msg.includes("returning") && !msg.includes("syntax")) {
+      throw err;
+    }
+    // Fallback for SQLite engines lacking DELETE ... RETURNING: claim each row atomically
+    // via single-row DELETE and return only rows actually deleted by this consumer.
+    const { results: candidates } = targetDevice
+      ? await env.SYNC_DB.prepare(
+          `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
+           FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ? AND (target_device_id IS NULL OR target_device_id = ?)
+           ORDER BY seq ASC`,
+        )
+          .bind(ns, sinceSeq, targetDevice)
+          .all<SendTabRow>()
+      : await env.SYNC_DB.prepare(
+          `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
+           FROM send_tab_inbox
+           WHERE namespace_id = ? AND seq > ?
+           ORDER BY seq ASC`,
+        )
+          .bind(ns, sinceSeq)
+          .all<SendTabRow>();
+
+    const claimed: SendTabRow[] = [];
+    for (const row of candidates) {
+      const del = await env.SYNC_DB.prepare(
+        "DELETE FROM send_tab_inbox WHERE namespace_id = ? AND seq = ?",
+      )
+        .bind(ns, row.seq)
+        .run();
+      if ((del.meta?.changes ?? 0) > 0) {
+        claimed.push(row);
+      }
+    }
+    return claimed;
+  }
+}
+
 async function handleGetSendTab(
   request: Request,
   url: URL,
@@ -1040,54 +1454,7 @@ async function handleGetSendTab(
   const targetDevice = url.searchParams.get("target_device_id")?.trim() ?? null;
   const consume = url.searchParams.get("consume") === "true";
 
-  const { results } = targetDevice
-    ? await env.SYNC_DB.prepare(
-        `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
-         FROM send_tab_inbox
-         WHERE namespace_id = ? AND seq > ? AND (target_device_id IS NULL OR target_device_id = ?)
-         ORDER BY seq ASC`,
-      )
-        .bind(ns, sinceSeq, targetDevice)
-        .all<{
-          seq: number;
-          item_id: string;
-          target_device_id: string | null;
-          payload_json: string;
-          created_at_ms: number;
-        }>()
-    : await env.SYNC_DB.prepare(
-        `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
-         FROM send_tab_inbox
-         WHERE namespace_id = ? AND seq > ?
-         ORDER BY seq ASC`,
-      )
-        .bind(ns, sinceSeq)
-        .all<{
-          seq: number;
-          item_id: string;
-          target_device_id: string | null;
-          payload_json: string;
-          created_at_ms: number;
-        }>();
-
-  const lastItem = results[results.length - 1];
-  if (consume && lastItem !== undefined) {
-    const maxDeliveredSeq = lastItem.seq;
-    if (targetDevice) {
-      await env.SYNC_DB.prepare(
-        `DELETE FROM send_tab_inbox
-         WHERE namespace_id = ? AND seq <= ? AND (target_device_id IS NULL OR target_device_id = ?)`,
-      )
-        .bind(ns, maxDeliveredSeq, targetDevice)
-        .run();
-    } else {
-      await env.SYNC_DB.prepare(
-        "DELETE FROM send_tab_inbox WHERE namespace_id = ? AND seq <= ?",
-      )
-        .bind(ns, maxDeliveredSeq)
-        .run();
-    }
-  }
+  const results = await querySendTabRows(env, ns, sinceSeq, targetDevice, consume);
 
   const items: Array<{
     seq: number;

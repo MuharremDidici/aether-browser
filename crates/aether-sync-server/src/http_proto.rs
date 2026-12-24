@@ -38,6 +38,15 @@ pub(super) fn json_error(status: StatusCode, msg: &str) -> HttpResponse {
     json_resp(status, serde_json::json!({ "error": msg }))
 }
 
+pub(super) struct ParsedRequestHead {
+    pub(super) method: Method,
+    pub(super) path: String,
+    pub(super) query: HashMap<String, String>,
+    pub(super) headers: HeaderMap,
+    pub(super) content_length: usize,
+    pub(super) keep_alive: bool,
+}
+
 pub(super) struct ParsedRequest {
     pub(super) method: Method,
     pub(super) path: String,
@@ -79,7 +88,11 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn max_body_limit_for_route(config: &SyncServerConfig, method: &Method, path: &str) -> usize {
+pub(super) fn max_body_limit_for_route(
+    config: &SyncServerConfig,
+    method: &Method,
+    path: &str,
+) -> usize {
     if path.starts_with("/v2/pair/") || path == "/v2/pair/create" {
         config.max_pair_msg_bytes
     } else if path.ends_with("/checkpoint") && *method == Method::PUT {
@@ -174,13 +187,18 @@ fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid Content-Length header"))
 }
 
-pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
+pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
-    config: &SyncServerConfig,
-) -> Result<Option<ParsedRequest>, HttpResponse> {
+) -> Result<Option<ParsedRequestHead>, HttpResponse> {
     let Some(raw_request_line) = read_bounded_line(reader, MAX_HEADER_BYTES).await? else {
         return Ok(None);
     };
+    if !raw_request_line.ends_with(b"\n") {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "incomplete HTTP request line",
+        ));
+    }
     let request_line = std::str::from_utf8(&raw_request_line)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in request line"))?;
 
@@ -192,7 +210,9 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
     let target = parts
         .next()
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing request target"))?;
-    let version = parts.next().unwrap_or("HTTP/1.1");
+    let version = parts
+        .next()
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing HTTP version"))?;
     if parts.next().is_some() || (version != "HTTP/1.0" && version != "HTTP/1.1") {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -215,8 +235,17 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
             ));
         }
         let Some(raw_line) = read_bounded_line(reader, remaining).await? else {
-            break;
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "unexpected EOF in HTTP headers",
+            ));
         };
+        if !raw_line.ends_with(b"\n") {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "incomplete HTTP header line",
+            ));
+        }
         header_bytes = header_bytes.saturating_add(raw_line.len());
         header_count += 1;
         if header_count > MAX_HEADER_COUNT {
@@ -248,22 +277,6 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
 
     let content_length = parse_content_length(&headers)?;
 
-    let max_body = max_body_limit_for_route(config, &method, &path);
-    if content_length > max_body {
-        return Err(json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload exceeds route size cap",
-        ));
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut body))
-            .await
-            .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "body timeout"))?
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "truncated request body"))?;
-    }
-
     let conn_hdr = headers
         .get(http::header::CONNECTION)
         .and_then(|v| v.to_str().ok())
@@ -274,14 +287,56 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
         conn_hdr.as_deref() != Some("close")
     };
 
-    Ok(Some(ParsedRequest {
+    Ok(Some(ParsedRequestHead {
         method,
         path,
         query,
         headers,
-        body,
+        content_length,
         keep_alive,
     }))
+}
+
+pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    head: ParsedRequestHead,
+    config: &SyncServerConfig,
+) -> Result<ParsedRequest, HttpResponse> {
+    let max_body = max_body_limit_for_route(config, &head.method, &head.path);
+    if head.content_length > max_body {
+        return Err(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload exceeds route size cap",
+        ));
+    }
+
+    let mut body = vec![0u8; head.content_length];
+    if head.content_length > 0 {
+        tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut body))
+            .await
+            .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "body timeout"))?
+            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "truncated request body"))?;
+    }
+
+    Ok(ParsedRequest {
+        method: head.method,
+        path: head.path,
+        query: head.query,
+        headers: head.headers,
+        body,
+        keep_alive: head.keep_alive,
+    })
+}
+
+#[cfg(test)]
+async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    config: &SyncServerConfig,
+) -> Result<Option<ParsedRequest>, HttpResponse> {
+    let Some(head) = read_http_request_head(reader).await? else {
+        return Ok(None);
+    };
+    read_http_body(reader, head, config).await.map(Some)
 }
 
 pub(super) async fn write_http_response<W: tokio::io::AsyncWrite + Unpin>(
@@ -378,5 +433,66 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(parsed.path, "/health");
+    }
+
+    #[tokio::test]
+    async fn read_http_request_rejects_missing_version_and_incomplete_request_line() {
+        // Missing HTTP version (previously silently defaulted to HTTP/1.1)
+        let mut reader = BufReader::new(Cursor::new(
+            b"GET /health\r\nHost: localhost\r\n\r\n".to_vec(),
+        ));
+        let err = read_http_request_head(&mut reader).await.err().unwrap();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+        // EOF mid-request-line without newline
+        let mut reader_eof = BufReader::new(Cursor::new(b"GET /health HTTP/1.1".to_vec()));
+        let err_eof = read_http_request_head(&mut reader_eof).await.err().unwrap();
+        assert_eq!(err_eof.status, StatusCode::BAD_REQUEST);
+
+        // Clean EOF at request boundary returns Ok(None)
+        let mut reader_empty = BufReader::new(Cursor::new(Vec::<u8>::new()));
+        assert!(read_http_request_head(&mut reader_empty)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn read_http_request_rejects_mid_header_eof() {
+        // EOF right after request line (missing header terminator)
+        let mut r1 = BufReader::new(Cursor::new(b"GET /health HTTP/1.1\r\n".to_vec()));
+        assert_eq!(
+            read_http_request_head(&mut r1).await.err().unwrap().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // EOF after valid header line without final blank CRLF
+        let mut r2 = BufReader::new(Cursor::new(
+            b"GET /health HTTP/1.1\r\nHost: localhost\r\n".to_vec(),
+        ));
+        assert_eq!(
+            read_http_request_head(&mut r2).await.err().unwrap().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // EOF mid-header-line without newline
+        let mut r3 = BufReader::new(Cursor::new(
+            b"GET /health HTTP/1.1\r\nHost: localhost".to_vec(),
+        ));
+        assert_eq!(
+            read_http_request_head(&mut r3).await.err().unwrap().status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn read_http_request_head_does_not_buffer_body_bytes() {
+        // Declare a 32 MiB body while providing zero body bytes in the stream.
+        let raw = b"PUT /v2/ns/test_ns/checkpoint HTTP/1.1\r\nHost: localhost\r\nContent-Length: 33554432\r\n\r\n";
+        let mut reader = BufReader::new(Cursor::new(raw.to_vec()));
+        let head = read_http_request_head(&mut reader).await.unwrap().unwrap();
+        assert_eq!(head.method, Method::PUT);
+        assert_eq!(head.path, "/v2/ns/test_ns/checkpoint");
+        assert_eq!(head.content_length, 33_554_432);
     }
 }

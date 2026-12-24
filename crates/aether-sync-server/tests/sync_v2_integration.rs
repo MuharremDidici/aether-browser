@@ -794,3 +794,263 @@ async fn http_proto_rejects_oversized_lines_duplicate_cl_and_chunked_te() {
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn read_http_resp<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: BufReader<R>,
+    timeout: Duration,
+) -> TestResp {
+    let mut status_line = String::new();
+    tokio::time::timeout(timeout, reader.read_line(&mut status_line))
+        .await
+        .expect("status read timeout")
+        .unwrap();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("valid HTTP status code");
+
+    let mut resp_headers = HashMap::new();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        tokio::time::timeout(timeout, reader.read_line(&mut line))
+            .await
+            .expect("header read timeout")
+            .unwrap();
+        let clean = line.trim_end_matches(['\r', '\n']);
+        if clean.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = clean.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            }
+            resp_headers.insert(key, val);
+        }
+    }
+    let mut resp_body = vec![0u8; content_length];
+    if content_length > 0 {
+        tokio::time::timeout(timeout, reader.read_exact(&mut resp_body))
+            .await
+            .expect("body read timeout")
+            .unwrap();
+    }
+    TestResp {
+        status,
+        headers: resp_headers,
+        body: resp_body,
+    }
+}
+
+async fn raw_http_call_half_close(addr: SocketAddr, raw_req: &[u8]) -> TestResp {
+    let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .expect("connect timeout")
+        .expect("connect to live sync server");
+    let (read_half, mut write_half) = stream.into_split();
+    write_half.write_all(raw_req).await.unwrap();
+    write_half.flush().await.unwrap();
+    write_half.shutdown().await.unwrap();
+    read_http_resp(BufReader::new(read_half), Duration::from_secs(3)).await
+}
+
+async fn send_headers_only_no_body(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    declared_content_length: usize,
+) -> TestResp {
+    let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .expect("connect timeout")
+        .expect("connect to live sync server");
+    let (read_half, mut write_half) = stream.into_split();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {declared_content_length}\r\n"
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    write_half.write_all(req.as_bytes()).await.unwrap();
+    write_half.flush().await.unwrap();
+    // Keep write_half alive without sending body bytes: server MUST reject immediately
+    // (well before its 30s IO_TIMEOUT) without attempting to buffer the declared body.
+    let resp = read_http_resp(BufReader::new(read_half), Duration::from_secs(2)).await;
+    drop(write_half);
+    resp
+}
+
+#[tokio::test]
+async fn http_proto_rejects_missing_version_and_mid_header_eof_over_tcp() {
+    let dir = temp_server_dir("http-version-eof");
+    let cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    let handle = spawn_server(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    // 1. Missing HTTP version -> 400
+    let missing_ver = format!("GET /health\r\nHost: {addr}\r\n\r\n");
+    assert_eq!(
+        raw_http_call_half_close(addr, missing_ver.as_bytes())
+            .await
+            .status,
+        400
+    );
+
+    // 2. EOF mid-request-line without newline -> 400
+    assert_eq!(
+        raw_http_call_half_close(addr, b"GET /health HTTP/1.1")
+            .await
+            .status,
+        400
+    );
+
+    // 3. EOF right after request line (missing blank CRLF header terminator) -> 400
+    assert_eq!(
+        raw_http_call_half_close(addr, b"GET /health HTTP/1.1\r\n")
+            .await
+            .status,
+        400
+    );
+
+    // 4. Mid-header EOF after valid header line without final blank CRLF -> 400
+    let mid_hdr_eof = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\n");
+    assert_eq!(
+        raw_http_call_half_close(addr, mid_hdr_eof.as_bytes())
+            .await
+            .status,
+        400
+    );
+
+    // 5. Mid-header EOF inside header line without trailing LF -> 400
+    assert_eq!(
+        raw_http_call_half_close(addr, b"GET /health HTTP/1.1\r\nHost: localhost")
+            .await
+            .status,
+        400
+    );
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn pre_auth_rejects_unauthorized_and_stale_large_bodies_before_buffering() {
+    let dir = temp_server_dir("pre-auth");
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    let cap_secret = b"closed-pre-auth-secret".to_vec();
+    cfg.capability_secret = Some(cap_secret.clone());
+    let handle = spawn_server(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    let ns = "ns_preauth_check_01";
+    let valid_token = derive_capability_token(&cap_secret, ns);
+    let valid_auth = format!("Bearer {valid_token}");
+
+    // 1. Missing Bearer with 32 MiB Content-Length -> immediate 401 without body bytes
+    let no_auth = send_headers_only_no_body(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[],
+        32 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(no_auth.status, 401);
+
+    // 2. Wrong Bearer on POST /deltas with 4 MiB Content-Length -> immediate 403 without body bytes
+    let bad_delta = send_headers_only_no_body(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", "Bearer invalid-capability")],
+        4 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(bad_delta.status, 403);
+
+    // 3. Wrong Bearer on POST /send-tab with 64 KiB Content-Length -> immediate 403 without body bytes
+    let bad_st = send_headers_only_no_body(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/send-tab"),
+        &[("Authorization", "Bearer invalid-capability")],
+        64 * 1024,
+    )
+    .await;
+    assert_eq!(bad_st.status, 403);
+
+    // 4. Create initial checkpoint, then send stale If-Match with 32 MiB Content-Length -> immediate 412
+    let put_init = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &valid_auth)],
+        b"initial-checkpoint",
+    )
+    .await;
+    assert_eq!(put_init.status, 200);
+    let current_etag = put_init.headers.get("etag").unwrap().clone();
+
+    let stale_ckpt = send_headers_only_no_body(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[
+            ("Authorization", &valid_auth),
+            ("If-Match", "\"wrong-etag\""),
+        ],
+        32 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(stale_ckpt.status, 412);
+    assert_eq!(stale_ckpt.headers.get("etag").unwrap(), &current_etag);
+
+    // 5. Valid auth + valid If-Match + oversized Content-Length (> 32 MiB) -> immediate 413
+    let oversized_ckpt = send_headers_only_no_body(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &valid_auth), ("If-Match", &current_etag)],
+        64 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(oversized_ckpt.status, 413);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 6. Open TOFU mode: existing namespace rejects wrong Bearer BEFORE buffering 32 MiB body
+    let dir_open = temp_server_dir("pre-auth-open");
+    let open_cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir_open);
+    let open_handle = spawn_server(open_cfg).await.unwrap();
+    let open_addr = open_handle.local_addr();
+
+    let open_ns = "ns_open_preauth_02";
+    let seed = http_call(
+        open_addr,
+        "POST",
+        &format!("/v2/ns/{open_ns}/deltas"),
+        &[("Authorization", "Bearer owner-token")],
+        b"seed-delta",
+    )
+    .await;
+    assert_eq!(seed.status, 201);
+
+    let wrong_open = send_headers_only_no_body(
+        open_addr,
+        "PUT",
+        &format!("/v2/ns/{open_ns}/checkpoint"),
+        &[("Authorization", "Bearer attacker-token")],
+        32 * 1024 * 1024,
+    )
+    .await;
+    assert_eq!(wrong_open.status, 403);
+
+    open_handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir_open);
+}

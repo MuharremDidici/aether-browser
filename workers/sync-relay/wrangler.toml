@@ -29,3 +29,10 @@ database_id = "00000000-0000-0000-0000-000000000000"
 #   wrangler secret put SYNC_CAPABILITY_SECRET
 # Optional cap on namespaces created when SYNC_CAPABILITY_SECRET is unset (default: 1000):
 # MAX_OPEN_NAMESPACES = "1000"
+# Optional idle TTL (seconds) before abandoned open-mode namespaces can be evicted (default: 2592000 = 30d):
+# OPEN_NAMESPACE_IDLE_TTL_SECS = "2592000"
+# Optional caps on unauthenticated POST /v2/pair/create:
+# MAX_ACTIVE_PAIR_ROOMS = "1000"
+# PAIR_CREATE_RATE_WINDOW_SECS = "60"
+# PAIR_CREATE_RATE_LIMIT = "120"
+# PAIR_CREATE_PER_IP_LIMIT = "20"

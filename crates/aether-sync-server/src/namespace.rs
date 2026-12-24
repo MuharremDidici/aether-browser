@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use http::StatusCode;
+use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -200,6 +200,46 @@ pub(super) async fn handle_get_checkpoint(
     }
 }
 
+pub(super) fn check_checkpoint_if_match(
+    headers: &HeaderMap,
+    current_etag: Option<&str>,
+) -> Result<(), HttpResponse> {
+    let if_match = headers
+        .get(http::header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+
+    match current_etag {
+        Some(current_etag) => {
+            let matches =
+                if_match.is_some_and(|hdr| ct_eq_bytes(hdr.as_bytes(), current_etag.as_bytes()));
+            if !matches {
+                let mut resp = json_resp(
+                    StatusCode::PRECONDITION_FAILED,
+                    serde_json::json!({
+                        "error": "checkpoint ETag mismatch",
+                        "currentEtag": current_etag,
+                    }),
+                );
+                resp.headers
+                    .push(("ETag".to_string(), current_etag.to_string()));
+                return Err(resp);
+            }
+        }
+        None => {
+            if let Some(hdr) = if_match {
+                if hdr != "*" {
+                    return Err(json_error(
+                        StatusCode::PRECONDITION_FAILED,
+                        "checkpoint does not exist yet",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_put_checkpoint(
     req: ParsedRequest,
     state: &Arc<SyncServerState>,
@@ -220,39 +260,8 @@ pub(super) async fn handle_put_checkpoint(
         Err(resp) => return resp,
     };
 
-    let if_match = req
-        .headers
-        .get(http::header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim);
-
-    match &meta.checkpoint_etag {
-        Some(current_etag) => {
-            let matches =
-                if_match.is_some_and(|hdr| ct_eq_bytes(hdr.as_bytes(), current_etag.as_bytes()));
-            if !matches {
-                let mut resp = json_resp(
-                    StatusCode::PRECONDITION_FAILED,
-                    serde_json::json!({
-                        "error": "checkpoint ETag mismatch",
-                        "currentEtag": current_etag,
-                    }),
-                );
-                resp.headers
-                    .push(("ETag".to_string(), current_etag.clone()));
-                return resp;
-            }
-        }
-        None => {
-            if let Some(hdr) = if_match {
-                if hdr != "*" {
-                    return json_error(
-                        StatusCode::PRECONDITION_FAILED,
-                        "checkpoint does not exist yet",
-                    );
-                }
-            }
-        }
+    if let Err(resp) = check_checkpoint_if_match(&req.headers, meta.checkpoint_etag.as_deref()) {
+        return resp;
     }
 
     let through_seq = req
@@ -417,7 +426,7 @@ pub(super) async fn handle_get_send_tab(
                 (Some(want), Some(actual)) => want == actual,
                 _ => true,
             };
-            !(item.seq <= max_seq && matches_target)
+            !(item.seq > since_seq && item.seq <= max_seq && matches_target)
         });
         if let Err(resp) = state.save_ns_meta(ns, &meta) {
             return resp;

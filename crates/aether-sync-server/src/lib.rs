@@ -31,11 +31,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 use http_proto::{
-    json_error, json_resp, read_http_request, write_http_response, HttpResponse, ParsedRequest,
+    extract_bearer_token, json_error, json_resp, max_body_limit_for_route, read_http_body,
+    read_http_request_head, write_http_response, HttpResponse, ParsedRequest, ParsedRequestHead,
 };
 use namespace::{
-    handle_get_checkpoint, handle_get_send_tab, handle_post_send_tab, handle_pull_deltas,
-    handle_push_delta, handle_put_checkpoint,
+    check_checkpoint_if_match, handle_get_checkpoint, handle_get_send_tab, handle_post_send_tab,
+    handle_pull_deltas, handle_push_delta, handle_put_checkpoint,
 };
 use pairing::{handle_pair_create, handle_pair_get_msg, handle_pair_post_msg};
 use storage::{
@@ -191,6 +192,51 @@ impl SyncServerState {
     fn save_ns_meta(&self, ns: &str, meta: &NamespaceMeta) -> Result<(), HttpResponse> {
         write_json_atomic(&self.ns_meta_path(ns), meta)
             .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("io error: {e}")))
+    }
+
+    /// Read-only authorization check executed BEFORE buffering potentially large (4–32 MiB) request bodies.
+    /// Does not create new namespaces or insert entries into `ns_locks` on unauthorized/missing probes.
+    async fn pre_authorize_ns(
+        &self,
+        ns: &str,
+        bearer: &str,
+        allow_create: bool,
+    ) -> Result<Option<NamespaceMeta>, HttpResponse> {
+        if let Some(ref cap_secret) = self.config.capability_secret {
+            let expected = derive_capability_token(cap_secret, ns);
+            if !ct_eq_bytes(bearer.as_bytes(), expected.as_bytes()) {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "invalid capability bearer token",
+                ));
+            }
+        }
+
+        let presented_mac =
+            self.hmac_hex(format!("aether-sync:v2:bearer:{ns}:{bearer}").as_bytes());
+        let existing_lock = { self.ns_locks.read().await.get(ns).cloned() };
+        let meta = if let Some(lock) = existing_lock {
+            let _guard = lock.lock().await;
+            self.load_ns_meta(ns)
+        } else {
+            self.load_ns_meta(ns)
+        };
+
+        if let Some(meta) = meta {
+            if !ct_eq_bytes(presented_mac.as_bytes(), meta.auth_hmac.as_bytes()) {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "invalid bearer credential",
+                ));
+            }
+            return Ok(Some(meta));
+        }
+
+        if !allow_create {
+            return Err(json_error(StatusCode::NOT_FOUND, "namespace not found"));
+        }
+
+        Ok(None)
     }
 
     fn authorize_ns(
@@ -365,17 +411,137 @@ pub async fn spawn_server_with_state(
     ))
 }
 
+async fn prevalidate_request_head(
+    head: &ParsedRequestHead,
+    state: &Arc<SyncServerState>,
+) -> Result<(), HttpResponse> {
+    if head.method == Method::GET && head.path == "/health" {
+        return Ok(());
+    }
+
+    if head.method == Method::POST && head.path == "/v2/pair/create" {
+        let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+        if head.content_length > max_body {
+            return Err(json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload exceeds route size cap",
+            ));
+        }
+        return Ok(());
+    }
+
+    if let Some(rest) = head.path.strip_prefix("/v2/pair/") {
+        if let Some(room_id) = rest.strip_suffix("/msg") {
+            if !validate_path_segment(room_id) {
+                return Err(json_error(StatusCode::BAD_REQUEST, "invalid room_id"));
+            }
+            match head.method {
+                Method::GET => {
+                    let has_code = head
+                        .headers
+                        .get("x-pairing-code")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_code {
+                        return Err(json_error(StatusCode::UNAUTHORIZED, "missing pairing code"));
+                    }
+                }
+                Method::POST => {}
+                _ => {
+                    return Err(json_error(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "method not allowed",
+                    ));
+                }
+            }
+            let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+            if head.content_length > max_body {
+                return Err(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload exceeds route size cap",
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    if let Some(rest) = head.path.strip_prefix("/v2/ns/") {
+        if let Some((ns, resource)) = rest.split_once('/') {
+            if !validate_path_segment(ns) {
+                return Err(json_error(StatusCode::BAD_REQUEST, "invalid namespace_id"));
+            }
+            let allow_create = match (resource, &head.method) {
+                ("deltas", &Method::POST)
+                | ("checkpoint", &Method::PUT)
+                | ("send-tab", &Method::POST) => true,
+                ("deltas", &Method::GET)
+                | ("checkpoint", &Method::GET)
+                | ("send-tab", &Method::GET) => false,
+                ("deltas" | "checkpoint" | "send-tab", _) => {
+                    return Err(json_error(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "method not allowed",
+                    ));
+                }
+                _ => return Err(json_error(StatusCode::NOT_FOUND, "not found")),
+            };
+
+            let Some(bearer) = extract_bearer_token(&head.headers) else {
+                return Err(json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "missing Bearer authorization",
+                ));
+            };
+            let existing_meta = state.pre_authorize_ns(ns, &bearer, allow_create).await?;
+
+            if resource == "checkpoint" && head.method == Method::PUT {
+                check_checkpoint_if_match(
+                    &head.headers,
+                    existing_meta
+                        .as_ref()
+                        .and_then(|m| m.checkpoint_etag.as_deref()),
+                )?;
+            }
+
+            let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+            if head.content_length > max_body {
+                return Err(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload exceeds route size cap",
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    Err(json_error(StatusCode::NOT_FOUND, "not found"))
+}
+
 async fn handle_connection(stream: TcpStream, state: Arc<SyncServerState>) -> std::io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     loop {
-        match read_http_request(&mut reader, &state.config).await {
-            Ok(Some(req)) => {
-                let keep_alive = req.keep_alive;
-                let resp = dispatch_request(req, &state).await;
-                write_http_response(&mut write_half, resp, keep_alive).await?;
-                if !keep_alive {
+        match read_http_request_head(&mut reader).await {
+            Ok(Some(head)) => {
+                if let Err(err_resp) = prevalidate_request_head(&head, &state).await {
+                    // Reject before reading/buffering body; close connection so unread body bytes
+                    // cannot be interpreted as a subsequent request.
+                    write_http_response(&mut write_half, err_resp, false).await?;
                     break;
+                }
+                match read_http_body(&mut reader, head, &state.config).await {
+                    Ok(req) => {
+                        let keep_alive = req.keep_alive;
+                        let resp = dispatch_request(req, &state).await;
+                        write_http_response(&mut write_half, resp, keep_alive).await?;
+                        if !keep_alive {
+                            break;
+                        }
+                    }
+                    Err(err_resp) => {
+                        write_http_response(&mut write_half, err_resp, false).await?;
+                        break;
+                    }
                 }
             }
             Ok(None) => break,
