@@ -204,7 +204,7 @@ export const Toolbar: React.FC = React.memo(() => {
           ariaExpanded={sidebarPanel !== 'none'}
           onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
         >
-          <PanelRight className="w-4 h-4" />
+          <PanelRight className="w-4 h-4 rtl:rotate-180" />
         </NavButton>
 
         {/* Profile Switcher Avatar (only when multiple profiles exist) */}

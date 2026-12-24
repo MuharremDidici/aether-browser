@@ -101,10 +101,19 @@ export function computeAnchoredPosition(params: {
   const { anchor, panelWidth, panelHeight, viewportWidth, viewportHeight, align, side, offset } =
     params;
 
+  const isRtl =
+    typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+  const effectiveAlign =
+    isRtl && align === 'start'
+      ? 'end'
+      : isRtl && align === 'end'
+        ? 'start'
+        : align;
+
   let left = anchor.left;
-  if (align === 'end') {
+  if (effectiveAlign === 'end') {
     left = anchor.right - panelWidth;
-  } else if (align === 'center') {
+  } else if (effectiveAlign === 'center') {
     left = anchor.left + anchor.width / 2 - panelWidth / 2;
   }
 
@@ -234,9 +243,15 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       const vh = window.innerHeight || 800;
       const panelW = panel?.offsetWidth || POPOVER_WIDTHS[size];
       const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
+      const isRtl =
+        typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
       commitCoords({
         top: Math.round(clampedFallbackTop),
-        left: Math.round(Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight)),
+        left: Math.round(
+          isRtl
+            ? Math.max(VIEWPORT_MARGIN, fallbackRight)
+            : Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight)
+        ),
         maxHeight: Math.round(Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN)),
       });
     };

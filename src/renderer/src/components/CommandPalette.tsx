@@ -173,7 +173,7 @@ export const CommandPalette: React.FC = () => {
           : t('toolbar.verticalTabs'),
       category: cmdCat,
       shortcut: shortcuts['view.verticalTabs'] || undefined,
-      icon: <PanelLeft className="w-4 h-4" />,
+      icon: <PanelLeft className="w-4 h-4 rtl:rotate-180" />,
       run: () => {
         const nextVertical = settings.tabLayout !== 'vertical';
         return api.settings.update({

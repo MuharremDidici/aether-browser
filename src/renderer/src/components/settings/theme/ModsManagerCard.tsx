@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Plus, Sliders, Trash2 } from 'lucide-react';
 import type { AetherModManifest } from '@shared/types';
 import { applyAetherModsToDocument } from '../../../utils/theme';
@@ -35,7 +35,16 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
   onRemoveMod,
   onCreateMod,
   t,
-}) => (
+}) => {
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (confirmRemoveId && !mods.some((m) => m.id === confirmRemoveId)) {
+      setConfirmRemoveId(null);
+    }
+  }, [confirmRemoveId, mods]);
+
+  return (
   <SettingCard
     title={t('mods.title')}
     description={t('mods.desc')}
@@ -92,15 +101,41 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                 checked={mod.enabled}
                 onChange={(next) => onToggleMod(mod.id, next)}
               />
-              <button
-                type="button"
-                aria-label={`${t('mods.remove')}: ${mod.name}`}
-                title={t('mods.remove')}
-                onClick={() => onRemoveMod(mod.id)}
-                className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              {confirmRemoveId === mod.id ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-micro text-[var(--aether-danger-fg)] font-medium">
+                    {t('mods.removeConfirm')}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`${t('mods.removeConfirm')} ${mod.name}`}
+                    onClick={() => {
+                      setConfirmRemoveId(null);
+                      onRemoveMod(mod.id);
+                    }}
+                    className="aether-btn-danger px-2 py-1 text-micro rounded-ae-md"
+                  >
+                    {t('common.delete')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveId(null)}
+                    className="aether-btn-secondary px-2 py-1 text-micro rounded-ae-md"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`${t('mods.remove')}: ${mod.name}`}
+                  title={t('mods.remove')}
+                  onClick={() => setConfirmRemoveId(mod.id)}
+                  className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -138,11 +173,12 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
       <button
         type="submit"
         disabled={!modName.trim()}
-        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45"
+        className="aether-btn-primary px-3 py-1.5 text-micro"
       >
         <Plus className="w-3.5 h-3.5" />
         <span>{t('common.add')}</span>
       </button>
     </form>
   </SettingCard>
-);
+  );
+};

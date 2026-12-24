@@ -26,6 +26,7 @@ export const TabGroupContextMenu: React.FC<{
   const { t } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const [nameDraft, setNameDraft] = useState('');
+  const [confirmCloseGroup, setConfirmCloseGroup] = useState(false);
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
 
   useFocusTrap(Boolean(state), menuRef, { onEscape: onClose });
@@ -38,6 +39,7 @@ export const TabGroupContextMenu: React.FC<{
   useEffect(() => {
     if (state) {
       setNameDraft(state.group.name);
+      setConfirmCloseGroup(false);
       setClampedPos(null);
     }
   }, [state]);
@@ -120,6 +122,7 @@ export const TabGroupContextMenu: React.FC<{
         ref={menuRef}
         tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={group.name}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -149,7 +152,7 @@ export const TabGroupContextMenu: React.FC<{
             />
             <button
               type="submit"
-              className="px-2.5 py-1 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 shrink-0 transition-opacity"
+              className="aether-btn-primary px-2.5 py-1 rounded-ae-xl text-micro shrink-0"
             >
               {t('common.save')}
             </button>
@@ -186,16 +189,40 @@ export const TabGroupContextMenu: React.FC<{
             <Ungroup className="w-3.5 h-3.5 text-chrome-muted" />
             <span>{t('islands.ungroup')}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => void handleCloseGroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-start transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>
-              {t('common.close')} (<span className="font-mono tabular-nums">{groupTabs.length}</span>)
-            </span>
-          </button>
+          {confirmCloseGroup ? (
+            <div className="px-2 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] space-y-1.5">
+              <div className="text-micro font-semibold text-[var(--aether-danger-fg)]">
+                {t('tabGroup.closeGroupConfirm', { count: groupTabs.length })}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCloseGroup()}
+                  className="aether-btn-danger flex-1 px-2 py-1 text-micro rounded-ae-md"
+                >
+                  {t('common.close')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCloseGroup(false)}
+                  className="aether-btn-secondary flex-1 px-2 py-1 text-micro rounded-ae-md"
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmCloseGroup(true)}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-start transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>
+                {t('common.close')} (<span className="font-mono tabular-nums">{groupTabs.length}</span>)
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </div>

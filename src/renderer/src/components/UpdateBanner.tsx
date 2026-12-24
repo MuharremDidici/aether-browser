@@ -14,7 +14,7 @@ import {
   ToastActionsContext,
 } from '../store/contexts';
 import { PermissionPromptContext, useAppUpdate } from '../store/useBrowserStore';
-import { useI18n } from '../i18n';
+import { tl, useI18n } from '../i18n';
 
 const GITHUB_RELEASES_LATEST_URL = 'https://github.com/MuharremDidici/aether-browser/releases/latest';
 
@@ -34,10 +34,6 @@ export const UpdateBanner: React.FC = () => {
   const api = legacySettings?.api ?? apiCtx;
   const hasPermissionBanner = Boolean(permCtx?.currentPrompt);
   const { t } = useI18n();
-  const tl = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
   const [busy, setBusy] = useState(false);
   const [stackedTopPx, setStackedTopPx] = useState<number | null>(null);
 
@@ -69,8 +65,11 @@ export const UpdateBanner: React.FC = () => {
       const vw = window.innerWidth || 1280;
       const maxBannerW = Math.max(0, vw - sidebarOffset - 32);
       const bannerW = Math.min(340, maxBannerW);
-      const updateLeft = vw - sidebarOffset - 16 - bannerW;
-      const nextTop = permRect.right + 12 > updateLeft ? Math.round(permRect.bottom + 8) : null;
+      const isRtl = document.documentElement?.dir === 'rtl';
+      const overlapsHorizontally = isRtl
+        ? permRect.left - 12 < sidebarOffset + 16 + bannerW
+        : permRect.right + 12 > vw - sidebarOffset - 16 - bannerW;
+      const nextTop = overlapsHorizontally ? Math.round(permRect.bottom + 8) : null;
       setStackedTopPx((prev) => (prev === nextTop ? prev : nextTop));
     };
 
@@ -151,7 +150,7 @@ export const UpdateBanner: React.FC = () => {
       style={stackedTopPx !== null ? { top: `${stackedTopPx}px` } : undefined}
       className={`aether-pop-in surface-popover fixed ${
         stackedTopPx === null ? 'top-[calc(var(--aether-chrome-top)+8px)]' : ''
-      } right-[calc(var(--aether-sidebar-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5 text-chrome ${
+      } end-[calc(var(--aether-sidebar-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5 text-chrome ${
         isError ? 'ring-1 ring-[var(--aether-danger-border)]' : ''
       }`}
     >
@@ -218,7 +217,7 @@ export const UpdateBanner: React.FC = () => {
           className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
         >
           <div
-            className="h-full w-full origin-left bg-[var(--aether-tonal-indigo)] transition-transform duration-200"
+            className="h-full w-full origin-left rtl:origin-right bg-[var(--aether-tonal-indigo)] transition-transform duration-200"
             style={{ transform: `scaleX(${percent / 100})` }}
           />
         </div>
@@ -238,7 +237,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => void handleDownload()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+            className="aether-btn-primary px-3.5 py-1.5 rounded-ae-xl text-caption"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
             {t('updater.downloadBtn')}
@@ -260,7 +259,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => void handleRestart()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+            className="aether-btn-primary px-3.5 py-1.5 rounded-ae-xl text-caption"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t('updater.restartBtn')}
@@ -272,6 +271,7 @@ export const UpdateBanner: React.FC = () => {
         <div className="space-y-2">
           <p className="text-micro text-chrome-muted leading-snug">
             {tl(
+              t,
               'updater.errorRecoveryHint',
               'Automatic update failed. Try again or download the latest release directly from GitHub.'
             )}
@@ -283,13 +283,13 @@ export const UpdateBanner: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
+              {tl(t, 'updater.openReleasesFallback', 'Open GitHub Releases')}
             </button>
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleRetryCheck()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+              className="aether-btn-primary px-3.5 py-1.5 rounded-ae-xl text-caption"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               {t('error.retry')}

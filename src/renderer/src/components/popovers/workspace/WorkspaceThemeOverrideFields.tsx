@@ -57,7 +57,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
         {expanded ? (
           <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
         )}
       </button>
 

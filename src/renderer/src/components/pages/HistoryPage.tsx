@@ -335,6 +335,12 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   return (
     <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
+      <a
+        href="#history-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+      >
+        {t('common.skipToContent')}
+      </a>
       <div
         className={`${compact ? 'w-full' : 'max-w-[1160px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
@@ -515,9 +521,11 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
         )}
 
         <div
+          id="history-main-content"
+          tabIndex={-1}
           ref={historyVirtual.containerRef}
           onScroll={historyVirtual.onScroll}
-          className="flex-1 overflow-y-auto min-h-0"
+          className="flex-1 overflow-y-auto min-h-0 focus:outline-none"
         >
           {loading ? (
             <div className="space-y-2" aria-busy="true">

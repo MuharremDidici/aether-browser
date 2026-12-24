@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AetherMonogram } from './chrome/AetherMonogram';
 import { PERSONA_PRESETS, normalizePersonaPreset } from '@shared/constants';
+import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type {
   BrowserSettings,
   ChromeStyleMode,
@@ -120,6 +121,76 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     };
   }, [open, step, detectAttempted, api]);
 
+  const currentShell: ChromeStyleMode =
+    settings.tabLayout === 'vertical'
+      ? 'spatial'
+      : settings.chromeStyle === 'classic'
+        ? 'classic'
+        : 'island';
+  const bookmarksOffset = settings.showBookmarksBar ? LAYOUT_TOKENS.bookmarksBarHeight : 0;
+  const fallbackTopPx =
+    currentShell === 'classic'
+      ? (settings.compactMode
+          ? 78
+          : LAYOUT_TOKENS.classicTitlebarHeight + LAYOUT_TOKENS.classicToolbarHeight) +
+        bookmarksOffset +
+        6
+      : currentShell === 'spatial'
+        ? LAYOUT_TOKENS.spatialCaptionHeight + bookmarksOffset + 8
+        : (settings.compactMode
+            ? LAYOUT_TOKENS.islandCompactCaptionHeight
+            : LAYOUT_TOKENS.islandCaptionHeight) +
+          bookmarksOffset +
+          8;
+
+  useLayoutEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const root = document.documentElement;
+
+    const computeAndApplyTop = () => {
+      let measuredBottom = 0;
+      const bars = document.querySelectorAll<HTMLElement>(
+        '.aether-titlebar, .aether-toolbar, .aether-island-bar, .aether-aura-caption, .aether-bookmarks-bar'
+      );
+      bars.forEach((bar) => {
+        const rect = bar.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > measuredBottom) {
+          measuredBottom = Math.round(rect.bottom);
+        }
+      });
+      const cssTopRaw =
+        typeof window !== 'undefined'
+          ? Number.parseFloat(window.getComputedStyle(root).getPropertyValue('--aether-chrome-top'))
+          : Number.NaN;
+      const resolvedTop =
+        measuredBottom > 0
+          ? measuredBottom + 6
+          : Number.isFinite(cssTopRaw) && cssTopRaw > 0
+            ? Math.round(cssTopRaw) + 6
+            : fallbackTopPx;
+      root.style.setProperty('--aether-onboarding-top', `${resolvedTop}px`);
+    };
+
+    computeAndApplyTop();
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(computeAndApplyTop) : null;
+    if (ro) {
+      document
+        .querySelectorAll<HTMLElement>(
+          '.aether-titlebar, .aether-toolbar, .aether-island-bar, .aether-aura-caption, .aether-bookmarks-bar'
+        )
+        .forEach((el) => ro.observe(el));
+    }
+    window.addEventListener('resize', computeAndApplyTop);
+    window.addEventListener('aether:sync-insets', computeAndApplyTop);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', computeAndApplyTop);
+      window.removeEventListener('aether:sync-insets', computeAndApplyTop);
+      root.style.removeProperty('--aether-onboarding-top');
+    };
+  }, [open, fallbackTopPx, currentShell, settings.compactMode, settings.showBookmarksBar]);
+
   if (!open) return null;
 
   const handleSelectTheme = (themeId: ThemeMode) => {
@@ -199,20 +270,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     }
   };
 
-  const currentShell: ChromeStyleMode =
-    settings.tabLayout === 'vertical'
-      ? 'spatial'
-      : settings.chromeStyle === 'classic'
-        ? 'classic'
-        : 'island';
-  const modalTopOffsetClass =
-    currentShell === 'classic'
-      ? 'top-[90px]'
-      : currentShell === 'spatial'
-        ? 'top-[44px]'
-        : settings.compactMode
-          ? 'top-[46px]'
-          : 'top-[52px]';
   const darkPreviewSwatches =
     THEME_DEFINITIONS.find((d) => d.id === 'dark')?.swatches ?? THEME_DEFINITIONS[0]!.swatches;
   const lightPreviewSwatches =
@@ -269,7 +326,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       subtitle={stepMeta.subtitle}
       closeLabel={t('onboarding.skip')}
       maxWidthClassName="max-w-xl"
-      overlayClassName={`inset-x-0 bottom-0 ${modalTopOffsetClass}`}
+      overlayClassName="inset-x-0 bottom-0 top-[var(--aether-onboarding-top,52px)]"
       scrim
       icon={
         <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
@@ -313,7 +370,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
                 className="aether-btn-secondary px-3.5 py-1.5 text-caption"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
                 {t('onboarding.back')}
               </button>
             )}
@@ -324,7 +381,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 className="aether-btn-primary px-4 py-1.5 text-caption"
               >
                 <span>{t('onboarding.next')}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
               </button>
             ) : (
               <button

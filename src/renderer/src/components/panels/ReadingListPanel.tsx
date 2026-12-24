@@ -461,7 +461,7 @@ export const ReadingListPanel: React.FC = () => {
                         onError: () => showToast(t('common.actionFailed'), 'error'),
                       })
                     }
-                    className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="flex-1 min-w-0 flex items-start gap-2.5 text-start cursor-pointer rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <FaviconBadge favicon={item.favicon} url={item.url} />
                     <div className="flex-1 min-w-0">

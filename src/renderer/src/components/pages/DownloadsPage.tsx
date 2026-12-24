@@ -297,7 +297,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
             >
               {hasKnownTotal ? (
                 <div
-                  className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
+                  className={`h-full w-full origin-left rtl:origin-right rounded-full transition-transform duration-150 ease-out ${
                     dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-[var(--aether-tonal-teal)]'
                   }`}
                   style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}

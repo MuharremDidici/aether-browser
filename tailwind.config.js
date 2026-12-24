@@ -16,7 +16,6 @@ export default {
           secondary: 'rgb(var(--aether-text-secondary-rgb) / <alpha-value>)',
           bg: 'rgb(var(--aether-bg-rgb) / <alpha-value>)',
           surface: 'rgb(var(--aether-surface-rgb) / <alpha-value>)',
-          'surface-2': 'rgb(var(--aether-surface-2-rgb) / <alpha-value>)',
           input: 'rgb(var(--aether-input-rgb) / <alpha-value>)',
           elevated: 'rgb(var(--aether-elevated-rgb) / <alpha-value>)',
           hover: 'rgb(var(--aether-hover-rgb) / <alpha-value>)',

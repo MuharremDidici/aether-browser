@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   Bot,
@@ -30,7 +30,7 @@ import {
   useToast,
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
-import { useI18n } from '../i18n';
+import { createTl, useI18n } from '../i18n';
 
 const BookmarksPage = lazy(() =>
   import('./pages/BookmarksPage').then((m) => ({ default: m.BookmarksPage }))
@@ -154,10 +154,7 @@ export const Sidebar: React.FC = React.memo(() => {
   } = useSidebarApp();
   const { showToast } = useToast();
   const { t } = useI18n();
-  const tl = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
+  const tl = useMemo(() => createTl(t), [t]);
 
   const [railPinned, setRailPinned] = useState<boolean>(() =>
     loadBoolPref(SIDEBAR_RAIL_PINNED_KEY, false)
@@ -806,7 +803,7 @@ export const Sidebar: React.FC = React.memo(() => {
             onClick={collapseRail}
             className="btn-ghost w-8 h-8 rounded-ae-md text-chrome-muted hover:text-chrome transition-colors duration-ae-micro ease-ae-out"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
           </button>
         </nav>
       )}

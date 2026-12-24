@@ -541,7 +541,7 @@ export const TranslatePopover: React.FC = () => {
                 style={{
                   transform: `scaleX(${progressTotal > 0 ? progressRatio : 0.35})`,
                 }}
-                className={`h-full w-full origin-left rounded-full bg-[var(--aether-tonal-teal)] transition-transform duration-150 ${
+                className={`h-full w-full origin-left rtl:origin-right rounded-full bg-[var(--aether-tonal-teal)] transition-transform duration-150 ${
                   progressTotal === 0 ? 'animate-pulse motion-reduce:animate-none' : ''
                 }`}
               />
@@ -581,7 +581,7 @@ export const TranslatePopover: React.FC = () => {
               {detectedLangName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]/55">
                   <span>{detectedLangName}</span>
-                  <ArrowRight className="w-2.5 h-2.5" />
+                  <ArrowRight className="w-2.5 h-2.5 rtl:rotate-180" />
                   <span>{activeTranslatedLangName}</span>
                 </span>
               )}

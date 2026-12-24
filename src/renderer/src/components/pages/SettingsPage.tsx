@@ -257,6 +257,12 @@ export const SettingsPage: React.FC<{
         compact ? 'flex-col' : 'flex-col md:flex-row'
       }`}
     >
+      <a
+        href="#settings-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+      >
+        {t('common.skipToContent')}
+      </a>
       <SettingsNavSidebar
         compact={compact}
         section={section}
@@ -276,8 +282,10 @@ export const SettingsPage: React.FC<{
 
       {/* Main Content (Responsive content column) */}
       <div
+        id="settings-main-content"
+        tabIndex={-1}
         ref={contentScrollRef}
-        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-5 sm:px-7 sm:py-6'}`}
+        className={`flex-1 overflow-y-auto focus:outline-none ${compact ? 'p-3' : 'px-5 py-5 sm:px-7 sm:py-6'}`}
       >
         <SettingsSearchContext.Provider value={settingsSearchCtxValue}>
           <div className="max-w-[920px] mx-auto space-y-5 pb-8">

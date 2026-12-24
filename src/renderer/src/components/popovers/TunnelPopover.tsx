@@ -33,7 +33,7 @@ import {
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import {
   formatBytes,
   formatNumber,
@@ -149,11 +149,6 @@ export const TunnelPopover: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const trFallback = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
-
   const extTunnelStatus = tunnelStatus as ExtendedTunnelStatus;
   const isEnabled = tunnelStatus.mode !== 'off';
   const isError = tunnelStatus.state === 'error';
@@ -221,8 +216,15 @@ export const TunnelPopover: React.FC = () => {
     setRotatingCircuit(true);
     try {
       const ok = await newTorCircuit();
-      if (ok && activeTab && !isInternalUrl(activeTab.url)) {
-        api.tabs.reload(activeTab.id, true).catch(() => {});
+      if (ok) {
+        showToast(
+          tl(
+            t,
+            'tunnel.circuitRotatedReloadHint',
+            'New Tor circuit ready. Reload the page when ready to use the new identity.'
+          ),
+          'info'
+        );
       }
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -447,7 +449,7 @@ export const TunnelPopover: React.FC = () => {
           role="radiogroup"
           aria-label={t('tunnel.title')}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.nativeEvent.isComposing || e.key === 'Process') return;
             if (
               e.key !== 'ArrowDown' &&
               e.key !== 'ArrowRight' &&
@@ -464,11 +466,15 @@ export const TunnelPopover: React.FC = () => {
             if (radios.length === 0) return;
             const currentEl = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="radio"]');
             const currentIdx = currentEl ? radios.indexOf(currentEl) : -1;
+            const isRtl =
+              typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+            const nextKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+            const prevKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
             e.preventDefault();
             let nextIdx = 0;
-            if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+            if (e.key === 'ArrowDown' || e.key === nextKey) {
               nextIdx = currentIdx >= 0 ? (currentIdx + 1) % radios.length : 0;
-            } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+            } else if (e.key === 'ArrowUp' || e.key === prevKey) {
               nextIdx = currentIdx >= 0 ? (currentIdx - 1 + radios.length) % radios.length : radios.length - 1;
             } else if (e.key === 'Home') {
               nextIdx = 0;
@@ -586,7 +592,7 @@ export const TunnelPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingCustomProxy || !customProxyDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomProxy')}
@@ -630,7 +636,7 @@ export const TunnelPopover: React.FC = () => {
               className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
             >
               <div
-                className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left transition-transform duration-300"
+                className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left rtl:origin-right transition-transform duration-300"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
               />
             </div>
@@ -652,7 +658,7 @@ export const TunnelPopover: React.FC = () => {
               onClick={() => {
                 void handleNewCircuit();
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-caption font-semibold disabled:opacity-50 transition-opacity"
+              className="aether-btn-primary w-full py-1.5 px-2.5 rounded-ae-md text-caption"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
               {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
@@ -666,11 +672,11 @@ export const TunnelPopover: React.FC = () => {
                 onClick={() => setTorAdvancedOpen((v) => !v)}
                 className="w-full flex items-center justify-between py-1.5 text-caption font-semibold text-chrome-secondary hover:text-chrome transition-colors"
               >
-                <span>{trFallback('tunnel.advancedTor', 'Advanced Tor Settings')}</span>
+                <span>{tl(t, 'tunnel.advancedTor', 'Advanced Tor Settings')}</span>
                 {torAdvancedOpen ? (
                   <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted" />
+                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted rtl:rotate-180" />
                 )}
               </button>
 
@@ -731,7 +737,8 @@ export const TunnelPopover: React.FC = () => {
                         {t('tunnel.torEphemeralPrivate')}
                       </div>
                       <p className="text-micro text-chrome-muted leading-snug">
-                        {trFallback(
+                        {tl(
+                          t,
                           'tunnel.torEphemeralPrivateDesc',
                           'Keep Tor tabs in isolated in-memory private sessions so regular site logins stay protected and are restored on exit'
                         )}
@@ -766,7 +773,7 @@ export const TunnelPopover: React.FC = () => {
                         type="button"
                         disabled={savingBridges}
                         onClick={() => void handleSaveBridges()}
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                        className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-micro shrink-0"
                       >
                         <Check className="w-3 h-3" />
                         {t('common.save')}
@@ -869,7 +876,7 @@ export const TunnelPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingCustomDoh || !customDohDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomDoh')}

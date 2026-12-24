@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AtSign, Check, Cpu, FileText, Send, Square, X } from 'lucide-react';
 import type { AiImageAttachment, AiPosture, Tab } from '@shared/types';
+import { tl as translateWithFallback } from '../../../i18n';
 import { getHostname } from '../../../utils/format';
 import { Checkbox } from '../../Checkbox';
 import {
@@ -83,11 +84,8 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     const [dismissedMentionToken, setDismissedMentionToken] = useState<string | null>(null);
     const [highlightedIndex, setHighlightedIndex] = useState(0);
 
-    const label = (key: string, fallback: string) => {
-      if (tl) return tl(key, fallback);
-      const val = t(key);
-      return val === key ? fallback : val;
-    };
+    const label = (key: string, fallback: string) =>
+      tl ? tl(key, fallback) : translateWithFallback(t, key, fallback);
 
     const canAttachTabs = !isPrivateMode && eligibleContextTabs.length > 0 && Boolean(onToggleContextTab);
     const showPilotAgentControls =
@@ -333,7 +331,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               id={listboxId}
               role="listbox"
               aria-label={label('ai.selectContextTabs', 'Select tabs for context')}
-              className="absolute bottom-full left-0 right-0 mb-1.5 z-popover rounded-ae-lg bg-tonal-surface-lowest border border-[var(--aether-border)] shadow-ae-flyout overflow-hidden"
+              className="absolute bottom-full inset-x-0 mb-1.5 z-popover rounded-ae-lg bg-tonal-surface-lowest border border-[var(--aether-border)] shadow-ae-flyout overflow-hidden"
             >
               <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[var(--aether-border)] text-micro text-chrome-muted">
                 <span className="font-medium truncate">

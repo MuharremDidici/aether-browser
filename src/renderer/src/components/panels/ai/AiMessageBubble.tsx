@@ -46,8 +46,8 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
       <div
         className={`group rounded-ae-lg px-3.5 py-2.5 text-caption leading-relaxed break-words ${
           isUser
-            ? 'bg-tonal-indigo text-tonal-on-indigo ml-6 whitespace-pre-wrap shadow-ae-rest'
-            : 'bg-tonal-tile text-chrome mr-2 space-y-2 shadow-ae-rest'
+            ? 'bg-tonal-indigo text-tonal-on-indigo ms-6 whitespace-pre-wrap shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome me-2 space-y-2 shadow-ae-rest'
         }`}
       >
         {isUser ? (

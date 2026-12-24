@@ -407,6 +407,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   return (
     <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}>
+      <a
+        href="#vault-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+      >
+        {t('common.skipToContent')}
+      </a>
       <div className={`${compact ? 'w-full' : 'max-w-[1380px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}>
         <VaultHeader
           entriesCount={loginEntries.length}
@@ -490,7 +496,11 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             onOpenImportExport={() => vault.setImportExportOpen(true)}
           />
 
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <div
+            id="vault-main-content"
+            tabIndex={-1}
+            className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden focus:outline-none"
+          >
             {view === 'cards' && (
               <VaultCardsTab
                 compact={compact}

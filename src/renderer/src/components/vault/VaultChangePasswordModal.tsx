@@ -126,7 +126,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
             aria-label={showChangeMaster ? t('vault.hidePassword') : t('vault.showPassword')}
             aria-pressed={showChangeMaster}
             onClick={() => setShowChangeMaster((v) => !v)}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
+            className="absolute end-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
           >
             {showChangeMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>

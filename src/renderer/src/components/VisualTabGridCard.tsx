@@ -77,7 +77,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
   onOpenSplit,
   onClose,
 }) => {
-  const wsColor = ws ? getGroupColorHex(ws.color) : '#6366f1';
+  const wsColor = ws ? getGroupColorHex(ws.color) : 'var(--aether-tonal-indigo)';
   const displayTitle = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url);
   const hasMemory = tab.isHibernated || tab.memoryKB > 0;
@@ -101,7 +101,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
     >
       <span
         aria-hidden="true"
-        className="absolute top-0 left-0 right-0 h-[2px]"
+        className="absolute top-0 inset-x-0 h-[2px]"
         style={{ backgroundColor: wsColor }}
       />
 
@@ -143,7 +143,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
           <div className="mt-3 space-y-1.5">
             <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
               <div
-                className="h-full w-full rounded-full origin-left transition-transform duration-ae-state ease-ae-out"
+                className="h-full w-full rounded-full origin-left rtl:origin-right transition-transform duration-ae-state ease-ae-out"
                 style={{
                   transform: `scaleX(${(tab.isHibernated ? 4 : memPct) / 100})`,
                   backgroundColor: wsColor,

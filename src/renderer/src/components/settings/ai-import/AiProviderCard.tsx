@@ -229,7 +229,7 @@ export const AiProviderCard: React.FC<{
               type="button"
               aria-pressed={aiProvider === prov.id}
               onClick={() => handleProviderChange(prov.id)}
-              className={`px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium text-left transition-colors ${
+              className={`px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium text-start transition-colors ${
                 aiProvider === prov.id
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
                   : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
@@ -403,7 +403,7 @@ export const AiProviderCard: React.FC<{
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ms-auto">
             <button
               type="button"
               disabled={testingConnection}
@@ -419,7 +419,7 @@ export const AiProviderCard: React.FC<{
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
+              className="aether-btn-primary px-3.5 py-1.5"
             >
               <Save className="w-3.5 h-3.5" />
               {t('common.save')}

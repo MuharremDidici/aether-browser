@@ -396,6 +396,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
   return (
     <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
+      <a
+        href="#bookmarks-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+      >
+        {t('common.skipToContent')}
+      </a>
       <div className={`${compact ? 'w-full' : 'max-w-[1320px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}>
         <PageHeader
           compact={compact}
@@ -494,7 +500,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             t={t}
           />
 
-          <div className="flex-1 min-w-0 flex flex-col gap-3 min-h-0">
+          <div
+            id="bookmarks-main-content"
+            tabIndex={-1}
+            className="flex-1 min-w-0 flex flex-col gap-3 min-h-0 focus:outline-none"
+          >
             <BookmarksSearchBar
               search={search}
               visibleCount={visibleBookmarks.length}

@@ -334,6 +334,12 @@ export const ExtensionsPage: React.FC = () => {
 
   return (
     <div className="w-full h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome">
+      <a
+        href="#extensions-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+      >
+        {t('common.skipToContent')}
+      </a>
       <div className="max-w-[1180px] mx-auto px-5 py-5 sm:px-7 sm:py-6 space-y-5">
         <PageHeader
           icon={<Puzzle className="w-4 h-4" />}
@@ -471,6 +477,7 @@ export const ExtensionsPage: React.FC = () => {
         </div>
 
         {/* Extension List / Empty State */}
+        <div id="extensions-main-content" tabIndex={-1} className="focus:outline-none">
         {extensionsLoading && extensions.length === 0 ? (
           <div className="py-12 flex items-center justify-center">
             <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
@@ -497,6 +504,7 @@ export const ExtensionsPage: React.FC = () => {
             ))}
           </div>
         )}
+        </div>
 
         {/* Honest WebView2 Capability & Chrome Web Store Notice */}
         <div

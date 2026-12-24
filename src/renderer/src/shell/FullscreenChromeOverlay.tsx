@@ -159,7 +159,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-exit-hint="true"
             data-aether-cutout="true"
             data-aether-cutout-persistent="true"
-            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-ae-modal text-caption text-chrome select-none"
+            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 ps-3 pe-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-ae-modal text-caption text-chrome select-none"
           >
             <button
               type="button"

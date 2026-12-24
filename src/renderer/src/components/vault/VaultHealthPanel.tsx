@@ -134,7 +134,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
           <div className="flex-1 min-w-[200px] max-w-md space-y-1.5">
             <div className="h-2.5 rounded-full bg-tonal-surface-high overflow-hidden">
               <div
-                className={`h-full w-full origin-left transition-transform duration-150 ${
+                className={`h-full w-full origin-left rtl:origin-right transition-transform duration-150 ${
                   entries.length === 0
                     ? 'bg-tonal-surface-highest'
                     : (health?.score ?? 100) >= 85
@@ -368,7 +368,7 @@ const HealthStat: React.FC<{
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`p-3 rounded-ae-lg text-left transition-colors space-y-1 shadow-ae-rest ${
+      className={`p-3 rounded-ae-lg text-start transition-colors space-y-1 shadow-ae-rest ${
         active
           ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
           : 'bg-tonal-tile hover:bg-tonal-surface'

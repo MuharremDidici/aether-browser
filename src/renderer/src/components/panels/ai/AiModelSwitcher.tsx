@@ -65,7 +65,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
           <div
             role="menu"
             aria-label={tl('ai.switchModel', 'Switch model')}
-            className="absolute left-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-[var(--aether-border)] shadow-ae-flyout p-2.5 space-y-2 text-micro"
+            className="absolute start-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-[var(--aether-border)] shadow-ae-flyout p-2.5 space-y-2 text-micro"
           >
             <div className="space-y-1">
               <div className="px-1.5 text-caption font-medium text-chrome-secondary">
@@ -91,7 +91,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                       aria-checked={active}
                       disabled={updatingModel}
                       onClick={() => onSelectProvider(opt.id)}
-                      className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-ae-md text-left transition-colors shadow-ae-rest ${
+                      className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-ae-md text-start transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
                           : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
@@ -134,7 +134,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                           aria-checked={active}
                           disabled={updatingModel}
                           onClick={() => onSelectModel(mName, 'ollama')}
-                          className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-left font-mono transition-colors ${
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-start font-mono transition-colors ${
                             active
                               ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
                               : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
@@ -172,7 +172,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                         aria-checked={active}
                         disabled={updatingModel}
                         onClick={() => onSelectModel(mName)}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-left font-mono transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-start font-mono transition-colors ${
                           active
                             ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
                             : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'

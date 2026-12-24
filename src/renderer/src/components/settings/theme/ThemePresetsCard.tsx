@@ -6,7 +6,9 @@ import {
   THEME_DEFINITIONS,
   applyThemeToDocument,
   getContrastTextColor,
+  isDarkTheme,
   normalizeHexColor,
+  resolveActiveAccent,
 } from '../../../utils/theme';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import { SettingCard } from '../SettingsPrimitives';
@@ -15,6 +17,7 @@ interface ThemePresetsCardProps {
   compact: boolean;
   settings: BrowserSettings;
   displayedTheme: ThemeMode;
+  darkPolarity?: boolean;
   effectivePreviewAccentId: string;
   effectivePreviewCustomHex: string;
   ecoReduced: boolean;
@@ -39,6 +42,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
   compact,
   settings,
   displayedTheme,
+  darkPolarity,
   effectivePreviewAccentId,
   effectivePreviewCustomHex,
   ecoReduced,
@@ -280,7 +284,9 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
       <div className="flex items-center gap-3 flex-wrap">
         {ACCENT_PRESETS.map((p) => {
           const active = !globalAccent.isCustom && globalAccent.id === p.id;
-          const checkFg = getContrastTextColor(p.hex);
+          const resolvedDarkPolarity = darkPolarity ?? isDarkTheme(displayedTheme);
+          const swatchHex = resolveActiveAccent(p.id, undefined, resolvedDarkPolarity).hex;
+          const checkFg = getContrastTextColor(swatchHex);
           const accentLabelKey = `settings.accent${p.id.charAt(0).toUpperCase()}${p.id.slice(1)}`;
           const translatedLabel = t(accentLabelKey);
           const accentLabel = translatedLabel !== accentLabelKey ? translatedLabel : p.label;
@@ -302,7 +308,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                     ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-105'
                     : 'hover:scale-105 opacity-90 hover:opacity-100'
                 }`}
-                style={{ backgroundColor: p.hex, color: checkFg }}
+                style={{ backgroundColor: swatchHex, color: checkFg }}
               >
                 {active && <Check className="w-4 h-4 stroke-[3]" />}
               </span>
@@ -373,7 +379,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
             disabled={!normalizeHexColor(hexInput)}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onApplyCustomHex(hexInput, true)}
-            className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-40"
+            className="aether-btn-primary px-3.5 py-1.5"
           >
             {t('common.save')}
           </button>

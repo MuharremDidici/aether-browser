@@ -12,7 +12,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { createTl, useI18n } from '../../i18n';
 import { getHostname, isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import {
@@ -66,13 +66,7 @@ const AiAssistantPanelInner: React.FC = () => {
   const { tabs, workspaces, activeTab, activeTabId, activeWorkspace, workspaceTabs, openInternalPage } =
     useTabsCore();
   const { t, lang } = useI18n();
-  const tl = useCallback(
-    (key: string, fallback: string) => {
-      const val = t(key);
-      return val === key ? fallback : val;
-    },
-    [t]
-  );
+  const tl = useMemo(() => createTl(t), [t]);
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const privateSessionKey = activeWorkspace?.isPrivate
@@ -861,8 +855,8 @@ const AiAssistantPanelInner: React.FC = () => {
           />
         )}
 
-        {needsKey && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-left px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.apiKey')} → {t('settings.title')}</button>}
-        {needsEndpoint && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-left px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.endpoint')} → {t('settings.title')}</button>}
+        {needsKey && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-start px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.apiKey')} → {t('settings.title')}</button>}
+        {needsEndpoint && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-start px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.endpoint')} → {t('settings.title')}</button>}
         {errorBanner && (
           <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-micro text-status-danger-fg">
             <span className="flex items-start gap-1.5 min-w-0"><AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" /><span className="break-words">{errorBanner}</span></span>
@@ -916,7 +910,7 @@ const AiAssistantPanelInner: React.FC = () => {
           ))
         )}
         {loading && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted mr-2">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted me-2">
             <span className="flex items-center gap-2 min-w-0"><Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-teal shrink-0" /><span className="truncate font-mono text-micro">{model}...</span></span>
             <button type="button" onClick={handleStopClick} aria-label={t('ai.stop')} className="inline-flex items-center gap-1 py-1 px-2 rounded-ae-sm bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0"><Square className="w-3 h-3 fill-current" />{t('ai.stop')}</button>
           </div>

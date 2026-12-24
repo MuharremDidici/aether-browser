@@ -71,7 +71,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
       {routerExpanded ? (
         <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
       ) : (
-        <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
       )}
     </button>
 

@@ -50,7 +50,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 import { ACCENT_PRESETS, getContrastTextColor } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
@@ -93,6 +93,7 @@ export const BrowserMenuPopover: React.FC = () => {
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [confirmRemovePwaId, setConfirmRemovePwaId] = useState<string | null>(null);
 
   const isOpen = activePopover === 'menu';
   const menuLabel = t('toolbar.menu');
@@ -102,7 +103,10 @@ export const BrowserMenuPopover: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!isOpen) setMoreToolsOpen(false);
+    if (!isOpen) {
+      setMoreToolsOpen(false);
+      setConfirmRemovePwaId(null);
+    }
   }, [isOpen]);
 
   const shortcuts = useMemo(
@@ -116,38 +120,42 @@ export const BrowserMenuPopover: React.FC = () => {
   const zoom = activeTab?.zoomFactor ?? 1;
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
   const isHttpPage = Boolean(activeTab && /^https?:\/\//i.test(activeTab.url));
-  const tl = (key: string, fallback: string, vars?: Record<string, string | number>) => {
-    const val = t(key, vars);
-    if (val === key) {
-      if (!vars) return fallback;
-      return Object.entries(vars).reduce(
-        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
-        fallback
-      );
-    }
-    return val;
-  };
   const handleInstallPwa = async () => {
     if (!activeTab || !isHttpPage || !api.pwa?.installApp) return;
     close();
     try {
       const origin = new URL(activeTab.url).origin;
-      const app = await api.pwa.installApp(
-        {
-          appId: '',
-          manifestUrl: `${origin}/manifest.webmanifest`,
-          startUrl: activeTab.url,
-          scope: `${origin}/`,
-          name: activeTab.title || origin,
-          display: 'standalone',
-          windowControlsOverlay: false,
-          workspaceId: activeWorkspaceId,
-        },
-        activeWorkspaceId
-      );
+      let inspected = null;
+      if (typeof api.pwa.inspectManifest === 'function') {
+        try {
+          inspected = await api.pwa.inspectManifest(activeTab.url);
+        } catch {
+          inspected = null;
+        }
+      }
+      const summary = inspected
+        ? {
+            ...inspected,
+            manifestUrl: inspected.manifestUrl || `${origin}/manifest.webmanifest`,
+            startUrl: inspected.startUrl || activeTab.url,
+            scope: inspected.scope || `${origin}/`,
+            name: inspected.name || activeTab.title || origin,
+            workspaceId: activeWorkspaceId,
+          }
+        : {
+            appId: '',
+            manifestUrl: `${origin}/manifest.webmanifest`,
+            startUrl: activeTab.url,
+            scope: `${origin}/`,
+            name: activeTab.title || origin,
+            display: 'standalone' as const,
+            windowControlsOverlay: false,
+            workspaceId: activeWorkspaceId,
+          };
+      const app = await api.pwa.installApp(summary, activeWorkspaceId);
       const installedName = app?.name || activeTab.title || origin;
       showToast(
-        tl('pwa.installSuccess', `Installed "${installedName}" as an app`, {
+        tl(t, 'pwa.installSuccess', `Installed "${installedName}" as an app`, {
           name: installedName,
         }),
         'success'
@@ -165,10 +173,27 @@ export const BrowserMenuPopover: React.FC = () => {
     try {
       const res = await api.pwa.launchApp(appId);
       if (!res?.ok) {
-        showToast(tl('pwa.launchFailed', 'Failed to launch app'), 'error');
+        showToast(tl(t, 'pwa.launchFailed', 'Failed to launch app'), 'error');
       }
     } catch {
-      showToast(tl('pwa.launchFailed', 'Failed to launch app'), 'error');
+      showToast(tl(t, 'pwa.launchFailed', 'Failed to launch app'), 'error');
+    }
+  };
+  const handleRemovePwa = async (appId: string, name: string) => {
+    if (!api.pwa?.removeApp) return;
+    try {
+      const res = await api.pwa.removeApp(appId);
+      setConfirmRemovePwaId(null);
+      if (res?.ok === false) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      showToast(
+        tl(t, 'pwa.removedToast', `Removed "${name}"`, { name }),
+        'info'
+      );
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     }
   };
   const activeTranslateState = activeTabId
@@ -283,7 +308,7 @@ export const BrowserMenuPopover: React.FC = () => {
               <div className="text-micro text-chrome-muted truncate">{t('profiles.title')}</div>
             </div>
           </div>
-          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
         </button>
 
         {/* Inline Zoom (- 100% + | Fullscreen) Row */}
@@ -583,7 +608,7 @@ export const BrowserMenuPopover: React.FC = () => {
             {moreToolsOpen ? (
               <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-chrome-muted" />
+              <ChevronRight className="w-3.5 h-3.5 text-chrome-muted rtl:rotate-180" />
             )}
           </button>
 
@@ -692,7 +717,7 @@ export const BrowserMenuPopover: React.FC = () => {
                   <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                   <span>{t('common.language')}</span>
                 </div>
-                <div className="grid grid-cols-5 gap-1">
+                <div className="grid grid-cols-4 gap-1">
                   {languages.map((l) => (
                     <button
                       key={l.code}
@@ -719,15 +744,49 @@ export const BrowserMenuPopover: React.FC = () => {
         {/* Privacy & Chrome Toggles */}
         {installedPwas.length > 0 && Boolean(api.pwa?.launchApp) && (
           <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-            <MenuSection label={tl('pwa.installedAppsTitle', 'Installed Apps')}>
+            <MenuSection label={tl(t, 'pwa.installedAppsTitle', 'Installed Apps')}>
               {installedPwas.map((app) => (
-                <MenuBtn
-                  key={app.appId}
-                  icon={<ExternalLink className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
-                  label={app.name}
-                  badge={t('pwa.installedBadge')}
-                  onClick={() => void handleLaunchPwa(app.appId)}
-                />
+                <div key={app.appId} className="flex items-center gap-1">
+                  <div className="flex-1 min-w-0">
+                    <MenuBtn
+                      icon={<ExternalLink className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+                      label={app.name}
+                      badge={t('pwa.installedBadge')}
+                      onClick={() => void handleLaunchPwa(app.appId)}
+                    />
+                  </div>
+                  {Boolean(api.pwa?.removeApp) &&
+                    (confirmRemovePwaId === app.appId ? (
+                      <div className="inline-flex items-center gap-1 shrink-0 pe-1">
+                        <button
+                          type="button"
+                          aria-label={`${tl(t, 'pwa.removeApp', 'Remove app')}: ${app.name}`}
+                          onClick={() => void handleRemovePwa(app.appId, app.name)}
+                          className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
+                        >
+                          {t('common.delete')}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.cancel')}
+                          onClick={() => setConfirmRemovePwaId(null)}
+                          className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome-muted hover:text-chrome"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`${tl(t, 'pwa.removeApp', 'Remove app')}: ${app.name}`}
+                        title={tl(t, 'pwa.removeApp', 'Remove app')}
+                        onClick={() => setConfirmRemovePwaId(app.appId)}
+                        className="p-1.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                </div>
               ))}
             </MenuSection>
           </div>

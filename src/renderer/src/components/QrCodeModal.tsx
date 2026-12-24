@@ -427,12 +427,12 @@ export const QrCodeModal: React.FC = () => {
           </div>
         ) : exceeded ? (
           <div className="space-y-3">
-            <div className="py-4 px-3 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-left text-[var(--aether-warning-fg)]">
+            <div className="py-4 px-3 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-start text-[var(--aether-warning-fg)]">
               <div className="flex items-start gap-2 text-caption font-semibold">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{t('qr.capacityExceeded', { max: MAX_QR_PAYLOAD_BYTES })}</span>
               </div>
-              <p className="text-micro opacity-90 pl-6">{t('qr.capacityWarning')}</p>
+              <p className="text-micro opacity-90 ps-6">{t('qr.capacityWarning')}</p>
             </div>
             <div className="text-micro font-mono text-chrome truncate px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
               {url}
@@ -440,7 +440,7 @@ export const QrCodeModal: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleCopyCleanUrl()}
-              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
+              className="aether-btn-primary w-full py-2.5 text-caption"
             >
               <Copy className="w-3.5 h-3.5" />
               {t('qr.copyClean')}

@@ -65,8 +65,13 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
       </div>
 
       <div
-        role="group"
+        role="slider"
+        tabIndex={0}
         aria-label={t('studio.title')}
+        aria-valuemin={0}
+        aria-valuemax={360}
+        aria-valuenow={Math.round(studioPalette.hue)}
+        aria-valuetext={`${t('studio.hue')} ${Math.round(studioPalette.hue)}°, ${t('studio.chroma')} ${studioPalette.chroma.toFixed(2)}`}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return;
@@ -78,7 +83,45 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
             chroma: Number((yRatio * 0.32).toFixed(2)),
           });
         }}
-        className="relative h-24 w-full rounded-ae-lg cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-ae-rest"
+        onKeyDown={(e) => {
+          const hueStep = e.shiftKey ? 15 : 5;
+          const chromaStep = e.shiftKey ? 0.04 : 0.01;
+          const isRtl =
+            typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+          const dirSign = isRtl ? -1 : 1;
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            onUpdateStudioPalette({
+              customOklch: true,
+              hue: (Math.round(studioPalette.hue) + hueStep * dirSign + 360) % 360,
+            });
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            onUpdateStudioPalette({
+              customOklch: true,
+              hue: (Math.round(studioPalette.hue) - hueStep * dirSign + 360) % 360,
+            });
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            onUpdateStudioPalette({
+              customOklch: true,
+              chroma: Number(Math.min(0.32, studioPalette.chroma + chromaStep).toFixed(2)),
+            });
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            onUpdateStudioPalette({
+              customOklch: true,
+              chroma: Number(Math.max(0, studioPalette.chroma - chromaStep).toFixed(2)),
+            });
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            onUpdateStudioPalette({ customOklch: true, hue: 0 });
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            onUpdateStudioPalette({ customOklch: true, hue: 360 });
+          }
+        }}
+        className="relative h-24 w-full rounded-ae-lg cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         style={{
           background:
             'linear-gradient(to top, rgba(128,128,128,0.85), transparent), linear-gradient(to right, #ef4444, #f59e0b, #10b981, #06b6d4, #6366f1, #ec4899, #ef4444)',

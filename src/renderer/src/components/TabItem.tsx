@@ -249,7 +249,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           <Moon
             aria-hidden="true"
             strokeWidth={1.75}
-            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
+            className="absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
           />
         )}
       </div>

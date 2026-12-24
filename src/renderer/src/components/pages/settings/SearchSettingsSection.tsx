@@ -179,7 +179,7 @@ export const SearchSettingsSection: React.FC<{
                 aria-label={t('settings.engineKeyword')}
                 value={engKeyword}
                 onChange={(e) => setEngKeyword(e.target.value)}
-                placeholder="px"
+                placeholder={t('settings.engineKeywordPlaceholder')}
                 className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
@@ -190,14 +190,14 @@ export const SearchSettingsSection: React.FC<{
                 aria-label={t('settings.engineUrl')}
                 value={engUrl}
                 onChange={(e) => setEngUrl(e.target.value)}
-                placeholder="https://...?q={query}"
+                placeholder={t('settings.engineUrlPlaceholder')}
                 className="w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
             </label>
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
+            className="aether-btn-primary px-3.5 py-2"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('settings.addSearchEngine')}

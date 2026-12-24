@@ -690,7 +690,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
         align="start"
         side="bottom"
         offset={6}
-        widthClassName="w-[320px] max-w-[calc(100vw-16px)]"
+        size="sm"
         initialFocusRef={searchInputRef}
         closeLabel={t('common.close')}
         title={t('split.selectTabForPane')}

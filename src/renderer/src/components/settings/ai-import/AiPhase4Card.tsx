@@ -8,18 +8,18 @@ import type {
   ScheduledTaskStatus, VoiceSessionState,
 } from '@shared/types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../../store/useBrowserStore';
-import { useI18n } from '../../../i18n';
+import { createTl, useI18n } from '../../../i18n';
 import { getHostname } from '../../../utils/format';
 import { isSafeHttpUrl } from '../../../utils/navigation';
 import { SettingCard } from '../SettingsPrimitives';
 
 const VOICE_MODEL_OPTIONS = [
-  { id: 'ggml-tiny.bin', label: 'ggml-tiny.bin (Multilingual)' },
-  { id: 'ggml-tiny.en.bin', label: 'ggml-tiny.en.bin (English)' },
-  { id: 'ggml-base.bin', label: 'ggml-base.bin (Multilingual)' },
-  { id: 'ggml-base.en.bin', label: 'ggml-base.en.bin (English)' },
-  { id: 'ggml-small.bin', label: 'ggml-small.bin (Multilingual)' },
-  { id: 'ggml-small.en.bin', label: 'ggml-small.en.bin (English)' },
+  { id: 'ggml-tiny.bin', langType: 'multilingual' },
+  { id: 'ggml-tiny.en.bin', langType: 'english' },
+  { id: 'ggml-base.bin', langType: 'multilingual' },
+  { id: 'ggml-base.en.bin', langType: 'english' },
+  { id: 'ggml-small.bin', langType: 'multilingual' },
+  { id: 'ggml-small.en.bin', langType: 'english' },
 ] as const;
 
 const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, string]> = {
@@ -54,10 +54,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const { workspaces, activeWorkspaceId } = useTabsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
-  const tl = useCallback((key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  }, [t]);
+  const tl = useMemo(() => createTl(t), [t]);
 
   const isPure = settings.aiPosture === 'pure';
   const eligibleWorkspaces = useMemo(
@@ -75,6 +72,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const [ragIndexedCount, setRagIndexedCount] = useState<number | null>(null);
   const [ragSkippedCount, setRagSkippedCount] = useState<number | null>(null);
   const [ragBusy, setRagBusy] = useState<'idle' | 'reindex' | 'search' | 'clear'>('idle');
+  const [confirmClearRag, setConfirmClearRag] = useState(false);
 
   // Local Voice (Whisper)
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null);
@@ -219,6 +217,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
     if (ragBusy !== 'idle') return;
     if (typeof api.rag?.clear !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
     setRagBusy('clear');
+    setConfirmClearRag(false);
     try {
       const res = await api.rag.clear();
       if (!res?.ok) { showToast(res?.error || tl('rag.clearFailed', 'Failed to clear RAG index.'), 'error'); return; }
@@ -399,10 +398,40 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
                 <RefreshCw aria-hidden="true" className={`w-3 h-3 ${ragBusy === 'reindex' ? 'animate-spin' : ''}`} />
                 <span>{tl('rag.reindexNow', 'Reindex Now')}</span>
               </button>
-              <button type="button" disabled={ragBusy !== 'idle'} onClick={() => void handleRagClear()} className="aether-btn-danger px-2.5 py-1 text-caption">
-                <Trash2 aria-hidden="true" className="w-3 h-3" />
-                <span>{tl('rag.clearIndex', 'Clear Index')}</span>
-              </button>
+              {confirmClearRag ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-micro text-[var(--aether-danger-fg)] font-medium">
+                    {tl('aiPhase4.clearRagConfirm', 'Clear local RAG index?')}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={ragBusy !== 'idle'}
+                    onClick={() => void handleRagClear()}
+                    aria-label={tl('aiPhase4.clearRagConfirm', 'Clear local RAG index?')}
+                    className="aether-btn-danger px-2.5 py-1 text-micro"
+                  >
+                    {tl('common.clear', 'Clear')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ragBusy !== 'idle'}
+                    onClick={() => setConfirmClearRag(false)}
+                    className="aether-btn-secondary px-2 py-1 text-micro"
+                  >
+                    {tl('common.cancel', 'Cancel')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={ragBusy !== 'idle'}
+                  onClick={() => setConfirmClearRag(true)}
+                  className="aether-btn-danger px-2.5 py-1 text-caption"
+                >
+                  <Trash2 aria-hidden="true" className="w-3 h-3" />
+                  <span>{tl('rag.clearIndex', 'Clear Index')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -473,7 +502,11 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
           <div className="flex flex-wrap items-center gap-2">
             <select aria-label={tl('voice.modelLabel', 'Whisper model')} value={voiceModelId} onChange={(e) => setVoiceModelId(e.target.value)} className="aether-input w-auto font-mono text-caption">
-              {VOICE_MODEL_OPTIONS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              {VOICE_MODEL_OPTIONS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {`${m.id} (${m.langType === 'multilingual' ? tl('aiPhase4.multilingual', 'Multilingual') : tl('aiPhase4.english', 'English')})`}
+                </option>
+              ))}
             </select>
             <button type="button" disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceDownload()} className="aether-btn-secondary">
               {voiceBusy === 'download' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <Download aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
@@ -569,17 +602,17 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
                 </label>
                 <label className="space-y-1">
                   <span className="text-micro text-chrome-muted">{tl('tasks.skillLabel', 'Skill ID')}</span>
-                  <input type="text" list="aether-phase4-skill-ids" value={taskSkillId} onChange={(e) => setTaskSkillId(e.target.value)} placeholder="summarize-page" className={`${INPUT_CLS} font-mono`} />
+                  <input type="text" list="aether-phase4-skill-ids" value={taskSkillId} onChange={(e) => setTaskSkillId(e.target.value)} placeholder={tl('aiPhase4.skillPlaceholder', 'summarize-page')} className={`${INPUT_CLS} font-mono`} />
                   {skillSuggestions.length > 0 && <datalist id="aether-phase4-skill-ids">{skillSuggestions.map((id) => <option key={id} value={id} />)}</datalist>}
                 </label>
                 <label className="space-y-1">
                   <span className="text-micro text-chrome-muted">{tl('tasks.scheduleLabel', 'Schedule (every:Nm / Nh / cron)')}</span>
-                  <input type="text" value={taskScheduleExpr} onChange={(e) => setTaskScheduleExpr(e.target.value)} placeholder="every:60m" className={`${INPUT_CLS} font-mono`} />
+                  <input type="text" value={taskScheduleExpr} onChange={(e) => setTaskScheduleExpr(e.target.value)} placeholder={tl('aiPhase4.schedulePlaceholder', 'every:60m')} className={`${INPUT_CLS} font-mono`} />
                 </label>
                 <label className="space-y-1">
                   <span className="text-micro text-chrome-muted">{tl('tasks.workspaceLabel', 'Workspace')}</span>
                   <select value={taskWorkspaceId} onChange={(e) => setTaskWorkspaceId(e.target.value)} className={INPUT_CLS}>
-                    {eligibleWorkspaces.length === 0 ? <option value="ws-default">Default</option> : eligibleWorkspaces.map((ws) => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
+                    {eligibleWorkspaces.length === 0 ? <option value="ws-default">{tl('aiPhase4.defaultWorkspace', 'Default')}</option> : eligibleWorkspaces.map((ws) => <option key={ws.id} value={ws.id}>{ws.name}</option>)}
                   </select>
                 </label>
                 <label className="space-y-1">
@@ -593,7 +626,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
               </div>
               <label className="block space-y-1">
                 <span className="text-micro text-chrome-muted">{tl('tasks.allowedOriginsLabel', 'Allowed Origins (comma-separated)')}</span>
-                <input type="text" value={taskAllowedOrigins} onChange={(e) => setTaskAllowedOrigins(e.target.value)} placeholder="https://docs.example.com, https://news.ycombinator.com" className={`${INPUT_CLS} font-mono`} />
+                <input type="text" value={taskAllowedOrigins} onChange={(e) => setTaskAllowedOrigins(e.target.value)} placeholder={tl('aiPhase4.originsPlaceholder', 'https://docs.example.com, https://news.example.com')} className={`${INPUT_CLS} font-mono`} />
               </label>
               {taskFormError && <p role="alert" className="text-micro text-[var(--aether-danger-fg)] font-medium">{taskFormError}</p>}
               <div className="flex items-center justify-end gap-2">

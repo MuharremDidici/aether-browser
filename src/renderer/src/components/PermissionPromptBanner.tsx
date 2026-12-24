@@ -115,7 +115,7 @@ export const PermissionPromptBanner: React.FC = () => {
       data-aether-permission-banner="true"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-[calc(var(--aether-left-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3 text-chrome"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] start-[calc(var(--aether-left-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
         <div className="w-8 h-8 rounded-ae-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">

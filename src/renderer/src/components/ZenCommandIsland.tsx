@@ -235,7 +235,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               }
               className="btn-ghost w-7 h-7"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
             <button
               type="button"
@@ -249,7 +249,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               }
               className="btn-ghost w-7 h-7"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
             <button
               type="button"
@@ -285,7 +285,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               style={{ backgroundColor: wsColorHex }}
             />
             <Search className="w-3 h-3 text-chrome-muted shrink-0" />
-            <span className="truncate flex-1 text-left">{displayLabel || t('zen.quickSearch')}</span>
+            <span className="truncate flex-1 text-start">{displayLabel || t('zen.quickSearch')}</span>
           </button>
 
           {workspaceTabs.length > 1 && (
@@ -297,7 +297,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 onClick={() => switchRelativeTab(-1)}
                 className="btn-ghost w-5 h-5"
               >
-                <ChevronLeft className="w-3 h-3" />
+                <ChevronLeft className="w-3 h-3 rtl:rotate-180" />
               </button>
               <span className="text-micro font-mono tabular-nums text-chrome-muted px-1">
                 {activeIdx + 1}/{workspaceTabs.length}
@@ -309,7 +309,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 onClick={() => switchRelativeTab(1)}
                 className="btn-ghost w-5 h-5"
               >
-                <ChevronRight className="w-3 h-3" />
+                <ChevronRight className="w-3 h-3 rtl:rotate-180" />
               </button>
             </div>
           )}

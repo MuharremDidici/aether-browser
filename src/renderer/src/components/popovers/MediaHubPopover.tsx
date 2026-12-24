@@ -233,7 +233,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                   <span className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
                     <MediaFavicon favicon={s.favicon} />
                     {!s.isPaused && !s.isMuted && (
-                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
+                      <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
                     )}
                   </span>
                   <div className="min-w-0 flex-1">

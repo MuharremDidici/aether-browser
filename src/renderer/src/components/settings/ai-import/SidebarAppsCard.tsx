@@ -93,7 +93,7 @@ export const SidebarAppsCard: React.FC<{
           >
             <div className="min-w-0 flex-1">
               <div className="text-caption font-semibold truncate flex items-center gap-1.5">
-                <PanelLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
+                <PanelLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0 rtl:rotate-180" />
                 {app.name}
               </div>
               <div className="text-micro text-chrome-muted truncate">{app.url}</div>

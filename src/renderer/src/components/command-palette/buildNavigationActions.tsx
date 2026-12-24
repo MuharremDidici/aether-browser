@@ -171,7 +171,7 @@ export function buildNavigationPaletteActions(p: BuildNavigationActionsParams): 
       subtitle: settings.sidebarAutoHide ? t('common.active') : t('common.disabled'),
       category: cmdCat,
       shortcut: sc('view.compactSidebar'),
-      icon: <PanelLeft className="w-4 h-4" />,
+      icon: <PanelLeft className="w-4 h-4 rtl:rotate-180" />,
       run: () => api.settings.update({ sidebarAutoHide: !settings.sidebarAutoHide }),
     },
     ...(activeWorkspace

@@ -39,8 +39,16 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
             : 'bg-[var(--aether-tonal-surface-lowest,var(--aether-switch-thumb-off))] shadow-[0_1px_3px_rgba(0,0,0,0.24)]'
         } ${
           isSm
-            ? `w-3 h-3 ${checked ? 'translate-x-[16px]' : 'translate-x-[2px]'}`
-            : `w-4 h-4 ${checked ? 'translate-x-[20px]' : 'translate-x-[2px]'}`
+            ? `w-3 h-3 ${
+                checked
+                  ? 'translate-x-[16px] rtl:-translate-x-[16px]'
+                  : 'translate-x-[2px] rtl:-translate-x-[2px]'
+              }`
+            : `w-4 h-4 ${
+                checked
+                  ? 'translate-x-[20px] rtl:-translate-x-[20px]'
+                  : 'translate-x-[2px] rtl:-translate-x-[2px]'
+              }`
         }`}
       />
     </button>

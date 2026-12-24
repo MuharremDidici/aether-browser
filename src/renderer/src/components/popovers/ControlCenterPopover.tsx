@@ -31,7 +31,7 @@ import {
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
 import { resolveScheduledTheme, resolveThemePolarity } from '../../utils/theme';
@@ -152,10 +152,6 @@ export const ControlCenterPopover: React.FC = () => {
     : settings.theme;
   const isDarkPolarity = !isSystemTheme && resolveThemePolarity(effectiveTheme) === 'dark';
   const isLightPolarity = !isSystemTheme && resolveThemePolarity(effectiveTheme) === 'light';
-  const trFallback = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
 
   const tunnelModeLabel =
     tunnelStatus.mode === 'tor'
@@ -334,7 +330,7 @@ export const ControlCenterPopover: React.FC = () => {
                     : 'text-chrome-secondary hover:text-chrome'
                 }`}
               >
-                {trFallback('controlCenter.layoutIsland', 'Island')}
+                {tl(t, 'controlCenter.layoutIsland', 'Island')}
               </button>
               <button
                 type="button"
@@ -346,7 +342,7 @@ export const ControlCenterPopover: React.FC = () => {
                     : 'text-chrome-secondary hover:text-chrome'
                 }`}
               >
-                {trFallback('controlCenter.layoutSpatial', 'Spatial')}
+                {tl(t, 'controlCenter.layoutSpatial', 'Spatial')}
               </button>
               <button
                 type="button"
@@ -358,22 +354,22 @@ export const ControlCenterPopover: React.FC = () => {
                     : 'text-chrome-secondary hover:text-chrome'
                 }`}
               >
-                {trFallback('controlCenter.layoutClassic', 'Classic')}
+                {tl(t, 'controlCenter.layoutClassic', 'Classic')}
               </button>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-micro font-semibold tracking-tight text-chrome-muted shrink-0">
               {t('controlCenter.themeLabel')}
             </span>
-            <div className="flex items-center justify-end gap-1.5">
-              <div className="inline-flex items-center p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)]">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <div className="inline-flex items-center p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] shrink-0">
                 <button
                   type="button"
                   aria-pressed={isDarkPolarity}
                   onClick={() => handleSwitchTheme('dark')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
                     isDarkPolarity
                       ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
                       : 'text-chrome-secondary hover:text-chrome'
@@ -386,7 +382,7 @@ export const ControlCenterPopover: React.FC = () => {
                   type="button"
                   aria-pressed={isLightPolarity}
                   onClick={() => handleSwitchTheme('light')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
                     isLightPolarity
                       ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
                       : 'text-chrome-secondary hover:text-chrome'
@@ -399,7 +395,7 @@ export const ControlCenterPopover: React.FC = () => {
                   type="button"
                   aria-pressed={isSystemTheme}
                   onClick={() => handleSwitchTheme('system')}
-                  className={`px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  className={`px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
                     isSystemTheme
                       ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
                       : 'text-chrome-secondary hover:text-chrome'
@@ -415,7 +411,7 @@ export const ControlCenterPopover: React.FC = () => {
                   setActivePopover('none');
                   setZenMode(!zenMode);
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
                   zenMode
                     ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
                     : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-ae-rest'
@@ -625,7 +621,7 @@ export const ControlCenterPopover: React.FC = () => {
                 }`}
               >
                 {isInternal
-                  ? trFallback('controlCenter.readerUnavailable', 'Web pages only')
+                  ? tl(t, 'controlCenter.readerUnavailable', 'Web pages only')
                   : readerActive
                     ? t('common.active')
                     : t('common.disabled')}

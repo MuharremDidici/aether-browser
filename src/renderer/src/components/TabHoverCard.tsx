@@ -192,7 +192,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
               )}
 
               {showWs && wsHex && (
-                <span className="inline-flex items-center gap-1.5 ml-auto px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-border)] bg-tonal-tile text-chrome-secondary font-medium">
+                <span className="inline-flex items-center gap-1.5 ms-auto px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-border)] bg-tonal-tile text-chrome-secondary font-medium">
                   <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: wsHex }} />
                   <span className="truncate max-w-[80px]">{getLocalizedWorkspaceName(workspace, t)}</span>
                 </span>
@@ -307,7 +307,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
             ) : null}
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold shrink-0 ml-auto">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold shrink-0 ms-auto">
             <ExternalLink strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
             {t('tabs.detachHint')}
           </span>

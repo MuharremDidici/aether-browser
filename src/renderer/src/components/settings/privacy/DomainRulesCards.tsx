@@ -125,7 +125,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                         showToast(t('common.actionFailed'), 'error');
                       });
                   }}
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ms-0.5"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -150,7 +150,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
             />
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
+              className="aether-btn-primary px-3.5 py-1.5 shrink-0"
             >
               {t('settings.addRule')}
             </button>
@@ -225,7 +225,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                     removeNeverSaveOrigin(originItem);
                     onSettingSaved?.();
                   }}
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ms-0.5"
                 >
                   <X className="w-3 h-3" />
                 </button>

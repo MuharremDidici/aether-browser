@@ -254,7 +254,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           className="hidden min-[1080px]:inline-flex"
           onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
         >
-          <PanelRight className="w-4 h-4" />
+          <PanelRight className="w-4 h-4 rtl:rotate-180" />
         </NavButton>
 
         {hasMultipleProfiles && (

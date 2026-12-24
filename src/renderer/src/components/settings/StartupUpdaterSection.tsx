@@ -20,7 +20,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { formatBytes, formatDate, formatDateTime } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import { SafeMarkdownPreview } from '../panels/SafeMarkdownPreview';
@@ -71,6 +71,7 @@ export const StartupSection: React.FC<{
   );
   const [homepageError, setHomepageError] = useState('');
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
+  const [sessionsLoadError, setSessionsLoadError] = useState(false);
   const [sessionName, setSessionName] = useState('');
   const [sessionError, setSessionError] = useState('');
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
@@ -112,9 +113,15 @@ export const StartupSection: React.FC<{
   const loadSessions = useCallback(async () => {
     try {
       const list = await api.sessions.list();
-      if (mountedRef.current) setSessions(list);
+      if (mountedRef.current) {
+        setSessions(list);
+        setSessionsLoadError(false);
+      }
     } catch {
-      if (mountedRef.current) setSessions([]);
+      if (mountedRef.current) {
+        setSessions([]);
+        setSessionsLoadError(true);
+      }
     }
   }, [api]);
 
@@ -400,7 +407,22 @@ export const StartupSection: React.FC<{
             <p className="text-micro text-[var(--aether-danger-fg)]">{sessionError}</p>
           )}
         </form>
-        {sessions.length === 0 ? (
+        {sessionsLoadError ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-caption text-[var(--aether-danger-fg)]"
+          >
+            <span>{t('common.actionFailed')}</span>
+            <button
+              type="button"
+              onClick={() => void loadSessions()}
+              className="aether-btn-secondary px-2.5 py-1 text-micro shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" />
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : sessions.length === 0 ? (
           <div className="text-caption text-chrome-muted py-2">{t('sessions.empty')}</div>
         ) : (
           <div className="space-y-2 pt-1">
@@ -487,10 +509,6 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
   const { showToast } = useToast();
   const { updateState, checkForUpdates, downloadUpdate, installAndRestart } = useAppUpdate();
   const { t, lang } = useI18n();
-  const tl = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
 
   const [installStatus, setInstallStatus] = useState<AppInstallStatus | null>(null);
   const [desktopShortcut, setDesktopShortcut] = useState(true);
@@ -706,7 +724,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               className="w-full h-2 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
             >
               <div
-                className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left transition-transform duration-200"
+                className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left rtl:origin-right transition-transform duration-200"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, clampedPercent / 100))})` }}
               />
             </div>
@@ -725,6 +743,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
             <div>{updateState.error || t('common.actionFailed')}</div>
             <p className="text-micro opacity-90">
               {tl(
+                t,
                 'updater.errorRecoveryHint',
                 'Automatic update failed. Try again or download the latest release directly from GitHub.'
               )}
@@ -757,7 +776,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 className="aether-btn-secondary"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
+                {tl(t, 'updater.openReleasesFallback', 'Open GitHub Releases')}
               </button>
             </div>
           </div>
@@ -796,7 +815,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
             updateState.releaseName || `v${updateState.latestVersion ?? APP_VERSION}`
           }
         >
-          <div className="max-h-60 overflow-y-auto pr-1">
+          <div className="max-h-60 overflow-y-auto pe-1">
             <SafeMarkdownPreview
               content={updateState.releaseNotes}
               copyLabel={t('markdown.copyCode')}

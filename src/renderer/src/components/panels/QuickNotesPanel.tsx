@@ -321,7 +321,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         <div className="flex items-center gap-1 shrink-0">
           {savedIndicator && (
-            <span className="px-2 py-0.5 rounded-ae-sm text-micro font-semibold bg-tonal-teal-soft text-tonal-on-teal-soft mr-0.5">
+            <span className="px-2 py-0.5 rounded-ae-sm text-micro font-semibold bg-tonal-teal-soft text-tonal-on-teal-soft me-0.5">
               {t('notes.saved')}
             </span>
           )}
@@ -434,7 +434,7 @@ export const QuickNotesPanel: React.FC = () => {
               return (
                 <div
                   key={note.id}
-                  className={`group flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-ae-md text-micro shrink-0 max-w-[168px] transition-colors shadow-ae-rest ${
+                  className={`group flex items-center gap-1 h-7 ps-2.5 pe-1 rounded-ae-md text-micro shrink-0 max-w-[168px] transition-colors shadow-ae-rest ${
                     isSelected
                       ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
                       : 'bg-tonal-tile text-chrome-secondary hover:text-chrome'
@@ -443,7 +443,7 @@ export const QuickNotesPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleSelectNote(note.id)}
-                    className="truncate text-left flex-1 min-w-0"
+                    className="truncate text-start flex-1 min-w-0"
                     title={label}
                   >
                     {label}

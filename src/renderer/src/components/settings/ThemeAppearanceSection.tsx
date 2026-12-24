@@ -463,6 +463,7 @@ export const ThemeAppearanceSection: React.FC<{
         compact={compact}
         settings={settings}
         displayedTheme={displayedTheme}
+        darkPolarity={darkPolarity}
         effectivePreviewAccentId={effectivePreviewAccentId}
         effectivePreviewCustomHex={effectivePreviewCustomHex}
         ecoReduced={ecoReduced}

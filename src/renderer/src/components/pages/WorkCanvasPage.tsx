@@ -24,7 +24,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { createTl, useI18n } from '../../i18n';
 import { getHostname, isInternalUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import { Checkbox } from '../Checkbox';
@@ -111,13 +111,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
   const { showToast } = useToast();
   const { t } = useI18n();
 
-  const tl = useCallback(
-    (key: string, fallback: string) => {
-      const val = t(key);
-      return val === key ? fallback : val;
-    },
-    [t]
-  );
+  const tl = useMemo(() => createTl(t), [t]);
 
   const [goal, setGoal] = useState('');
   const [selectedTabIds, setSelectedTabIds] = useState<string[]>([]);
