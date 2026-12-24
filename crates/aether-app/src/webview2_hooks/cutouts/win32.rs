@@ -144,10 +144,10 @@ mod imp {
             }
         }
 
-        let _outer_rad = region::effective_outer_region_radius(corner_radius);
         // Always start from a crisp rectangular base region matching the 0-cutout MPO fast-path
         // outer boundary so opening/closing transient popovers never snaps outer corners into
-        // jagged 1-bit GDI rounded edges.
+        // jagged 1-bit GDI rounded corners.
+        debug_assert_eq!(region::effective_outer_region_radius(corner_radius), 0);
         let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
         if full_rgn.is_invalid() {
             region::invalidate_hwnd_region_cache(hwnd_key);
@@ -170,9 +170,11 @@ mod imp {
             if hole.is_invalid() {
                 continue;
             }
-            CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
+            let combined = CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
             let _ = DeleteObject(hole.into());
-            carved_any = true;
+            if combined.0 != 0 {
+                carved_any = true;
+            }
         }
 
         if !carved_any {

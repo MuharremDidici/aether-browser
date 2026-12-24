@@ -23,8 +23,25 @@ use aether_core::net::registrable_domain;
 
 use crate::crypto::{decrypt_bytes_with_aad, encrypt_bytes_with_aad, EncryptedBlob, KEY_LEN};
 
-/// Exact AES-256-GCM AAD binding encrypted passkey private key material.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound passkey private keys.
 pub const PASSKEY_PRIVATE_KEY_AAD: &[u8] = b"aether-vault:v4:passkey";
+
+pub(crate) fn passkey_inner_aad(id: &str) -> Vec<u8> {
+    format!("aether-vault:v4:passkey:{id}").into_bytes()
+}
+
+fn decrypt_passkey_private_key_compat(
+    blob: &EncryptedBlob,
+    derived_key: &[u8; KEY_LEN],
+    id: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let scoped_aad = passkey_inner_aad(id);
+    if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
+        return Ok(Zeroizing::new(pt));
+    }
+    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    decrypt_bytes_with_aad(blob, derived_key, PASSKEY_PRIVATE_KEY_AAD).map(Zeroizing::new)
+}
 
 /// WebAuthn authenticatorData flags: UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10).
 const AUTH_DATA_FLAGS_UP_UV_BE_BS: u8 = 0x1D;
@@ -304,13 +321,14 @@ pub(crate) fn generate_passkey_entry(
         }
     };
 
-    let encrypted_private_key =
-        encrypt_bytes_with_aad(&priv_bytes, derived_key, PASSKEY_PRIVATE_KEY_AAD)?;
+    let id = Uuid::new_v4().to_string();
+    let aad = passkey_inner_aad(&id);
+    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, &aad)?;
     priv_bytes.zeroize();
 
     let now = now_millis();
     Ok(VaultPasskeyEntry {
-        id: Uuid::new_v4().to_string(),
+        id,
         credential_id,
         rp_id: clean_rp_id,
         user_name: clean_user_name,
@@ -330,12 +348,10 @@ pub(crate) fn reencrypt_passkey_private_key(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain = Zeroizing::new(decrypt_bytes_with_aad(
-        &entry.encrypted_private_key,
-        old_key,
-        PASSKEY_PRIVATE_KEY_AAD,
-    )?);
-    let next_blob = encrypt_bytes_with_aad(&plain, new_key, PASSKEY_PRIVATE_KEY_AAD)?;
+    let mut plain =
+        decrypt_passkey_private_key_compat(&entry.encrypted_private_key, old_key, &entry.id)?;
+    let aad = passkey_inner_aad(&entry.id);
+    let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     entry.encrypted_private_key = next_blob;
     Ok(())
@@ -372,11 +388,8 @@ pub(crate) fn sign_passkey_assertion_with_key(
     signed_msg.extend_from_slice(&auth_data);
     signed_msg.extend_from_slice(client_data_hash);
 
-    let mut priv_plain = Zeroizing::new(decrypt_bytes_with_aad(
-        &entry.encrypted_private_key,
-        derived_key,
-        PASSKEY_PRIVATE_KEY_AAD,
-    )?);
+    let mut priv_plain =
+        decrypt_passkey_private_key_compat(&entry.encrypted_private_key, derived_key, &entry.id)?;
 
     let signature = match entry.algorithm {
         PasskeyAlgorithm::Es256 => {

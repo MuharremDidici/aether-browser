@@ -451,3 +451,126 @@ fn import_ssh_key_supports_openssh_ed25519_and_raw_hex_and_rejects_bad_inputs() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v4_inner_aad_binds_record_id_and_supports_legacy_static_aad_fallback() {
+    let key = [0x44u8; crypto::KEY_LEN];
+
+    // New passkey, SSH key, and API secret bind record ID in inner AAD.
+    let pk = passkeys::generate_passkey_entry(
+        "example.com",
+        "alice",
+        "handle",
+        PasskeyAlgorithm::EdDsa,
+        &key,
+    )
+    .unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &pk.encrypted_private_key,
+        &key,
+        &passkeys::passkey_inner_aad(&pk.id),
+    )
+    .is_ok());
+    assert!(crypto::decrypt_bytes_with_aad(
+        &pk.encrypted_private_key,
+        &key,
+        &passkeys::passkey_inner_aad("other-id"),
+    )
+    .is_err());
+    assert!(crypto::decrypt_bytes_with_aad(
+        &pk.encrypted_private_key,
+        &key,
+        passkeys::PASSKEY_PRIVATE_KEY_AAD,
+    )
+    .is_err());
+
+    let mut legacy_pk = pk.clone();
+    legacy_pk.encrypted_private_key =
+        crypto::encrypt_bytes_with_aad(&[7u8; 32], &key, passkeys::PASSKEY_PRIVATE_KEY_AAD)
+            .unwrap();
+    assert!(
+        passkeys::sign_passkey_assertion_with_key(&legacy_pk, "example.com", &[1u8; 32], &key)
+            .is_ok()
+    );
+    passkeys::reencrypt_passkey_private_key(&mut legacy_pk, &key, &key).unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &legacy_pk.encrypted_private_key,
+        &key,
+        &passkeys::passkey_inner_aad(&legacy_pk.id),
+    )
+    .is_ok());
+
+    let ssh = dev_secrets::generate_ssh_key_entry(
+        "laptop",
+        SshKeyAlgorithm::Ed25519,
+        "me@host",
+        None,
+        &key,
+    )
+    .unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &ssh.encrypted_private_key,
+        &key,
+        &dev_secrets::ssh_key_inner_aad(&ssh.id),
+    )
+    .is_ok());
+    assert!(crypto::decrypt_bytes_with_aad(
+        &ssh.encrypted_private_key,
+        &key,
+        dev_secrets::SSH_KEY_AAD,
+    )
+    .is_err());
+
+    let mut legacy_ssh = ssh.clone();
+    legacy_ssh.encrypted_private_key =
+        crypto::encrypt_bytes_with_aad(&[9u8; 32], &key, dev_secrets::SSH_KEY_AAD).unwrap();
+    assert!(dev_secrets::sign_ssh_with_key(&legacy_ssh, b"msg", &key).is_ok());
+    dev_secrets::reencrypt_ssh_private_key(&mut legacy_ssh, &key, &key).unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &legacy_ssh.encrypted_private_key,
+        &key,
+        &dev_secrets::ssh_key_inner_aad(&legacy_ssh.id),
+    )
+    .is_ok());
+
+    let sec = dev_secrets::build_api_secret_entry(
+        dev_secrets::ApiSecretInput {
+            id: Some("sec-1"),
+            workspace_id: "ws-dev",
+            name: "Token",
+            service: "svc",
+            env_var_name: Some("SVC_TOKEN"),
+            secret_value: "secret-val",
+            notes: None,
+            existing_created_at: None,
+        },
+        &key,
+    )
+    .unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &sec.encrypted_value,
+        &key,
+        &dev_secrets::api_secret_inner_aad("sec-1"),
+    )
+    .is_ok());
+    assert!(crypto::decrypt_bytes_with_aad(
+        &sec.encrypted_value,
+        &key,
+        &dev_secrets::api_secret_inner_aad("sec-2"),
+    )
+    .is_err());
+    let mut legacy_sec = sec.clone();
+    legacy_sec.encrypted_value =
+        crypto::encrypt_bytes_with_aad(b"legacy-val", &key, dev_secrets::API_SECRET_AAD).unwrap();
+    assert_eq!(
+        &*dev_secrets::decrypt_api_secret_with_key(&legacy_sec, "ws-dev", &key).unwrap(),
+        "legacy-val"
+    );
+    dev_secrets::reencrypt_api_secret_value(&mut legacy_sec, &key, &key).unwrap();
+    assert!(crypto::decrypt_bytes_with_aad(
+        &legacy_sec.encrypted_value,
+        &key,
+        &dev_secrets::api_secret_inner_aad("sec-1"),
+    )
+    .is_ok());
+}

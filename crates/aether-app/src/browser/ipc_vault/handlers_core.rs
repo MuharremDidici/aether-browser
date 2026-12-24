@@ -87,8 +87,15 @@ impl BrowserEngine {
         Some(res)
     }
 
-    fn handle_vault_hello_disable_ipc(&self) -> Result<Value, String> {
+    fn handle_vault_hello_disable_ipc(&mut self) -> Result<Value, String> {
+        self.check_vault_auto_lock();
         let profile_dir = self.runtime.data_dir.clone();
+        {
+            let vault = self.vault_lock();
+            if !vault.is_unlocked() {
+                return Err("Password vault must be unlocked to disable Windows Hello.".to_string());
+            }
+        }
         wipe_vault_hello_state(&profile_dir);
         let (status, hello_status) = {
             let vault = self.vault_lock();

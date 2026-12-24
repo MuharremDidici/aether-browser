@@ -173,7 +173,7 @@ begin
   Result := False;
   if Exec(
     ExpandConstant('{cmd}'),
-    '/C tasklist /NH /FI "IMAGENAME eq {#MyAppExeName}" 2>NUL | find /I "{#MyAppExeName}" >NUL',
+    ExpandConstant('/C "{sys}\tasklist.exe" /NH /FI "IMAGENAME eq {#MyAppExeName}" 2>NUL | "{sys}\find.exe" /I "{#MyAppExeName}" >NUL'),
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode
   ) then
   begin

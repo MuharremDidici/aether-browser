@@ -65,57 +65,47 @@ pub(super) fn extract_valid_external_scheme(raw_uri: &str) -> Option<String> {
     Some(scheme)
 }
 
-/// Rejects external protocol URIs that expose local script execution, arbitrary file open,
-/// browser-internal schemes, or known Windows OS handler abuse paths.
+/// Strict allowlist of benign user-facing external URI schemes permitted for prompted launch.
+/// Blocks all Office/WebDAV/remote-shell/OS-abuse schemes (`ms-word`, `ms-excel`, `ms-outlook`,
+/// `dav`, `davs`, `rdp`, `ssh`, `ftp`, `ms-msdt`, `search-ms`, `file`, etc.) by default.
+pub(crate) fn is_allowed_external_scheme(scheme: &str) -> bool {
+    matches!(
+        scheme,
+        "mailto"
+            | "tel"
+            | "sms"
+            | "webcal"
+            | "zoommtg"
+            | "zoomus"
+            | "msteams"
+            | "slack"
+            | "discord"
+            | "spotify"
+            | "vscode"
+            | "steam"
+            | "tg"
+            | "whatsapp"
+            | "signal"
+            | "facetime"
+    )
+}
+
+/// Returns `true` when `raw_uri` is NOT in the strict external protocol allowlist.
+#[cfg(test)]
 pub(crate) fn is_blocked_external_scheme(raw_uri: &str) -> bool {
     let Some(scheme) = extract_valid_external_scheme(raw_uri) else {
         return true;
     };
-    matches!(
-        scheme.as_str(),
-        "javascript"
-            | "vbscript"
-            | "jscript"
-            | "data"
-            | "file"
-            | "blob"
-            | "about"
-            | "view-source"
-            | "aether"
-            | "aether-chrome"
-            | "chrome"
-            | "edge"
-            | "devtools"
-            | "chrome-extension"
-            | "extension"
-            | "filesystem"
-            | "ms-msdt"
-            | "search-ms"
-            | "search"
-            | "ms-appinstaller"
-            | "ms-cxh"
-            | "ms-cxh-full"
-            | "shell"
-            | "smb"
-            | "hcp"
-            | "mhtml"
-            | "its"
-            | "mk"
-            | "res"
-            | "afp"
-    )
+    !is_allowed_external_scheme(&scheme)
 }
 
-/// Returns `true` when `raw_uri` is a syntactically valid, non-web, non-blocked external
-/// protocol URI (such as `sslauncher://`, `zoommtg://`, `msteams://`, `mailto:`).
+/// Returns `true` when `raw_uri` is a syntactically valid URI whose scheme is in the strict
+/// external protocol allowlist (e.g. `mailto:`, `zoommtg://`, `slack://`, `vscode://`).
 pub(crate) fn is_launchable_external_protocol_uri(raw_uri: &str) -> bool {
     let Some(scheme) = extract_valid_external_scheme(raw_uri) else {
         return false;
     };
-    if matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp") {
-        return false;
-    }
-    !is_blocked_external_scheme(raw_uri)
+    is_allowed_external_scheme(&scheme)
 }
 
 /// Resolves an immediate permission decision for `(origin, perm_name)`.
@@ -189,9 +179,9 @@ pub(crate) fn resolve_external_uri_action(
     }
 }
 
-/// Evaluates whether an external URI scheme launch should be allowed, denied, or prompted,
-/// falling back to `tab_top_url` when `initiating_origin` is empty, `about:blank`, or opaque `"null"`.
-/// An opaque `"null"` initiating origin NEVER silently inherits a persisted `"allow"` grant.
+/// Evaluates whether an external URI scheme launch should be allowed, denied, or prompted.
+/// Fails closed (`Deny`) on empty, `about:blank`, opaque `"null"`, non-http(s), or cross-origin
+/// subframe initiators that do not match `tab_top_url`.
 pub(crate) fn resolve_external_uri_action_with_fallback(
     permissions: &HashMap<(String, String), String>,
     is_private: bool,
@@ -203,27 +193,31 @@ pub(crate) fn resolve_external_uri_action_with_fallback(
         return ExternalUriAction::Deny;
     }
     let init_trimmed = initiating_origin.trim();
-    let (origin, from_opaque) = if !init_trimmed.is_empty()
-        && !init_trimmed.eq_ignore_ascii_case("about:blank")
-        && !init_trimmed.eq_ignore_ascii_case("null")
+    if init_trimmed.is_empty()
+        || init_trimmed.eq_ignore_ascii_case("about:blank")
+        || init_trimmed.eq_ignore_ascii_case("null")
     {
-        let Some(canon) = canonical_permission_origin(init_trimmed) else {
-            return ExternalUriAction::Deny;
-        };
-        (canon, false)
-    } else {
-        let Some(canon) = canonical_permission_origin(tab_top_url) else {
-            return ExternalUriAction::Deny;
-        };
-        (canon, init_trimmed.eq_ignore_ascii_case("null"))
+        return ExternalUriAction::Deny;
+    }
+    let Some(origin) = canonical_permission_origin(init_trimmed) else {
+        return ExternalUriAction::Deny;
     };
+    let top_trimmed = tab_top_url.trim();
+    if !top_trimmed.is_empty() {
+        let Some(top_origin) = canonical_permission_origin(top_trimmed) else {
+            return ExternalUriAction::Deny;
+        };
+        if top_origin != origin {
+            return ExternalUriAction::Deny;
+        }
+    }
 
     match permissions
         .get(&(origin.clone(), "openExternal".to_string()))
         .map(String::as_str)
     {
         Some("deny") => ExternalUriAction::Deny,
-        Some("allow") if !from_opaque => ExternalUriAction::Allow,
+        Some("allow") => ExternalUriAction::Allow,
         _ => ExternalUriAction::Prompt(origin),
     }
 }

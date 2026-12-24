@@ -14,7 +14,6 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use uuid::Uuid;
 
 pub const MCP_BRIDGE_FILE_NAME: &str = "mcp-bridge.json";
 pub const MCP_BRIDGE_VERSION: u32 = 1;
@@ -24,15 +23,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 /// Error codes shared with `aether-cli`.
 pub const BRIDGE_ERR_UNAUTHORIZED: i64 = -32001;
 #[allow(dead_code)]
-pub const BRIDGE_ERR_POLICY_DENIED: i64 = -32003;
+pub(crate) const BRIDGE_ERR_POLICY_DENIED: i64 = -32003;
 #[allow(dead_code)]
 pub const BRIDGE_ERR_CHECKPOINT_REQUIRED: i64 = -32004;
 #[allow(dead_code)]
-pub const BRIDGE_ERR_NOT_FOUND: i64 = -32005;
+pub(crate) const BRIDGE_ERR_NOT_FOUND: i64 = -32005;
 #[allow(dead_code)]
 pub const BRIDGE_ERR_METHOD_NOT_FOUND: i64 = -32601;
-pub const BRIDGE_ERR_INVALID_PARAMS: i64 = -32602;
-pub const BRIDGE_ERR_INTERNAL: i64 = -32603;
+pub(crate) const BRIDGE_ERR_INVALID_PARAMS: i64 = -32602;
+pub(crate) const BRIDGE_ERR_INTERNAL: i64 = -32603;
 
 /// Session discovery file written atomically to `<data_dir>/mcp-bridge.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,19 +153,10 @@ impl Drop for McpBridgeHandle {
     }
 }
 
-/// Generates a 256-bit (32-byte) CSPRNG bearer token encoded as 64 lowercase hex characters.
-pub fn generate_bearer_token() -> String {
-    let u1 = Uuid::new_v4();
-    let u2 = Uuid::new_v4();
-    let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(u1.as_bytes());
-    bytes[16..].copy_from_slice(u2.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+/// Generates a true 256-bit (32-byte) OS CSPRNG bearer token encoded as 64 lowercase hex
+/// characters inside a `Zeroizing<String>`.
+pub fn generate_bearer_token() -> aether_vault::Zeroizing<String> {
+    aether_vault::generate_hex_token_256()
 }
 
 /// Constant-time byte-slice comparison preventing timing side channels on bearer token verification.
@@ -300,7 +290,7 @@ where
     let config = McpBridgeConfig {
         version: MCP_BRIDGE_VERSION,
         pipe_path: pipe_path.clone(),
-        token: token.clone(),
+        token: (*token).clone(),
         pid: std::process::id(),
         data_dir: data_dir.to_string_lossy().to_string(),
         created_at_ms: now_millis(),
@@ -424,7 +414,7 @@ fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
 #[cfg(target_os = "windows")]
 fn spawn_listener<F>(
     pipe_path: String,
-    token: String,
+    token: aether_vault::Zeroizing<String>,
     shutdown: Arc<AtomicBool>,
     dispatch: Arc<F>,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
@@ -438,7 +428,7 @@ where
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
     };
-    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -448,22 +438,30 @@ where
         .name("aether-mcp-bridge".into())
         .spawn(move || {
             let pipe_h = HSTRING::from(&pipe_path);
-            let mut pipe_sec = build_current_user_only_pipe_security();
-            if let Some(ref mut sec) = pipe_sec {
-                sec.sa.lpSecurityDescriptor =
-                    (&mut sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
-            }
-            let sa_ptr = pipe_sec
-                .as_ref()
-                .map(|s| &s.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
+            let Some(mut pipe_sec) = build_current_user_only_pipe_security() else {
+                // Fail closed: never fall back to a default/permissive pipe DACL.
+                let _ = ready_tx.send(Err(
+                    "Refusing to start MCP bridge pipe without current-user DACL".to_string(),
+                ));
+                return;
+            };
+            pipe_sec.sa.lpSecurityDescriptor =
+                (&mut pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
+            let sa_ptr = Some(&pipe_sec.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
             let mut ready_tx = Some(ready_tx);
+            let mut is_first_instance = true;
 
             while !shutdown.load(Ordering::Acquire) {
+                let open_mode = if is_first_instance {
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    PIPE_ACCESS_DUPLEX
+                };
                 // SAFETY: `pipe_h` is valid UTF-16 and `sa_ptr` references live `pipe_sec`.
                 let h = unsafe {
                     CreateNamedPipeW(
                         &pipe_h,
-                        PIPE_ACCESS_DUPLEX,
+                        open_mode,
                         PIPE_TYPE_BYTE
                             | PIPE_READMODE_BYTE
                             | PIPE_WAIT
@@ -483,6 +481,7 @@ where
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
+                is_first_instance = false;
                 if let Some(tx) = ready_tx.take() {
                     let _ = tx.send(Ok(()));
                 }
@@ -503,7 +502,7 @@ where
                     continue;
                 }
                 let raw_handle = h.0 as isize;
-                let expected_tok = token.clone();
+                let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
                 std::thread::spawn(move || {
                     let handle_ptr = raw_handle as *mut core::ffi::c_void;
@@ -526,7 +525,7 @@ where
 #[cfg(not(target_os = "windows"))]
 fn spawn_listener<F>(
     pipe_path: String,
-    token: String,
+    token: aether_vault::Zeroizing<String>,
     shutdown: Arc<AtomicBool>,
     dispatch: Arc<F>,
     ready_tx: mpsc::SyncSender<Result<(), String>>,
@@ -558,7 +557,7 @@ where
                 let Ok(stream) = stream else {
                     continue;
                 };
-                let expected_tok = token.clone();
+                let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
                 std::thread::spawn(move || {
                     let Ok(writer) = stream.try_clone() else {
@@ -577,17 +576,23 @@ where
     W: Write,
     F: Fn(McpBridgeRequest) -> Result<(), String>,
 {
+    use std::io::Read as _;
+
     let mut buf_reader = BufReader::new(reader);
     loop {
-        let mut line = String::new();
-        let read_res = buf_reader.read_line(&mut line);
+        let mut raw_buf = Vec::new();
+        // Bound bytes read from the pipe BEFORE growing the buffer to prevent memory exhaustion.
+        let read_res = buf_reader
+            .by_ref()
+            .take(MAX_REQUEST_BYTES as u64 + 1)
+            .read_until(b'\n', &mut raw_buf);
         let Ok(n) = read_res else {
             break;
         };
         if n == 0 {
             break;
         }
-        if line.len() > MAX_REQUEST_BYTES {
+        if raw_buf.len() > MAX_REQUEST_BYTES {
             let err_resp = McpBridgeResponse::err(
                 Value::Null,
                 BRIDGE_ERR_INVALID_PARAMS,
@@ -600,6 +605,19 @@ where
             }
             break;
         }
+        let Ok(line) = String::from_utf8(raw_buf) else {
+            let err_resp = McpBridgeResponse::err(
+                Value::Null,
+                BRIDGE_ERR_INVALID_PARAMS,
+                "Bridge request must be valid UTF-8",
+                None,
+            );
+            if let Ok(encoded) = serde_json::to_string(&err_resp) {
+                let _ = writeln!(writer, "{encoded}");
+                let _ = writer.flush();
+            }
+            break;
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -667,6 +685,7 @@ pub fn checkpoint_required_response(
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
+    use uuid::Uuid;
 
     fn send_raw_line(pipe_path: &str, payload: &str) -> McpBridgeResponse {
         let mut last_err = None;
@@ -698,10 +717,21 @@ mod tests {
         let t2 = generate_bearer_token();
         assert_eq!(t1.len(), 64);
         assert_eq!(t2.len(), 64);
-        assert_ne!(t1, t2);
+        assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(&*t1, &*t2);
         assert!(constant_time_eq(t1.as_bytes(), t1.as_bytes()));
         assert!(!constant_time_eq(t1.as_bytes(), t2.as_bytes()));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    #[test]
+    fn serve_stream_bounds_oversized_lines_before_full_allocation() {
+        let oversized = vec![b'a'; MAX_REQUEST_BYTES + 4096];
+        let mut out = Vec::new();
+        serve_stream(oversized.as_slice(), &mut out, "tok", &|_req| Ok(()));
+        let resp: McpBridgeResponse = serde_json::from_slice(&out).expect("valid error JSON");
+        assert!(!resp.ok);
+        assert_eq!(resp.error.unwrap().code, BRIDGE_ERR_INVALID_PARAMS);
     }
 
     #[test]

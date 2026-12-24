@@ -504,6 +504,86 @@ fn verify_ed25519(
         .map_err(|e| format!("CRX Ed25519 signature verification failed: {e}"))
 }
 
+fn read_der_tlv(buf: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), String> {
+    let (&tag, rest) = buf
+        .split_first()
+        .ok_or_else(|| "Truncated DER TLV tag".to_string())?;
+    if tag != expected_tag {
+        return Err(format!(
+            "Unexpected DER tag: expected 0x{expected_tag:02x}, got 0x{tag:02x}"
+        ));
+    }
+    let (&len_byte, rest) = rest
+        .split_first()
+        .ok_or_else(|| "Truncated DER TLV length".to_string())?;
+    let (len, after_len) = if len_byte & 0x80 == 0 {
+        (usize::from(len_byte), rest)
+    } else {
+        let num_bytes = usize::from(len_byte & 0x7f);
+        if num_bytes == 0 || num_bytes > std::mem::size_of::<usize>() {
+            return Err("Invalid DER length encoding".to_string());
+        }
+        if rest.len() < num_bytes {
+            return Err("Truncated DER long-form length".to_string());
+        }
+        // Canonical DER forbids leading zero bytes and short values encoded in long form.
+        if rest[0] == 0 {
+            return Err("Non-canonical DER length leading zero".to_string());
+        }
+        let mut val = 0usize;
+        for &b in &rest[..num_bytes] {
+            val = val
+                .checked_shl(8)
+                .and_then(|v| v.checked_add(usize::from(b)))
+                .ok_or_else(|| "DER length overflow".to_string())?;
+        }
+        if val < 128 {
+            return Err("Non-canonical DER long-form length".to_string());
+        }
+        (val, &rest[num_bytes..])
+    };
+    if after_len.len() < len {
+        return Err("Truncated DER TLV value".to_string());
+    }
+    Ok((&after_len[..len], &after_len[len..]))
+}
+
+fn parse_p256_spki_der(spki_der: &[u8]) -> Result<&[u8], String> {
+    // RFC 5480: id-ecPublicKey (1.2.840.10045.2.1) & prime256v1/secp256r1 (1.2.840.10045.3.1.7)
+    const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+    let (outer, trailing) = read_der_tlv(spki_der, 0x30)?;
+    if !trailing.is_empty() {
+        return Err("Trailing bytes after P-256 SPKI SEQUENCE".to_string());
+    }
+    let (alg_seq, rest) = read_der_tlv(outer, 0x30)?;
+    let (key_oid, alg_rest) = read_der_tlv(alg_seq, 0x06)?;
+    if key_oid != OID_EC_PUBLIC_KEY {
+        return Err("P-256 SPKI algorithm OID is not id-ecPublicKey".to_string());
+    }
+    let (curve_oid, alg_trailing) = read_der_tlv(alg_rest, 0x06)?;
+    if curve_oid != OID_PRIME256V1 || !alg_trailing.is_empty() {
+        return Err("P-256 SPKI curve OID is not prime256v1/secp256r1".to_string());
+    }
+    let (bit_str, spki_trailing) = read_der_tlv(rest, 0x03)?;
+    if !spki_trailing.is_empty() {
+        return Err("Trailing bytes inside P-256 SPKI SEQUENCE".to_string());
+    }
+    let (&unused_bits, sec1) = bit_str
+        .split_first()
+        .ok_or_else(|| "Empty P-256 SPKI BIT STRING".to_string())?;
+    if unused_bits != 0 {
+        return Err("Non-zero unused bits in P-256 SPKI BIT STRING".to_string());
+    }
+    let valid_uncompressed = sec1.len() == 65 && sec1[0] == 0x04;
+    let valid_compressed = sec1.len() == 33 && (sec1[0] == 0x02 || sec1[0] == 0x03);
+    if !valid_uncompressed && !valid_compressed {
+        return Err("Invalid SEC1 point encoding inside P-256 SPKI".to_string());
+    }
+    Ok(sec1)
+}
+
 fn verify_ecdsa_p256_sha256(
     public_key_bytes: &[u8],
     message: &[u8],
@@ -512,15 +592,8 @@ fn verify_ecdsa_p256_sha256(
     use p256::ecdsa::signature::Verifier as _;
     let sec1 = if public_key_bytes.len() == 65 && public_key_bytes[0] == 0x04 {
         public_key_bytes
-    } else if public_key_bytes.len() > 65 {
-        let tail = &public_key_bytes[public_key_bytes.len() - 65..];
-        if tail[0] == 0x04 {
-            tail
-        } else {
-            return Err("Unsupported P-256 SPKI key encoding in CRX proof".to_string());
-        }
     } else {
-        return Err("Invalid P-256 public key length in CRX proof".to_string());
+        parse_p256_spki_der(public_key_bytes)?
     };
     let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
         .map_err(|e| format!("Invalid P-256 public key in CRX proof: {e}"))?;

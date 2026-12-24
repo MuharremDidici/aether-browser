@@ -3,21 +3,32 @@ use super::bridge::post_chrome_json;
 use crate::app_runtime::LocaleStrings;
 use crate::translator::{TranslateError, TranslateResult};
 
+/// Builds an outbound Rust->page JSON payload tagged strictly with the per-tab outbound nonce
+/// (`__aetherOutToken`), NEVER embedding the inbound auth token (`__aetherToken`).
+pub(super) fn build_outbound_tab_bridge_payload(
+    outbound_nonce: &str,
+    mut payload: serde_json::Value,
+) -> String {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.remove("__aetherToken");
+        obj.insert(
+            "__aetherOutToken".to_string(),
+            serde_json::Value::String(outbound_nonce.to_string()),
+        );
+    }
+    payload.to_string()
+}
+
 fn post_tab_bridge_json<W: AsWebViewRef + ?Sized>(
     webview: &W,
     tab_id: &str,
-    mut payload: serde_json::Value,
+    payload: serde_json::Value,
 ) -> bool {
-    let Some(token) = super::bridge::get_tab_bridge_token(tab_id) else {
+    let Some(outbound_nonce) = super::bridge::get_tab_outbound_token(tab_id) else {
         return false;
     };
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "__aetherToken".to_string(),
-            serde_json::Value::String(token),
-        );
-    }
-    post_chrome_json(webview, &payload.to_string())
+    let encoded = build_outbound_tab_bridge_payload(&outbound_nonce, payload);
+    post_chrome_json(webview, &encoded)
 }
 
 pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(
@@ -393,12 +404,19 @@ pub(super) fn build_password_manager_js(token: &str) -> String {
 
 const SELECTION_TOOLBAR_JS_TEMPLATE: &str = include_str!("../scripts/selection_toolbar.js");
 
-/// Builds the Floating Selection Mini-Toolbar & Pinned Translation Card script with a
-/// closure-scoped per-tab CSPRNG authentication token (NEVER exposed on `window`, preventing
-/// untrusted page JS from spoofing `window.chrome.webview.postMessage`!).
-pub(super) fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleStrings) -> String {
-    let token_literal =
-        serde_json::to_string(&format!("\"{token}\"")).unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+/// Builds the Floating Selection Mini-Toolbar & Pinned Translation Card script with separate
+/// closure-scoped per-tab CSPRNG tokens: `TOKEN_JSON` for JS->Rust authentication (NEVER sent
+/// outbound via `PostWebMessageAsJson` or exposed on `window`) and `OUT_TOKEN_JSON` for
+/// Rust->JS UI dispatch messages.
+pub(super) fn build_selection_mini_toolbar_js(
+    auth_token: &str,
+    outbound_nonce: &str,
+    locale: &LocaleStrings,
+) -> String {
+    let token_literal = serde_json::to_string(&format!("\"{auth_token}\""))
+        .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+    let out_token_literal = serde_json::to_string(&format!("\"{outbound_nonce}\""))
+        .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
     let labels_json = locale.selection_labels_json().to_string();
     let dir_literal = serde_json::to_string(locale.dir).unwrap_or_else(|_| "\"ltr\"".into());
     let locale_literal = serde_json::to_string(&locale.lang).unwrap_or_else(|_| "\"en\"".into());
@@ -406,6 +424,7 @@ pub(super) fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleString
         .replace("\r\n", "\n")
         .trim_end()
         .replace("\"__AETHER_TOKEN_JSON__\"", &token_literal)
+        .replace("\"__AETHER_OUT_TOKEN_JSON__\"", &out_token_literal)
         .replace("__AETHER_SELECTION_LABELS_JSON__", &labels_json)
         .replace("\"__AETHER_UI_DIR__\"", &dir_literal)
         .replace("\"__AETHER_UI_LOCALE__\"", &locale_literal)
@@ -477,10 +496,14 @@ pub(super) fn build_media_and_scroll_monitor_js(token: &str) -> String {
 /// Combines the Selection Mini-Toolbar, Password Manager, and Media/Scroll Monitor scripts into
 /// a single top-frame script wrapped in isolated `try { ... } catch {}` IIFEs so all three
 /// register via one `AddScriptToExecuteOnDocumentCreated` COM call.
-pub(super) fn build_combined_page_bridge_js(token: &str, locale: &LocaleStrings) -> String {
-    let sel_js = build_selection_mini_toolbar_js(token, locale);
-    let pass_js = build_password_manager_js(token);
-    let ms_js = build_media_and_scroll_monitor_js(token);
+pub(super) fn build_combined_page_bridge_js(
+    auth_token: &str,
+    outbound_nonce: &str,
+    locale: &LocaleStrings,
+) -> String {
+    let sel_js = build_selection_mini_toolbar_js(auth_token, outbound_nonce, locale);
+    let pass_js = build_password_manager_js(auth_token);
+    let ms_js = build_media_and_scroll_monitor_js(auth_token);
     format!(
         "(() => {{\n  if (window !== window.top) return;\n  try {{ {}; }} catch (_) {{}}\n  try {{ {}; }} catch (_) {{}}\n  try {{ {}; }} catch (_) {{}}\n}})()",
         sel_js.trim_end_matches(';'),

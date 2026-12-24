@@ -196,6 +196,24 @@ where
     }
 }
 
+const MAX_HIBP_RESPONSE_BYTES: u64 = 1024 * 1024;
+
+pub(super) fn read_hibp_body_bounded(
+    reader: impl std::io::Read,
+    max_bytes: u64,
+) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read HIBP response: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err("HIBP response exceeded 1 MiB limit".to_string());
+    }
+    String::from_utf8(buf).map_err(|e| format!("Invalid UTF-8 in HIBP response: {e}"))
+}
+
 pub(super) fn fetch_hibp_range(agent: &ureq::Agent, prefix: &str) -> Result<String, String> {
     let url = format!("https://api.pwnedpasswords.com/range/{prefix}");
     let resp = agent
@@ -204,6 +222,5 @@ pub(super) fn fetch_hibp_range(agent: &ureq::Agent, prefix: &str) -> Result<Stri
         .set("User-Agent", &format!("AetherBrowser/{APP_VERSION}"))
         .call()
         .map_err(|e| format!("HIBP request failed: {e}"))?;
-    resp.into_string()
-        .map_err(|e| format!("Failed to read HIBP response: {e}"))
+    read_hibp_body_bounded(resp.into_reader(), MAX_HIBP_RESPONSE_BYTES)
 }

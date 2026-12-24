@@ -415,4 +415,57 @@ fn crx3_signature_verification_accepts_valid_ed25519_and_p256_and_rejects_tamper
     unsigned_crx.extend_from_slice(&0u32.to_le_bytes());
     unsigned_crx.extend_from_slice(&zip_bytes);
     assert!(verify_crx_signature(&unsigned_crx).is_err());
+
+    // 7. Valid ASN.1/DER SubjectPublicKeyInfo for P-256 succeeds; garbage+65-byte tail fails!
+    let mut spki = vec![
+        0x30, 0x59, // SEQUENCE (89 bytes)
+        0x30, 0x13, // AlgorithmIdentifier SEQUENCE (19 bytes)
+        0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // id-ecPublicKey
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, // prime256v1
+        0x03, 0x42, 0x00, // BIT STRING (66 bytes, 0 unused bits)
+    ];
+    spki.extend_from_slice(p256_pk.as_bytes());
+    let spki_crx = build_signed_crx3(3, &spki, None, &zip_bytes, |msg| {
+        let sig: p256::ecdsa::Signature = p256_sk.sign(msg);
+        sig.to_der().as_bytes().to_vec()
+    });
+    assert!(verify_crx_signature(&spki_crx).is_ok());
+
+    let mut fake_spki = b"garbage-prefix-not-der".to_vec();
+    fake_spki.extend_from_slice(p256_pk.as_bytes());
+    let fake_spki_crx = build_signed_crx3(3, &fake_spki, None, &zip_bytes, |msg| {
+        let sig: p256::ecdsa::Signature = p256_sk.sign(msg);
+        sig.to_der().as_bytes().to_vec()
+    });
+    assert!(verify_crx_signature(&fake_spki_crx).is_err());
+
+    // Wrong curve OID inside well-formed SPKI must also be rejected.
+    let mut wrong_oid_spki = spki.clone();
+    wrong_oid_spki[22] = 0x08;
+    let wrong_oid_crx = build_signed_crx3(3, &wrong_oid_spki, None, &zip_bytes, |msg| {
+        let sig: p256::ecdsa::Signature = p256_sk.sign(msg);
+        sig.to_der().as_bytes().to_vec()
+    });
+    assert!(verify_crx_signature(&wrong_oid_crx).is_err());
+}
+
+#[test]
+fn zip_rejects_windows_reserved_device_names_and_handles_offset_overflow() {
+    assert!(super::archive::read_u16_le(&[0, 1], usize::MAX).is_err());
+    assert!(super::archive::read_u32_le(&[0, 1, 2, 3], usize::MAX - 2).is_err());
+
+    let dest = temp_test_dir("reserved_names");
+    for bad_name in ["CON", "sub/NUL.txt", "COM1.json", "lpt9", "trailing.", "space "] {
+        let zip = build_test_zip(&[ZipEntrySpec {
+            name: bad_name,
+            data: b"x",
+            deflate: false,
+            external_attrs: 0,
+        }]);
+        assert!(
+            extract_extension_archive(&zip, &dest).is_err(),
+            "expected reserved/invalid Windows filename '{bad_name}' to be rejected"
+        );
+    }
+    let _ = fs::remove_dir_all(&dest);
 }

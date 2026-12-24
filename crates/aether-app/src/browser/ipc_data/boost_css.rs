@@ -253,6 +253,18 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
         (out, changed)
     }
 
+    fn is_safe_data_image_uri(compact_lower: &str) -> bool {
+        let Some(rest) = compact_lower.strip_prefix("data:") else {
+            return false;
+        };
+        ["image/png", "image/jpeg", "image/webp", "image/gif"]
+            .iter()
+            .any(|mime| {
+                rest.strip_prefix(mime)
+                    .is_some_and(|after| after.starts_with(';') || after.starts_with(','))
+            })
+    }
+
     fn is_dangerous_css_url(inner: &str) -> bool {
         let trimmed = inner.trim();
         let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
@@ -269,14 +281,133 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
             .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
             .collect::<String>()
             .to_ascii_lowercase();
+        if compact.starts_with("data:") {
+            return !is_safe_data_image_uri(&compact);
+        }
         compact.starts_with("http://")
             || compact.starts_with("https://")
             || compact.starts_with("//")
             || compact.starts_with("javascript:")
             || compact.starts_with("vbscript:")
             || compact.starts_with("file:")
-            || compact.starts_with("data:text/html")
-            || compact.starts_with("data:image/svg")
+            || compact.starts_with("blob:")
+            || compact.starts_with("ftp:")
+    }
+
+    fn image_set_contains_dangerous_source(inner: &str) -> bool {
+        let bytes = inner.as_bytes();
+        let lower = inner.to_ascii_lowercase();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, i);
+                if is_dangerous_css_url(&inner[i..end]) {
+                    return true;
+                }
+                i = end;
+                continue;
+            }
+            if lower[i..].starts_with("url") {
+                let mut open = i + 3;
+                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                    open += 1;
+                }
+                if bytes.get(open) == Some(&b'(') {
+                    let mut cursor = open + 1;
+                    while cursor < bytes.len() {
+                        let cb = bytes[cursor];
+                        if cb == b'"' || cb == b'\'' {
+                            cursor = find_quoted_string_end(bytes, cursor);
+                            continue;
+                        }
+                        if cb == b')' {
+                            break;
+                        }
+                        cursor += 1;
+                    }
+                    if is_dangerous_css_url(&inner[open + 1..cursor]) {
+                        return true;
+                    }
+                    i = (cursor + 1).min(bytes.len());
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn strip_image_set_external_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            let is_ident_start = pos == 0
+                || (!bytes[pos - 1].is_ascii_alphanumeric()
+                    && bytes[pos - 1] != b'-'
+                    && bytes[pos - 1] != b'_');
+            let matched_len = if is_ident_start && lower[pos..].starts_with("-webkit-image-set") {
+                Some(17)
+            } else if is_ident_start && lower[pos..].starts_with("image-set") {
+                Some(9)
+            } else {
+                None
+            };
+            if let Some(kw_len) = matched_len {
+                let mut open = pos + kw_len;
+                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                    open += 1;
+                }
+                if bytes.get(open) == Some(&b'(') {
+                    let mut depth = 1usize;
+                    let mut cursor = open + 1;
+                    while cursor < bytes.len() && depth > 0 {
+                        let cb = bytes[cursor];
+                        if cb == b'"' || cb == b'\'' {
+                            cursor = find_quoted_string_end(bytes, cursor);
+                            continue;
+                        }
+                        if cb == b'(' {
+                            depth += 1;
+                        } else if cb == b')' {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        cursor += 1;
+                    }
+                    let inner = &input[open + 1..cursor];
+                    let end = if bytes.get(cursor) == Some(&b')') {
+                        cursor + 1
+                    } else {
+                        cursor
+                    };
+                    if image_set_contains_dangerous_source(inner) {
+                        pos = end;
+                        changed = true;
+                        continue;
+                    }
+                    out.push_str(&input[pos..end]);
+                    pos = end;
+                    continue;
+                }
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
+        (out, changed)
     }
 
     fn strip_external_urls_once(input: &str) -> (String, bool) {
@@ -387,6 +518,8 @@ pub(super) fn sanitize_boost_css(raw: &str) -> String {
         any_changed |= c1;
         let (next, c2) = strip_multiline_at_import_once(&next);
         any_changed |= c2;
+        let (next, c_img_set) = strip_image_set_external_once(&next);
+        any_changed |= c_img_set;
         let (next, c_url) = strip_external_urls_once(&next);
         any_changed |= c_url;
         let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
@@ -609,4 +742,37 @@ pub fn parse_site_boost_payload(
         Some(safe_font)
     };
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_boost_css;
+
+    #[test]
+    fn sanitize_boost_css_blocks_image_set_and_non_safe_data_uris() {
+        assert!(!sanitize_boost_css(
+            "body { background: image-set(\"https://evil.example/px.png\" 1x, url(https://evil.example/2.png) 2x); }"
+        )
+        .contains("evil.example"));
+        assert!(!sanitize_boost_css(
+            "body { background: -webkit-image-set('data:text/css,body{}' 1x); }"
+        )
+        .contains("data:text/css"));
+        assert!(!sanitize_boost_css("body { background: url(data:image/svg+xml,<svg/>); }")
+            .contains("svg+xml"));
+        assert!(
+            !sanitize_boost_css("body { background: url(data:text/plain;base64,AAAA); }")
+                .contains("data:text/plain")
+        );
+        assert!(
+            sanitize_boost_css("body { background: url(data:image/png;base64,iVBORw0KGgo=); }")
+                .contains("data:image/png;base64,iVBORw0KGgo=")
+        );
+        assert!(sanitize_boost_css("body { background: url(data:image/webp;base64,AA==); }")
+            .contains("data:image/webp"));
+        assert!(
+            sanitize_boost_css("body { background: image-set(\"data:image/gif;base64,AA==\" 1x); }")
+                .contains("data:image/gif")
+        );
+    }
 }

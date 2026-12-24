@@ -232,6 +232,34 @@ pub(crate) fn should_apply_staged_unlock(
     same_write_gen && (matches!(unlock_res, Ok(true)) || !already_unlocked)
 }
 
+/// Returns `true` when autofill of `kind` is allowed on `raw_url`.
+/// Password and payment card autofill require `https://`, except loopback dev origins
+/// (`http://localhost`, `http://127.0.0.1`, `http://[::1]`).
+pub(crate) fn is_autofill_origin_allowed(raw_url: &str, kind: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some_and(|h| !h.is_empty()),
+        "http" => {
+            if !matches!(kind, "password" | "card") {
+                return parsed.host_str().is_some_and(|h| !h.is_empty());
+            }
+            match parsed.host_str() {
+                Some(h) => {
+                    let norm = h
+                        .trim_matches(['[', ']'])
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase();
+                    matches!(norm.as_str(), "localhost" | "127.0.0.1" | "::1")
+                }
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn validate_inline_autofill_request_context(
     tab_url: &str,
     tab_is_private: bool,
@@ -243,6 +271,9 @@ pub(crate) fn validate_inline_autofill_request_context(
         return None;
     }
     if !matches!(requested_kind, "password" | "card" | "address") {
+        return None;
+    }
+    if !is_autofill_origin_allowed(tab_url, requested_kind) {
         return None;
     }
     let tab_origin = extract_origin_strict(tab_url)?;

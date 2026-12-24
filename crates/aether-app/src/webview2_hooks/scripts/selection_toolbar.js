@@ -1,6 +1,7 @@
 (() => {
   if (window !== window.top) return;
   const TOKEN_JSON = "__AETHER_TOKEN_JSON__";
+  const OUT_TOKEN_JSON = "__AETHER_OUT_TOKEN_JSON__";
   let selectionLabels = __AETHER_SELECTION_LABELS_JSON__;
   let uiDir = "__AETHER_UI_DIR__";
   let uiLocale = "__AETHER_UI_LOCALE__";
@@ -26,6 +27,12 @@
     tokenVal = jsonParse(TOKEN_JSON);
   } catch (_) {
     tokenVal = '';
+  }
+  let outTokenVal = '';
+  try {
+    outTokenVal = jsonParse(OUT_TOKEN_JSON);
+  } catch (_) {
+    outTokenVal = '';
   }
 
   const MAX_SELECTION_CHARS = 5000;
@@ -1222,7 +1229,7 @@
         try { d = jsonParse(d); } catch (_) { return; }
       }
       if (!d || typeof d !== 'object') return;
-      if (!tokenVal || d.__aetherToken !== tokenVal) return;
+      if (!outTokenVal || d.__aetherOutToken !== outTokenVal) return;
       if (d.__aetherBridge === 'selection-translation-start') {
         handleTranslationStart(d);
       } else if (d.__aetherBridge === 'selection-translation-result') {

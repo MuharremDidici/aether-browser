@@ -8,38 +8,42 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 
-/// Writes UTF-16 text to the Windows clipboard, properly freeing `HGLOBAL` on any error.
+/// Writes UTF-16 text to the Windows clipboard, properly freeing `HGLOBAL` on any error
+/// and zeroizing the temporary UTF-16 buffer across all exit paths.
 pub fn write_text_to_clipboard(text: &str) -> bool {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     // SAFETY: Standard Win32 clipboard ownership sequence on the current thread; `GlobalAlloc`
     // yields a writable buffer of `byte_len` bytes disjoint from `wide`, it is unlocked before
     // ownership transfers to `SetClipboardData`, and freed on every error path before `CloseClipboard`.
-    unsafe {
+    let ok = unsafe {
         if OpenClipboard(None).is_err() {
-            return false;
-        }
-        let _ = EmptyClipboard();
-        let byte_len = wide.len() * std::mem::size_of::<u16>();
-        let mut ok = false;
-        if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
-            let ptr = GlobalLock(hmem) as *mut u16;
-            if ptr.is_null() {
-                let _ = GlobalFree(Some(hmem));
-            } else {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                let _ = GlobalUnlock(hmem);
-                // CF_UNICODETEXT = 13; on success Windows owns hmem, on failure we must free it
-                if SetClipboardData(13, Some(HANDLE(hmem.0))).is_ok() {
-                    ok = true;
-                } else {
+            false
+        } else {
+            let _ = EmptyClipboard();
+            let byte_len = wide.len() * std::mem::size_of::<u16>();
+            let mut copied = false;
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
+                let ptr = GlobalLock(hmem) as *mut u16;
+                if ptr.is_null() {
                     let _ = GlobalFree(Some(hmem));
+                } else {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                    let _ = GlobalUnlock(hmem);
+                    // CF_UNICODETEXT = 13; on success Windows owns hmem, on failure we must free it
+                    if SetClipboardData(13, Some(HANDLE(hmem.0))).is_ok() {
+                        copied = true;
+                    } else {
+                        let _ = GlobalFree(Some(hmem));
+                    }
                 }
             }
+            let _ = CloseClipboard();
+            copied
         }
-        let _ = CloseClipboard();
-        ok
-    }
+    };
+    aether_vault::zeroize_u16_slice(&mut wide);
+    ok
 }
 
 /// Returns the bounded prefix of `units` up to the first NUL or `max_units` / `byte_size / 2`.

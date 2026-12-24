@@ -73,6 +73,15 @@ pub struct RawAxNode {
     pub name: String,
     /// Optional form control value.
     pub value: Option<String>,
+    /// Optional resolved link target (`href`) for anchor/area nodes.
+    #[serde(default)]
+    pub href: Option<String>,
+    /// Optional form submission target (`formAction` / `form.action`) for buttons/forms/inputs.
+    #[serde(default)]
+    pub form_action: Option<String>,
+    /// Optional input control type (`text`, `password`, `submit`, etc.).
+    #[serde(default)]
+    pub input_type: Option<String>,
     /// Computed layout box.
     pub bounds: AxRect,
     /// Computed CSS `display: none`.
@@ -298,6 +307,18 @@ pub fn compute_dom_node_hash(node: &RawAxNode, tree_path: &str) -> [u8; 32] {
         hasher.update(val.as_bytes());
     }
     hasher.update([0]);
+    if let Some(href) = &node.href {
+        hasher.update(href.as_bytes());
+    }
+    hasher.update([0]);
+    if let Some(form_action) = &node.form_action {
+        hasher.update(form_action.as_bytes());
+    }
+    hasher.update([0]);
+    if let Some(input_type) = &node.input_type {
+        hasher.update(input_type.as_bytes());
+    }
+    hasher.update([0]);
     hasher.update((node.bounds.x.round() as i32).to_le_bytes());
     hasher.update((node.bounds.y.round() as i32).to_le_bytes());
     hasher.update((node.bounds.width.round() as i32).to_le_bytes());
@@ -368,4 +389,57 @@ fn count_descendants(node: &RawAxNode) -> usize {
         .iter()
         .map(|child| 1 + count_descendants(child))
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_node() -> RawAxNode {
+        RawAxNode {
+            backend_node_id: 1,
+            role: "link".into(),
+            name: "Continue".into(),
+            value: None,
+            href: Some("https://good.example/next".into()),
+            form_action: None,
+            input_type: None,
+            bounds: AxRect {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 30.0,
+            },
+            display_none: false,
+            visibility_hidden: false,
+            opacity: 1.0,
+            aria_hidden: false,
+            foreground_rgb: Some(ColorRgb { r: 0, g: 0, b: 0 }),
+            background_rgb: Some(ColorRgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            }),
+            is_interactive: true,
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn dom_node_hash_detects_href_form_action_and_input_type_mutations() {
+        let base = sample_node();
+        let base_hash = compute_dom_node_hash(&base, "0");
+
+        let mut swapped_href = base.clone();
+        swapped_href.href = Some("https://evil.example/phish".into());
+        assert_ne!(base_hash, compute_dom_node_hash(&swapped_href, "0"));
+
+        let mut swapped_action = base.clone();
+        swapped_action.form_action = Some("https://evil.example/submit".into());
+        assert_ne!(base_hash, compute_dom_node_hash(&swapped_action, "0"));
+
+        let mut swapped_type = base;
+        swapped_type.input_type = Some("password".into());
+        assert_ne!(base_hash, compute_dom_node_hash(&swapped_type, "0"));
+    }
 }

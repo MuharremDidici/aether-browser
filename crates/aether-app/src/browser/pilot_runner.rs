@@ -1971,6 +1971,9 @@ mod tests {
             role: role.into(),
             name: name.into(),
             value: None,
+            href: None,
+            form_action: None,
+            input_type: None,
             bounds: AxRect {
                 x: 0.0,
                 y: 0.0,

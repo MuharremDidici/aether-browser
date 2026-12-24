@@ -242,12 +242,6 @@ pub(crate) fn should_accept_cdp_security_event(
     Some(sender_source.to_string())
 }
 
-/// Temporarily allows TLS certificate errors for `raw_url`'s canonical HTTPS origin in the default scope.
-#[allow(dead_code)]
-pub fn allow_temp_cert_bypass(raw_url: &str, cert_fingerprint: &str) -> bool {
-    allow_temp_cert_bypass_scoped("default", raw_url, cert_fingerprint)
-}
-
 /// Returns `true` when `NavigationCompleted` reported `COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN` (`0`)
 /// solely because the server returned an HTTP 4xx/5xx page (e.g. Cloudflare 403 challenge or 404).
 /// In that case WebView2 should display the real HTTP response instead of `aether://error`.
@@ -663,12 +657,18 @@ mod tests {
             Some("https://[::1]:8443")
         );
         assert_eq!(canonical_cert_origin("http://example.com/"), None);
-        assert!(!allow_temp_cert_bypass("http://example.com/", fp));
-        assert!(!allow_temp_cert_bypass(
+        assert!(!allow_temp_cert_bypass_scoped(
+            "default",
+            "http://example.com/",
+            fp
+        ));
+        assert!(!allow_temp_cert_bypass_scoped(
+            "default",
             "https://self-signed.local.test/login",
             ""
         ));
-        assert!(allow_temp_cert_bypass(
+        assert!(allow_temp_cert_bypass_scoped(
+            "default",
             "https://self-signed.local.test/login",
             fp
         ));

@@ -575,7 +575,6 @@ mod nav_controls {
 
     /// Toggles DevTools open/closed for `webview` (used by `F12` / `Ctrl+Shift+I`).
     /// Returns `true` if DevTools is now open, `false` if closed.
-    #[allow(dead_code)]
     pub fn toggle_devtools<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         if is_devtools_open(webview) {
             close_devtools(webview);

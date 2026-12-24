@@ -185,74 +185,79 @@ fn unknown_webview2_permission_kind_defaults_to_sensitive_other() {
 }
 
 #[test]
-fn launchable_external_protocol_uri_accepts_custom_schemes_and_rejects_web_or_dangerous() {
+fn launchable_external_protocol_uri_enforces_strict_allowlist() {
     use super::{is_launchable_external_protocol_uri, MAX_EXTERNAL_URI_LEN};
 
-    assert!(is_launchable_external_protocol_uri(
-        "sslauncher://launch?token=abc"
-    ));
-    assert!(is_launchable_external_protocol_uri(
-        "thycotic.secretserver://open"
-    ));
-    assert!(is_launchable_external_protocol_uri(
-        "zoommtg://zoom.us/join?confno=123"
-    ));
-    assert!(is_launchable_external_protocol_uri("mailto:a@b.com"));
-    assert!(is_launchable_external_protocol_uri(
-        "msteams://l/meetup-join"
-    ));
-    assert!(is_launchable_external_protocol_uri(
-        "ms-word:ofe|u|https://example.com/doc.docx"
-    ));
+    for allowed in [
+        "mailto:a@b.com",
+        "tel:+15551234567",
+        "webcal://example.com/cal.ics",
+        "zoommtg://zoom.us/join?confno=123",
+        "msteams://l/meetup-join",
+        "slack://open",
+        "discord://invite/abc",
+        "spotify:track:123",
+        "vscode://file/path",
+        "steam://run/440",
+        "tg://resolve?domain=example",
+        "whatsapp://send?text=hi",
+    ] {
+        assert!(
+            is_launchable_external_protocol_uri(allowed),
+            "expected allowed scheme: {allowed}"
+        );
+    }
 
-    assert!(!is_launchable_external_protocol_uri("https://example.com"));
-    assert!(!is_launchable_external_protocol_uri(
-        "http://localhost:8080"
-    ));
-    assert!(!is_launchable_external_protocol_uri("ws://localhost:8080"));
-    assert!(!is_launchable_external_protocol_uri("wss://example.com"));
-    assert!(!is_launchable_external_protocol_uri("ftp://example.com"));
-    assert!(!is_launchable_external_protocol_uri(
-        "file:///C:/Windows/win.ini"
-    ));
-    assert!(!is_launchable_external_protocol_uri("javascript:alert(1)"));
-    assert!(!is_launchable_external_protocol_uri("ms-msdt:/id"));
-    assert!(!is_launchable_external_protocol_uri("search-ms:q=1"));
-    assert!(!is_launchable_external_protocol_uri("search:query=1"));
-    assert!(!is_launchable_external_protocol_uri(
-        "aether-chrome://localhost/index.html"
-    ));
-    assert!(!is_launchable_external_protocol_uri("aether://settings"));
-    assert!(!is_launchable_external_protocol_uri("chrome://settings"));
-    assert!(!is_launchable_external_protocol_uri("edge://settings"));
-    assert!(!is_launchable_external_protocol_uri("sslauncher://a\r\nb"));
+    for blocked in [
+        "sslauncher://launch?token=abc",
+        "thycotic.secretserver://open",
+        "ms-word:ofe|u|https://example.com/doc.docx",
+        "ms-excel:ofe|u|https://example.com/a.xlsx",
+        "ms-outlook://compose",
+        "ms-settings:network",
+        "dav://evil.example/share",
+        "davs://evil.example/share",
+        "rdp://evil.example",
+        "ssh://user@host",
+        "https://example.com",
+        "http://localhost:8080",
+        "ws://localhost:8080",
+        "wss://example.com",
+        "ftp://example.com",
+        "file:///C:/Windows/win.ini",
+        "javascript:alert(1)",
+        "ms-msdt:/id",
+        "search-ms:q=1",
+        "search:query=1",
+        "aether-chrome://localhost/index.html",
+        "aether://settings",
+        "chrome://settings",
+        "edge://settings",
+        "mailto:a@b.com\r\nb",
+    ] {
+        assert!(
+            !is_launchable_external_protocol_uri(blocked),
+            "expected blocked scheme: {blocked}"
+        );
+    }
 
-    let oversized = format!("sslauncher://{}", "a".repeat(MAX_EXTERNAL_URI_LEN));
+    let oversized = format!("mailto:{}", "a".repeat(MAX_EXTERNAL_URI_LEN));
     assert!(!is_launchable_external_protocol_uri(&oversized));
 }
 
 #[test]
-fn external_uri_action_with_fallback_handles_blank_and_opaque_origins_safely() {
+fn external_uri_action_with_fallback_fails_closed_on_opaque_blank_and_subframe_origins() {
     use super::{resolve_external_uri_action_with_fallback, ExternalUriAction};
 
     let mut store = HashMap::new();
+    // Valid matching top-level initiating origin prompts when undecided.
     assert_eq!(
         resolve_external_uri_action_with_fallback(
             &store,
             false,
-            "",
             "https://Vault.Example.COM/secrets",
-            "sslauncher://launch?token=1",
-        ),
-        ExternalUriAction::Prompt("https://vault.example.com".to_string())
-    );
-    assert_eq!(
-        resolve_external_uri_action_with_fallback(
-            &store,
-            false,
-            "about:blank",
-            "https://Vault.Example.COM/secrets",
-            "sslauncher://launch?token=1",
+            "https://vault.example.com/secrets",
+            "zoommtg://zoom.us/join?confno=1",
         ),
         ExternalUriAction::Prompt("https://vault.example.com".to_string())
     );
@@ -264,59 +269,71 @@ fn external_uri_action_with_fallback_handles_blank_and_opaque_origins_safely() {
         ),
         "allow".to_string(),
     );
+
+    // Matching origin with stored allow succeeds.
     assert_eq!(
         resolve_external_uri_action_with_fallback(
             &store,
             false,
-            "",
             "https://vault.example.com/secrets",
-            "sslauncher://launch?token=1",
-        ),
-        ExternalUriAction::Allow
-    );
-    assert_eq!(
-        resolve_external_uri_action_with_fallback(
-            &store,
-            false,
-            "about:blank",
             "https://vault.example.com/secrets",
-            "sslauncher://launch?token=1",
+            "zoommtg://zoom.us/join?confno=1",
         ),
         ExternalUriAction::Allow
     );
 
-    // Opaque "null" origin falls back to tab_top_url ONLY as Prompt, NEVER auto-Allow
-    assert_eq!(
-        resolve_external_uri_action_with_fallback(
-            &store,
-            false,
-            "null",
-            "https://vault.example.com/secrets",
-            "sslauncher://launch?token=1",
-        ),
-        ExternalUriAction::Prompt("https://vault.example.com".to_string())
-    );
+    // Empty, about:blank, opaque "null", and cross-origin subframe initiators MUST fail closed.
+    for bad_initiator in [
+        "",
+        "about:blank",
+        "null",
+        "https://evil-iframe.example/embed",
+    ] {
+        assert_eq!(
+            resolve_external_uri_action_with_fallback(
+                &store,
+                false,
+                bad_initiator,
+                "https://vault.example.com/secrets",
+                "zoommtg://zoom.us/join?confno=1",
+            ),
+            ExternalUriAction::Deny,
+            "expected Deny for initiator '{bad_initiator}'"
+        );
+    }
 
-    // Private tabs always deny
+    // Private tabs always deny.
     assert_eq!(
         resolve_external_uri_action_with_fallback(
             &store,
             true,
-            "",
             "https://vault.example.com/secrets",
-            "sslauncher://launch?token=1",
+            "https://vault.example.com/secrets",
+            "zoommtg://zoom.us/join?confno=1",
         ),
         ExternalUriAction::Deny
     );
 
-    // Non-http tab_top_url denies
+    // Non-http tab_top_url denies.
     assert_eq!(
         resolve_external_uri_action_with_fallback(
             &store,
             false,
-            "",
+            "https://vault.example.com/secrets",
             "aether://newtab",
-            "sslauncher://launch?token=1",
+            "zoommtg://zoom.us/join?confno=1",
+        ),
+        ExternalUriAction::Deny
+    );
+
+    // Blocked schemes deny even when origin is allowed.
+    assert_eq!(
+        resolve_external_uri_action_with_fallback(
+            &store,
+            false,
+            "https://vault.example.com/secrets",
+            "https://vault.example.com/secrets",
+            "ms-word:ofe|u|https://evil.example/doc.docx",
         ),
         ExternalUriAction::Deny
     );
@@ -332,9 +349,9 @@ fn external_uri_action_with_fallback_handles_blank_and_opaque_origins_safely() {
         resolve_external_uri_action_with_fallback(
             &store,
             false,
-            "",
             "https://vault.example.com/secrets",
-            "sslauncher://launch?token=1",
+            "https://vault.example.com/secrets",
+            "zoommtg://zoom.us/join?confno=1",
         ),
         ExternalUriAction::Deny
     );

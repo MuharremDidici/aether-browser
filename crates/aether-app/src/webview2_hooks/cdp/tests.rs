@@ -57,5 +57,9 @@ fn find_in_page_script_supports_5000_matches_shadow_dom_and_same_origin_iframes(
     assert!(script.contains("n.shadowRoot"));
     assert!(script.contains("n.contentDocument"));
     assert!(script.contains("CSS.highlights"));
-    assert!(script.contains("window.__aetherFind"));
+    assert!(!script.contains("window.__aetherFind"));
+    assert!(script.contains("Object.defineProperty(window, FIND_KEY"));
+    let stop_script = super::find::build_stop_find_script();
+    assert!(!stop_script.contains("window.__aetherFind"));
+    assert!(stop_script.contains("delete window[FIND_KEY]"));
 }

@@ -332,6 +332,34 @@ pub(crate) fn parse_dns_wire_cname_chain(
     chain
 }
 
+const MAX_DOH_RESPONSE_BYTES: u64 = 65_536;
+
+fn random_dns_tx_id() -> u16 {
+    let b = uuid::Uuid::new_v4().into_bytes();
+    u16::from_ne_bytes([b[0], b[1]])
+}
+
+fn read_bounded_utf8_body(resp: ureq::Response, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn build_blocked_204_headers() -> &'static str {
+    "Access-Control-Allow-Origin: *\r\nCache-Control: no-store"
+}
+
+fn should_skip_cname_doh_for_proxy() -> bool {
+    crate::translator::is_proxy_or_tor_active()
+}
+
 fn resolve_cname_chain_via_doh(
     host: &str,
     doh_provider: &str,
@@ -339,7 +367,13 @@ fn resolve_cname_chain_via_doh(
 ) -> Option<Vec<String>> {
     use std::io::Read;
 
+    // Never leak visited hostnames over clearnet DNS when Tor or any custom proxy is active.
+    if should_skip_cname_doh_for_proxy() {
+        return None;
+    }
+
     let agent = ureq::AgentBuilder::new()
+        .resolver(crate::translator::SsrfSafePublicResolver)
         .timeout_connect(Duration::from_secs(3))
         .timeout_read(Duration::from_secs(3))
         .timeout(Duration::from_secs(4))
@@ -350,29 +384,27 @@ fn resolve_cname_chain_via_doh(
     let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
     if provider.is_empty() || provider == "cloudflare" {
         let url = format!("https://cloudflare-dns.com/dns-query?name={encoded_host}&type=CNAME");
-        let body = agent
+        let resp = agent
             .get(&url)
             .set("Accept", "application/dns-json")
             .call()
-            .ok()?
-            .into_string()
             .ok()?;
+        let body = read_bounded_utf8_body(resp, MAX_DOH_RESPONSE_BYTES)?;
         return Some(parse_doh_json_cname_chain(host, &body));
     }
     if provider == "google" {
         let url = format!("https://dns.google/resolve?name={encoded_host}&type=CNAME");
-        let body = agent
+        let resp = agent
             .get(&url)
             .set("Accept", "application/dns-json")
             .call()
-            .ok()?
-            .into_string()
             .ok()?;
+        let body = read_bounded_utf8_body(resp, MAX_DOH_RESPONSE_BYTES)?;
         return Some(parse_doh_json_cname_chain(host, &body));
     }
 
     let endpoint = aether_tunnel::doh::DohEndpoint::from_config(&provider, doh_custom_url).ok()?;
-    let tx_id: u16 = 0xAE74;
+    let tx_id: u16 = random_dns_tx_id();
     let query = aether_tunnel::doh::encode_dns_query(
         host,
         aether_tunnel::doh::DNS_RECORD_TYPE_CNAME,
@@ -395,7 +427,7 @@ fn resolve_cname_chain_via_doh(
         .ok()?;
     let mut wire_bytes = Vec::new();
     resp.into_reader()
-        .take(65_536)
+        .take(MAX_DOH_RESPONSE_BYTES)
         .read_to_end(&mut wire_bytes)
         .ok()?;
     Some(parse_dns_wire_cname_chain(&wire_bytes, tx_id, host))
@@ -433,7 +465,10 @@ fn spawn_cname_worker() -> SyncSender<CnameLookupJob> {
 
 #[cfg(target_os = "windows")]
 fn enqueue_cname_lookup(host: &str, doh_provider: String, doh_custom_url: String) {
-    if should_skip_cname_lookup(host) || !CNAME_CACHE.try_mark_in_flight(host) {
+    if should_skip_cname_doh_for_proxy()
+        || should_skip_cname_lookup(host)
+        || !CNAME_CACHE.try_mark_in_flight(host)
+    {
         return;
     }
     let tx = CNAME_WORKER_TX.get_or_init(spawn_cname_worker);
@@ -700,8 +735,7 @@ mod imp {
     use std::cell::RefCell;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
-        ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
-        ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+        ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
@@ -1004,29 +1038,8 @@ mod imp {
                 let res_type = resource_context_to_str(ctx);
 
                 let send_204_blocked = |env_ref: &ICoreWebView2Environment,
-                                        req_ref: &ICoreWebView2WebResourceRequest,
-                                        args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
-                                        hdr_cache: &mut Option<
-                    Option<ICoreWebView2HttpRequestHeaders>,
-                >| {
-                    let req_origin = hdr_cache
-                        .get_or_insert_with(|| req_ref.Headers().ok())
-                        .as_ref()
-                        .and_then(|hdrs| {
-                            let mut orig_raw = PWSTR::null();
-                            hdrs.GetHeader(w!("Origin"), &mut orig_raw)
-                                .ok()
-                                .map(|_| take_pwstr(orig_raw))
-                        })
-                        .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
-                    let headers_str = if let Some(origin) = req_origin {
-                        format!(
-                                "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
-                            )
-                    } else {
-                        "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
-                    };
-                    let headers_h = HSTRING::from(headers_str);
+                                        args_ref: &ICoreWebView2WebResourceRequestedEventArgs| {
+                    let headers_h = HSTRING::from(build_blocked_204_headers());
                     if let Ok(resp) =
                         env_ref.CreateWebResourceResponse(None, 204, w!("No Content"), &headers_h)
                     {
@@ -1037,8 +1050,7 @@ mod imp {
                 if !shield_enabled {
                     if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {
                         if let Some(ref env) = env {
-                            let mut hdr_cache = None;
-                            send_204_blocked(env, &request, &args, &mut hdr_cache);
+                            send_204_blocked(env, &args);
                         }
                     }
                     return Ok(());
@@ -1267,12 +1279,12 @@ mod imp {
                     }
                     ReqAction::HeavyMediaBlock => {
                         if let Some(ref env) = env {
-                            send_204_blocked(env, &request, &args, &mut req_headers_cache);
+                            send_204_blocked(env, &args);
                         }
                     }
                     ReqAction::CnameBlock(cname_dec) => {
                         if let Some(ref env) = env {
-                            send_204_blocked(env, &request, &args, &mut req_headers_cache);
+                            send_204_blocked(env, &args);
                         }
                         let matched_cname = cname_dec
                             .matched_cname
@@ -1317,7 +1329,7 @@ mod imp {
                                 }
                             }
                             if !served_surrogate {
-                                send_204_blocked(env, &request, &args, &mut req_headers_cache);
+                                send_204_blocked(env, &args);
                             }
                         }
                         let _ = proxy_req.send_event(UserEvent::ShieldBlockedRequest {
@@ -1582,5 +1594,35 @@ mod tests {
             vec!["analytics.tracker.example"]
         );
         assert!(parse_dns_wire_cname_chain(&pkt, 0x1234, "metrics.example").is_empty());
+    }
+
+    #[test]
+    fn cname_doh_skips_when_proxy_or_tor_active_uses_random_tx_id_and_safe_204_headers() {
+        struct ProxyReset;
+        impl Drop for ProxyReset {
+            fn drop(&mut self) {
+                crate::translator::set_active_proxy_mode(None, false);
+            }
+        }
+        let _reset = ProxyReset;
+
+        let hdrs = build_blocked_204_headers();
+        assert!(hdrs.contains("Access-Control-Allow-Origin: *"));
+        assert!(!hdrs.contains("Access-Control-Allow-Credentials"));
+
+        // Multiple generated tx IDs are unlikely to all equal the old fixed 0xAE74 constant.
+        let ids: std::collections::HashSet<u16> = (0..16).map(|_| random_dns_tx_id()).collect();
+        assert!(ids.len() > 1);
+
+        crate::translator::set_active_proxy_mode(Some("http://127.0.0.1:9999".into()), true);
+        assert!(should_skip_cname_doh_for_proxy());
+        assert!(resolve_cname_chain_via_doh("tracker.example", "cloudflare", "").is_none());
+
+        crate::translator::set_active_proxy_mode(Some("http://127.0.0.1:8888".into()), false);
+        assert!(should_skip_cname_doh_for_proxy());
+        assert!(resolve_cname_chain_via_doh("tracker.example", "google", "").is_none());
+
+        crate::translator::set_active_proxy_mode(None, false);
+        assert!(!should_skip_cname_doh_for_proxy());
     }
 }

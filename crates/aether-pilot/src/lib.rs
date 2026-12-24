@@ -261,6 +261,9 @@ mod tests {
             role: role.to_string(),
             name: name.to_string(),
             value: None,
+            href: None,
+            form_action: None,
+            input_type: None,
             bounds: AxRect {
                 x: 10.0,
                 y: 20.0,

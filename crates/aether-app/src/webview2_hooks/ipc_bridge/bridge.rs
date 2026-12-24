@@ -15,19 +15,34 @@ use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
 use windows::core::{HSTRING, PWSTR};
 
-static TAB_BRIDGE_TOKENS: LazyLock<Mutex<HashMap<String, String>>> =
+#[derive(Clone)]
+pub(super) struct TabBridgeTokens {
+    pub(super) inbound_auth: String,
+    pub(super) outbound_nonce: String,
+    pub(super) zapper_stop_nonce: String,
+}
+
+static TAB_BRIDGE_TOKENS: LazyLock<Mutex<HashMap<String, TabBridgeTokens>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn get_tab_bridge_token(tab_id: &str) -> Option<String> {
+pub(super) fn get_tab_bridge_tokens(tab_id: &str) -> Option<TabBridgeTokens> {
     TAB_BRIDGE_TOKENS
         .lock()
         .ok()
         .and_then(|map| map.get(tab_id).cloned())
 }
 
+pub(super) fn get_tab_outbound_token(tab_id: &str) -> Option<String> {
+    get_tab_bridge_tokens(tab_id).map(|t| t.outbound_nonce)
+}
+
 pub fn cleanup_tab_bridge_token(tab_id: &str) {
     if let Ok(mut map) = TAB_BRIDGE_TOKENS.lock() {
-        map.remove(tab_id);
+        if let Some(mut old) = map.remove(tab_id) {
+            aether_vault::zeroize_string(&mut old.inbound_auth);
+            aether_vault::zeroize_string(&mut old.outbound_nonce);
+            aether_vault::zeroize_string(&mut old.zapper_stop_nonce);
+        }
     }
 }
 
@@ -55,15 +70,20 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
     locale: &LocaleStrings,
     proxy: EventLoopProxy<UserEvent>,
 ) {
-    let auth_token = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
+    let auth_token = (*aether_vault::generate_hex_token_256()).clone();
+    let outbound_nonce = (*aether_vault::generate_hex_token_256()).clone();
+    let zapper_stop_nonce = (*aether_vault::generate_hex_token_256()).clone();
     if let Ok(mut map) = TAB_BRIDGE_TOKENS.lock() {
-        map.insert(tab_id.to_string(), auth_token.clone());
+        map.insert(
+            tab_id.to_string(),
+            TabBridgeTokens {
+                inbound_auth: auth_token.clone(),
+                outbound_nonce: outbound_nonce.clone(),
+                zapper_stop_nonce,
+            },
+        );
     }
-    let combined_js = build_combined_page_bridge_js(&auth_token, locale);
+    let combined_js = build_combined_page_bridge_js(&auth_token, &outbound_nonce, locale);
     let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(combined_js), None);
 
     let tab_id_msg = tab_id.to_string();

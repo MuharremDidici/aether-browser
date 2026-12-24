@@ -26,9 +26,14 @@ pub fn set_active_proxy_mode(proxy_url: Option<String>, is_tor: bool) {
 
 /// Updates the process-wide local HTTP tunnel proxy URL (`http://127.0.0.1:<port>`) used by
 /// native `ureq` agents (translator, image downloader, remote AI, updater, HIBP, shield).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn set_active_proxy_url(proxy_url: Option<String>) {
     set_active_proxy_mode(proxy_url, false);
+}
+
+/// Returns `true` when any custom proxy or Tor tunnel is currently active.
+pub(crate) fn is_proxy_or_tor_active() -> bool {
+    active_proxy_is_tor() || active_proxy_url().is_some()
 }
 
 /// Returns `true` when the active local proxy routes through Tor (so DNS must not leak locally).
@@ -79,7 +84,7 @@ pub fn build_proxy_ureq_agent(
         .timeout_read(Duration::from_secs(timeout_secs.max(5)))
         .timeout_write(Duration::from_secs(8))
         .timeout(Duration::from_secs(timeout_secs.max(5)))
-        .resolver(crate::updater::Ipv4FirstResolver)
+        .resolver(SsrfSafePublicResolver)
         .build()
 }
 
@@ -112,7 +117,7 @@ impl ureq::Resolver for LoopbackOnlyResolver {
     }
 }
 
-pub(super) struct SsrfSafePublicResolver;
+pub(crate) struct SsrfSafePublicResolver;
 
 impl ureq::Resolver for SsrfSafePublicResolver {
     fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {

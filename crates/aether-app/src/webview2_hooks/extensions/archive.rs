@@ -6,18 +6,54 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, String> {
+pub(super) fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, String> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| "Offset overflow reading ZIP u16".to_string())?;
     let slice = buf
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| "Unexpected EOF reading ZIP u16".to_string())?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
-fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, String> {
+pub(super) fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, String> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| "Offset overflow reading ZIP u32".to_string())?;
     let slice = buf
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| "Unexpected EOF reading ZIP u32".to_string())?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Validates a relative archive path against zip-slip (`..`), absolute paths, Windows drive
@@ -52,6 +88,11 @@ fn validate_zip_entry_path(raw: &str) -> Result<(PathBuf, bool), String> {
         }
         if seg == ".." {
             return Err(format!("Zip-slip traversal ('..') rejected: {raw}"));
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') || is_windows_reserved_name(seg) {
+            return Err(format!(
+                "Reserved or invalid Windows filename in ZIP entry path rejected: {raw}"
+            ));
         }
         rel.push(seg);
     }

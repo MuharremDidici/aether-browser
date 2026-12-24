@@ -168,27 +168,45 @@ impl UnifiedActionPolicy {
             return base_decision;
         }
 
-        // Layer-3 taint escalation applies to all outbound non-passive actions targeting http(s).
-        if !matches!(req.action_kind, ActionKind::ReadDom | ActionKind::Scroll) {
-            if let Some(raw_url) = req
-                .target_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if is_http_or_https_url(raw_url) {
-                    if let Ok(origin) = canonical_origin(raw_url) {
-                        if let Err(violation) = taint_tracker.check_outbound_action(&origin) {
-                            let reason = format!(
-                                "Layer-3 taint firewall escalated cross-origin action to Tier-3 checkpoint: {violation}"
-                            );
-                            return checkpoint_decision(
-                                RiskTier::Tier3HardStop,
-                                req.headless,
-                                reason,
-                            );
-                        }
+        // Layer-3 taint escalation applies to ALL non-passive actions when taint is active,
+        // including empty, missing, or non-http(s) target URLs (fail closed).
+        if !matches!(req.action_kind, ActionKind::ReadDom | ActionKind::Scroll)
+            && !taint_tracker.tainted_origins().is_empty()
+        {
+            let target_trimmed = req.target_url.as_deref().map(str::trim).unwrap_or("");
+            if target_trimmed.is_empty() {
+                return checkpoint_decision(
+                    RiskTier::Tier3HardStop,
+                    req.headless,
+                    "Layer-3 taint firewall escalated outbound action with empty/missing target URL to Tier-3 checkpoint".to_string(),
+                );
+            }
+            if !is_http_or_https_url(target_trimmed) {
+                return checkpoint_decision(
+                    RiskTier::Tier3HardStop,
+                    req.headless,
+                    format!(
+                        "Layer-3 taint firewall escalated non-HTTP(S) outbound action '{target_trimmed}' to Tier-3 checkpoint"
+                    ),
+                );
+            }
+            match canonical_origin(target_trimmed) {
+                Ok(origin) => {
+                    if let Err(violation) = taint_tracker.check_outbound_action(&origin) {
+                        let reason = format!(
+                            "Layer-3 taint firewall escalated cross-origin action to Tier-3 checkpoint: {violation}"
+                        );
+                        return checkpoint_decision(RiskTier::Tier3HardStop, req.headless, reason);
                     }
+                }
+                Err(violation) => {
+                    return checkpoint_decision(
+                        RiskTier::Tier3HardStop,
+                        req.headless,
+                        format!(
+                            "Layer-3 taint firewall escalated invalid target URL to Tier-3 checkpoint: {violation}"
+                        ),
+                    );
                 }
             }
         }
@@ -696,5 +714,37 @@ mod tests {
                 ..
             }
         ));
+
+        // Empty or non-http URLs must NOT bypass Layer-3 taint escalation.
+        for target in [
+            None,
+            Some("   ".to_string()),
+            Some("javascript:fetch('https://evil.example')".to_string()),
+            Some("data:text/html,<script>1</script>".to_string()),
+        ] {
+            let escalated = UnifiedActionPolicy::evaluate(
+                &UnifiedActionRequest {
+                    actor: AgentActor::InternalPilot,
+                    posture: PilotPosture::Pilot,
+                    workspace: public_ws(ExternalAgentPolicy::AutonomousLocalhost),
+                    tab_privacy: public_tab(),
+                    action_kind: ActionKind::ClickSafe,
+                    tool_name: "click".into(),
+                    target_url: target.clone(),
+                    headless: false,
+                },
+                &taint,
+            );
+            assert!(
+                matches!(
+                    escalated,
+                    UnifiedPolicyDecision::RequiresCheckpoint {
+                        tier: RiskTier::Tier3HardStop,
+                        ..
+                    }
+                ),
+                "expected Tier3 escalation for tainted target {target:?}, got {escalated:?}"
+            );
+        }
     }
 }

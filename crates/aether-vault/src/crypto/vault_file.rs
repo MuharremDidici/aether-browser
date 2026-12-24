@@ -392,31 +392,6 @@ pub(crate) fn build_persisted_vault_v4(
     Ok(persisted)
 }
 
-#[allow(dead_code)]
-pub(crate) fn build_persisted_vault(
-    entries: &HashMap<String, VaultEntry>,
-    cards: &HashMap<String, VaultCard>,
-    addresses: &HashMap<String, VaultAddress>,
-    key: &[u8; KEY_LEN],
-    kdf: KdfMeta,
-) -> Result<PersistedVaultFile, String> {
-    let empty_pk = HashMap::new();
-    let empty_ssh = HashMap::new();
-    let empty_api = HashMap::new();
-    build_persisted_vault_v4(
-        VaultSnapshotRef {
-            entries,
-            cards,
-            addresses,
-            passkeys: &empty_pk,
-            ssh_keys: &empty_ssh,
-            api_secrets: &empty_api,
-        },
-        key,
-        kdf,
-    )
-}
-
 pub(crate) fn persist_vault_atomic(
     path: &Path,
     persisted: &PersistedVaultFile,

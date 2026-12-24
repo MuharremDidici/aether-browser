@@ -10,10 +10,22 @@ use aether_pilot::perception::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
 #[cfg(target_os = "windows")]
 use webview2_com::ExecuteScriptCompletedHandler;
 #[cfg(target_os = "windows")]
 use windows::core::HSTRING;
+
+/// Per-session unpredictable non-global property key for the AX handle `Map`.
+/// Never uses `Symbol.for(...)` or `window.__aether*`, preventing trivial global hijacking.
+static AX_STORE_NONCE_KEY: LazyLock<String> = LazyLock::new(|| {
+    let tok = aether_vault::generate_hex_token_256();
+    format!("_{}", *tok)
+});
+
+fn ax_store_key_json() -> String {
+    serde_json::to_string(AX_STORE_NONCE_KEY.as_str()).unwrap_or_else(|_| "\"\"".into())
+}
 
 /// Wire DTO returned by [`build_ax_tree_extract_script`] before converting into `aether_pilot::RawAxNode`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +37,12 @@ struct RawAxNodeDto {
     name: String,
     #[serde(default)]
     value: Option<String>,
+    #[serde(default)]
+    href: Option<String>,
+    #[serde(default)]
+    form_action: Option<String>,
+    #[serde(default)]
+    input_type: Option<String>,
     bounds: AxRect,
     #[serde(default)]
     display_none: bool,
@@ -55,6 +73,9 @@ impl From<RawAxNodeDto> for RawAxNode {
             role: dto.role,
             name: dto.name,
             value: dto.value,
+            href: dto.href,
+            form_action: dto.form_action,
+            input_type: dto.input_type,
             bounds: dto.bounds,
             display_none: dto.display_none,
             visibility_hidden: dto.visibility_hidden,
@@ -87,13 +108,15 @@ pub struct LiveHandleProbe {
 /// (including open Shadow DOM) and computing effective `display`, `visibility`, `opacity`,
 /// `aria-hidden`, bounding box, RGB foreground/background colors, role, and accessible name.
 ///
-/// Stores element references in `document[Symbol.for('aether.ax.v1')]` so no page-visible
-/// DOM attributes or `window.__aether*` globals are polluted. Password input values are redacted.
+/// Stores element references in a non-enumerable `Map` keyed by a per-session CSPRNG
+/// nonce (never registered in `Symbol.for(...)` and never exposed on `window.__aether*`).
+/// Password input values are redacted.
 pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
     let cap = max_nodes.clamp(1, 2_000);
+    let store_key_json = ax_store_key_json();
     format!(
         r#"(() => {{
-  const STORE_KEY = Symbol.for('aether.ax.v1');
+  const STORE_KEY = {store_key_json};
   const nodeMap = new Map();
   let nextId = 1;
   let totalCount = 0;
@@ -229,6 +252,35 @@ pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
     return null;
   }}
 
+  function safeHref(el) {{
+    if (!el || !el.getAttribute) return null;
+    if (el.tagName === 'A' || el.tagName === 'AREA') {{
+      const h = el.getAttribute('href');
+      return h && h.trim() ? String(el.href || h).slice(0, 512) : null;
+    }}
+    return null;
+  }}
+
+  function safeFormAction(el) {{
+    if (!el || !el.getAttribute) return null;
+    if (el.tagName === 'FORM') {{
+      const a = el.getAttribute('action');
+      return a && a.trim() ? String(el.action || a).slice(0, 512) : null;
+    }}
+    const fa = el.getAttribute('formaction');
+    if (fa && fa.trim()) return String(el.formAction || fa).slice(0, 512);
+    if (el.form && el.form.getAttribute) {{
+      const parentA = el.form.getAttribute('action');
+      if (parentA && parentA.trim()) return String(el.form.action || parentA).slice(0, 512);
+    }}
+    return null;
+  }}
+
+  function safeInputType(el) {{
+    if (!el || el.tagName !== 'INPUT') return null;
+    return (el.type || 'text').toLowerCase().slice(0, 64);
+  }}
+
   function walk(el) {{
     if (!el || el.nodeType !== 1 || totalCount >= MAX_NODES) return null;
     if (SKIP_TAGS.has(el.tagName)) return null;
@@ -265,6 +317,9 @@ pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
         role: 'group',
         name: '',
         value: null,
+        href: null,
+        formAction: null,
+        inputType: null,
         bounds,
         displayNone,
         visibilityHidden,
@@ -285,6 +340,9 @@ pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
       role,
       name,
       value: safeValue(el),
+      href: safeHref(el),
+      formAction: safeFormAction(el),
+      inputType: safeInputType(el),
       bounds,
       displayNone,
       visibilityHidden,
@@ -298,7 +356,12 @@ pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
   }}
 
   const root = document.body ? walk(document.body) : null;
-  document[STORE_KEY] = nodeMap;
+  Object.defineProperty(document, STORE_KEY, {{
+    value: nodeMap,
+    enumerable: false,
+    writable: false,
+    configurable: true,
+  }});
   return root ? [root] : [];
 }})()"#
     )
@@ -349,9 +412,10 @@ pub fn parse_ax_tree_json_with_config(
 pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y: f32) -> String {
     let cx = if center_x.is_finite() { center_x } else { 0.0 };
     let cy = if center_y.is_finite() { center_y } else { 0.0 };
+    let store_key_json = ax_store_key_json();
     format!(
         r#"(() => {{
-  const map = document[Symbol.for('aether.ax.v1')];
+  const map = document[{store_key_json}];
   const el = map && map.get({backend_node_id});
   if (!el || !el.isConnected) {{
     return {{ ok: false, connected: false, hitMatches: false, reason: 'stale-node' }};
@@ -366,6 +430,17 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
   const val = (el.tagName === 'INPUT' && (el.type || '').toLowerCase() !== 'password') || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
     ? (el.value ? String(el.value).slice(0, 200) : null)
     : null;
+  const href = (el.tagName === 'A' || el.tagName === 'AREA') && el.getAttribute && el.getAttribute('href')
+    ? String(el.href || el.getAttribute('href')).slice(0, 512)
+    : null;
+  const formAction = el.tagName === 'FORM' && el.getAttribute && el.getAttribute('action')
+    ? String(el.action || el.getAttribute('action')).slice(0, 512)
+    : (el.getAttribute && el.getAttribute('formaction')
+      ? String(el.formAction || el.getAttribute('formaction')).slice(0, 512)
+      : (el.form && el.form.getAttribute && el.form.getAttribute('action')
+        ? String(el.form.action || el.form.getAttribute('action')).slice(0, 512)
+        : null));
+  const inputType = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase().slice(0, 64) : null;
   return {{
     ok: true,
     connected: true,
@@ -375,6 +450,9 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
       role,
       name,
       value: val,
+      href,
+      formAction,
+      inputType,
       bounds: {{ x: Math.round(rect.x * 100) / 100, y: Math.round(rect.y * 100) / 100, width: Math.round(rect.width * 100) / 100, height: Math.round(rect.height * 100) / 100 }},
       displayNone: false,
       visibilityHidden: false,
@@ -449,11 +527,12 @@ pub fn build_click_handle_script(
         0.0
     };
     let backend_id = binding.backend_node_id;
+    let store_key_json = ax_store_key_json();
     format!(
         r#"(() => {{
   const expectedHash = {hash_json};
   const treePath = {path_json};
-  const map = document[Symbol.for('aether.ax.v1')];
+  const map = document[{store_key_json}];
   const el = map && map.get({backend_id});
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
@@ -502,11 +581,12 @@ pub fn build_type_handle_script(
         0.0
     };
     let backend_id = binding.backend_node_id;
+    let store_key_json = ax_store_key_json();
     format!(
         r#"(() => {{
   const expectedHash = {hash_json};
   const treePath = {path_json};
-  const map = document[Symbol.for('aether.ax.v1')];
+  const map = document[{store_key_json}];
   const el = map && map.get({backend_id});
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
@@ -715,6 +795,9 @@ mod tests {
             role: "button".into(),
             name: "Continue".into(),
             value: None,
+            href: None,
+            form_action: None,
+            input_type: None,
             bounds: AxRect {
                 x: 20.0,
                 y: 40.0,
@@ -809,7 +892,11 @@ mod tests {
         assert!(type_js.contains("password-field-blocked"));
         assert!(type_js.contains("dispatchEvent"));
         let extract_js = build_ax_tree_extract_script(500);
-        assert!(extract_js.contains("Symbol.for('aether.ax.v1')"));
+        assert!(!extract_js.contains("Symbol.for('aether.ax.v1')"));
+        assert!(extract_js.contains("Object.defineProperty(document, STORE_KEY"));
+        assert!(extract_js.contains("formAction"));
+        assert!(extract_js.contains("inputType"));
+        assert!(extract_js.contains("safeHref"));
         assert!(extract_js.contains("password"));
     }
 
@@ -820,6 +907,9 @@ mod tests {
             role: "button".into(),
             name: "Save Changes".into(),
             value: None,
+            href: None,
+            form_action: None,
+            input_type: None,
             bounds: AxRect {
                 x: 10.0,
                 y: 20.0,
@@ -919,9 +1009,12 @@ mod tests {
                 .expect_err("missing node must fail");
         assert!(err.contains("Missing live node"));
 
-        // Probe script sanitizes non-finite coords and uses symbol-scoped map.
+        // Probe script sanitizes non-finite coords and avoids global Symbol.for('aether.ax.v1').
         let probe_js = build_verify_handle_script(42, f32::NAN, f32::INFINITY);
-        assert!(probe_js.contains("Symbol.for('aether.ax.v1')"));
+        assert!(!probe_js.contains("Symbol.for('aether.ax.v1')"));
+        assert!(probe_js.contains(AX_STORE_NONCE_KEY.as_str()));
+        assert!(probe_js.contains("formAction"));
+        assert!(probe_js.contains("inputType"));
         assert!(probe_js.contains("isConnected"));
         assert!(probe_js.contains("elementFromPoint(0, 0)"));
     }

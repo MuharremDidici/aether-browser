@@ -20,11 +20,45 @@ use aether_core::models::now_millis;
 
 use crate::crypto::{decrypt_bytes_with_aad, encrypt_bytes_with_aad, EncryptedBlob, KEY_LEN};
 
-/// Exact AES-256-GCM AAD binding encrypted SSH private key material.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound SSH private keys.
 pub const SSH_KEY_AAD: &[u8] = b"aether-vault:v4:ssh";
 
-/// Exact AES-256-GCM AAD binding encrypted workspace-scoped API secret values.
+/// Legacy static AES-256-GCM AAD for pre-record-ID-bound workspace API secrets.
 pub const API_SECRET_AAD: &[u8] = b"aether-vault:v4:api-secret";
+
+pub(crate) fn ssh_key_inner_aad(id: &str) -> Vec<u8> {
+    format!("aether-vault:v4:ssh:{id}").into_bytes()
+}
+
+pub(crate) fn api_secret_inner_aad(id: &str) -> Vec<u8> {
+    format!("aether-vault:v4:api-secret:{id}").into_bytes()
+}
+
+fn decrypt_ssh_private_key_compat(
+    blob: &EncryptedBlob,
+    derived_key: &[u8; KEY_LEN],
+    id: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let scoped_aad = ssh_key_inner_aad(id);
+    if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
+        return Ok(Zeroizing::new(pt));
+    }
+    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    decrypt_bytes_with_aad(blob, derived_key, SSH_KEY_AAD).map(Zeroizing::new)
+}
+
+fn decrypt_api_secret_compat(
+    blob: &EncryptedBlob,
+    derived_key: &[u8; KEY_LEN],
+    id: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let scoped_aad = api_secret_inner_aad(id);
+    if let Ok(pt) = decrypt_bytes_with_aad(blob, derived_key, &scoped_aad) {
+        return Ok(Zeroizing::new(pt));
+    }
+    // Backward-compatible fallback for existing v4 records sealed with legacy static AAD.
+    decrypt_bytes_with_aad(blob, derived_key, API_SECRET_AAD).map(Zeroizing::new)
+}
 
 /// Supported SSH signing key algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -474,14 +508,16 @@ fn build_ssh_entry_from_private_bytes(
         }
     };
 
+    let id = Uuid::new_v4().to_string();
     let (public_key_openssh, fingerprint_sha256) =
         format_openssh_public_key(algorithm.as_str(), &wire_blob, &clean_comment);
-    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, SSH_KEY_AAD)?;
+    let aad = ssh_key_inner_aad(&id);
+    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, &aad)?;
     priv_bytes.zeroize();
 
     let now = now_millis();
     Ok(VaultSshKey {
-        id: Uuid::new_v4().to_string(),
+        id,
         label: clean_label,
         algorithm,
         public_key_openssh,
@@ -614,14 +650,16 @@ pub(crate) fn generate_ssh_key_entry(
         }
     };
 
+    let id = Uuid::new_v4().to_string();
     let (public_key_openssh, fingerprint_sha256) =
         format_openssh_public_key(algorithm.as_str(), &wire_blob, &clean_comment);
-    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, SSH_KEY_AAD)?;
+    let aad = ssh_key_inner_aad(&id);
+    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, &aad)?;
     priv_bytes.zeroize();
 
     let now = now_millis();
     Ok(VaultSshKey {
-        id: Uuid::new_v4().to_string(),
+        id,
         label: clean_label,
         algorithm,
         public_key_openssh,
@@ -640,12 +678,10 @@ pub(crate) fn reencrypt_ssh_private_key(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain = Zeroizing::new(decrypt_bytes_with_aad(
-        &key_entry.encrypted_private_key,
-        old_key,
-        SSH_KEY_AAD,
-    )?);
-    let next_blob = encrypt_bytes_with_aad(&plain, new_key, SSH_KEY_AAD)?;
+    let mut plain =
+        decrypt_ssh_private_key_compat(&key_entry.encrypted_private_key, old_key, &key_entry.id)?;
+    let aad = ssh_key_inner_aad(&key_entry.id);
+    let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     key_entry.encrypted_private_key = next_blob;
     Ok(())
@@ -656,11 +692,11 @@ pub(crate) fn sign_ssh_with_key(
     data: &[u8],
     derived_key: &[u8; KEY_LEN],
 ) -> Result<SshSignature, String> {
-    let mut priv_plain = Zeroizing::new(decrypt_bytes_with_aad(
+    let mut priv_plain = decrypt_ssh_private_key_compat(
         &key_entry.encrypted_private_key,
         derived_key,
-        SSH_KEY_AAD,
-    )?);
+        &key_entry.id,
+    )?;
 
     let sig_bytes = match key_entry.algorithm {
         SshKeyAlgorithm::Ed25519 => {
@@ -774,17 +810,18 @@ pub(crate) fn build_api_secret_entry(
         })
         .transpose()?;
 
-    let encrypted_value =
-        encrypt_bytes_with_aad(input.secret_value.as_bytes(), derived_key, API_SECRET_AAD)?;
+    let id = input
+        .id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let aad = api_secret_inner_aad(&id);
+    let encrypted_value = encrypt_bytes_with_aad(input.secret_value.as_bytes(), derived_key, &aad)?;
     let now = now_millis();
 
     Ok(VaultApiSecret {
-        id: input
-            .id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        id,
         workspace_id: clean_ws,
         name: clean_name,
         service: clean_service,
@@ -812,11 +849,8 @@ pub(crate) fn decrypt_api_secret_with_key(
             secret.name, secret.workspace_id, clean_ws
         ));
     }
-    let mut plain_bytes = Zeroizing::new(decrypt_bytes_with_aad(
-        &secret.encrypted_value,
-        derived_key,
-        API_SECRET_AAD,
-    )?);
+    let mut plain_bytes =
+        decrypt_api_secret_compat(&secret.encrypted_value, derived_key, &secret.id)?;
     let text = String::from_utf8(std::mem::take(&mut *plain_bytes))
         .map_err(|_| "API secret payload is not valid UTF-8".to_string())?;
     Ok(Zeroizing::new(text))
@@ -827,12 +861,9 @@ pub(crate) fn reencrypt_api_secret_value(
     old_key: &[u8; KEY_LEN],
     new_key: &[u8; KEY_LEN],
 ) -> Result<(), String> {
-    let mut plain = Zeroizing::new(decrypt_bytes_with_aad(
-        &secret.encrypted_value,
-        old_key,
-        API_SECRET_AAD,
-    )?);
-    let next_blob = encrypt_bytes_with_aad(&plain, new_key, API_SECRET_AAD)?;
+    let mut plain = decrypt_api_secret_compat(&secret.encrypted_value, old_key, &secret.id)?;
+    let aad = api_secret_inner_aad(&secret.id);
+    let next_blob = encrypt_bytes_with_aad(&plain, new_key, &aad)?;
     plain.zeroize();
     secret.encrypted_value = next_blob;
     Ok(())

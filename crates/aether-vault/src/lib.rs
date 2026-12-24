@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use zeroize::{Zeroize, Zeroizing};
+pub use zeroize::Zeroizing;
+use zeroize::Zeroize;
 
 use aether_core::models::VaultStatus;
 pub use aether_core::models::{
@@ -416,9 +417,28 @@ impl PasswordVault {
     }
 }
 
+/// Generates a 256-bit (32-byte) OS CSPRNG token formatted as 64 lowercase hex characters
+/// inside a `Zeroizing<String>`.
+pub fn generate_hex_token_256() -> Zeroizing<String> {
+    use rand::RngCore;
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng.fill_bytes(&mut *bytes);
+    let mut out = Zeroizing::new(String::with_capacity(64));
+    for b in bytes.iter() {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// Zeroizes a heap-allocated `String` in place.
 pub fn zeroize_string(s: &mut String) {
     s.zeroize();
+}
+
+/// Zeroizes a slice of UTF-16 code units in place.
+pub fn zeroize_u16_slice(buf: &mut [u16]) {
+    buf.zeroize();
 }
 
 /// Zeroizes `(entry_id, title, sha1_upper_hex)` tuples after HIBP k-anonymity lookup.

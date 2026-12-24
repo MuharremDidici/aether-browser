@@ -1,7 +1,7 @@
 use super::clipboard::bounded_utf16_nul_slice;
 use super::scripts::{
-    build_combined_page_bridge_js, build_media_and_scroll_monitor_js, build_password_manager_js,
-    build_selection_mini_toolbar_js,
+    build_combined_page_bridge_js, build_media_and_scroll_monitor_js,
+    build_outbound_tab_bridge_payload, build_password_manager_js, build_selection_mini_toolbar_js,
 };
 use super::zapper::{build_element_zapper_js, build_stop_element_zapper_js};
 use super::{parse_inline_autofill_request, verify_webmessage_origin, verify_webmessage_token};
@@ -32,7 +32,8 @@ fn bounded_utf16_nul_slice_stops_at_global_size_without_nul_terminator() {
 
 #[test]
 fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_card_translation() {
-    let js = build_selection_mini_toolbar_js("tok123", &LocaleStrings::for_language("en"));
+    let js =
+        build_selection_mini_toolbar_js("tok123", "out456", &LocaleStrings::for_language("en"));
     assert!(js.contains("document.fullscreenElement || document.webkitFullscreenElement"));
     assert!(js.contains("fullscreenchange"));
     assert!(js.contains("deepActiveElement"));
@@ -44,7 +45,9 @@ fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_card_translatio
     assert!(js.contains("showPopover"));
     assert!(!js.contains("ev.isTrusted !== true"));
     assert!(!js.contains("ev.isTrusted === false"));
-    assert!(js.contains("d.__aetherToken !== tokenVal"));
+    assert!(js.contains("d.__aetherOutToken !== outTokenVal"));
+    assert!(!js.contains("d.__aetherToken !== tokenVal"));
+    assert!(js.contains("out456"));
     assert!(js.contains("selection-translation-start"));
     assert!(js.contains("selection-translation-result"));
     assert!(js.contains("selection-theme"));
@@ -172,7 +175,11 @@ fn selection_bridge_parser_validates_utf8_multibyte_request_id_and_langs() {
 
 #[test]
 fn selection_toolbar_rtl_locale_injects_direction_and_labels() {
-    let js = build_selection_mini_toolbar_js("tok-rtl", &LocaleStrings::for_language("ar"));
+    let js = build_selection_mini_toolbar_js(
+        "tok-rtl",
+        "out-rtl",
+        &LocaleStrings::for_language("ar"),
+    );
     assert!(js.contains("let uiDir = \"rtl\";"));
     assert!(js.contains("let uiLocale = \"ar\";"));
     assert!(js.contains("ترجمة"));
@@ -189,13 +196,18 @@ fn media_and_scroll_monitor_tracks_shadow_pip_and_skips_about_blank_scroll() {
 
 #[test]
 fn combined_page_bridge_js_isolates_all_three_scripts_without_dead_guards() {
-    let js = build_combined_page_bridge_js("tok-combined-999", &LocaleStrings::for_language("en"));
+    let js = build_combined_page_bridge_js(
+        "tok-combined-999",
+        "out-combined-888",
+        &LocaleStrings::for_language("en"),
+    );
     assert!(!js.contains("let selectionInit = false;"));
     assert!(!js.contains("let passwordMgrInit = false;"));
     assert!(!js.contains("let mediaScrollInit = false;"));
     assert!(js.contains("showSelectionTranslation"));
     assert!(js.contains("selectionLabels"));
     assert!(js.contains("tok-combined-999"));
+    assert!(js.contains("out-combined-888"));
     assert_eq!(js.matches("  try { (() => {").count(), 3);
     assert_eq!(js.matches("})(); } catch (_) {}").count(), 3);
 
@@ -364,14 +376,34 @@ fn parse_inline_autofill_request_validates_and_normalizes_anchor_rect() {
 }
 
 #[test]
+fn outbound_tab_bridge_payload_never_embeds_inbound_auth_token() {
+    let inbound = "inbound-secret-token-aaa";
+    let outbound = "outbound-nonce-bbb";
+    let encoded = build_outbound_tab_bridge_payload(
+        outbound,
+        json!({
+            "__aetherBridge": "selection-translation",
+            "__aetherToken": inbound,
+            "text": "hello",
+        }),
+    );
+    assert!(!encoded.contains(inbound));
+    assert!(!encoded.contains("\"__aetherToken\""));
+    assert!(encoded.contains("\"__aetherOutToken\":\"outbound-nonce-bbb\""));
+}
+
+#[test]
 fn element_zapper_overlay_uses_closed_shadow_dom_symbol_and_zero_globals() {
-    let js = build_element_zapper_js("tok-zapper-123");
+    let js = build_element_zapper_js("tok-zapper-123", "stop-nonce-456");
     assert!(js.contains("attachShadow({ mode: 'closed' })"));
     assert!(js.contains("Symbol('aetherZapperHost')"));
     assert!(js.contains("__aetherZapper"));
     assert!(js.contains("tok-zapper-123"));
+    assert!(js.contains("stop-nonce-456"));
+    assert!(!js.contains("'aether-zapper-stop-' + TOKEN"));
     assert!(!js.contains("window.__aether"));
-    let stop_js = build_stop_element_zapper_js("tok-zapper-123");
+    let stop_js = build_stop_element_zapper_js("stop-nonce-456");
     assert!(stop_js.contains("aether-zapper-stop-"));
-    assert!(stop_js.contains("tok-zapper-123"));
+    assert!(stop_js.contains("stop-nonce-456"));
+    assert!(!stop_js.contains("tok-zapper-123"));
 }

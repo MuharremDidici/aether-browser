@@ -62,6 +62,9 @@ fn stdio_mcp_binary_integration_test() {
             role: "button".into(),
             name: "Deploy".into(),
             value: None,
+            href: None,
+            form_action: None,
+            input_type: None,
             bounds: AxRect {
                 x: 0.0,
                 y: 0.0,

@@ -409,7 +409,15 @@ pub(crate) fn rotate_master_password_off_lock(
     }
     let res = staged.change_master_password(cur, next);
     if res.is_ok() && was_unlocked && !staged.is_unlocked() {
-        let _ = staged.unlock(next);
+        match staged.unlock(next) {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!("[aether-vault] warning: post-rotation staged.unlock returned false");
+            }
+            Err(err) => {
+                eprintln!("[aether-vault] warning: post-rotation staged.unlock failed: {err}");
+            }
+        }
     }
 
     let profile_dir = vault_profile_dir(&vault_path);
@@ -604,13 +612,17 @@ pub(crate) fn setup_mode_off_lock(
                     if let (Some(salt), Some(key)) =
                         (staged.kdf_salt(), staged.derived_key_for_hello())
                     {
-                        let _ = crate::vault_hello::seal_hello_key_with_options(
+                        if let Err(err) = crate::vault_hello::seal_hello_key_with_options(
                             &profile_dir,
                             &salt,
                             &key,
                             false,
                             false,
-                        );
+                        ) {
+                            eprintln!(
+                                "[aether-vault] warning: failed to seal Windows Hello key during setup: {err}"
+                            );
+                        }
                     }
                 }
                 Ok(())

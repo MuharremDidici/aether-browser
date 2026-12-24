@@ -544,47 +544,52 @@ mod imp {
             );
 
             // Fetch favicons via ICoreWebView2_15::GetFavicon and cache raw PNG bytes directly
-            // in `assets::register_favicon_bytes` (zero base64 encode/decode overhead, and Chrome
-            // UI never issues clearnet https:// image requests!).
-            if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
-                let tab_id_fav = tab_id.clone();
-                let proxy_fav = proxy.clone();
-                let fav_handler = FaviconChangedEventHandler::create(Box::new(
-                    move |sender, _args| {
-                        let Some(sender) = sender else {
-                            return Ok(());
-                        };
-                        let Ok(c15) = sender.cast::<ICoreWebView2_15>() else {
-                            return Ok(());
-                        };
-                        let tid = tab_id_fav.clone();
-                        let prx = proxy_fav.clone();
-                        let done = GetFaviconCompletedHandler::create(Box::new(
-                            move |hr, stream| {
-                                if hr.is_ok() {
-                                    if let Some(s) = stream {
-                                        let bytes = read_favicon_stream_bytes(&s);
-                                        if let Some(favicon) = crate::assets::register_favicon_bytes(
-                                            "image/png",
-                                            bytes,
-                                        ) {
-                                            let _ = prx.send_event(UserEvent::TabFaviconChanged {
-                                                tab_id: tid.clone(),
-                                                favicon,
-                                            });
-                                            return Ok(());
+            // in `assets::register_favicon_bytes_if_not_private` (zero base64 overhead; private
+            // tabs never populate the global favicon cache or issue clearnet image requests).
+            if !is_private {
+                if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+                    let tab_id_fav = tab_id.clone();
+                    let proxy_fav = proxy.clone();
+                    let fav_handler =
+                        FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+                            let Some(sender) = sender else {
+                                return Ok(());
+                            };
+                            let Ok(c15) = sender.cast::<ICoreWebView2_15>() else {
+                                return Ok(());
+                            };
+                            let tid = tab_id_fav.clone();
+                            let prx = proxy_fav.clone();
+                            let done = GetFaviconCompletedHandler::create(Box::new(
+                                move |hr, stream| {
+                                    if hr.is_ok() {
+                                        if let Some(s) = stream {
+                                            let bytes = read_favicon_stream_bytes(&s);
+                                            if let Some(favicon) =
+                                                crate::assets::register_favicon_bytes_if_not_private(
+                                                    "image/png",
+                                                    bytes,
+                                                    is_private,
+                                                )
+                                            {
+                                                let _ =
+                                                    prx.send_event(UserEvent::TabFaviconChanged {
+                                                        tab_id: tid.clone(),
+                                                        favicon,
+                                                    });
+                                                return Ok(());
+                                            }
                                         }
                                     }
-                                }
-                                Ok(())
-                            },
-                        ));
-                        let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
-                        Ok(())
-                    },
-                ));
-                let mut token = 0i64;
-                let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
+                                    Ok(())
+                                },
+                            ));
+                            let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
+                            Ok(())
+                        }));
+                    let mut token = 0i64;
+                    let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
+                }
             }
 
             {

@@ -1,14 +1,17 @@
 use super::super::AsWebViewRef;
-use super::bridge::get_tab_bridge_token;
+use super::bridge::get_tab_bridge_tokens;
 
-/// Builds the zero-global closed-Shadow-DOM Element Zapper overlay script for a tab.
-pub(super) fn build_element_zapper_js(token: &str) -> String {
-    let token_literal = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
+/// Builds the zero-global closed-Shadow-DOM Element Zapper overlay script for a tab,
+/// using a dedicated `stop_nonce` for the teardown `CustomEvent` so the inbound
+/// `__aetherToken` is NEVER emitted in DOM events visible to page scripts.
+pub(super) fn build_element_zapper_js(auth_token: &str, stop_nonce: &str) -> String {
+    let token_literal = serde_json::to_string(auth_token).unwrap_or_else(|_| "\"\"".into());
+    let stop_literal = serde_json::to_string(stop_nonce).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(() => {{
   if (window !== window.top) return;
   const TOKEN = {token_literal};
-  const STOP_EVENT = 'aether-zapper-stop-' + TOKEN;
+  const STOP_EVENT = 'aether-zapper-stop-' + {stop_literal};
   const ZAP_SYM = Symbol('aetherZapperHost');
   try {{ window.dispatchEvent(new CustomEvent(STOP_EVENT)); }} catch (_) {{}}
 
@@ -201,30 +204,30 @@ pub(super) fn build_element_zapper_js(token: &str) -> String {
     )
 }
 
-pub(super) fn build_stop_element_zapper_js(token: &str) -> String {
-    let token_literal = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
+pub(super) fn build_stop_element_zapper_js(stop_nonce: &str) -> String {
+    let stop_literal = serde_json::to_string(stop_nonce).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(() => {{
   if (window !== window.top) return;
-  try {{ window.dispatchEvent(new CustomEvent('aether-zapper-stop-' + {token_literal})); }} catch (_) {{}}
+  try {{ window.dispatchEvent(new CustomEvent('aether-zapper-stop-' + {stop_literal})); }} catch (_) {{}}
 }})()"#
     )
 }
 
 /// Injects and activates the Element Zapper overlay script inside the given tab WebView2.
 pub fn start_element_zapper<W: AsWebViewRef + ?Sized>(webview: &W, tab_id: &str) -> bool {
-    let Some(token) = get_tab_bridge_token(tab_id) else {
+    let Some(tokens) = get_tab_bridge_tokens(tab_id) else {
         return false;
     };
-    let js = build_element_zapper_js(&token);
+    let js = build_element_zapper_js(&tokens.inbound_auth, &tokens.zapper_stop_nonce);
     webview.wv_eval(&js).is_ok()
 }
 
 /// Tears down the Element Zapper overlay inside the given tab WebView2.
 pub fn stop_element_zapper<W: AsWebViewRef + ?Sized>(webview: &W, tab_id: &str) -> bool {
-    let Some(token) = get_tab_bridge_token(tab_id) else {
+    let Some(tokens) = get_tab_bridge_tokens(tab_id) else {
         return false;
     };
-    let js = build_stop_element_zapper_js(&token);
+    let js = build_stop_element_zapper_js(&tokens.zapper_stop_nonce);
     webview.wv_eval(&js).is_ok()
 }

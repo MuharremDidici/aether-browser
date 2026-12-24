@@ -1,9 +1,10 @@
 use super::super::{arg_str, BrowserEngine, PendingPasswordPrompt};
 use super::helpers::{
     classify_password_prompt, enriched_vault_status, extract_origin_strict, fill_address_in_tab,
-    fill_card_in_tab, is_vault_device_seamless, should_auto_show_autofill_picker,
-    validate_inline_autofill_request_context, vault_protection_mode, wipe_vault_hello_state,
-    zeroize_existing_pairs, zeroize_pending_prompt, zeroize_vault_entry,
+    fill_card_in_tab, is_autofill_origin_allowed, is_vault_device_seamless,
+    should_auto_show_autofill_picker, validate_inline_autofill_request_context,
+    vault_protection_mode, wipe_vault_hello_state, zeroize_existing_pairs, zeroize_pending_prompt,
+    zeroize_vault_entry,
 };
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, VaultEntry};
@@ -484,7 +485,7 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false });
         };
-        if tab.is_private {
+        if tab.is_private || !is_autofill_origin_allowed(&tab.url, "password") {
             return json!({ "ok": false });
         }
         let Some(tab_origin) = extract_origin_strict(&tab.url) else {
@@ -697,6 +698,7 @@ impl BrowserEngine {
 
         match kind {
             "password" => {
+                let is_auto_fallback = item_id.is_none();
                 let mut entry = {
                     let vault = self.vault_lock();
                     if let Some(ref eid) = item_id {
@@ -705,14 +707,19 @@ impl BrowserEngine {
                         vault
                             .list(Some(&tab_origin))
                             .into_iter()
-                            .next()
+                            .find(|s| aether_vault::origins_match_exact(&s.origin, &tab_origin))
                             .and_then(|s| vault.get(&s.id))
                     }
                 };
                 let Some(ref mut ent) = entry else {
                     return json!({ "ok": false, "reason": "entry-not-found" });
                 };
-                if !aether_vault::origins_match(&ent.origin, &tab_origin) {
+                let origin_ok = if is_auto_fallback {
+                    aether_vault::origins_match_exact(&ent.origin, &tab_origin)
+                } else {
+                    aether_vault::origins_match(&ent.origin, &tab_origin)
+                };
+                if !origin_ok {
                     zeroize_vault_entry(ent);
                     return json!({ "ok": false, "reason": "origin-mismatch" });
                 }

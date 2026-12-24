@@ -166,6 +166,66 @@ fn inline_autofill_context_validation_enforces_origin_and_privacy() {
         ),
         None
     );
+    // Plaintext HTTP blocks password and card autofill except loopback dev hosts.
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://shop.example.com/login",
+            false,
+            false,
+            "http://shop.example.com",
+            "password"
+        ),
+        None
+    );
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://shop.example.com/checkout",
+            false,
+            false,
+            "http://shop.example.com",
+            "card"
+        ),
+        None
+    );
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://localhost:3000/login",
+            false,
+            false,
+            "http://localhost:3000",
+            "password"
+        ),
+        Some("http://localhost:3000".to_string())
+    );
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://127.0.0.1:8080/checkout",
+            false,
+            false,
+            "http://127.0.0.1:8080",
+            "card"
+        ),
+        Some("http://127.0.0.1:8080".to_string())
+    );
+    // Address autofill remains allowed on HTTP.
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://shop.example.com/shipping",
+            false,
+            false,
+            "http://shop.example.com",
+            "address"
+        ),
+        Some("http://shop.example.com".to_string())
+    );
+}
+
+#[test]
+fn hibp_body_reader_caps_response_at_one_mib() {
+    let ok = super::hibp::read_hibp_body_bounded(b"ABC:1\n".as_slice(), 1024).unwrap();
+    assert_eq!(ok, "ABC:1\n");
+    let big = vec![b'A'; 1024 * 1024 + 1];
+    assert!(super::hibp::read_hibp_body_bounded(big.as_slice(), 1024 * 1024).is_err());
 }
 
 #[test]

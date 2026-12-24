@@ -143,7 +143,7 @@ fn handle_external_uri_launch(
             let mut should_emit = false;
             let request_id = uuid::Uuid::new_v4().to_string();
             if let Ok(mut map) = pending_registry().lock() {
-                let existing = map.values_mut().find(|entry| {
+                let duplicate_exists = map.values().any(|entry| {
                     entry.tab_id == ctx.tab_id
                         && entry.origin == origin
                         && matches!(
@@ -154,15 +154,9 @@ fn handle_external_uri_launch(
                             } if existing_scheme == &scheme
                         )
                 });
-                if let Some(entry) = existing {
-                    if let PendingPermissionTarget::ExternalUriLaunch {
-                        uri: ref mut stored_uri,
-                        ..
-                    } = entry.target
-                    {
-                        *stored_uri = normalized_uri;
-                    }
-                } else {
+                // Reject duplicate pending prompts for the same (tab, origin, scheme) instead of
+                // mutating the URI the user is actively inspecting (TOCTOU defense).
+                if !duplicate_exists {
                     map.insert(
                         request_id.clone(),
                         PendingPermission {

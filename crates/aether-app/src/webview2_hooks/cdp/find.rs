@@ -1,4 +1,39 @@
 #[cfg(any(target_os = "windows", test))]
+fn find_store_key_json() -> String {
+    use std::sync::LazyLock;
+    static FIND_STORE_NONCE_KEY: LazyLock<String> = LazyLock::new(|| {
+        let tok = aether_vault::generate_hex_token_256();
+        format!("_{}", *tok)
+    });
+    serde_json::to_string(FIND_STORE_NONCE_KEY.as_str()).unwrap_or_else(|_| "\"\"".into())
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn build_stop_find_script() -> String {
+    let store_key_json = find_store_key_json();
+    format!(
+        r#"(() => {{
+  const FIND_KEY = {store_key_json};
+  const clearWin = (w) => {{
+    try {{
+      if (w.CSS && w.CSS.highlights) {{
+        w.CSS.highlights.delete('aether-find');
+        w.CSS.highlights.delete('aether-find-active');
+      }}
+      w.getSelection()?.removeAllRanges();
+    }} catch (_) {{}}
+  }};
+  const st = window[FIND_KEY];
+  clearWin(window);
+  if (st && Array.isArray(st.wins)) {{
+    for (const w of st.wins) {{ if (w) clearWin(w); }}
+  }}
+  try {{ delete window[FIND_KEY]; }} catch (_) {{}}
+}})();"#
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_find_in_page_script(
     query: &str,
     forward: bool,
@@ -6,11 +41,14 @@ pub(crate) fn build_find_in_page_script(
     find_next: bool,
 ) -> String {
     let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+    let store_key_json = find_store_key_json();
     // Non-destructive CSS Custom Highlight API + Unicode-safe UTF-16 offset mapping
     // (avoids mutating React/Vue DOM with <mark> elements, handles Turkish İ -> i\u0307 expansion,
     // and traverses open shadowRoot + accessible same-origin iframe.contentDocument trees up to 5,000 matches).
+    // State is kept under a non-enumerable per-session CSPRNG key (never `window.__aetherFind`).
     format!(
         r#"(() => {{
+  const FIND_KEY = {store_key_json};
   const query = {q_json};
   const forward = {forward};
   const matchCase = {match_case};
@@ -63,8 +101,8 @@ pub(crate) fn build_find_in_page_script(
     map.push([str.length, str.length]);
     return {{ folded, map }};
   }};
-  const prev = window.__aetherFind;
-  if (!query) {{ clearHighlights(prev); window.__aetherFind = null; return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
+  const prev = window[FIND_KEY];
+  if (!query) {{ clearHighlights(prev); try {{ delete window[FIND_KEY]; }} catch (_) {{}} return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
   if (!findNext || !prev || prev.query !== query || prev.matchCase !== matchCase) {{
     clearHighlights(prev);
     const needle = matchCase ? query : query.toLocaleLowerCase();
@@ -133,20 +171,25 @@ pub(crate) fn build_find_in_page_script(
       }};
       collectFromRoot(document, document, document);
     }}
-    window.__aetherFind = {{
-      query,
-      matchCase,
-      ranges,
-      index: ranges.length > 0 ? 0 : -1,
-      wins: Array.from(matchedWins),
-      styleRoots: Array.from(matchedStyleRoots),
-    }};
+    Object.defineProperty(window, FIND_KEY, {{
+      value: {{
+        query,
+        matchCase,
+        ranges,
+        index: ranges.length > 0 ? 0 : -1,
+        wins: Array.from(matchedWins),
+        styleRoots: Array.from(matchedStyleRoots),
+      }},
+      enumerable: false,
+      writable: false,
+      configurable: true,
+    }});
   }} else if (prev.ranges.length > 0) {{
     prev.index = forward
       ? (prev.index + 1) % prev.ranges.length
       : (prev.index - 1 + prev.ranges.length) % prev.ranges.length;
   }}
-  const st = window.__aetherFind;
+  const st = window[FIND_KEY];
   if (st && st.ranges.length > 0 && st.index >= 0) {{
     const activeRange = st.ranges[st.index];
     const activeDoc = activeRange.startContainer?.ownerDocument || document;
@@ -236,25 +279,8 @@ mod win {
     }
 
     pub fn stop_find<W: AsWebViewRef + ?Sized>(webview: &W) {
-        let _ = webview.wv_eval(
-            r#"(() => {
-              const clearWin = (w) => {
-                try {
-                  if (w.CSS && w.CSS.highlights) {
-                    w.CSS.highlights.delete('aether-find');
-                    w.CSS.highlights.delete('aether-find-active');
-                  }
-                  w.getSelection()?.removeAllRanges();
-                } catch (_) {}
-              };
-              const st = window.__aetherFind;
-              clearWin(window);
-              if (st && Array.isArray(st.wins)) {
-                for (const w of st.wins) { if (w) clearWin(w); }
-              }
-              window.__aetherFind = null;
-            })();"#,
-        );
+        let script = super::build_stop_find_script();
+        let _ = webview.wv_eval(&script);
     }
 }
 

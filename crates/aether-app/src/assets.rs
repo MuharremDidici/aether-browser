@@ -329,6 +329,19 @@ fn sha256_hex_for_favicon(mime: &str, bytes: &[u8]) -> String {
     hex
 }
 
+/// Registers raw favicon image bytes only for non-private tabs so private browsing
+/// favicons never enter the shared global `FAVICON_CACHE`.
+pub fn register_favicon_bytes_if_not_private(
+    mime: &str,
+    bytes: Vec<u8>,
+    is_private: bool,
+) -> Option<String> {
+    if is_private {
+        return None;
+    }
+    register_favicon_bytes(mime, bytes)
+}
+
 /// Registers raw favicon image bytes directly into the bounded LRU cache (max 256 entries /
 /// 8 MiB total) without any base64 encode/decode round-trip, returning
 /// `"aether-chrome://localhost/favicon/<sha256>"`.
@@ -863,7 +876,14 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.body().as_ref(), raw_png.as_slice());
 
-        // Rejects empty payloads and non-image MIME types.
+        // Rejects private tabs, empty payloads, and non-image MIME types.
+        assert!(super::register_favicon_bytes_if_not_private(
+            "image/png",
+            raw_png.clone(),
+            true
+        )
+        .is_none());
+        assert!(super::register_favicon_bytes_if_not_private("image/png", raw_png, false).is_some());
         assert!(super::register_favicon_bytes("image/png", Vec::new()).is_none());
         assert!(super::register_favicon_bytes("text/html", vec![1, 2, 3]).is_none());
 
