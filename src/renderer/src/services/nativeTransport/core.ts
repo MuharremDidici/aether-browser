@@ -96,10 +96,6 @@ declare global {
   }
 }
 
-export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
-export const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
-export const READING_LIST_KEY = 'aether.readingList';
-export const NOTES_KEY = 'aether.quickNotes';
 export const AETHER_CHROME_STORAGE_PREFIX = 'aether.';
 
 export type StorageSnapshotReader = Pick<Storage, 'length' | 'key' | 'getItem'>;
@@ -294,26 +290,6 @@ export function stripTrackingParamsLocal(rawUrl: string): string {
   } catch (err) {
     logTransportDebug('url.stripTrackingParams', err);
     return rawUrl;
-  }
-}
-
-export function readStorageJson<T>(key: string, fallback: T): T {
-  try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch (err) {
-    logTransportDebug('localStorage.readJson', err);
-    return fallback;
-  }
-}
-
-export function writeStorageJson(key: string, value: unknown): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    logTransportDebug('localStorage.writeJson', err);
   }
 }
 

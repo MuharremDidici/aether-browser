@@ -26,7 +26,8 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const [extensions, setExtensions] = useState<InstalledExtension[]>([]);
   const [extensionsLoading, setExtensionsLoading] = useState(false);
-  const epochRef = useRef(0);
+  const listSeqRef = useRef(0);
+  const mutSeqRef = useRef(0);
   const loadingSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -39,9 +40,11 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   useEffect(() => {
     let active = true;
-    const startEpoch = epochRef.current;
+    const startListSeq = listSeqRef.current;
+    const startMutSeq = mutSeqRef.current;
     const unsub = api.on.extensionsUpdated((manifest) => {
-      epochRef.current += 1;
+      mutSeqRef.current += 1;
+      listSeqRef.current += 1;
       setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
     });
 
@@ -49,7 +52,12 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
       api.extensions
         .list()
         .then((manifest) => {
-          if (active && epochRef.current === startEpoch) {
+          if (
+            active &&
+            mountedRef.current &&
+            listSeqRef.current === startListSeq &&
+            mutSeqRef.current === startMutSeq
+          ) {
             setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
           }
         })
@@ -58,7 +66,14 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
     if (bootstrapCoordinator && !apiProp) {
       void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || epochRef.current !== startEpoch) return;
+        if (
+          !active ||
+          !mountedRef.current ||
+          listSeqRef.current !== startListSeq ||
+          mutSeqRef.current !== startMutSeq
+        ) {
+          return;
+        }
         const bootExt = snapshot?.bootstrap?.extensions;
         if (bootExt) {
           setExtensions(Array.isArray(bootExt.extensions) ? bootExt.extensions : []);
@@ -77,13 +92,18 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   }, [api, apiProp, bootstrapCoordinator]);
 
   const refreshExtensions = useCallback(async (): Promise<InstalledExtension[]> => {
-    const reqEpoch = ++epochRef.current;
+    const reqListSeq = ++listSeqRef.current;
+    const startMutSeq = mutSeqRef.current;
     const loadSeq = ++loadingSeqRef.current;
     setExtensionsLoading(true);
     try {
       const manifest = await api.extensions.list();
       const list = Array.isArray(manifest?.extensions) ? manifest.extensions : [];
-      if (mountedRef.current && epochRef.current === reqEpoch) {
+      if (
+        mountedRef.current &&
+        listSeqRef.current === reqListSeq &&
+        mutSeqRef.current === startMutSeq
+      ) {
         setExtensions(list);
       }
       return list;
@@ -99,9 +119,10 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const installUnpackedExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const res = await api.extensions.installUnpacked(path);
-        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
+        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
         }
         return res;
@@ -120,9 +141,10 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const installArchiveExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const res = await api.extensions.installArchive(path);
-        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
+        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
         }
         return res;
@@ -141,9 +163,10 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const toggleExtension = useCallback(
     async (id: string, enabled: boolean): Promise<boolean> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const manifest = await api.extensions.toggle(id, enabled);
-        if (mountedRef.current && epochRef.current === reqEpoch) {
+        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
         }
         return true;
@@ -158,9 +181,10 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const removeExtension = useCallback(
     async (id: string): Promise<boolean> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const manifest = await api.extensions.remove(id);
-        if (mountedRef.current && epochRef.current === reqEpoch) {
+        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
         }
         return true;

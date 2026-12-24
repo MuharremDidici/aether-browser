@@ -254,6 +254,11 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
     const { t } = useI18n();
     const splitDragCleanupRef = useRef<(() => void) | null>(null);
     const [internalResetKey, setInternalResetKey] = useState(0);
+    const [liveMultiRatios, setLiveMultiRatios] = useState<{
+      ratio?: number;
+      secondaryRatio?: number;
+      crossRatio?: number;
+    } | null>(null);
 
     useEffect(() => {
       return () => {
@@ -264,20 +269,26 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
     const splitRatio = splitView.ratio;
     const splitLayout: SplitLayoutPreset = splitView.layout ?? 'cols-2';
     const isDefaultTwoColSplit = splitLayout === 'cols-2';
+
+    useEffect(() => {
+      setLiveMultiRatios(null);
+    }, [isSplitActive, splitLayout]);
+
     const multiPaneGeometry = useMemo(
       () =>
         isSplitActive && !isDefaultTwoColSplit
           ? buildMultiPaneLayout(
               splitLayout,
-              splitView.ratio,
-              splitView.secondaryRatio,
-              splitView.crossRatio
+              liveMultiRatios?.ratio ?? splitView.ratio,
+              liveMultiRatios?.secondaryRatio ?? splitView.secondaryRatio,
+              liveMultiRatios?.crossRatio ?? splitView.crossRatio
             )
           : null,
       [
         isSplitActive,
         isDefaultTwoColSplit,
         splitLayout,
+        liveMultiRatios,
         splitView.ratio,
         splitView.secondaryRatio,
         splitView.crossRatio,
@@ -587,15 +598,20 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
             ) : (
               multiPaneGeometry?.gutters.map((gutter) => {
                 const isVerticalGutter = gutter.orientation === 'vertical';
-                const commitGutterValue = (nextVal: number) => {
+                const sendGutterRatio = (nextVal: number): Promise<unknown> => {
                   const clamped = Number(
                     Math.max(gutter.minVal, Math.min(gutter.maxVal, nextVal)).toFixed(3)
                   );
                   if (api.splitView.setRatios) {
-                    void api.splitView.setRatios({ [gutter.ratioKey]: clamped });
-                  } else if (gutter.ratioKey === 'ratio') {
-                    void api.splitView.setRatio(clamped);
+                    return api.splitView.setRatios({ [gutter.ratioKey]: clamped });
                   }
+                  if (gutter.ratioKey === 'ratio') {
+                    return api.splitView.setRatio(clamped);
+                  }
+                  return Promise.resolve();
+                };
+                const commitGutterValue = (nextVal: number) => {
+                  void sendGutterRatio(nextVal).catch(() => {});
                 };
                 return (
                   <div
@@ -626,6 +642,12 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       } else if (!isVerticalGutter && e.key === 'ArrowDown') {
                         e.preventDefault();
                         commitGutterValue(gutter.valueNow + 0.05);
+                      } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        commitGutterValue(gutter.minVal);
+                      } else if (e.key === 'End') {
+                        e.preventDefault();
+                        commitGutterValue(gutter.maxVal);
                       }
                     }}
                     onPointerDown={(e) => {
@@ -643,9 +665,37 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       } catch {
                         // ignore synthetic events
                       }
+                      let raf = 0;
+                      let dragging = true;
                       const initialVal = gutter.valueNow;
                       let pendingVal = initialVal;
+                      let lastSentVal = initialVal;
+                      let ipcInFlight = false;
                       let moved = false;
+
+                      const sendLiveVal = (val: number) => {
+                        if (val === lastSentVal) return;
+                        lastSentVal = val;
+                        ipcInFlight = true;
+                        void sendGutterRatio(val)
+                          .catch(() => {})
+                          .finally(() => {
+                            ipcInFlight = false;
+                            if (dragging && pendingVal !== lastSentVal) {
+                              sendLiveVal(pendingVal);
+                            }
+                          });
+                      };
+
+                      const applyRatioFrame = () => {
+                        raf = 0;
+                        setLiveMultiRatios({ [gutter.ratioKey]: pendingVal });
+                        dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingVal * 100)));
+                        if (dragging && !ipcInFlight && pendingVal !== lastSentVal) {
+                          sendLiveVal(pendingVal);
+                        }
+                      };
+
                       const onMove = (ev: PointerEvent) => {
                         if (ev.pointerId !== pointerId) return;
                         const raw = isVerticalGutter
@@ -659,10 +709,17 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                         if (next !== pendingVal) {
                           moved = true;
                           pendingVal = next;
-                          dividerEl.setAttribute('aria-valuenow', String(Math.round(next * 100)));
+                        }
+                        if (!raf) {
+                          raf = window.requestAnimationFrame(applyRatioFrame);
                         }
                       };
                       const cleanup = () => {
+                        dragging = false;
+                        if (raf) {
+                          window.cancelAnimationFrame(raf);
+                          raf = 0;
+                        }
                         window.removeEventListener('pointermove', onMove, true);
                         window.removeEventListener('pointerup', onUp, true);
                         window.removeEventListener('pointercancel', onCancel, true);
@@ -681,9 +738,15 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       const onUp = (ev: PointerEvent) => {
                         if (ev.pointerId !== pointerId) return;
                         const finalVal = pendingVal;
+                        const didMove = moved && (finalVal !== initialVal || lastSentVal !== finalVal);
                         cleanup();
-                        if (moved && finalVal !== initialVal) {
-                          commitGutterValue(finalVal);
+                        setLiveMultiRatios(null);
+                        if (didMove) {
+                          dividerEl.setAttribute('aria-valuenow', String(Math.round(finalVal * 100)));
+                          if (lastSentVal !== finalVal) {
+                            lastSentVal = finalVal;
+                            commitGutterValue(finalVal);
+                          }
                         } else {
                           dividerEl.setAttribute(
                             'aria-valuenow',
@@ -695,11 +758,17 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                         if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
                           return;
                         }
+                        const needsRollback = lastSentVal !== initialVal;
                         cleanup();
+                        setLiveMultiRatios(null);
                         dividerEl.setAttribute(
                           'aria-valuenow',
                           String(Math.round(initialVal * 100))
                         );
+                        if (needsRollback) {
+                          lastSentVal = initialVal;
+                          commitGutterValue(initialVal);
+                        }
                       };
                       splitDragCleanupRef.current = cleanup;
                       window.addEventListener('pointermove', onMove, true);

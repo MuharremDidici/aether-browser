@@ -70,6 +70,29 @@ export type NativeSystemDomain = Required<
   >
 >;
 
+function normalizeModsArray(raw: unknown): AetherModManifest[] {
+  if (Array.isArray(raw)) {
+    return raw as AetherModManifest[];
+  }
+  if (isRecord(raw) && Array.isArray(raw.mods)) {
+    return raw.mods as AetherModManifest[];
+  }
+  return [];
+}
+
+function normalizePwaList(raw: unknown): PwaManifestSummary[] {
+  if (Array.isArray(raw)) {
+    return raw as PwaManifestSummary[];
+  }
+  if (isRecord(raw) && Array.isArray(raw.apps)) {
+    return raw.apps as PwaManifestSummary[];
+  }
+  if (isRecord(raw) && Array.isArray(raw.installedPwas)) {
+    return raw.installedPwas as PwaManifestSummary[];
+  }
+  return [];
+}
+
 export function createNativeSystemDomain(
   invoke: NativeInvokeFn,
   postMessage: (message: string) => void
@@ -435,6 +458,7 @@ export function createNativeSystemDomain(
         ),
     },
     pwa: {
+      list: async () => normalizePwaList(await invoke<unknown>(IPC_INVOKE.PWA_LIST)),
       inspectManifest: (url: string) =>
         invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, { manifestUrl: url, url }),
       installApp: async (
@@ -466,11 +490,13 @@ export function createNativeSystemDomain(
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PWA_REMOVE_APP, { appId })),
     },
     mods: {
-      list: () => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_LIST),
-      save: (mod: AetherModManifest) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_SAVE, mod),
-      toggle: (id: string, enabled: boolean) =>
-        invoke<AetherModManifest[]>(IPC_INVOKE.MODS_TOGGLE, { id, enabled }),
-      remove: (id: string) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_REMOVE, id),
+      list: async () => normalizeModsArray(await invoke<unknown>(IPC_INVOKE.MODS_LIST)),
+      save: async (mod: AetherModManifest) =>
+        normalizeModsArray(await invoke<unknown>(IPC_INVOKE.MODS_SAVE, mod)),
+      toggle: async (id: string, enabled: boolean) =>
+        normalizeModsArray(await invoke<unknown>(IPC_INVOKE.MODS_TOGGLE, { id, enabled })),
+      remove: async (id: string) =>
+        normalizeModsArray(await invoke<unknown>(IPC_INVOKE.MODS_REMOVE, id)),
     },
   };
 }

@@ -28,7 +28,8 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const [profilesManifest, setProfilesManifest] = useState<ProfilesManifest>(
     DEFAULT_PROFILES_MANIFEST
   );
-  const epochRef = useRef(0);
+  const listSeqRef = useRef(0);
+  const mutSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -40,10 +41,12 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
 
   useEffect(() => {
     let active = true;
-    const startEpoch = epochRef.current;
+    const startListSeq = listSeqRef.current;
+    const startMutSeq = mutSeqRef.current;
     const unsub = api.on.profilesUpdated((manifest) => {
       if (!manifest) return;
-      epochRef.current += 1;
+      mutSeqRef.current += 1;
+      listSeqRef.current += 1;
       setProfilesManifest(manifest);
     });
 
@@ -51,7 +54,13 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
       api.profiles
         .list()
         .then((manifest) => {
-          if (active && manifest && epochRef.current === startEpoch) {
+          if (
+            active &&
+            mountedRef.current &&
+            manifest &&
+            listSeqRef.current === startListSeq &&
+            mutSeqRef.current === startMutSeq
+          ) {
             setProfilesManifest(manifest);
           }
         })
@@ -60,7 +69,14 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
 
     if (bootstrapCoordinator && !apiProp) {
       void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || epochRef.current !== startEpoch) return;
+        if (
+          !active ||
+          !mountedRef.current ||
+          listSeqRef.current !== startListSeq ||
+          mutSeqRef.current !== startMutSeq
+        ) {
+          return;
+        }
         const bootProfiles = snapshot?.bootstrap?.profiles;
         if (bootProfiles) {
           setProfilesManifest(bootProfiles);
@@ -79,10 +95,15 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   }, [api, apiProp, bootstrapCoordinator]);
 
   const refreshProfiles = useCallback(async (): Promise<ProfilesManifest | null> => {
-    const reqEpoch = ++epochRef.current;
+    const reqListSeq = ++listSeqRef.current;
+    const startMutSeq = mutSeqRef.current;
     try {
       const manifest = await api.profiles.list();
-      if (mountedRef.current && epochRef.current === reqEpoch) {
+      if (
+        mountedRef.current &&
+        listSeqRef.current === reqListSeq &&
+        mutSeqRef.current === startMutSeq
+      ) {
         setProfilesManifest(manifest);
       }
       return manifest;
@@ -96,10 +117,16 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
       input: string | { name: string; avatarColor?: string; avatarEmoji?: string }
     ): Promise<BrowserProfile | null> => {
       try {
+        const reqMutSeq = ++mutSeqRef.current;
         const created = await api.profiles.create(input);
-        const reqEpoch = ++epochRef.current;
+        const reqListSeq = ++listSeqRef.current;
         const manifest = await api.profiles.list().catch(() => null);
-        if (manifest && mountedRef.current && epochRef.current === reqEpoch) {
+        if (
+          manifest &&
+          mountedRef.current &&
+          mutSeqRef.current === reqMutSeq &&
+          listSeqRef.current === reqListSeq
+        ) {
           setProfilesManifest(manifest);
         }
         return created;
@@ -123,10 +150,16 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
       avatarEmoji?: string;
     }): Promise<BrowserProfile | null> => {
       try {
+        const reqMutSeq = ++mutSeqRef.current;
         const updated = await api.profiles.update(patch);
-        const reqEpoch = ++epochRef.current;
+        const reqListSeq = ++listSeqRef.current;
         const manifest = await api.profiles.list().catch(() => null);
-        if (manifest && mountedRef.current && epochRef.current === reqEpoch) {
+        if (
+          manifest &&
+          mountedRef.current &&
+          mutSeqRef.current === reqMutSeq &&
+          listSeqRef.current === reqListSeq
+        ) {
           setProfilesManifest(manifest);
         }
         return updated;
@@ -145,9 +178,10 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const deleteProfile = useCallback(
     async (id: string): Promise<boolean> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const manifest = await api.profiles.delete(id);
-        if (mountedRef.current && epochRef.current === reqEpoch) {
+        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setProfilesManifest(manifest);
         }
         return true;
@@ -166,9 +200,10 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const switchProfile = useCallback(
     async (id: string): Promise<ProfileSwitchResult | null> => {
       try {
-        const reqEpoch = ++epochRef.current;
+        const reqMutSeq = ++mutSeqRef.current;
         const res = await api.profiles.switch(id);
-        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
+        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
+          listSeqRef.current += 1;
           setProfilesManifest(res.manifest);
         }
         return res;

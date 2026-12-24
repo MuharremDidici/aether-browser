@@ -729,8 +729,23 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         }
         if (isEditableTarget && !isFunctionKey) {
           const editableAllowed =
-            (ctrl && !e.altKey && (key === 'l' || key === 'k' || key === 't' || key === 'w' || key === 'n' || key === 'f' || key === 'r' || key === ',' || key === 'tab')) ||
-            (e.altKey && !ctrl && (key === 'left' || key === 'right' || key === 'home' || key === 'd'));
+            (ctrl &&
+              !e.altKey &&
+              ((!e.shiftKey &&
+                (key === 'l' ||
+                  key === 'k' ||
+                  key === 't' ||
+                  key === 'w' ||
+                  key === 'n' ||
+                  key === 'f' ||
+                  key === 'r' ||
+                  key === ',' ||
+                  key === 'tab')) ||
+                (e.shiftKey && key === 'tab'))) ||
+            (e.altKey &&
+              !ctrl &&
+              !e.shiftKey &&
+              (key === 'left' || key === 'right' || key === 'home' || key === 'd'));
           if (!editableAllowed) {
             return;
           }
@@ -754,16 +769,22 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
 
         // Secondary fixed/alias shortcuts that yield to explicit user shortcutOverrides
         if (e.key === 'F3') {
-          e.preventDefault();
-          dispatch(e.shiftKey ? 'tools.findPrev' : 'tools.findNext');
-          return;
+          const findAction: ShortcutActionId = e.shiftKey ? 'tools.findPrev' : 'tools.findNext';
+          if (!hasOverride(findAction)) {
+            e.preventDefault();
+            dispatch(findAction);
+            return;
+          }
         }
         if (e.key === 'F5') {
-          e.preventDefault();
-          dispatch(ctrl ? 'nav.hardReload' : 'nav.reload');
-          return;
+          const reloadAction: ShortcutActionId = ctrl ? 'nav.hardReload' : 'nav.reload';
+          if (!hasOverride(reloadAction)) {
+            e.preventDefault();
+            dispatch(reloadAction);
+            return;
+          }
         }
-        if (e.key === 'F6') {
+        if (e.key === 'F6' && !hasOverride('nav.focusOmnibox')) {
           e.preventDefault();
           dispatch('nav.focusOmnibox');
           return;
@@ -783,7 +804,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         }
         if (!ctrl) return;
 
-        if (e.key === 'F4') {
+        if (e.key === 'F4' && !hasOverride('tab.close')) {
           e.preventDefault();
           dispatch('tab.close');
         } else if (key === 'p' && e.shiftKey && !hasOverride('view.commandPalette')) {
@@ -792,13 +813,13 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         } else if (key === 'i' && e.shiftKey && !hasOverride('tools.devTools')) {
           e.preventDefault();
           dispatch('tools.devTools');
-        } else if (e.key === 'PageUp') {
+        } else if (e.key === 'PageUp' && !hasOverride('tab.prev')) {
           e.preventDefault();
           dispatch('tab.prev');
-        } else if (e.key === 'PageDown') {
+        } else if (e.key === 'PageDown' && !hasOverride('tab.next')) {
           e.preventDefault();
           dispatch('tab.next');
-        } else if (e.key === '+') {
+        } else if (e.key === '+' && !hasOverride('view.zoomIn')) {
           e.preventDefault();
           dispatch('view.zoomIn');
         } else if (/^[1-9]$/.test(e.key)) {

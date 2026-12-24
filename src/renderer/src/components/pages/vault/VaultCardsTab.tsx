@@ -1,42 +1,26 @@
 import React from 'react';
 import { Copy, CreditCard, Edit2, Eye, EyeOff, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
-import { useI18n } from '../../../i18n';
+import { tl, useI18n } from '../../../i18n';
 import { EmptyState } from '../../ui/EmptyState';
 import { detectCardBrand, type CardBrandKey } from '../../vault/vaultUtils';
 import type { VaultCardsController } from './useVaultCards';
 import { formatCardExpiry, formatCardNumberDisplay } from './vaultTypes';
 
-const CARD_INK_VARS = {
-  '--card-ink': '#f8fafc',
-  '--card-ink-soft': 'rgba(248, 250, 252, 0.86)',
-  '--card-ink-muted': 'rgba(248, 250, 252, 0.72)',
-  '--card-chip-bg': 'rgba(255, 255, 255, 0.16)',
-  '--card-chip-hover': 'rgba(255, 255, 255, 0.24)',
-  '--card-danger-bg': '#be123c',
-  '--card-danger-hover': 'rgba(225, 29, 72, 0.42)',
-} as React.CSSProperties;
-
-const BRAND_CARD_STYLES: Record<CardBrandKey, string> = {
-  visa: 'bg-gradient-to-br from-[#1e3a8a] via-[#1d4ed8] to-[#0f172a] text-[var(--card-ink)]',
-  mastercard: 'bg-gradient-to-br from-[#18181b] via-[#7f1d1d] to-[#b45309] text-[var(--card-ink)]',
-  amex: 'bg-gradient-to-br from-[#0f766e] via-[#0891b2] to-[#1e293b] text-[var(--card-ink)]',
-  discover: 'bg-gradient-to-br from-[#1e293b] via-[#9a3412] to-[#ea580c] text-[var(--card-ink)]',
-  generic: 'bg-gradient-to-br from-[#312e81] via-[#3730a3] to-[#0f172a] text-[var(--card-ink)]',
+const BRAND_ACCENT_BAR: Record<CardBrandKey, string> = {
+  visa: 'bg-[var(--aether-tonal-indigo)]',
+  mastercard: 'bg-[var(--aether-warning-fg)]',
+  amex: 'bg-[var(--aether-tonal-teal)]',
+  discover: 'bg-[var(--aether-accent)]',
+  generic: 'bg-[var(--aether-border-strong)]',
 };
 
-const EmvChipSvg: React.FC = () => (
-  <svg
-    aria-hidden="true"
-    width="34"
-    height="26"
-    viewBox="0 0 34 26"
-    fill="none"
-    className="shrink-0 opacity-90"
-  >
-    <rect x="0.75" y="0.75" width="32.5" height="24.5" rx="4.25" fill="#eab308" fillOpacity="0.88" stroke="#fef08a" strokeWidth="1.2" />
-    <path d="M11 1V25M23 1V25M1 9H11M23 9H33M1 17H11M23 17H33M11 13H23" stroke="#713f12" strokeWidth="1.1" strokeOpacity="0.65" />
-  </svg>
-);
+const BRAND_BADGE_TONE: Record<CardBrandKey, string> = {
+  visa: 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent-text)]',
+  mastercard: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]',
+  amex: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]',
+  discover: 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent-text)]',
+  generic: 'bg-[var(--aether-tonal-surface)] text-chrome-secondary',
+};
 
 export interface VaultCardsTabProps {
   compact: boolean;
@@ -69,6 +53,19 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
           <span>{t('vault.newCard')}</span>
         </button>
       </div>
+
+      {cards.requireVerifyOnReveal && (
+        <div className="flex items-center gap-2 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome px-3.5 py-2 text-micro text-chrome-secondary">
+          <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+          <span>
+            {tl(
+              t,
+              'vault.verifyToRevealHint',
+              'Verification required to reveal card details'
+            )}
+          </span>
+        </div>
+      )}
 
       {cards.showCardForm && (
         <form
@@ -241,64 +238,86 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
           {cards.filteredCards.map((card) => {
             const full = cards.revealedCards[card.id];
             const isRevealed = Boolean(full);
+            const isVerifying = cards.verifyingCardId === card.id;
             const brandKey = detectCardBrand(card.brand);
-            const cardGradient = BRAND_CARD_STYLES[brandKey];
+            const brandAccentBar = BRAND_ACCENT_BAR[brandKey];
+            const brandBadgeTone = BRAND_BADGE_TONE[brandKey];
             const displayLabel = card.label || card.last4;
+            const cvcLabel = tl(t, 'vault.cvcLabel', 'CVC');
+
+            const handleCopyFullField = (field: 'cardNumber' | 'cvc') => {
+              void cards
+                .getFullVaultCard(card.id)
+                .then((loaded) => {
+                  if (!loaded) return;
+                  if (field === 'cardNumber') {
+                    void onCopySecret(loaded.cardNumber, t('vault.cardNumber'));
+                  } else if (loaded.cvc) {
+                    void onCopySecret(loaded.cvc, t('vault.cardCvc'));
+                  }
+                })
+                .catch(() => {});
+            };
 
             return (
               <div
                 key={card.id}
-                className="rounded-ae-2xl bg-tonal-surface-low p-3.5 space-y-3"
+                className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-chrome p-3.5 space-y-3"
               >
-                {/* Realistic gradient payment card tile */}
-                <div
-                  style={CARD_INK_VARS}
-                  className={`relative rounded-ae-xl p-4 shadow-ae-modal overflow-hidden ${cardGradient}`}
-                >
+                {/* Token-driven Aether payment card surface */}
+                <div className="relative rounded-ae-xl p-4 bg-[var(--aether-tonal-tile)] border border-chrome shadow-ae-rest overflow-hidden">
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute top-0 inset-x-0 h-[3px] ${brandAccentBar}`}
+                  />
                   <div className="relative flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <EmvChipSvg />
-                      <span className="text-body font-semibold truncate text-[var(--card-ink)]">
+                      <span
+                        aria-hidden="true"
+                        className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] border border-chrome flex items-center justify-center shrink-0 text-[var(--aether-tonal-teal)]"
+                      >
+                        <CreditCard className="w-4 h-4" />
+                      </span>
+                      <span className="text-body font-semibold truncate text-chrome">
                         {card.label || card.brand || t('vault.tabCards')}
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       {card.brand && (
-                        <span className="px-2 py-0.5 rounded-ae-sm bg-[var(--card-chip-bg)] text-[var(--card-ink)] text-micro font-semibold me-1">
+                        <span
+                          className={`px-2 py-0.5 rounded-ae-sm text-micro font-semibold me-1 ${brandBadgeTone}`}
+                        >
                           {card.brand}
                         </span>
                       )}
                       <button
                         type="button"
+                        disabled={isVerifying}
                         aria-pressed={isRevealed}
                         aria-label={`${isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}: ${displayLabel}`}
                         title={isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}
                         onClick={() => void cards.toggleRevealPaymentCard(card.id)}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--card-chip-bg)] text-[var(--card-ink-soft)] hover:text-[var(--card-ink)]"
+                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       </button>
                       <button
                         type="button"
+                        disabled={isVerifying}
                         aria-label={`${t('common.copy')} ${displayLabel}`}
                         title={t('common.copy')}
-                        onClick={() => {
-                          void cards.getFullVaultCard(card.id).then((loaded) => {
-                            if (loaded) {
-                              void onCopySecret(loaded.cardNumber, t('vault.cardNumber'));
-                            }
-                          });
-                        }}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--card-chip-bg)] text-[var(--card-ink-soft)] hover:text-[var(--card-ink)]"
+                        onClick={() => handleCopyFullField('cardNumber')}
+                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={isVerifying}
                         aria-label={`${t('common.edit')} ${displayLabel}`}
                         title={t('common.edit')}
                         onClick={() => void cards.openEditCardForm(card.id)}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--card-chip-bg)] text-[var(--card-ink-soft)] hover:text-[var(--card-ink)]"
+                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -310,14 +329,14 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                               cards.setConfirmDeleteCardId(null);
                               await cards.handleDeletePaymentCard(card.id);
                             }}
-                            className="px-2 py-1 rounded-ae-md bg-[var(--card-danger-bg)] text-[var(--card-ink)] text-micro font-semibold"
+                            className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro font-semibold"
                           >
                             {t('vault.confirmDelete')}
                           </button>
                           <button
                             type="button"
                             onClick={() => cards.setConfirmDeleteCardId(null)}
-                            className="px-2 py-1 rounded-ae-md bg-[var(--card-chip-hover)] text-[var(--card-ink)] text-micro"
+                            className="aether-btn-secondary px-2 py-1 rounded-ae-md text-micro"
                           >
                             {t('common.cancel')}
                           </button>
@@ -328,7 +347,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                           aria-label={`${t('common.delete')} ${displayLabel}`}
                           title={t('common.delete')}
                           onClick={() => cards.setConfirmDeleteCardId(card.id)}
-                          className="p-1.5 rounded-ae-md hover:bg-[var(--card-danger-hover)] text-[var(--card-ink-soft)] hover:text-[var(--card-ink)]"
+                          className="p-1.5 rounded-ae-md hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -337,36 +356,31 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                   </div>
 
                   {/* Card number */}
-                  <div className="mt-5 font-mono text-subhead font-semibold tracking-[0.14em] tabular-nums break-all select-text text-[var(--card-ink)]">
+                  <div className="mt-5 font-mono text-subhead font-semibold tracking-[0.14em] tabular-nums break-all select-text text-chrome">
                     {full ? formatCardNumberDisplay(full.cardNumber) : `•••• ${card.last4}`}
                   </div>
 
                   {/* Bottom metadata row */}
                   <div className="mt-4 flex items-end justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
-                      <div className="text-micro font-medium text-[var(--card-ink-muted)]">
+                      <div className="text-micro font-medium text-chrome-muted">
                         {t('vault.cardholderName')}
                       </div>
-                      <div className="text-caption font-medium truncate text-[var(--card-ink)]">
+                      <div className="text-caption font-medium truncate text-chrome">
                         {card.cardholderName || t('vault.cardEnding', { last4: card.last4 })}
                       </div>
                     </div>
                     <div className="flex items-end gap-4 shrink-0 text-end">
                       {full?.cvc && (
-                        <div>
-                          <div className="text-micro font-medium text-[var(--card-ink-muted)]">
-                            CVC
-                          </div>
-                          <div className="font-mono text-caption font-semibold text-[var(--card-ink)] tabular-nums">
-                            CVC: {full.cvc}
-                          </div>
+                        <div className="font-mono text-caption font-semibold text-chrome tabular-nums px-2 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface)] border border-chrome">
+                          {`${cvcLabel}: ${full.cvc}`}
                         </div>
                       )}
                       <div>
-                        <div className="text-micro font-medium text-[var(--card-ink-muted)]">
+                        <div className="text-micro font-medium text-chrome-muted">
                           {t('vault.cardExpires')}
                         </div>
-                        <div className="font-mono text-caption font-semibold text-[var(--card-ink)] tabular-nums">
+                        <div className="font-mono text-caption font-semibold text-chrome tabular-nums">
                           {formatCardExpiry(card.expMonth, card.expYear)}
                         </div>
                       </div>
@@ -378,28 +392,18 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      void cards.getFullVaultCard(card.id).then((loaded) => {
-                        if (loaded) {
-                          void onCopySecret(loaded.cardNumber, t('vault.cardNumber'));
-                        }
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest"
+                    disabled={isVerifying}
+                    onClick={() => handleCopyFullField('cardNumber')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest disabled:opacity-50"
                   >
                     <Copy className="w-3 h-3 text-tonal-teal" />
                     <span>{t('vault.copyCardNumber')}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      void cards.getFullVaultCard(card.id).then((loaded) => {
-                        if (loaded?.cvc) {
-                          void onCopySecret(loaded.cvc, t('vault.cardCvc'));
-                        }
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest"
+                    disabled={isVerifying}
+                    onClick={() => handleCopyFullField('cvc')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest disabled:opacity-50"
                   >
                     <Copy className="w-3 h-3 text-tonal-indigo" />
                     <span>{t('vault.copyCardCvc')}</span>

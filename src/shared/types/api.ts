@@ -291,6 +291,7 @@ export interface BrowserSnapshotBootstrap {
   profiles?: ProfilesManifest;
   sidebar?: SidebarAppState;
   vaultStatus?: VaultStatus;
+  installedPwas?: PwaManifestSummary[];
 }
 
 export interface BrowserSnapshot {

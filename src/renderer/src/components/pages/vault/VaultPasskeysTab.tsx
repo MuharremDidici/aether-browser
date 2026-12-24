@@ -84,6 +84,10 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   const [secNotes, setSecNotes] = useState('');
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
   const revealTimersRef = useRef<Record<string, number>>({});
+  const revealSeqRef = useRef<Map<string, number>>(new Map());
+  const loadSeqRef = useRef(0);
+  const secretsLoadSeqRef = useRef(0);
+  const signSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   const workspaceOptions = useMemo(() => {
@@ -102,83 +106,94 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
 
   useEffect(() => {
     mountedRef.current = true;
+    const timers = revealTimersRef.current;
+    const revealSeqs = revealSeqRef.current;
     return () => {
       mountedRef.current = false;
-      for (const timer of Object.values(revealTimersRef.current)) {
+      for (const timer of Object.values(timers)) {
         window.clearTimeout(timer);
       }
       revealTimersRef.current = {};
+      revealSeqs.clear();
     };
   }, []);
 
-  const loadAll = useCallback(
+  const loadCoreCredentials = useCallback(async () => {
+    const reqSeq = ++loadSeqRef.current;
+    setLoading(true);
+    setError('');
+    try {
+      const [pkRes, sshRes] = await Promise.allSettled([
+        typeof api.vault.passkeysList === 'function'
+          ? api.vault.passkeysList()
+          : Promise.resolve([] as VaultPasskeySummary[]),
+        typeof api.vault.sshList === 'function'
+          ? api.vault.sshList()
+          : Promise.resolve([] as VaultSshKeySummary[]),
+      ]);
+      if (!mountedRef.current || loadSeqRef.current !== reqSeq) return;
+      const errors: string[] = [];
+      const safePk =
+        pkRes.status === 'fulfilled' && Array.isArray(pkRes.value)
+          ? pkRes.value
+          : (() => {
+              if (pkRes.status === 'rejected') {
+                errors.push(
+                  pkRes.reason instanceof Error ? pkRes.reason.message : String(pkRes.reason)
+                );
+              }
+              return [] as VaultPasskeySummary[];
+            })();
+      const safeSsh =
+        sshRes.status === 'fulfilled' && Array.isArray(sshRes.value)
+          ? sshRes.value
+          : (() => {
+              if (sshRes.status === 'rejected') {
+                errors.push(
+                  sshRes.reason instanceof Error ? sshRes.reason.message : String(sshRes.reason)
+                );
+              }
+              return [] as VaultSshKeySummary[];
+            })();
+      setPasskeys(safePk);
+      setSshKeys(safeSsh);
+      if (errors.length > 0) {
+        setError(errors.join(' · '));
+      }
+      onCountsLoaded?.(safePk.length, safeSsh.length);
+    } finally {
+      if (mountedRef.current && loadSeqRef.current === reqSeq) {
+        setLoading(false);
+      }
+    }
+  }, [api.vault, onCountsLoaded]);
+
+  const loadApiSecrets = useCallback(
     async (wsScope: string) => {
-      setLoading(true);
-      setError('');
+      const reqSeq = ++secretsLoadSeqRef.current;
       try {
-        const [pkRes, sshRes, secRes] = await Promise.allSettled([
-          typeof api.vault.passkeysList === 'function'
-            ? api.vault.passkeysList()
-            : Promise.resolve([] as VaultPasskeySummary[]),
-          typeof api.vault.sshList === 'function'
-            ? api.vault.sshList()
-            : Promise.resolve([] as VaultSshKeySummary[]),
+        const res =
           typeof api.vault.apiSecretsList === 'function'
-            ? api.vault.apiSecretsList(wsScope.trim() || undefined)
-            : Promise.resolve([] as VaultApiSecretSummary[]),
-        ]);
-        if (!mountedRef.current) return;
-        const errors: string[] = [];
-        const safePk =
-          pkRes.status === 'fulfilled' && Array.isArray(pkRes.value)
-            ? pkRes.value
-            : (() => {
-                if (pkRes.status === 'rejected') {
-                  errors.push(
-                    pkRes.reason instanceof Error ? pkRes.reason.message : String(pkRes.reason)
-                  );
-                }
-                return [] as VaultPasskeySummary[];
-              })();
-        const safeSsh =
-          sshRes.status === 'fulfilled' && Array.isArray(sshRes.value)
-            ? sshRes.value
-            : (() => {
-                if (sshRes.status === 'rejected') {
-                  errors.push(
-                    sshRes.reason instanceof Error ? sshRes.reason.message : String(sshRes.reason)
-                  );
-                }
-                return [] as VaultSshKeySummary[];
-              })();
-        const safeSec =
-          secRes.status === 'fulfilled' && Array.isArray(secRes.value)
-            ? secRes.value
-            : (() => {
-                if (secRes.status === 'rejected') {
-                  errors.push(
-                    secRes.reason instanceof Error ? secRes.reason.message : String(secRes.reason)
-                  );
-                }
-                return [] as VaultApiSecretSummary[];
-              })();
-        setPasskeys(safePk);
-        setSshKeys(safeSsh);
-        setApiSecrets(safeSec);
-        if (errors.length > 0) {
-          setError(errors.join(' · '));
-        }
-        onCountsLoaded?.(safePk.length, safeSsh.length);
-      } finally {
-        if (mountedRef.current) setLoading(false);
+            ? await api.vault.apiSecretsList(wsScope.trim() || undefined)
+            : ([] as VaultApiSecretSummary[]);
+        if (!mountedRef.current || secretsLoadSeqRef.current !== reqSeq) return;
+        setApiSecrets(Array.isArray(res) ? res : []);
+      } catch (err) {
+        if (!mountedRef.current || secretsLoadSeqRef.current !== reqSeq) return;
+        setApiSecrets([]);
+        setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [api.vault, onCountsLoaded]
+    [api.vault]
   );
 
   useEffect(() => {
-    void loadAll(workspaceFilter);
-  }, [loadAll, workspaceFilter]);
+    void loadCoreCredentials();
+  }, [loadCoreCredentials]);
+
+  useEffect(() => {
+    void loadApiSecrets(workspaceFilter);
+  }, [loadApiSecrets, workspaceFilter]);
 
   const handleCreatePasskey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,14 +209,19 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         userName: pkUserName.trim(),
         algorithm: pkAlgorithm,
       });
+      if (!mountedRef.current) return;
       setPkRpId('');
       setPkUserName('');
       setShowPasskeyForm(false);
-      await loadAll(workspaceFilter);
+      await loadCoreCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -212,11 +232,16 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     setConfirmDeletePkId(null);
     try {
       await api.vault.passkeysDelete(id);
-      await loadAll(workspaceFilter);
+      if (!mountedRef.current) return;
+      await loadCoreCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -247,16 +272,21 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
           workspaceScope: sshScope.trim() || undefined,
         });
       }
+      if (!mountedRef.current) return;
       setSshLabel('');
       setSshComment('');
       setSshScope('');
       setSshPrivateKey('');
       setSshFormMode('none');
-      await loadAll(workspaceFilter);
+      await loadCoreCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -267,29 +297,40 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     setConfirmDeleteSshId(null);
     try {
       await api.vault.sshDelete(id);
+      if (!mountedRef.current) return;
       if (signingKeyId === id) {
         setSigningKeyId(null);
         setLastSignature('');
       }
-      await loadAll(workspaceFilter);
+      await loadCoreCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
   const handleSignSsh = async (id: string) => {
     if (typeof api.vault.sshSign !== 'function' || !signMessage.trim()) return;
+    const reqSeq = ++signSeqRef.current;
     setBusy(true);
     setError('');
     try {
       const res = await api.vault.sshSign({ id, message: signMessage });
+      if (!mountedRef.current || signSeqRef.current !== reqSeq) return;
       setLastSignature(res.signatureB64);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && signSeqRef.current === reqSeq) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current && signSeqRef.current === reqSeq) {
+        setBusy(false);
+      }
     }
   };
 
@@ -311,21 +352,27 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         value: secValue,
         notes: secNotes.trim() || undefined,
       });
+      if (!mountedRef.current) return;
       setSecName('');
       setSecService('');
       setSecEnvVar('');
       setSecValue('');
       setSecNotes('');
       setShowSecretForm(false);
-      await loadAll(targetWs);
+      await loadApiSecrets(targetWs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
   const clearRevealedSecret = (id: string) => {
+    revealSeqRef.current.set(id, (revealSeqRef.current.get(id) ?? 0) + 1);
     if (revealTimersRef.current[id] !== undefined) {
       window.clearTimeout(revealTimersRef.current[id]);
       delete revealTimersRef.current[id];
@@ -344,17 +391,19 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       return;
     }
     if (typeof api.vault.apiSecretsGet !== 'function') return;
+    const reqSeq = (revealSeqRef.current.get(sec.id) ?? 0) + 1;
+    revealSeqRef.current.set(sec.id, reqSeq);
     setError('');
     try {
       const res = await api.vault.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || revealSeqRef.current.get(sec.id) !== reqSeq) return;
       setRevealedSecrets((prev) => ({ ...prev, [sec.id]: res.value }));
       if (revealTimersRef.current[sec.id] !== undefined) {
         window.clearTimeout(revealTimersRef.current[sec.id]);
       }
       revealTimersRef.current[sec.id] = window.setTimeout(() => {
         delete revealTimersRef.current[sec.id];
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || revealSeqRef.current.get(sec.id) !== reqSeq) return;
         setRevealedSecrets((prev) => {
           if (!(sec.id in prev)) return prev;
           const next = { ...prev };
@@ -363,7 +412,9 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         });
       }, 30_000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && revealSeqRef.current.get(sec.id) === reqSeq) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -372,9 +423,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     setError('');
     try {
       const res = await api.vault.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
+      if (!mountedRef.current) return;
       await onCopySecret(res.value, sec.envVarName || sec.name);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -384,6 +438,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     try {
       if (typeof api.vault.apiSecretsExportEnv === 'function') {
         const res = await api.vault.apiSecretsExportEnv(ws);
+        if (!mountedRef.current) return;
         if (!res.envText) {
           setError(t('vault.secEnvEmpty', { workspace: ws }));
           return;
@@ -398,12 +453,15 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         const lines: string[] = [];
         for (const row of envRows) {
           const val = await api.vault.apiSecretsGet({ id: row.id, workspaceId: row.workspaceId });
+          if (!mountedRef.current) return;
           lines.push(`${row.envVarName}=${JSON.stringify(val.value)}`);
         }
         await onCopySecret(lines.join('\n'), `${ws}.env`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -415,11 +473,16 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     try {
       clearRevealedSecret(id);
       await api.vault.apiSecretsDelete(id);
-      await loadAll(workspaceFilter);
+      if (!mountedRef.current) return;
+      await loadApiSecrets(workspaceFilter);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 

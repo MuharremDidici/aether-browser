@@ -59,6 +59,9 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
   };
 
   const pwaApi: AetherAPI['pwa'] = {
+    async list(): Promise<PwaManifestSummary[]> {
+      return [...state.installedPwas];
+    },
     inspectManifest,
     async installApp(
       manifestUrlOrSummary: string | PwaManifestSummary,
@@ -125,6 +128,7 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
             },
             sidebar: { ...state.sidebarAppState },
             vaultStatus: state.getVaultStatusSnapshot(),
+            installedPwas: [...state.installedPwas],
           },
           tabFolders: [...state.tabFolders],
           glance: { ...state.glanceState },

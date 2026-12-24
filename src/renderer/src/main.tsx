@@ -8,6 +8,7 @@ import { getAetherAPI } from './services/aetherClient';
 import { prefetchInitialSnapshot } from './store/bootSnapshot';
 import {
   VALID_THEMES,
+  applyLocaleDirectionToDocument,
   applyThemeToDocument,
   getSavedAccentId,
   getSavedCustomAccentHex,
@@ -23,6 +24,7 @@ interface AetherBootPayload {
   highContrast?: boolean;
   micaBackdrop?: boolean;
   ecoMode?: string;
+  eco?: { mode?: string };
   chromeStyle?: ChromeStyleMode;
   studioPalette?: StudioPaletteConfig;
   language?: string;
@@ -39,6 +41,78 @@ function getBootPayload(): AetherBootPayload | undefined {
   return typeof window !== 'undefined' ? window.__AETHER_BOOT__ : undefined;
 }
 
+function getSavedStudioPalette(): StudioPaletteConfig | undefined {
+  try {
+    const raw = localStorage.getItem('aether.studioPalette');
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<StudioPaletteConfig> | null;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.customOklch === 'boolean' &&
+      typeof parsed.hue === 'number' &&
+      typeof parsed.chroma === 'number' &&
+      typeof parsed.luminance === 'number' &&
+      typeof parsed.microGrain === 'boolean' &&
+      (parsed.wcagLevel === 'AA' || parsed.wcagLevel === 'AAA')
+    ) {
+      return parsed as StudioPaletteConfig;
+    }
+  } catch {
+    // ignore malformed persisted studioPalette
+  }
+  return undefined;
+}
+
+function resolveBootAccent(boot: AetherBootPayload | undefined): {
+  accentId: string;
+  customAccentHex: string;
+} {
+  const savedCustom = getSavedCustomAccentHex();
+  const bootAccentId = boot?.accentId?.trim();
+  const bootCustomHex = boot?.customAccentHex?.trim();
+  const bootAccentColor = boot?.accentColor?.trim();
+
+  if (bootAccentId) {
+    return {
+      accentId: bootAccentId,
+      customAccentHex: boot?.customAccentHex !== undefined ? (bootCustomHex ?? '') : savedCustom,
+    };
+  }
+  if (bootAccentColor) {
+    if (bootAccentColor.startsWith('#')) {
+      return {
+        accentId: 'custom',
+        customAccentHex: bootCustomHex || bootAccentColor,
+      };
+    }
+    return {
+      accentId: bootAccentColor,
+      customAccentHex: boot?.customAccentHex !== undefined ? (bootCustomHex ?? '') : savedCustom,
+    };
+  }
+  return {
+    accentId: getSavedAccentId(),
+    customAccentHex: boot?.customAccentHex !== undefined ? (bootCustomHex ?? '') : savedCustom,
+  };
+}
+
+function resolveBootLanguage(boot: AetherBootPayload | undefined) {
+  const bootLang = boot?.language?.trim();
+  if (bootLang) {
+    return normalizeLang(bootLang);
+  }
+  try {
+    const storedLang = localStorage.getItem('aether.language')?.trim();
+    if (storedLang) {
+      return normalizeLang(storedLang);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return detectBrowserLanguage();
+}
+
 function applyInitialTheme(): void {
   const boot = getBootPayload();
   try {
@@ -52,13 +126,14 @@ function applyInitialTheme(): void {
       typeof boot?.highContrast === 'boolean'
         ? boot.highContrast
         : localStorage.getItem('aether.highContrast') === 'true';
-    const accentId = boot?.accentId || boot?.accentColor || getSavedAccentId();
-    const customAccentHex = boot?.customAccentHex ?? getSavedCustomAccentHex();
-    const ecoReduced = shouldReduceMotionForEco(boot?.ecoMode ?? DEFAULT_SETTINGS.eco.mode);
+    const { accentId, customAccentHex } = resolveBootAccent(boot);
+    const bootEcoMode = boot?.ecoMode ?? boot?.eco?.mode;
+    const ecoReduced = shouldReduceMotionForEco(bootEcoMode ?? DEFAULT_SETTINGS.eco.mode);
     const micaBackdrop =
       typeof boot?.micaBackdrop === 'boolean'
         ? boot.micaBackdrop
         : localStorage.getItem('aether.micaBackdrop') === 'true';
+    const studioPalette = boot?.studioPalette ?? getSavedStudioPalette();
     applyThemeToDocument({
       theme,
       accentId,
@@ -67,7 +142,7 @@ function applyInitialTheme(): void {
       highContrast,
       isPrivateMode: boot?.isPrivate,
       micaBackdrop,
-      studioPalette: boot?.studioPalette,
+      studioPalette,
     });
   } catch {
     if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
@@ -77,18 +152,12 @@ function applyInitialTheme(): void {
 }
 
 async function bootstrapRenderer(): Promise<void> {
-  applyInitialTheme();
   const boot = getBootPayload();
-  let initialLang = boot?.language ? normalizeLang(boot.language) : detectBrowserLanguage();
-  if (!boot?.language) {
-    try {
-      const storedLang = localStorage.getItem('aether.language');
-      if (storedLang) {
-        initialLang = normalizeLang(storedLang);
-      }
-    } catch {
-      // ignore storage errors
-    }
+  applyInitialTheme();
+  const initialLang = resolveBootLanguage(boot);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = initialLang;
+    applyLocaleDirectionToDocument(initialLang);
   }
 
   // Kick off initial snapshot IPC in parallel with locale bundle loading to eliminate startup waterfall.

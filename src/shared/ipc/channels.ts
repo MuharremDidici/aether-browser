@@ -364,6 +364,7 @@ export const IPC_INVOKE = {
   WORK_CANVAS_EXPORT_MD: 'work:canvas-export-md',
 
   // PWA Installer & Declarative Aether Mods
+  PWA_LIST: 'pwa:list',
   PWA_INSPECT_MANIFEST: 'pwa:inspect-manifest',
   PWA_INSTALL_APP: 'pwa:install-app',
   PWA_LAUNCH_APP: 'pwa:launch-app',

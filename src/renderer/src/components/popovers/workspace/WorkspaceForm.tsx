@@ -2,6 +2,7 @@ import React from 'react';
 import { Check } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor, ThemeMode, WorkspaceRouteMode } from '@shared/types';
+import { tl } from '../../../i18n';
 import { getContrastTextColor, getGroupColorHex } from '../../../utils/theme';
 import { Checkbox } from '../../Checkbox';
 import { renderWorkspaceIcon } from '../../chrome/ToolbarPrimitives';
@@ -39,12 +40,23 @@ export const ROUTE_MODES: ReadonlyArray<{
   { id: 'custom-proxy', labelKey: 'spaces.routeCustomProxy', fallbackLabel: 'Custom Proxy' },
 ];
 
+export const BIOMETRIC_AUTO_LOCK_OPTIONS = [0, 5, 15, 30, 60] as const;
+
+export function formatBiometricAutoLockOption(
+  minutes: number,
+  t: (key: string, params?: Record<string, string | number>) => string
+): string {
+  if (minutes <= 0) {
+    return tl(t, 'workspaces.biometricAutoLockOff', 'Off');
+  }
+  return `${minutes} ${t('common.min')}`;
+}
+
 export function formatRouteModeLabel(
   rm: (typeof ROUTE_MODES)[number],
   t: (key: string) => string
 ): string {
-  const val = t(rm.labelKey);
-  return val === rm.labelKey ? rm.fallbackLabel : val;
+  return tl(t, rm.labelKey, rm.fallbackLabel);
 }
 
 interface WorkspaceFormProps {
@@ -59,6 +71,7 @@ interface WorkspaceFormProps {
   accentOverride: string;
   routeMode?: WorkspaceRouteMode;
   biometricLockOnBlur?: boolean;
+  biometricAutoLockMinutes?: number;
   submitLabel: string;
   getColorLabel: (color: TabGroupColor) => string;
   onNameChange: (value: string) => void;
@@ -70,6 +83,7 @@ interface WorkspaceFormProps {
   onAccentOverrideChange: (value: string) => void;
   onRouteModeChange?: (value: WorkspaceRouteMode) => void;
   onBiometricLockOnBlurChange?: (value: boolean) => void;
+  onBiometricAutoLockMinutesChange?: (value: number) => void;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
   t: (key: string, params?: Record<string, string | number>) => string;
@@ -87,6 +101,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
   accentOverride,
   routeMode,
   biometricLockOnBlur,
+  biometricAutoLockMinutes,
   submitLabel,
   getColorLabel,
   onNameChange,
@@ -98,6 +113,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
   onAccentOverrideChange,
   onRouteModeChange,
   onBiometricLockOnBlurChange,
+  onBiometricAutoLockMinutesChange,
   onSubmit,
   onCancel,
   t,
@@ -206,6 +222,39 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
           onChange={onBiometricLockOnBlurChange}
           label={t('spaces.lockOnBlur')}
         />
+      )}
+    {mode === 'edit' &&
+      biometricAutoLockMinutes !== undefined &&
+      onBiometricAutoLockMinutesChange && (
+        <label className="block space-y-1">
+          <span className="text-micro font-medium text-chrome-muted">
+            {tl(
+              t,
+              'workspaces.biometricAutoLockMinutes',
+              'Auto-lock after inactivity (minutes)'
+            )}
+          </span>
+          <select
+            aria-label={tl(
+              t,
+              'workspaces.biometricAutoLockMinutes',
+              'Auto-lock after inactivity (minutes)'
+            )}
+            value={biometricAutoLockMinutes}
+            onChange={(e) => onBiometricAutoLockMinutesChange(Number(e.target.value))}
+            className="aether-input w-full px-2.5 py-1.5 text-micro"
+          >
+            {Array.from(
+              new Set<number>([...BIOMETRIC_AUTO_LOCK_OPTIONS, Math.max(0, biometricAutoLockMinutes)])
+            )
+              .sort((a, b) => a - b)
+              .map((mins) => (
+                <option key={mins} value={mins}>
+                  {formatBiometricAutoLockOption(mins, t)}
+                </option>
+              ))}
+          </select>
+        </label>
       )}
     <div className="flex gap-1.5 pt-0.5">
       <button

@@ -746,6 +746,7 @@ export interface AetherAPI {
     }): Promise<{ ok: boolean; installed?: boolean; state?: VoiceSessionState; error?: string }>;
   };
   pwa?: {
+    list?(): Promise<PwaManifestSummary[]>;
     inspectManifest(url: string): Promise<PwaManifestSummary | null>;
     installApp(
       manifestUrlOrSummary: string | PwaManifestSummary,

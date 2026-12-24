@@ -6,6 +6,7 @@ import type {
   VaultPasswordPromptPayload,
 } from '@shared/security-types';
 import { flushClipboardAutoClear } from '../../utils/clipboard';
+import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import {
   ApiContext,
   AutofillOverlayContext,
@@ -99,6 +100,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const ctxApi = useContext(ApiContext);
   const api = apiProp ?? ctxApi;
   if (!api) throw new Error('OverlayProvider must be used inside BrowserProvider');
+  const bootstrapCoordinator = useBootstrapCoordinator();
   const omniboxDispatch = useContext(OmniboxOverlayDispatchContext);
   const settingsCore = useContext(SettingsCoreContext);
 
@@ -134,6 +136,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   findBarOpenRef.current = findBarOpen;
   const autofillReqSeqRef = useRef(0);
   const glanceReqSeqRef = useRef(0);
+  const pwaAppsSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -311,6 +314,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       ...(api.on.pwaAppsUpdated
         ? [
             api.on.pwaAppsUpdated((apps) => {
+              pwaAppsSeqRef.current += 1;
               if (Array.isArray(apps)) {
                 setInstalledPwas(apps);
               }
@@ -320,6 +324,46 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     ];
     return () => unsubs.forEach((u) => u());
   }, [api, closeAllOverlays, dismissFloatingOverlays]);
+
+  useEffect(() => {
+    let active = true;
+    const startSeq = pwaAppsSeqRef.current;
+
+    const loadFallback = () => {
+      if (typeof api.pwa?.list !== 'function') return;
+      api.pwa
+        .list()
+        .then((apps) => {
+          if (
+            active &&
+            mountedRef.current &&
+            pwaAppsSeqRef.current === startSeq &&
+            Array.isArray(apps)
+          ) {
+            setInstalledPwas(apps);
+          }
+        })
+        .catch(() => {});
+    };
+
+    if (bootstrapCoordinator && !apiProp) {
+      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
+        if (!active || !mountedRef.current || pwaAppsSeqRef.current !== startSeq) return;
+        const bootPwas = snapshot?.bootstrap?.installedPwas;
+        if (Array.isArray(bootPwas)) {
+          setInstalledPwas(bootPwas);
+          return;
+        }
+        loadFallback();
+      });
+    } else {
+      loadFallback();
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [api, apiProp, bootstrapCoordinator]);
 
   // Full-viewport blocking modals & overlays hide child WebView2 so dimmed scrims render
   // cleanly and clicking outside dismisses the modal without clicking through into live pages.

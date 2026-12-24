@@ -186,14 +186,27 @@ export function shouldTearOffTab(params: {
   stripRect: StripBounds;
   viewportWidth: number;
   viewportHeight: number;
+  dir?: 'ltr' | 'rtl';
 }): boolean {
-  const { orientation, clientX, clientY, stripRect, viewportWidth, viewportHeight } = params;
+  const { orientation, clientX, clientY, stripRect, viewportWidth, viewportHeight, dir } = params;
   if (orientation === 'horizontal') {
     return (
       clientY > stripRect.bottom + 36 ||
       clientY < stripRect.top - 28 ||
       clientX < -24 ||
       clientX > viewportWidth + 24
+    );
+  }
+  const isRtl =
+    dir !== undefined
+      ? dir === 'rtl'
+      : typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+  if (isRtl) {
+    return (
+      clientX < stripRect.left - 48 ||
+      clientX > stripRect.right + 24 ||
+      clientY < -24 ||
+      clientY > viewportHeight + 24
     );
   }
   return (

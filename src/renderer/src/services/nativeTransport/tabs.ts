@@ -54,6 +54,16 @@ export type NativeTabsDomain = Required<
   >
 >;
 
+function normalizeFoldersArray(raw: unknown): TabFolder[] {
+  if (Array.isArray(raw)) {
+    return raw as TabFolder[];
+  }
+  if (isRecord(raw) && Array.isArray(raw.folders)) {
+    return raw.folders as TabFolder[];
+  }
+  return [];
+}
+
 export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain {
   return {
     tabs: {
@@ -324,12 +334,19 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
       },
       viewSource: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_VIEW_SOURCE, tabId),
       archiveToday: async (olderThanHours?: number) => {
-        const res = await invoke<number | { count?: number } | null>(
+        const res = await invoke<
+          number | { archivedCount?: number; count?: number } | null
+        >(
           IPC_INVOKE.TABS_ARCHIVE_TODAY,
-          olderThanHours !== undefined ? { olderThanHours } : {}
+          olderThanHours !== undefined
+            ? { olderThanHours, maxAgeMs: olderThanHours * 3_600_000 }
+            : {}
         );
         if (isFiniteNumber(res)) return res;
-        if (isRecord(res) && isFiniteNumber(res.count)) return res.count;
+        if (isRecord(res)) {
+          if (isFiniteNumber(res.archivedCount)) return res.archivedCount;
+          if (isFiniteNumber(res.count)) return res.count;
+        }
         return 0;
       },
       setPinTier: (tabId: string, pinTier: TabPinTier, essentialContainerId?: string) =>
@@ -342,8 +359,10 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
         invoke<Tab | null>(IPC_INVOKE.TAB_SET_FOLDER, { tabId, folderId }),
     },
     folders: {
-      upsert: (folder: TabFolder) => invoke<TabFolder[]>(IPC_INVOKE.FOLDERS_UPSERT, folder),
-      delete: (folderId: string) => invoke<TabFolder[]>(IPC_INVOKE.FOLDERS_DELETE, folderId),
+      upsert: async (folder: TabFolder) =>
+        normalizeFoldersArray(await invoke<unknown>(IPC_INVOKE.FOLDERS_UPSERT, folder)),
+      delete: async (folderId: string) =>
+        normalizeFoldersArray(await invoke<unknown>(IPC_INVOKE.FOLDERS_DELETE, folderId)),
     },
     zoom: {
       get: async (origin: string) => {

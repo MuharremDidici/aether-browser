@@ -20,7 +20,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { formatTime } from '../../utils/format';
 import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../utils/workspace';
 import { AnchoredPopover } from '../AnchoredPopover';
@@ -31,7 +31,13 @@ import {
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 import { WorkspaceCardRow } from './workspace/WorkspaceCardRow';
-import { ROUTE_MODES, WorkspaceForm, formatRouteModeLabel } from './workspace/WorkspaceForm';
+import {
+  BIOMETRIC_AUTO_LOCK_OPTIONS,
+  ROUTE_MODES,
+  WorkspaceForm,
+  formatBiometricAutoLockOption,
+  formatRouteModeLabel,
+} from './workspace/WorkspaceForm';
 import { WorkspaceRoutingSection } from './workspace/WorkspaceRoutingSection';
 import { WorkspaceSessionsSection } from './workspace/WorkspaceSessionsSection';
 
@@ -63,6 +69,7 @@ export const WorkspacePopover: React.FC = () => {
   const [editAccentOverride, setEditAccentOverride] = useState('');
   const [editRouteMode, setEditRouteMode] = useState<WorkspaceRouteMode>('direct');
   const [editBiometricLockOnBlur, setEditBiometricLockOnBlur] = useState(false);
+  const [editBiometricAutoLockMinutes, setEditBiometricAutoLockMinutes] = useState(0);
 
   const [routerExpanded, setRouterExpanded] = useState(false);
   const [ruleTargetWsId, setRuleTargetWsId] = useState<string>('');
@@ -108,32 +115,40 @@ export const WorkspacePopover: React.FC = () => {
   if (!isOpen) return null;
 
   const getColorLabel = (c: TabGroupColor) => t(GROUP_COLOR_I18N_KEYS[c]);
-  const tOr = (key: string, fallback: string) => {
-    const val = t(key);
-    return val === key ? fallback : val;
-  };
   const agentPolicies: ReadonlyArray<{ id: ExternalAgentPolicy; label: string }> = [
-    { id: 'blocked', label: tOr('pilot.policyBlocked', 'Blocked') },
-    { id: 'read-only', label: tOr('pilot.policyReadOnly', 'Read-Only') },
+    { id: 'blocked', label: tl(t, 'pilot.policyBlocked', 'Blocked') },
+    { id: 'read-only', label: tl(t, 'pilot.policyReadOnly', 'Read-Only') },
     {
       id: 'interactive-with-checkpoints',
-      label: tOr('pilot.policyCheckpoints', 'Interactive + Checkpoints'),
+      label: tl(t, 'pilot.policyCheckpoints', 'Interactive + Checkpoints'),
     },
     {
       id: 'autonomous-localhost',
-      label: tOr('pilot.policyAutonomous', 'Autonomous (Localhost)'),
+      label: tl(t, 'pilot.policyAutonomous', 'Autonomous (Localhost)'),
     },
   ];
+
+  const hasConfiguredCustomProxy = () => Boolean(settings.tunnel?.customProxyUrl?.trim());
+
+  const showCustomProxyMissingToast = () => {
+    showToast(
+      tl(
+        t,
+        'workspaces.customProxyMissingHint',
+        'Configure a custom proxy URL in Tunnel settings first.'
+      ),
+      'error'
+    );
+  };
 
   const syncWorkspaceLane = async (workspaceId: string, routeMode: WorkspaceRouteMode) => {
     if (routeMode === 'wire-guard') return;
     if (routeMode === 'direct') {
       await api.tunnel.removeWorkspaceLane?.(workspaceId);
     } else {
-      const customProxyUrl =
-        routeMode === 'custom-proxy'
-          ? settings.tunnel?.customProxyUrl?.trim() || undefined
-          : undefined;
+      const rawProxy =
+        routeMode === 'custom-proxy' ? settings.tunnel?.customProxyUrl?.trim() : undefined;
+      const customProxyUrl = rawProxy && !rawProxy.includes('***') ? rawProxy : undefined;
       await api.tunnel.setWorkspaceLane?.({
         workspaceId,
         mode: routeMode,
@@ -155,6 +170,7 @@ export const WorkspacePopover: React.FC = () => {
     setEditAccentOverride(ws.accentOverride ?? '');
     setEditRouteMode(normalizeWorkspaceRouteMode(ws.routeMode));
     setEditBiometricLockOnBlur(Boolean(ws.biometricLockOnBlur));
+    setEditBiometricAutoLockMinutes(ws.biometricAutoLockMinutes ?? 0);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -164,6 +180,10 @@ export const WorkspacePopover: React.FC = () => {
     if (!trimmed) return;
     const nextRouteMode: WorkspaceRouteMode =
       editRouteMode === 'wire-guard' ? 'direct' : editRouteMode;
+    if (nextRouteMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
+      showCustomProxyMissingToast();
+      return;
+    }
     try {
       await api.workspaces.update(editingId, {
         name: trimmed,
@@ -174,6 +194,7 @@ export const WorkspacePopover: React.FC = () => {
         accentOverride: editAccentOverride,
         routeMode: nextRouteMode,
         biometricLockOnBlur: editBiometricLockOnBlur,
+        biometricAutoLockMinutes: editBiometricAutoLockMinutes,
       });
       await syncWorkspaceLane(editingId, nextRouteMode);
       setEditingId(null);
@@ -307,9 +328,13 @@ export const WorkspacePopover: React.FC = () => {
       .map((tab) => ({ url: tab.url, title: tab.title }));
     try {
       await api.sessions.save(label, fallbackTabs);
-      setSessions(await api.sessions.list());
       setSessionName('');
       showToast(`${t('sessions.savedToast')}: ${label}`, 'success');
+      try {
+        setSessions(await api.sessions.list());
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -455,6 +480,7 @@ export const WorkspacePopover: React.FC = () => {
                       accentOverride={editAccentOverride}
                       routeMode={editRouteMode}
                       biometricLockOnBlur={editBiometricLockOnBlur}
+                      biometricAutoLockMinutes={editBiometricAutoLockMinutes}
                       submitLabel={t('common.save')}
                       getColorLabel={getColorLabel}
                       onNameChange={setEditName}
@@ -465,6 +491,7 @@ export const WorkspacePopover: React.FC = () => {
                       onAccentOverrideChange={setEditAccentOverride}
                       onRouteModeChange={setEditRouteMode}
                       onBiometricLockOnBlurChange={setEditBiometricLockOnBlur}
+                      onBiometricAutoLockMinutesChange={setEditBiometricAutoLockMinutes}
                       onSubmit={(e) => void handleSaveEdit(e)}
                       onCancel={() => setEditingId(null)}
                       t={t}
@@ -568,6 +595,10 @@ export const WorkspacePopover: React.FC = () => {
                     onChange={(e) => {
                       const nextMode = e.target.value as WorkspaceRouteMode;
                       if (nextMode === 'wire-guard') return;
+                      if (nextMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
+                        showCustomProxyMissingToast();
+                        return;
+                      }
                       void (async () => {
                         try {
                           await api.workspaces.update(activeWorkspace.id, {
@@ -592,11 +623,11 @@ export const WorkspacePopover: React.FC = () => {
                   <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome min-w-0">
                     <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span className="truncate">
-                      {tOr('pilot.externalAgentPolicy', 'External Agent Access')}
+                      {tl(t, 'pilot.externalAgentPolicy', 'External Agent Access')}
                     </span>
                   </span>
                   <select
-                    aria-label={tOr('pilot.externalAgentPolicy', 'External Agent Access')}
+                    aria-label={tl(t, 'pilot.externalAgentPolicy', 'External Agent Access')}
                     disabled={activeWorkspace.isPrivate}
                     value={
                       activeWorkspace.isPrivate
@@ -637,12 +668,52 @@ export const WorkspacePopover: React.FC = () => {
                 <Checkbox
                   checked={Boolean(activeWorkspace.biometricLockOnBlur)}
                   onChange={(checked) =>
-                    void api.workspaces.update(activeWorkspace.id, {
-                      biometricLockOnBlur: checked,
-                    })
+                    void api.workspaces
+                      .update(activeWorkspace.id, {
+                        biometricLockOnBlur: checked,
+                      })
+                      .catch(() => showToast(t('common.actionFailed'), 'error'))
                   }
                   label={t('spaces.lockOnBlur')}
                 />
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
+                  <span className="text-micro font-medium text-chrome-muted min-w-0 truncate">
+                    {tl(
+                      t,
+                      'workspaces.biometricAutoLockMinutes',
+                      'Auto-lock after inactivity (minutes)'
+                    )}
+                  </span>
+                  <select
+                    aria-label={tl(
+                      t,
+                      'workspaces.biometricAutoLockMinutes',
+                      'Auto-lock after inactivity (minutes)'
+                    )}
+                    value={activeWorkspace.biometricAutoLockMinutes ?? 0}
+                    onChange={(e) =>
+                      void api.workspaces
+                        .update(activeWorkspace.id, {
+                          biometricAutoLockMinutes: Number(e.target.value),
+                        })
+                        .catch(() => showToast(t('common.actionFailed'), 'error'))
+                    }
+                    className="aether-input px-2 py-1 text-micro shrink-0"
+                  >
+                    {Array.from(
+                      new Set<number>([
+                        ...BIOMETRIC_AUTO_LOCK_OPTIONS,
+                        Math.max(0, activeWorkspace.biometricAutoLockMinutes ?? 0),
+                      ])
+                    )
+                      .sort((a, b) => a - b)
+                      .map((mins) => (
+                        <option key={mins} value={mins}>
+                          {formatBiometricAutoLockOption(mins, t)}
+                        </option>
+                      ))}
+                  </select>
+                </div>
               </div>
             )}
 

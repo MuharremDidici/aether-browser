@@ -341,7 +341,7 @@ export interface BrowserSettings {
   extensionsEnabled?: boolean;
   personaPreset?: PersonaPreset;
   aiPosture?: AiPosture;
-  featureCapabilitiesOverride?: Partial<FeatureCapabilities>;
+  featureCapabilitiesOverride?: Partial<FeatureCapabilities> | null;
   studioPalette?: StudioPaletteConfig;
   tabStripScope?: 'workspace' | 'unified';
   unifiedGroupBySpace?: boolean;

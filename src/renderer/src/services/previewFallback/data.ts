@@ -11,17 +11,15 @@ import type {
 } from '@shared/types';
 import { hasUnsafeUrlScheme, isSafeNavigationUrl } from '../../utils/format';
 import { normalizeBoostConfig } from '../boostUtils';
+import { rangeToMs } from '../nativeTransport';
 import {
   BOOSTS_STORAGE_KEY,
   NOTES_KEY,
   READING_LIST_KEY,
   SESSIONS_STORAGE_KEY,
-  rangeToMs,
-  writeStorageJson,
-} from '../nativeTransport';
-import {
   logPreviewDebug,
   normalizeForgetfulDomain,
+  writeStorageJson,
   type PreviewFallbackState,
 } from './state';
 

@@ -12,10 +12,6 @@ import { createNativeTabsDomain } from './nativeTransport/tabs';
 
 export {
   AETHER_CHROME_STORAGE_PREFIX,
-  BOOSTS_STORAGE_KEY,
-  NOTES_KEY,
-  READING_LIST_KEY,
-  SESSIONS_STORAGE_KEY,
   getChannelTimeoutMs,
   isAetherChromeStorageKey,
   isNativeRustBridgeAvailable,
@@ -25,12 +21,10 @@ export {
   normalizeScreenshotResult,
   preserveAetherChromeLocalStorage,
   rangeToMs,
-  readStorageJson,
   resetNativeTransportRefs,
   restoreAetherChromeLocalStorage,
   snapshotAetherChromeLocalStorage,
   stripTrackingParamsLocal,
-  writeStorageJson,
   type NativeIpcWindow,
   type StorageSnapshotReader,
   type StorageSnapshotTarget,

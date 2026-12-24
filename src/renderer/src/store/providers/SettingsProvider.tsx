@@ -101,6 +101,7 @@ export const SettingsProvider: React.FC<
   const MAX_BOOST_ORIGIN_SEQ_ENTRIES = 256;
   const boostOriginSeqRef = useRef<Map<string, number>>(new Map());
   const settingsPushedSeqRef = useRef(0);
+  const personaSeqRef = useRef(0);
   const lastAppliedThemeSigRef = useRef<string>('');
   const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
     themeOverride?: ThemeMode | '';
@@ -205,6 +206,8 @@ export const SettingsProvider: React.FC<
       const preset = normalizePersonaPreset(rawPreset);
       const caps = FEATURE_CAPABILITIES_BY_PRESET[preset];
       const prev = settingsRef.current;
+      const reqSeq = ++personaSeqRef.current;
+      const startSettingsSeq = settingsPushedSeqRef.current;
       const nextChromeStyle = caps.chromeStyle ?? prev.chromeStyle ?? 'island';
       const nextTabLayout = nextChromeStyle === 'spatial' ? 'vertical' : 'horizontal';
       const patch: Partial<BrowserSettings> = {
@@ -212,7 +215,7 @@ export const SettingsProvider: React.FC<
         aiPosture: caps.aiPosture,
         chromeStyle: nextChromeStyle,
         tabLayout: nextTabLayout,
-        featureCapabilitiesOverride: undefined,
+        featureCapabilitiesOverride: null,
         ...(preset === 'gamer' ? { eco: { ...ECO_MODE_PRESETS.eco } } : {}),
         ...(preset === 'privacy'
           ? {
@@ -231,33 +234,54 @@ export const SettingsProvider: React.FC<
       setSettings((curr) => normalizeShellSettings({ ...curr, ...patch }));
       let settingsUpdated = false;
       let updatedSettings: BrowserSettings | null = null;
+      let postUpdateSeq = startSettingsSeq;
       try {
         const updated = await api.settings.update(patch);
         settingsUpdated = true;
         updatedSettings = normalizeShellSettings(updated);
-        setSettings(updatedSettings);
+        if (settingsPushedSeqRef.current === startSettingsSeq && personaSeqRef.current === reqSeq) {
+          setSettings(updatedSettings);
+        }
+        postUpdateSeq = settingsPushedSeqRef.current;
         if (api.pilot?.setPosture) {
           await api.pilot.setPosture(caps.aiPosture);
         }
       } catch (err) {
         console.warn('[useBrowserStore] Failed to apply persona preset:', err);
         if (settingsUpdated) {
-          const rollbackPatch: Partial<BrowserSettings> = {
-            personaPreset: prev.personaPreset,
-            aiPosture: prev.aiPosture,
-            chromeStyle: prev.chromeStyle,
-            tabLayout: prev.tabLayout,
-            featureCapabilitiesOverride: prev.featureCapabilitiesOverride,
-            ...(preset === 'gamer' ? { eco: prev.eco } : {}),
-            ...(preset === 'privacy' ? { shield: prev.shield } : {}),
-          };
-          try {
-            const reverted = await api.settings.update(rollbackPatch);
-            setSettings(normalizeShellSettings(reverted));
-          } catch {
-            if (updatedSettings) setSettings(updatedSettings);
+          if (settingsPushedSeqRef.current === postUpdateSeq && personaSeqRef.current === reqSeq) {
+            const rollbackPatch: Partial<BrowserSettings> = {
+              personaPreset: prev.personaPreset,
+              aiPosture: prev.aiPosture,
+              chromeStyle: prev.chromeStyle,
+              tabLayout: prev.tabLayout,
+              featureCapabilitiesOverride: prev.featureCapabilitiesOverride ?? null,
+              ...(preset === 'gamer' ? { eco: prev.eco } : {}),
+              ...(preset === 'privacy' ? { shield: prev.shield } : {}),
+            };
+            const preRollbackSeq = settingsPushedSeqRef.current;
+            try {
+              const reverted = await api.settings.update(rollbackPatch);
+              if (
+                settingsPushedSeqRef.current === preRollbackSeq &&
+                personaSeqRef.current === reqSeq
+              ) {
+                setSettings(normalizeShellSettings(reverted));
+              }
+            } catch {
+              if (
+                updatedSettings &&
+                settingsPushedSeqRef.current === postUpdateSeq &&
+                personaSeqRef.current === reqSeq
+              ) {
+                setSettings(updatedSettings);
+              }
+            }
           }
-        } else {
+        } else if (
+          settingsPushedSeqRef.current === startSettingsSeq &&
+          personaSeqRef.current === reqSeq
+        ) {
           setSettings(prev);
         }
         onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
@@ -352,6 +376,7 @@ export const SettingsProvider: React.FC<
         highContrast,
         workspaceTintHex,
         isPrivateMode: privateModeOverride,
+        micaBackdrop: Boolean(settingMicaBackdrop),
         studioPalette: settingStudioPalette,
       });
       applyAetherModsToDocument(settingAetherMods, Boolean(settingSafeMode));
@@ -362,6 +387,11 @@ export const SettingsProvider: React.FC<
           localStorage.setItem('aether.theme', settingTheme);
           localStorage.setItem('aether.highContrast', String(highContrast));
           localStorage.setItem('aether.micaBackdrop', String(Boolean(settingMicaBackdrop)));
+          if (settingStudioPalette) {
+            localStorage.setItem('aether.studioPalette', JSON.stringify(settingStudioPalette));
+          } else {
+            localStorage.removeItem('aether.studioPalette');
+          }
         }
       } catch {
         // ignore storage errors
@@ -386,6 +416,7 @@ export const SettingsProvider: React.FC<
         highContrast,
         workspaceTintHex,
         isPrivateMode: privateModeOverride,
+        micaBackdrop: Boolean(settingMicaBackdrop),
         studioPalette: settingStudioPalette,
       });
     };
@@ -418,7 +449,8 @@ export const SettingsProvider: React.FC<
   ]);
 
   const updateSiteBoost = useCallback(
-    async (origin: string, config: SiteBoostConfig) => {
+    async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
+      // `_tabId` is accepted for BoostsContextValue parity; native `boosts:save` applies CSS across origin tabs.
       boostsEpochRef.current += 1;
       const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
       boostOriginSeqRef.current.delete(origin);
@@ -484,7 +516,7 @@ export const SettingsProvider: React.FC<
         }
       } catch (err) {
         let restored = !deleted;
-        if (deleted && hadPrev && prevEntry) {
+        if (deleted && hadPrev && prevEntry && boostOriginSeqRef.current.get(origin) === originSeq) {
           try {
             await api.boosts.save(origin, prevEntry);
             restored = true;
