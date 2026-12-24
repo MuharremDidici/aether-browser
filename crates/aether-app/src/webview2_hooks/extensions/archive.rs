@@ -2,6 +2,7 @@ use super::crx::strip_crx_header;
 use super::{MAX_EXTENSION_FILES, MAX_EXTENSION_UNCOMPRESSED_BYTES};
 use flate2::read::DeflateDecoder;
 use flate2::Crc;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,8 @@ fn is_windows_reserved_name(segment: &str) -> bool {
     matches!(
         upper.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
@@ -168,6 +171,7 @@ pub fn extract_extension_archive(archive_bytes: &[u8], dest_dir: &Path) -> Resul
     let mut total_uncompressed: usize = 0;
     let mut files_written: usize = 0;
     let mut seen_entries: usize = 0;
+    let mut seen_entry_paths: HashSet<String> = HashSet::new();
 
     while pos < cd_end {
         seen_entries += 1;
@@ -218,6 +222,15 @@ pub fn extract_extension_archive(archive_bytes: &[u8], dest_dir: &Path) -> Resul
         let raw_name = std::str::from_utf8(&zip[name_start..name_end])
             .map_err(|_| "Non-UTF-8 filename in extension archive".to_string())?;
         let (rel_path, is_dir) = validate_zip_entry_path(raw_name)?;
+        let normalized_key = rel_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !seen_entry_paths.insert(normalized_key) {
+            return Err(format!(
+                "Duplicate ZIP Central Directory entry rejected: {raw_name}"
+            ));
+        }
         let out_path = dest_dir.join(&rel_path);
         if !out_path.starts_with(dest_dir) {
             return Err(format!("Path escaped destination root: {raw_name}"));

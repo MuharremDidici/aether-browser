@@ -13,6 +13,10 @@ pub const NORD_DARK_ACCENT: Rgb8 = Rgb8::new(0x7A, 0xA2, 0xF7);
 pub const PRIVATE_ACCENT: Rgb8 = Rgb8::new(0xA7, 0x8B, 0xFA);
 /// Private high-contrast accent (`#c4b5fd`, matching `html.aether-private-mode.high-contrast`).
 pub const PRIVATE_HIGH_CONTRAST_ACCENT: Rgb8 = Rgb8::new(0xC4, 0xB5, 0xFD);
+/// High-contrast dark accent (`#93c5fd`, 11.10:1 on `#000000` — WCAG AAA PASS).
+pub const HIGH_CONTRAST_DARK_ACCENT: Rgb8 = Rgb8::new(0x93, 0xC5, 0xFD);
+/// High-contrast light accent (`#123180`, 11.82:1 on `#ffffff` — WCAG AAA PASS).
+pub const HIGH_CONTRAST_LIGHT_ACCENT: Rgb8 = Rgb8::new(0x12, 0x31, 0x80);
 
 /// Resolved core shell palette synced 1:1 with `src/renderer/src/index.css`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,22 +70,22 @@ impl ThemePalette {
 
         if modifiers.high_contrast {
             return if preset.is_dark() {
-                // `.dark.high-contrast` in src/renderer/src/index.css
+                // `.dark.high-contrast` in src/renderer/src/index.css & design-tokens.json
                 Self::new(
                     true,
                     Rgb8::new(0x00, 0x00, 0x00),
                     Rgb8::new(0x08, 0x08, 0x0A),
                     Rgb8::new(0xFF, 0xFF, 0xFF),
-                    DEFAULT_DARK_ACCENT,
+                    HIGH_CONTRAST_DARK_ACCENT,
                 )
             } else {
-                // `.high-contrast:not(.dark)` in src/renderer/src/index.css
+                // `.high-contrast:not(.dark)` in src/renderer/src/index.css & design-tokens.json
                 Self::new(
                     false,
                     Rgb8::new(0xFF, 0xFF, 0xFF),
                     Rgb8::new(0xFF, 0xFF, 0xFF),
                     Rgb8::new(0x00, 0x00, 0x00),
-                    DEFAULT_LIGHT_ACCENT,
+                    HIGH_CONTRAST_LIGHT_ACCENT,
                 )
             };
         }

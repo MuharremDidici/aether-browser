@@ -114,7 +114,7 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             hover: Rgba8::rgb(0xDF, 0xD3, 0xBC),
             text: Rgba8::rgb(0x1F, 0x1C, 0x18),
             text_secondary: Rgba8::rgb(0x3F, 0x38, 0x2F),
-            text_muted: Rgba8::rgb(0x5C, 0x53, 0x46),
+            text_muted: Rgba8::rgb(0x52, 0x49, 0x3D),
             border: Rgba8::rgba(38, 30, 18, 24),
             border_strong: Rgba8::rgba(38, 30, 18, 48),
             accent: Rgba8::rgb(0x25, 0x63, 0xEB),
@@ -343,14 +343,18 @@ fn apply_high_contrast(tokens: &mut ShellThemeTokens) {
         tokens.input = Rgba8::rgb(0x09, 0x06, 0x10);
         tokens.elevated = Rgba8::rgb(0x1C, 0x16, 0x30);
         tokens.hover = Rgba8::rgb(0x27, 0x1F, 0x42);
-        tokens.border = Rgba8::rgba(221, 214, 254, 115);
-        tokens.border_strong = Rgba8::rgba(221, 214, 254, 209);
+        tokens.border = Rgba8::rgba(221, 214, 254, 128);
+        tokens.border_strong = Rgba8::rgba(221, 214, 254, 217);
         tokens.text = Rgba8::rgb(0xFF, 0xFF, 0xFF);
         tokens.text_secondary = Rgba8::rgb(0xF3, 0xF0, 0xFF);
         tokens.text_muted = Rgba8::rgb(0xE2, 0xDC, 0xFB);
         tokens.accent = Rgba8::rgb(0xC4, 0xB5, 0xFD);
         tokens.accent_hover = Rgba8::rgb(0xDD, 0xD6, 0xFE);
         tokens.accent_fg = Rgba8::rgb(0x00, 0x00, 0x00);
+        tokens.danger_fg = Rgba8::rgb(0xFE, 0xCD, 0xD3);
+        tokens.warning_fg = Rgba8::rgb(0xFE, 0xF0, 0x8A);
+        tokens.success_fg = Rgba8::rgb(0xA7, 0xF3, 0xD0);
+        tokens.info_fg = Rgba8::rgb(0xED, 0xE9, 0xFE);
         tokens.private_accent = Rgba8::rgb(0xC4, 0xB5, 0xFD);
         return;
     }

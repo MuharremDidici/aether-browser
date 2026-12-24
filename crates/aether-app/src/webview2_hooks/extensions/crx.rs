@@ -55,6 +55,45 @@ pub struct CrxHeaderInfo {
     pub signed_header_data: Option<Vec<u8>>,
 }
 
+/// Publisher-key pin enforced during CRX verification and auto-updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublisherKeyPin {
+    /// Pinned SHA-256 digest of the publisher's DER SPKI / public key bytes.
+    Sha256PublicKey([u8; 32]),
+    /// Pinned 32-byte Ed25519 publisher verifying key.
+    Ed25519([u8; 32]),
+    /// Pinned RSA DER public key (SPKI or PKCS#1).
+    RsaDer(Vec<u8>),
+    /// Pinned ECDSA P-256 public key (canonical RFC 5480 SPKI DER or uncompressed SEC1 point).
+    EcdsaP256(Vec<u8>),
+}
+
+impl PublisherKeyPin {
+    /// Returns `true` if `candidate_key` satisfies this pin.
+    pub fn matches_key(&self, candidate_key: &[u8]) -> bool {
+        match self {
+            Self::Sha256PublicKey(expected_hash) => {
+                let actual: [u8; 32] = Sha256::digest(candidate_key).into();
+                actual == *expected_hash
+            }
+            Self::Ed25519(expected_pk) => candidate_key == expected_pk.as_slice(),
+            Self::RsaDer(expected_der) => candidate_key == expected_der.as_slice(),
+            Self::EcdsaP256(expected_key) => {
+                if candidate_key == expected_key.as_slice() {
+                    return true;
+                }
+                match (
+                    extract_p256_sec1_point(expected_key),
+                    extract_p256_sec1_point(candidate_key),
+                ) {
+                    (Ok(exp_sec1), Ok(cand_sec1)) => exp_sec1 == cand_sec1,
+                    _ => false,
+                }
+            }
+        }
+    }
+}
+
 const SHA256_DIGEST_INFO_PREFIX: [u8; 19] = [
     0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
     0x00, 0x04, 0x20,
@@ -584,17 +623,21 @@ fn parse_p256_spki_der(spki_der: &[u8]) -> Result<&[u8], String> {
     Ok(sec1)
 }
 
+fn extract_p256_sec1_point(public_key_bytes: &[u8]) -> Result<&[u8], String> {
+    if public_key_bytes.len() == 65 && public_key_bytes[0] == 0x04 {
+        Ok(public_key_bytes)
+    } else {
+        parse_p256_spki_der(public_key_bytes)
+    }
+}
+
 fn verify_ecdsa_p256_sha256(
     public_key_bytes: &[u8],
     message: &[u8],
     signature_bytes: &[u8],
 ) -> Result<(), String> {
     use p256::ecdsa::signature::Verifier as _;
-    let sec1 = if public_key_bytes.len() == 65 && public_key_bytes[0] == 0x04 {
-        public_key_bytes
-    } else {
-        parse_p256_spki_der(public_key_bytes)?
-    };
+    let sec1 = extract_p256_sec1_point(public_key_bytes)?;
     let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
         .map_err(|e| format!("Invalid P-256 public key in CRX proof: {e}"))?;
     let sig = p256::ecdsa::Signature::from_der(signature_bytes)
@@ -606,6 +649,23 @@ fn verify_ecdsa_p256_sha256(
 /// Cryptographically verifies a CRX2 or CRX3 archive's signature proof(s) and ensures the
 /// verified key's derived Chromium ID matches `SignedData.crx_id` when present.
 pub fn verify_crx_signature(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
+    verify_crx_signature_inner(archive_bytes, None)
+}
+
+/// Cryptographically verifies a CRX2 or CRX3 archive AND enforces that the verified proof
+/// matches `pin` (publisher-key pinning parity with `aether-engine-cef`).
+#[allow(dead_code)]
+pub fn verify_crx_publisher_signature(
+    archive_bytes: &[u8],
+    pin: &PublisherKeyPin,
+) -> Result<CrxHeaderInfo, String> {
+    verify_crx_signature_inner(archive_bytes, Some(pin))
+}
+
+fn verify_crx_signature_inner(
+    archive_bytes: &[u8],
+    pin: Option<&PublisherKeyPin>,
+) -> Result<CrxHeaderInfo, String> {
     let mut header = parse_crx_header(archive_bytes)?;
     if header.format == CrxFormat::Zip {
         return Err("Plain ZIP archive does not carry a CRX cryptographic signature".to_string());
@@ -631,8 +691,15 @@ pub fn verify_crx_signature(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, Strin
         CrxFormat::Zip => unreachable!(),
     };
 
+    let mut matched_pin = false;
     let mut last_err = "CRX signature verification failed".to_string();
     for proof in &header.proofs {
+        if let Some(expected_pin) = pin {
+            if !expected_pin.matches_key(&proof.public_key) {
+                continue;
+            }
+            matched_pin = true;
+        }
         let verify_res = match proof.algorithm {
             CrxSignatureAlg::RsaSha256 => {
                 verify_rsa_sha256(&proof.public_key, &signed_payload, &proof.signature)
@@ -662,5 +729,8 @@ pub fn verify_crx_signature(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, Strin
         }
     }
 
+    if pin.is_some() && !matched_pin {
+        return Err("No CRX header key proof matched the pinned publisher key".to_string());
+    }
     Err(last_err)
 }

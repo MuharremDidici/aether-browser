@@ -70,6 +70,10 @@ fn merge_json_values_recursive(cur: &mut Value, patch: &Value) {
     match (cur, patch) {
         (Value::Object(cur_map), Value::Object(patch_map)) => {
             for (k, v) in patch_map {
+                if k == "featureCapabilitiesOverride" && v.is_null() {
+                    cur_map.remove(k);
+                    continue;
+                }
                 match cur_map.get_mut(k) {
                     Some(existing) if existing.is_object() && v.is_object() => {
                         merge_json_values_recursive(existing, v);
@@ -130,6 +134,7 @@ impl BrowserEngine {
                     self.handle_ipc_data_deferred(msg, window)
                 }
                 "extensions" => self.handle_ipc_extensions_deferred(msg, window),
+                "pilot" => self.handle_ipc_v4_deferred(msg),
                 _ => None,
             };
             if let Some(reply) = deferred {
@@ -302,5 +307,17 @@ mod tests {
 
         assert!(merge_json_object_patch(&mut cur, None, "Settings").is_ok());
         assert!(merge_json_object_patch(&mut cur, Some(&json!("bad")), "Settings").is_err());
+
+        // Explicit null for featureCapabilitiesOverride removes prior override object cleanly.
+        let mut settings_json = json!({
+            "theme": "dark",
+            "featureCapabilitiesOverride": { "glanceEnabled": false, "splitMaxPanes": 3 }
+        });
+        let clear_patch = json!({ "featureCapabilitiesOverride": null });
+        merge_json_object_patch(&mut settings_json, Some(&clear_patch), "BrowserSettings").unwrap();
+        assert!(settings_json.get("featureCapabilitiesOverride").is_none());
+        let parsed: aether_core::models::BrowserSettings =
+            serde_json::from_value(settings_json).unwrap();
+        assert!(parsed.feature_capabilities_override.is_none());
     }
 }

@@ -224,17 +224,24 @@ fn biometric_unavailable_fails_closed_without_verified_vault_password() {
     )
     .is_err());
 
-    // End-to-end check against a real PasswordVault instance on disk
+    // End-to-end check against a real PasswordVault instance on disk:
+    // master-password fallback verifies WITHOUT unlocking the live Vault!
     let vault_dir = std::env::temp_dir().join(format!("aether-ws-unlock-vault-{}", Uuid::new_v4()));
     let _ = std::fs::create_dir_all(&vault_dir);
-    let mut vault = aether_vault::PasswordVault::new(vault_dir.join("vault.json"));
+    let vault_path = vault_dir.join("vault.enc.json");
+    let mut vault = aether_vault::PasswordVault::new(vault_path.clone());
     vault.setup("StrongMaster!2026").unwrap();
     vault.lock();
+    assert!(!vault.is_unlocked());
 
     assert!(resolve_workspace_unlock_outcome(
         BiometricOutcome::Unavailable,
         Some("WrongPassword!"),
-        |pw| vault.unlock(pw)
+        |pw| super::handlers_lock_routing::verify_vault_master_password_without_unlocking(
+            &vault_path,
+            &mut vault,
+            pw,
+        )
     )
     .is_err());
     assert!(!vault.is_unlocked());
@@ -243,11 +250,16 @@ fn biometric_unavailable_fails_closed_without_verified_vault_password() {
         resolve_workspace_unlock_outcome(
             BiometricOutcome::Unavailable,
             Some("StrongMaster!2026"),
-            |pw| vault.unlock(pw)
+            |pw| super::handlers_lock_routing::verify_vault_master_password_without_unlocking(
+                &vault_path,
+                &mut vault,
+                pw,
+            )
         ),
         Ok("vault-password-fallback")
     );
-    assert!(vault.is_unlocked());
+    // Live vault MUST remain locked after workspace unlock fallback verification!
+    assert!(!vault.is_unlocked());
 
     let _ = std::fs::remove_dir_all(&vault_dir);
 }
@@ -351,6 +363,7 @@ fn biometric_auto_lock_seeds_lazily_and_locks_after_idle_minutes() {
     use super::handlers_lock_routing::collect_auto_lock_due_workspaces;
     use aether_core::models::Workspace;
     use std::collections::HashMap;
+    use std::time::{Duration, Instant};
 
     let ws = Workspace {
         id: "ws-bio".into(),
@@ -370,21 +383,105 @@ fn biometric_auto_lock_seeds_lazily_and_locks_after_idle_minutes() {
         routing_rules: Vec::new(),
     };
     let mut times = HashMap::new();
-    // First observation seeds timer instead of locking immediately.
+    let t0 = Instant::now();
+    // First observation seeds monotonic timer instead of locking immediately.
     assert!(
-        collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000).is_empty()
+        collect_auto_lock_due_workspaces(None, std::slice::from_ref(&ws), &mut times, t0)
+            .is_empty()
     );
-    assert_eq!(times.get("ws-bio").copied(), Some(10_000));
+    assert_eq!(times.get(&(None, "ws-bio".to_string())).copied(), Some(t0));
     // Before 5 minutes, stays unlocked.
     assert!(collect_auto_lock_due_workspaces(
+        None,
         std::slice::from_ref(&ws),
         &mut times,
-        10_000 + 299_999
+        t0 + Duration::from_secs(299)
     )
     .is_empty());
     // At 5 minutes, marked due for lock.
     assert_eq!(
-        collect_auto_lock_due_workspaces(&[ws], &mut times, 10_000 + 300_000),
+        collect_auto_lock_due_workspaces(None, &[ws], &mut times, t0 + Duration::from_secs(300)),
         vec!["ws-bio".to_string()]
     );
+}
+
+#[test]
+fn blur_lock_skips_same_process_or_active_prompt_and_validates_auto_lock_minutes() {
+    use super::handlers_crud::{
+        parse_optional_biometric_auto_lock_minutes, MAX_BIOMETRIC_AUTO_LOCK_MINUTES,
+    };
+    use super::handlers_lock_routing::should_skip_blur_biometric_lock;
+
+    assert!(should_skip_blur_biometric_lock(true, false));
+    assert!(should_skip_blur_biometric_lock(false, true));
+    assert!(should_skip_blur_biometric_lock(true, true));
+    assert!(!should_skip_blur_biometric_lock(false, false));
+
+    assert_eq!(
+        parse_optional_biometric_auto_lock_minutes(&json!({})),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_optional_biometric_auto_lock_minutes(&json!({ "biometricAutoLockMinutes": null })),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_optional_biometric_auto_lock_minutes(&json!({ "biometricAutoLockMinutes": 0 })),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        parse_optional_biometric_auto_lock_minutes(&json!({ "biometricAutoLockMinutes": 15 })),
+        Ok(Some(15))
+    );
+    assert_eq!(
+        parse_optional_biometric_auto_lock_minutes(&json!({ "biometricAutoLockMinutes": 99_999 })),
+        Ok(Some(MAX_BIOMETRIC_AUTO_LOCK_MINUTES))
+    );
+    assert!(
+        parse_optional_biometric_auto_lock_minutes(&json!({ "biometricAutoLockMinutes": -1 }))
+            .is_err()
+    );
+    assert!(parse_optional_biometric_auto_lock_minutes(
+        &json!({ "biometricAutoLockMinutes": -1.5 })
+    )
+    .is_err());
+    assert!(parse_optional_biometric_auto_lock_minutes(
+        &json!({ "biometricAutoLockMinutes": "10" })
+    )
+    .is_err());
+}
+
+#[test]
+fn apply_workspace_route_mode_fails_closed_when_tunnel_missing_for_non_direct() {
+    use crate::app_runtime::AppRuntime;
+    use crate::browser::BrowserEngine;
+    use aether_tunnel::WorkspaceRouteMode;
+    use std::sync::Arc;
+
+    let temp_dir = std::env::temp_dir().join(format!("aether-ws-tunnel-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let mut builder =
+        tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let event_loop = builder.build();
+    let proxy = event_loop.create_proxy();
+    let runtime = AppRuntime::initialize(temp_dir.clone(), proxy.clone(), false);
+    let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+    engine.tunnel = None;
+
+    assert!(engine
+        .apply_workspace_route_mode_to_tunnel("ws-default", WorkspaceRouteMode::Direct)
+        .is_ok());
+    assert!(engine
+        .apply_workspace_route_mode_to_tunnel("ws-default", WorkspaceRouteMode::Tor)
+        .is_err());
+    assert!(engine
+        .apply_workspace_route_mode_to_tunnel("ws-default", WorkspaceRouteMode::CustomProxy)
+        .is_err());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

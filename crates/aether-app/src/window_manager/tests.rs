@@ -138,7 +138,12 @@ fn chrome_boot_script_sets_theme_mica_modifiers_and_boot_payload() {
     assert!(script.contains("\"micaBackdrop\":true"));
     assert!(script.contains("\"highContrast\":true"));
     assert!(script.contains("\"isPrivate\":false"));
+    assert!(script.contains("\"ecoMode\":\"ultra-eco\""));
     assert!(script.contains("\"mode\":\"ultra-eco\""));
+    assert!(script.contains("\"accentId\":\"emerald\""));
+    assert!(script.contains("\"customAccentHex\":\"\""));
+    assert!(script.contains("\"studioPalette\":{"));
+    assert!(script.contains("\"language\":"));
     // Normalized when tabLayout is horizontal + chromeStyle is spatial
     assert!(script.contains("\"chromeStyle\":\"island\""));
     assert!(script.contains("setAttribute('data-theme',b.theme)"));
@@ -160,16 +165,32 @@ fn resolve_boot_accent_hex_defaults_to_cobalt_per_polarity_and_keeps_indigo_expl
     assert_eq!(resolve_boot_accent_hex("COBALT", ""), "#5b8def");
     assert_eq!(resolve_boot_accent_hex("", ""), "#5b8def");
     assert_eq!(resolve_boot_accent_hex("unknown", ""), "#5b8def");
-    assert_eq!(resolve_boot_accent_hex("indigo", ""), "#6366f1");
+    assert_eq!(resolve_boot_accent_hex("indigo", ""), "#818cf8");
     assert_eq!(resolve_boot_accent_hex("custom", "#AABBCC"), "#aabbcc");
-    assert_eq!(
-        resolve_boot_accent_hex_for_polarity("cobalt", "", false),
-        "#2563eb"
-    );
-    assert_eq!(
-        resolve_boot_accent_hex_for_polarity("cobalt", "", true),
-        "#5b8def"
-    );
+
+    let expected_presets = [
+        ("cobalt", "#5b8def", "#2563eb"),
+        ("indigo", "#818cf8", "#4338ca"),
+        ("emerald", "#10b981", "#047857"),
+        ("cyan", "#06b6d4", "#0e7490"),
+        ("violet", "#a78bfa", "#6d28d9"),
+        ("rose", "#f43f5e", "#be123c"),
+        ("amber", "#f59e0b", "#b45309"),
+        ("sky", "#0ea5e9", "#0369a1"),
+        ("teal", "#14b8a6", "#0f766e"),
+    ];
+    for (id, dark_hex, light_hex) in expected_presets {
+        assert_eq!(
+            resolve_boot_accent_hex_for_polarity(id, "", true),
+            dark_hex,
+            "dark mismatch for {id}"
+        );
+        assert_eq!(
+            resolve_boot_accent_hex_for_polarity(id, "", false),
+            light_hex,
+            "light mismatch for {id}"
+        );
+    }
 
     let dark_settings = BrowserSettings {
         theme: "dark".into(),

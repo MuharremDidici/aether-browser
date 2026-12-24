@@ -447,6 +447,32 @@ fn crx3_signature_verification_accepts_valid_ed25519_and_p256_and_rejects_tamper
         sig.to_der().as_bytes().to_vec()
     });
     assert!(verify_crx_signature(&wrong_oid_crx).is_err());
+
+    // 8. PublisherKeyPin enforcement (EcdsaP256 SPKI & SEC1, Ed25519, mismatch rejection)
+    use super::{verify_crx_publisher_signature, PublisherKeyPin};
+    assert!(
+        verify_crx_publisher_signature(&spki_crx, &PublisherKeyPin::EcdsaP256(spki.clone()))
+            .is_ok()
+    );
+    assert!(verify_crx_publisher_signature(
+        &spki_crx,
+        &PublisherKeyPin::EcdsaP256(p256_pk.as_bytes().to_vec())
+    )
+    .is_ok());
+    let other_p256_sk = p256::ecdsa::SigningKey::from_slice(&[0x44u8; 32]).unwrap();
+    let other_p256_pk = other_p256_sk.verifying_key().to_encoded_point(false);
+    assert!(verify_crx_publisher_signature(
+        &spki_crx,
+        &PublisherKeyPin::EcdsaP256(other_p256_pk.as_bytes().to_vec())
+    )
+    .is_err());
+    assert!(
+        verify_crx_publisher_signature(&valid_ed_crx, &PublisherKeyPin::Ed25519(ed_pk)).is_ok()
+    );
+    assert!(
+        verify_crx_publisher_signature(&valid_ed_crx, &PublisherKeyPin::Ed25519([0x99u8; 32]))
+            .is_err()
+    );
 }
 
 #[test]
@@ -457,6 +483,10 @@ fn zip_rejects_windows_reserved_device_names_and_handles_offset_overflow() {
     let dest = temp_test_dir("reserved_names");
     for bad_name in [
         "CON",
+        "CONIN$",
+        "CONOUT$",
+        "sub/conin$.txt",
+        "conout$.js",
         "sub/NUL.txt",
         "COM1.json",
         "lpt9",
@@ -474,5 +504,43 @@ fn zip_rejects_windows_reserved_device_names_and_handles_offset_overflow() {
             "expected reserved/invalid Windows filename '{bad_name}' to be rejected"
         );
     }
+
+    // Reject exact and case-colliding duplicate Central Directory entries.
+    let dup_exact = build_test_zip(&[
+        ZipEntrySpec {
+            name: "manifest.json",
+            data: b"{}",
+            deflate: false,
+            external_attrs: 0,
+        },
+        ZipEntrySpec {
+            name: "manifest.json",
+            data: b"{\"evil\":true}",
+            deflate: false,
+            external_attrs: 0,
+        },
+    ]);
+    assert!(extract_extension_archive(&dup_exact, &dest)
+        .unwrap_err()
+        .contains("Duplicate"));
+
+    let dup_case = build_test_zip(&[
+        ZipEntrySpec {
+            name: "manifest.json",
+            data: b"{}",
+            deflate: false,
+            external_attrs: 0,
+        },
+        ZipEntrySpec {
+            name: "Manifest.JSON",
+            data: b"{\"evil\":true}",
+            deflate: false,
+            external_attrs: 0,
+        },
+    ]);
+    assert!(extract_extension_archive(&dup_case, &dest)
+        .unwrap_err()
+        .contains("Duplicate"));
+
     let _ = fs::remove_dir_all(&dest);
 }

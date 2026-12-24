@@ -16,6 +16,47 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use tao::window::Window;
 
+/// Merges a partial JSON patch onto `prev` `BrowserSettings`, preserving redacted `ai_api_key`
+/// when omitted and explicitly clearing `feature_capabilities_override` to `None` when the patch
+/// passes `"featureCapabilitiesOverride": null`.
+pub(crate) fn apply_browser_settings_patch(
+    prev: &BrowserSettings,
+    patch: Option<&Value>,
+) -> Result<(BrowserSettings, Option<String>), String> {
+    let patch_obj = patch.and_then(Value::as_object);
+    let explicit_key_patch = patch_obj
+        .and_then(|o| o.get("aiApiKey"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let explicit_clear_feature_override = patch_obj
+        .and_then(|o| o.get("featureCapabilitiesOverride"))
+        .is_some_and(Value::is_null);
+
+    let mut current = serde_json::to_value(prev).unwrap_or(json!({}));
+    merge_json_object_patch(&mut current, patch, "BrowserSettings")?;
+    if explicit_clear_feature_override {
+        if let Some(map) = current.as_object_mut() {
+            map.remove("featureCapabilitiesOverride");
+        }
+    }
+    let mut next = serde_json::from_value::<BrowserSettings>(current)
+        .map_err(|e| format!("Invalid BrowserSettings payload: {e}"))?;
+    if explicit_clear_feature_override
+        || next
+            .feature_capabilities_override
+            .as_ref()
+            .is_some_and(Value::is_null)
+    {
+        next.feature_capabilities_override = None;
+    }
+    if explicit_key_patch.is_none() {
+        next.ai_api_key = prev.ai_api_key.clone();
+    }
+    next.resource_limiter = next.resource_limiter.clone().clamped();
+    next.tunnel = next.tunnel.clone().sanitized();
+    Ok((next, explicit_key_patch))
+}
+
 /// Returns `true` when `theme` or any `theme_schedule_*` field changed between `prev` and `next`.
 pub(crate) fn theme_or_schedule_changed(prev: &BrowserSettings, next: &BrowserSettings) -> bool {
     prev.theme != next.theme
@@ -87,21 +128,8 @@ impl BrowserEngine {
         &self,
         patch: Option<&Value>,
     ) -> Result<(BrowserSettings, BrowserSettings, Option<String>), String> {
-        let explicit_key_patch = patch
-            .and_then(|v| v.as_object())
-            .and_then(|o| o.get("aiApiKey"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         let prev = self.storage_lock().settings();
-        let mut current = serde_json::to_value(&prev).unwrap_or(json!({}));
-        merge_json_object_patch(&mut current, patch, "BrowserSettings")?;
-        let mut next = serde_json::from_value::<BrowserSettings>(current)
-            .map_err(|e| format!("Invalid BrowserSettings payload: {e}"))?;
-        if explicit_key_patch.is_none() {
-            next.ai_api_key = prev.ai_api_key.clone();
-        }
-        next.resource_limiter = next.resource_limiter.clone().clamped();
-        next.tunnel = next.tunnel.clone().sanitized();
+        let (next, explicit_key_patch) = apply_browser_settings_patch(&prev, patch)?;
 
         // Validate and apply DoH changes atomically before mutating other subsystems.
         if prev.shield != next.shield
@@ -270,10 +298,17 @@ impl BrowserEngine {
                 webview2_hooks::apply_user_agent_preset(wv, &ipc_safe.user_agent_preset);
             }
         }
-        if prev.global_launcher_enabled != ipc_safe.global_launcher_enabled {
+        if prev.global_launcher_enabled != ipc_safe.global_launcher_enabled
+            || prev.shortcut_overrides.get("tools.globalLauncher")
+                != ipc_safe.shortcut_overrides.get("tools.globalLauncher")
+        {
             crate::window_subclass::sync_global_launcher_hotkey(
                 window,
                 ipc_safe.global_launcher_enabled,
+                ipc_safe
+                    .shortcut_overrides
+                    .get("tools.globalLauncher")
+                    .map(String::as_str),
             );
         }
         self.sync_download_settings();
@@ -605,5 +640,37 @@ impl BrowserEngine {
                 }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_browser_settings_patch;
+    use aether_core::models::BrowserSettings;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_null_feature_capabilities_override_clears_to_none() {
+        let prev = BrowserSettings {
+            feature_capabilities_override: Some(json!({
+                "glanceEnabled": false,
+                "splitMaxPanes": 3
+            })),
+            ..Default::default()
+        };
+
+        // Unrelated patch preserves existing override
+        let (kept, _) =
+            apply_browser_settings_patch(&prev, Some(&json!({ "theme": "nord" }))).unwrap();
+        assert_eq!(kept.theme, "nord");
+        assert!(kept.feature_capabilities_override.is_some());
+
+        // Explicit null clears feature_capabilities_override to None
+        let (cleared, _) = apply_browser_settings_patch(
+            &prev,
+            Some(&json!({ "featureCapabilitiesOverride": null })),
+        )
+        .unwrap();
+        assert!(cleared.feature_capabilities_override.is_none());
     }
 }

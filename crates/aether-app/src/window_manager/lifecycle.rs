@@ -41,7 +41,13 @@ impl WindowManagerState {
         } else {
             "Aether Browser"
         };
-        let (mica_requested, initial_theme, theme_modifiers, global_launcher_enabled) = self
+        let (
+            mica_requested,
+            initial_theme,
+            theme_modifiers,
+            global_launcher_enabled,
+            global_launcher_override,
+        ) = self
             .runtime
             .storage
             .lock()
@@ -57,6 +63,7 @@ impl WindowManagerState {
                     theme,
                     compositor::theme_modifiers_from_settings(cfg, is_private_window),
                     cfg.global_launcher_enabled,
+                    cfg.shortcut_overrides.get("tools.globalLauncher").cloned(),
                 )
             })
             .unwrap_or_else(|_| {
@@ -66,6 +73,7 @@ impl WindowManagerState {
                     "dark".into(),
                     compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
                     true,
+                    None,
                 )
             });
         let mica_active =
@@ -129,7 +137,11 @@ impl WindowManagerState {
             mica_requested,
         );
         window_subclass::install_frameless_subclasses(&window);
-        window_subclass::sync_global_launcher_hotkey(&window, global_launcher_enabled);
+        window_subclass::sync_global_launcher_hotkey(
+            &window,
+            global_launcher_enabled,
+            global_launcher_override.as_deref(),
+        );
         // Reveal the HWND immediately with the theme-matched GDI brush already painted so
         // cold visibility stays well inside the UI E2E latency budget with zero white flash,
         // and without forcing DWM Mica behind an opaque window when `mica_active == false`.
@@ -464,15 +476,25 @@ impl WindowManagerState {
         if is_app_quit || is_last_window {
             window_subclass::unregister_global_launcher_hotkey();
         } else {
-            let launcher_enabled = self
+            let (launcher_enabled, launcher_override) = self
                 .runtime
                 .storage
                 .lock()
-                .map(|s| s.settings_ref().global_launcher_enabled)
-                .unwrap_or(false);
+                .map(|s| {
+                    let cfg = s.settings_ref();
+                    (
+                        cfg.global_launcher_enabled,
+                        cfg.shortcut_overrides.get("tools.globalLauncher").cloned(),
+                    )
+                })
+                .unwrap_or((false, None));
             if launcher_enabled {
                 if let Some(remaining) = self.windows.values().next() {
-                    window_subclass::sync_global_launcher_hotkey(&remaining.window, true);
+                    window_subclass::sync_global_launcher_hotkey(
+                        &remaining.window,
+                        true,
+                        launcher_override.as_deref(),
+                    );
                 }
             }
         }

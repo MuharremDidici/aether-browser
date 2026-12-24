@@ -8,6 +8,39 @@ use serde_json::{json, Value};
 use tao::window::Window;
 use uuid::Uuid;
 
+pub(super) const MAX_BIOMETRIC_AUTO_LOCK_MINUTES: u32 = 1440;
+
+/// Validates `biometricAutoLockMinutes` from a `workspace:update` patch:
+/// rejects negative values and non-integers, and caps valid positive integers to `0..=1440`.
+pub(super) fn parse_optional_biometric_auto_lock_minutes(
+    patch: &Value,
+) -> Result<Option<u32>, String> {
+    let Some(val) = patch.get("biometricAutoLockMinutes") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if let Some(signed) = val.as_i64() {
+        if signed < 0 {
+            return Err(format!(
+                "Invalid biometricAutoLockMinutes: negative value {signed} is not allowed (valid range 0..={MAX_BIOMETRIC_AUTO_LOCK_MINUTES})"
+            ));
+        }
+        return Ok(Some(
+            (signed as u64).min(u64::from(MAX_BIOMETRIC_AUTO_LOCK_MINUTES)) as u32,
+        ));
+    }
+    if let Some(unsigned) = val.as_u64() {
+        return Ok(Some(
+            unsigned.min(u64::from(MAX_BIOMETRIC_AUTO_LOCK_MINUTES)) as u32,
+        ));
+    }
+    Err(format!(
+        "Invalid biometricAutoLockMinutes: expected non-negative integer in 0..={MAX_BIOMETRIC_AUTO_LOCK_MINUTES}"
+    ))
+}
+
 /// Validates `externalAgentPolicy` against the canonical workspace policy allowlist.
 /// Private workspaces are ALWAYS forced to `"blocked"`.
 pub(super) fn sanitize_external_agent_policy(raw: &str, is_private: bool) -> Option<&'static str> {
@@ -140,6 +173,11 @@ impl BrowserEngine {
                         Ok(mode) => mode,
                         Err(e) => return Some(Err(e)),
                     };
+                let parsed_biometric_auto_lock_minutes =
+                    match parse_optional_biometric_auto_lock_minutes(&patch) {
+                        Ok(mins) => mins,
+                        Err(e) => return Some(Err(e)),
+                    };
                 if target_is_private.is_some() {
                     if let Some(mode) = parsed_route_mode {
                         if let Err(e) = self.apply_workspace_route_mode_to_tunnel(&id, mode) {
@@ -197,11 +235,8 @@ impl BrowserEngine {
                                 .filter(|s| !s.is_empty())
                                 .map(String::from);
                         }
-                        if let Some(mins) = patch
-                            .get("biometricAutoLockMinutes")
-                            .and_then(|v| v.as_u64())
-                        {
-                            w.biometric_auto_lock_minutes = mins.min(u64::from(u32::MAX)) as u32;
+                        if let Some(mins) = parsed_biometric_auto_lock_minutes {
+                            w.biometric_auto_lock_minutes = mins;
                         }
                         if let Some(lock_blur) =
                             patch.get("biometricLockOnBlur").and_then(|v| v.as_bool())

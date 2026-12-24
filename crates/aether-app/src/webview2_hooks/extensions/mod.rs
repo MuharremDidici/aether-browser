@@ -58,6 +58,8 @@ pub use crx::{
 };
 #[cfg(test)]
 pub use crx::{chromium_id_from_public_key, strip_crx_header};
+#[allow(unused_imports)]
+pub use crx::{verify_crx_publisher_signature, PublisherKeyPin};
 pub use manifest::{parse_manifest_json, select_best_extension_icon};
 #[allow(unused_imports)]
 #[cfg(not(target_os = "windows"))]

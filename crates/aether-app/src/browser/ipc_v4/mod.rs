@@ -1,0 +1,342 @@
+//! v4 backend IPC handlers: Glance, Aether Pilot (`PilotSlot` / Pure mode),
+//! external MCP bridge, async Boost CSS generation, PWA installs, Aether Mods,
+//! and Tab Folders / Today archive.
+
+mod boost_pwa_mods;
+mod folders_archive;
+mod mcp_ax;
+mod mcp_classify;
+mod pilot_core;
+
+#[cfg(test)]
+mod tests;
+
+pub use mcp_classify::{DeferredMcpAction, DeferredMcpCommand};
+
+pub(super) use boost_pwa_mods::load_installed_pwas;
+pub(super) use folders_archive::load_tab_folders;
+pub(super) use mcp_classify::{
+    cache_ax_snapshot, get_cached_ax_snapshot, parse_mcp_external_policy,
+};
+pub(super) use pilot_core::ai_posture_to_pilot;
+
+use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
+use aether_core::models::now_millis;
+use aether_pilot::{classify_action, ActionKind, CheckpointGrant};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::sync::mpsc::Sender;
+use tao::window::Window;
+
+const ERR_CHECKPOINT_REQUIRED: i64 = -32004;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlanceState {
+    pub is_open: bool,
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tab_id: Option<String>,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
+    pub opened_at: u64,
+}
+
+impl GlanceState {
+    fn to_ipc_json(&self) -> Value {
+        json!({
+            "open": self.is_open,
+            "isOpen": self.is_open,
+            "url": self.url,
+            "title": self.title,
+            "sourceTabId": self.parent_tab_id,
+            "parentTabId": self.parent_tab_id,
+            "workspaceId": self.workspace_id,
+            "faviconUrl": self.favicon_url,
+            "openedAt": self.opened_at,
+            "loading": false,
+        })
+    }
+
+    fn closed_ipc_json() -> Value {
+        json!({
+            "open": false,
+            "isOpen": false,
+            "url": Value::Null,
+            "title": Value::Null,
+            "sourceTabId": Value::Null,
+            "parentTabId": Value::Null,
+            "workspaceId": Value::Null,
+            "faviconUrl": Value::Null,
+            "loading": false,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct PendingCheckpoint {
+    pub grant: CheckpointGrant,
+    pub tab_id: String,
+    pub origin: String,
+    pub action_kind: ActionKind,
+    pub dom_hash: [u8; 32],
+    pub summary: String,
+    pub target_label: Option<String>,
+    pub responder: Option<Sender<bool>>,
+    pub deferred_mcp: Option<DeferredMcpAction>,
+    pub pilot_run_id: Option<String>,
+}
+
+impl PendingCheckpoint {
+    pub fn to_challenge_json(&self) -> Value {
+        let mut obj = json!({
+            "id": self.grant.grant_id,
+            "tabId": self.tab_id,
+            "origin": self.origin,
+            "actionKind": format!("{:?}", self.action_kind),
+            "riskTier": classify_action(self.action_kind) as u8,
+            "summary": self.summary,
+            "domNodeHash": bytes_to_hex(&self.dom_hash),
+            "createdAt": self.grant.issued_at_unix.saturating_mul(1000),
+            "expiresAt": self.grant.expires_at_unix.saturating_mul(1000),
+        });
+        if let Some(ref label) = self.target_label {
+            obj["targetLabel"] = json!(label);
+        }
+        obj
+    }
+}
+
+pub(super) fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+impl BrowserEngine {
+    pub(super) fn handle_ipc_v4_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "pilot:generate-boost" => Some(self.handle_pilot_generate_boost_deferred(msg)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn handle_ipc_v4(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+        window: &Window,
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            // --- Glance ---
+            "glance:open" => self.handle_glance_open(args),
+            "glance:close" => self.handle_glance_close(),
+            "glance:promote-to-tab" => self.handle_glance_promote_to_tab(args, window),
+            "glance:promote-to-split" => self.handle_glance_promote_to_split(args, window),
+
+            // --- Aether Pilot & Pure Mode ---
+            "pilot:set-posture" => self.handle_pilot_set_posture(args),
+            "pilot:get-status" => Ok(self.pilot_status_json()),
+            "pilot:checkpoint-approve" => self.handle_pilot_checkpoint_approve(args, window),
+            "pilot:checkpoint-reject" => self.handle_pilot_checkpoint_reject(args),
+            "pilot:tidy-tabs" => self.handle_pilot_tidy_tabs(args),
+            "pilot:memory-list" => self.handle_pilot_memory_list(args),
+            "pilot:memory-upsert" => self.handle_pilot_memory_upsert(args),
+            "pilot:memory-delete" => self.handle_pilot_memory_delete(args),
+            "pilot:run-start" => self.handle_pilot_run_start(args),
+            "pilot:run-cancel" => self.handle_pilot_run_cancel(args),
+            "pilot:run-status" => self.handle_pilot_run_status(args),
+            "pilot:skills-list" => Ok(self.handle_pilot_skills_list()),
+            "pilot:skills-upsert" => Ok(self.handle_pilot_skills_upsert(args)),
+            "pilot:skills-delete" => Ok(self.handle_pilot_skills_delete(args)),
+            "pilot:skills-run" => Ok(self.handle_pilot_skills_run(args, Some(window))),
+            "pilot:tasks-list" => Ok(self.handle_pilot_tasks_list()),
+            "pilot:tasks-upsert" => Ok(self.handle_pilot_tasks_upsert(args)),
+            "pilot:tasks-delete" => Ok(self.handle_pilot_tasks_delete(args)),
+            "pilot:tasks-pause" => Ok(self.handle_pilot_tasks_pause(args)),
+
+            // --- Aether Work ---
+            "work:expedition-start" => Ok(self.handle_work_expedition_start(args, Some(window))),
+            "work:expedition-cancel" => Ok(self.handle_work_expedition_cancel(args)),
+            "work:canvas-get" => Ok(self.handle_work_canvas_get(args)),
+            "work:canvas-export-md" => Ok(self.handle_work_canvas_export_md(args)),
+
+            // --- PWA ---
+            "pwa:list" => Ok(json!(self.installed_pwas)),
+            "pwa:inspect-manifest" => self.handle_pwa_inspect_manifest(args),
+            "pwa:install-app" => self.handle_pwa_install_app(args),
+            "pwa:launch-app" => self.handle_pwa_launch_app(args),
+            "pwa:remove-app" => self.handle_pwa_remove_app(args),
+
+            // --- Aether Mods ---
+            "mods:list" => {
+                let mods = self.storage_lock().settings_ref().aether_mods.clone();
+                Ok(json!(mods))
+            }
+            "mods:save" => self.handle_mods_save(args),
+            "mods:toggle" => self.handle_mods_toggle(args),
+            "mods:remove" => self.handle_mods_remove(args),
+
+            // --- Tab Folders & Today ---
+            "folders:upsert" => self.handle_folders_upsert(args),
+            "folders:delete" => self.handle_folders_delete(args),
+            "tabs:archive-today" => self.handle_tabs_archive_today(args, window),
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    fn handle_glance_open(&mut self, args: &[Value]) -> Result<Value, String> {
+        let obj = args.first().and_then(|v| v.as_object());
+        let raw_url = obj
+            .and_then(|o| o.get("url").and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .unwrap_or_else(|| arg_str(args, 0));
+        let Some(clean_url) = self.sanitize_and_validate_url(raw_url) else {
+            return Err("Invalid or blocked Glance URL".to_string());
+        };
+        let parent_tab_id = obj
+            .and_then(|o| {
+                o.get("parentTabId")
+                    .or_else(|| o.get("sourceTabId"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(String::from)
+            .or_else(|| self.tab_state.active_tab_id.clone());
+        let workspace_id = obj
+            .and_then(|o| o.get("workspaceId").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| {
+                parent_tab_id
+                    .as_deref()
+                    .and_then(|pid| self.tabs.iter().find(|t| t.id == pid))
+                    .map(|t| t.workspace_id.clone())
+            })
+            .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let title = obj
+            .and_then(|o| o.get("title").and_then(|v| v.as_str()))
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| clean_url.clone());
+        let favicon_url = obj
+            .and_then(|o| o.get("faviconUrl").and_then(|v| v.as_str()))
+            .map(String::from);
+
+        let state = GlanceState {
+            is_open: true,
+            url: clean_url,
+            title,
+            parent_tab_id,
+            workspace_id,
+            favicon_url,
+            opened_at: now_millis(),
+        };
+        let ipc_state = state.to_ipc_json();
+        self.glance = Some(state);
+        self.emit("event:glance-updated", ipc_state.clone());
+        Ok(json!({ "ok": true, "glance": ipc_state }))
+    }
+
+    fn handle_glance_close(&mut self) -> Result<Value, String> {
+        self.glance = None;
+        let closed = GlanceState::closed_ipc_json();
+        self.emit("event:glance-updated", closed.clone());
+        Ok(json!({ "ok": true, "glance": closed }))
+    }
+
+    fn handle_glance_promote_to_tab(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
+        let obj = args.first().and_then(|v| v.as_object());
+        let active_glance = self.glance.clone();
+        let raw_url = obj
+            .and_then(|o| o.get("url").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| active_glance.as_ref().map(|g| g.url.clone()))
+            .ok_or_else(|| "No active Glance preview to promote".to_string())?;
+        let Some(url) = self.sanitize_and_validate_url(raw_url) else {
+            return Err("Invalid Glance URL".to_string());
+        };
+        let ws_id = obj
+            .and_then(|o| o.get("workspaceId").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| active_glance.as_ref().map(|g| g.workspace_id.clone()))
+            .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let parent_id = active_glance.and_then(|g| g.parent_tab_id);
+        let tab = self.create_tab(
+            Some(url),
+            Some(ws_id),
+            parent_id,
+            true,
+            false,
+            None,
+            None,
+            window,
+        );
+        self.glance = None;
+        self.emit("event:glance-updated", GlanceState::closed_ipc_json());
+        Ok(json!({ "ok": true, "tab": tab }))
+    }
+
+    fn handle_glance_promote_to_split(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
+        let obj = args.first().and_then(|v| v.as_object());
+        let active_glance = self.glance.clone();
+        let raw_url = obj
+            .and_then(|o| o.get("url").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| active_glance.as_ref().map(|g| g.url.clone()))
+            .ok_or_else(|| "No active Glance preview to promote".to_string())?;
+        let Some(url) = self.sanitize_and_validate_url(raw_url) else {
+            return Err("Invalid Glance URL".to_string());
+        };
+        let left_id = obj
+            .and_then(|o| o.get("leftTabId").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| active_glance.as_ref().and_then(|g| g.parent_tab_id.clone()))
+            .or_else(|| self.tab_state.active_tab_id.clone())
+            .ok_or_else(|| "No left tab available for split promotion".to_string())?;
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == left_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+        let ws_id = obj
+            .and_then(|o| o.get("workspaceId").and_then(|v| v.as_str()))
+            .map(String::from)
+            .or_else(|| active_glance.as_ref().map(|g| g.workspace_id.clone()))
+            .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+
+        let right_tab = self.create_tab(
+            Some(url),
+            Some(ws_id),
+            Some(left_id.clone()),
+            false,
+            false,
+            Some(is_private),
+            None,
+            window,
+        );
+        self.glance = None;
+        self.emit("event:glance-updated", GlanceState::closed_ipc_json());
+        let split_res = self
+            .handle_split_ipc(
+                "split:enable",
+                &[json!(left_id), json!(right_tab.id.clone())],
+                window,
+            )
+            .unwrap_or_else(|| Err("Split handler unavailable".to_string()))?;
+        Ok(json!({ "ok": true, "tab": right_tab, "splitView": split_res }))
+    }
+}

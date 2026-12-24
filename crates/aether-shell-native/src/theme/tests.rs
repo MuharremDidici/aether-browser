@@ -170,7 +170,8 @@ fn private_and_high_contrast_modifiers_match_index_css_and_wcag_aaa() {
     assert_eq!(hc_light.bg, Rgb8::new(0xFF, 0xFF, 0xFF));
     assert_eq!(hc_light.dwm_bg_colorref, 0x00FF_FFFF);
     assert_eq!(hc_light.text, Rgb8::new(0x00, 0x00, 0x00));
-    assert_eq!(hc_light.accent, DEFAULT_LIGHT_ACCENT);
+    assert_eq!(hc_light.accent, Rgb8::new(0x12, 0x31, 0x80));
+    assert!(wcag_contrast_ratio(hc_light.accent, hc_light.bg) >= 11.0);
 
     let hc_dark = ThemePalette::resolve(
         ThemePreset::Nord,
@@ -181,7 +182,8 @@ fn private_and_high_contrast_modifiers_match_index_css_and_wcag_aaa() {
     assert_eq!(hc_dark.dwm_bg_colorref, 0x0000_0000);
     assert_eq!(hc_dark.surface, Rgb8::new(0x08, 0x08, 0x0A));
     assert_eq!(hc_dark.text, Rgb8::new(0xFF, 0xFF, 0xFF));
-    assert_eq!(hc_dark.accent, DEFAULT_DARK_ACCENT);
+    assert_eq!(hc_dark.accent, Rgb8::new(0x93, 0xC5, 0xFD));
+    assert!(wcag_contrast_ratio(hc_dark.accent, hc_dark.bg) >= 11.0);
 
     // High-Contrast AAA >= 7:1 across every preset + private override combination
     let all_presets = [
@@ -198,6 +200,10 @@ fn private_and_high_contrast_modifiers_match_index_css_and_wcag_aaa() {
             let p = ThemePalette::resolve(preset, ThemeModifiers::new(priv_ov, true, false));
             assert!(wcag_contrast_ratio(p.text, p.bg) >= 7.0);
             assert!(wcag_contrast_ratio(p.text, p.surface) >= 7.0);
+            assert!(
+                wcag_contrast_ratio(p.accent, p.bg) >= 7.0,
+                "preset={preset:?} priv={priv_ov:?} high-contrast accent/bg must pass AAA >= 7:1"
+            );
         }
     }
 }
@@ -240,20 +246,43 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
     ];
     for preset in presets {
         for priv_ov in [PrivateOverride::Disabled, PrivateOverride::Enabled] {
-            let mods = ThemeModifiers::new(priv_ov, false, false);
-            let tokens = ShellThemeTokens::resolve(preset, mods);
-            let palette = ThemePalette::resolve(preset, mods);
-            assert!(!tokens.backdrop_blur, "preset={preset:?} priv={priv_ov:?}");
-            assert_eq!(Rgb8::from(tokens.bg), palette.bg, "bg mismatch");
-            assert_eq!(
-                Rgb8::from(tokens.surface),
-                palette.surface,
-                "surface mismatch"
-            );
-            assert_eq!(Rgb8::from(tokens.text), palette.text, "text mismatch");
-            assert_eq!(Rgb8::from(tokens.accent), palette.accent, "accent mismatch");
-            assert_eq!(tokens.dwm_bg_colorref, palette.dwm_bg_colorref);
-            assert!(wcag_contrast_ratio(tokens.accent_fg, tokens.accent) >= 4.5);
+            for high_contrast in [false, true] {
+                let mods = ThemeModifiers::new(priv_ov, high_contrast, false);
+                let tokens = ShellThemeTokens::resolve(preset, mods);
+                let palette = ThemePalette::resolve(preset, mods);
+                assert!(
+                    !tokens.backdrop_blur,
+                    "preset={preset:?} priv={priv_ov:?} hc={high_contrast}"
+                );
+                assert_eq!(
+                    Rgb8::from(tokens.bg),
+                    palette.bg,
+                    "bg mismatch preset={preset:?} priv={priv_ov:?} hc={high_contrast}"
+                );
+                assert_eq!(
+                    Rgb8::from(tokens.surface),
+                    palette.surface,
+                    "surface mismatch preset={preset:?} priv={priv_ov:?} hc={high_contrast}"
+                );
+                assert_eq!(
+                    Rgb8::from(tokens.text),
+                    palette.text,
+                    "text mismatch preset={preset:?} priv={priv_ov:?} hc={high_contrast}"
+                );
+                assert_eq!(
+                    Rgb8::from(tokens.accent),
+                    palette.accent,
+                    "accent mismatch preset={preset:?} priv={priv_ov:?} hc={high_contrast}"
+                );
+                assert_eq!(tokens.dwm_bg_colorref, palette.dwm_bg_colorref);
+                assert!(wcag_contrast_ratio(tokens.accent_fg, tokens.accent) >= 4.5);
+                if high_contrast {
+                    assert!(
+                        wcag_contrast_ratio(tokens.accent, tokens.bg) >= 7.0,
+                        "hc accent/bg AAA preset={preset:?} priv={priv_ov:?}"
+                    );
+                }
+            }
         }
     }
     let hc_light = ShellThemeTokens::resolve(
@@ -263,12 +292,36 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
     assert_eq!(Rgb8::from(hc_light.warning_fg), Rgb8::new(0x5C, 0x2D, 0x08));
     assert!(wcag_contrast_ratio(hc_light.warning_fg, hc_light.bg) >= 7.5);
 
+    let private_hc = ShellThemeTokens::resolve(
+        ThemePreset::Dark,
+        ThemeModifiers::new(PrivateOverride::Enabled, true, false),
+    );
+    assert_eq!(private_hc.border, super::Rgba8::rgba(221, 214, 254, 128));
+    assert_eq!(
+        private_hc.border_strong,
+        super::Rgba8::rgba(221, 214, 254, 217)
+    );
+    assert_eq!(
+        Rgb8::from(private_hc.danger_fg),
+        Rgb8::new(0xFE, 0xCD, 0xD3)
+    );
+    assert_eq!(
+        Rgb8::from(private_hc.warning_fg),
+        Rgb8::new(0xFE, 0xF0, 0x8A)
+    );
+    assert_eq!(
+        Rgb8::from(private_hc.success_fg),
+        Rgb8::new(0xA7, 0xF3, 0xD0)
+    );
+    assert_eq!(Rgb8::from(private_hc.info_fg), Rgb8::new(0xED, 0xE9, 0xFE));
+
     let nord = ShellThemeTokens::resolve(ThemePreset::Nord, ThemeModifiers::default());
     assert_eq!(Rgb8::from(nord.accent), Rgb8::new(0x7A, 0xA2, 0xF7));
     assert_eq!(Rgb8::from(nord.accent_hover), Rgb8::new(0x94, 0xB8, 0xFF));
     assert_eq!(nord.transition_ms, 160);
 
     let paper = ShellThemeTokens::resolve(ThemePreset::Paper, ThemeModifiers::default());
+    assert_eq!(Rgb8::from(paper.text_muted), Rgb8::new(0x52, 0x49, 0x3D));
     assert_eq!(paper.border, super::Rgba8::rgba(38, 30, 18, 24));
     assert_eq!(paper.border_strong, super::Rgba8::rgba(38, 30, 18, 48));
     assert_eq!(paper.transition_ms, 160);

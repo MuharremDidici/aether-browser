@@ -146,6 +146,15 @@ pub struct NodeBinding {
     pub role: String,
     /// Accessible name.
     pub name: String,
+    /// Optional input control type (`text`, `password`, `file`, `submit`, etc.).
+    #[serde(default)]
+    pub input_type: Option<String>,
+    /// Optional resolved link target (`href`) for anchor/area nodes.
+    #[serde(default)]
+    pub href: Option<String>,
+    /// Optional form submission target (`formAction` / `form.action`) for buttons/forms/inputs.
+    #[serde(default)]
+    pub form_action: Option<String>,
     /// Target click X coordinate.
     pub center_x: f32,
     /// Target click Y coordinate.
@@ -351,6 +360,9 @@ fn sanitize_recursive(
                 backend_node_id: node.backend_node_id,
                 role: node.role.clone(),
                 name: node.name.clone(),
+                input_type: node.input_type.clone(),
+                href: node.href.clone(),
+                form_action: node.form_action.clone(),
                 center_x: node.bounds.center_x(),
                 center_y: node.bounds.center_y(),
             },
@@ -441,5 +453,41 @@ mod tests {
         let mut swapped_type = base;
         swapped_type.input_type = Some("password".into());
         assert_ne!(base_hash, compute_dom_node_hash(&swapped_type, "0"));
+    }
+
+    #[test]
+    fn node_binding_captures_input_type_href_and_form_action_and_deserializes_legacy() {
+        let mut node = sample_node();
+        node.input_type = Some("submit".into());
+        node.href = Some("https://shop.example/checkout".into());
+        node.form_action = Some("https://shop.example/api/pay".into());
+
+        let tree = SanitizedAxTree::from_raw(&[node], &SanitizeConfig::default());
+        let binding = tree.resolve("e1").expect("interactive node gets handle e1");
+        assert_eq!(binding.input_type.as_deref(), Some("submit"));
+        assert_eq!(
+            binding.href.as_deref(),
+            Some("https://shop.example/checkout")
+        );
+        assert_eq!(
+            binding.form_action.as_deref(),
+            Some("https://shop.example/api/pay")
+        );
+
+        // Legacy serialized NodeBinding without optional metadata still deserializes cleanly.
+        let zero_hash = [0u8; 32];
+        let legacy_json = serde_json::json!({
+            "handle": "e1",
+            "dom_node_hash": zero_hash,
+            "backend_node_id": 7,
+            "role": "button",
+            "name": "OK",
+            "center_x": 10.0,
+            "center_y": 20.0
+        });
+        let legacy: NodeBinding = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy.input_type.is_none());
+        assert!(legacy.href.is_none());
+        assert!(legacy.form_action.is_none());
     }
 }

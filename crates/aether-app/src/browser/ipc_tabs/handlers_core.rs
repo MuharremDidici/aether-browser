@@ -407,6 +407,7 @@ impl BrowserEngine {
             "profiles": self.runtime.get_profiles(),
             "sidebar": sidebar,
             "vaultStatus": vault_status,
+            "installedPwas": self.installed_pwas,
         })
     }
 

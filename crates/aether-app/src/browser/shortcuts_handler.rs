@@ -136,11 +136,14 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
     matches!(
         shortcut_id,
         "tab.new"
+            | "tab.reopen"
+            | "tab.hibernateAll"
             | "nav.focusOmnibox"
             | "nav.focus-omnibox"
             | "nav.focusSearch"
             | "view.commandPalette"
             | "ui.command-palette"
+            | "ui.toggle-zen-mode"
             | "tools.findInPage"
             | "tools.globalLauncher"
             | "tab.find"
@@ -160,6 +163,12 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "security.shieldPopover"
             | "view.readerMode"
             | "view.sidebar"
+            | "view.splitView"
+            | "view.bookmarksBar"
+            | "view.verticalTabs"
+            | "view.compactSidebar"
+            | "view.glance"
+            | "workspace.lock"
     )
 }
 
@@ -171,15 +180,24 @@ mod tests {
     fn shortcut_requires_chrome_focus_distinguishes_ui_and_page_actions() {
         for ui_shortcut in [
             "tab.new",
+            "tab.reopen",
+            "tab.hibernateAll",
             "nav.focusOmnibox",
             "nav.focusSearch",
             "view.commandPalette",
+            "ui.toggle-zen-mode",
             "tools.findInPage",
             "tools.globalLauncher",
             "privacy.clear-data",
             "app.settings",
             "tools.screenshot",
             "view.sidebar",
+            "view.splitView",
+            "view.bookmarksBar",
+            "view.verticalTabs",
+            "view.compactSidebar",
+            "view.glance",
+            "workspace.lock",
         ] {
             assert!(
                 shortcut_requires_chrome_focus(ui_shortcut),

@@ -7,6 +7,7 @@ use super::{
 use flate2::read::DeflateDecoder;
 use flate2::Crc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ fn is_windows_reserved_name(segment: &str) -> bool {
     matches!(
         upper.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
@@ -200,6 +203,7 @@ pub(crate) fn extract_zip_bounded(
     let mut total_uncompressed: usize = 0;
     let mut files_written: usize = 0;
     let mut seen_entries: usize = 0;
+    let mut seen_entry_paths: HashSet<String> = HashSet::new();
 
     while pos < cd_end {
         seen_entries += 1;
@@ -259,6 +263,15 @@ pub(crate) fn extract_zip_bounded(
         let raw_name = std::str::from_utf8(&zip[name_start..name_end])
             .map_err(|_| CwsError::InvalidArchive("non-UTF-8 filename in archive".into()))?;
         let (rel_path, is_dir) = validate_zip_entry_path(raw_name)?;
+        let normalized_key = rel_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !seen_entry_paths.insert(normalized_key) {
+            return Err(CwsError::InvalidArchive(format!(
+                "duplicate ZIP Central Directory entry rejected: {raw_name}"
+            )));
+        }
         let out_path = dest_dir.join(&rel_path);
         if !out_path.starts_with(dest_dir) {
             return Err(CwsError::InvalidArchive(format!(
@@ -402,4 +415,87 @@ pub fn extract_crx_or_zip(
         files_written,
         total_uncompressed_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_zip_bounded, validate_zip_entry_path};
+    use flate2::Crc;
+
+    fn make_store_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let local_off = out.len() as u32;
+            let mut crc = Crc::new();
+            crc.update(data);
+            let crc_val = crc.sum();
+            let nlen = name.len() as u16;
+            let len = data.len() as u32;
+
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc_val.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&nlen.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc_val.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&nlen.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(name.as_bytes());
+        }
+        let cd_off = out.len() as u32;
+        let cd_len = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_len.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn rejects_conin_conout_and_duplicate_central_directory_entries() {
+        for reserved in ["CONIN$", "CONOUT$", "dir/conin$.txt", "conout$.json"] {
+            assert!(
+                validate_zip_entry_path(reserved).is_err(),
+                "expected {reserved} to be rejected"
+            );
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dup_exact =
+            make_store_zip(&[("manifest.json", b"{}"), ("manifest.json", b"{\"x\":1}")]);
+        assert!(extract_zip_bounded(&dup_exact, tmp.path(), 64, 1024 * 1024).is_err());
+
+        let dup_case = make_store_zip(&[("manifest.json", b"{}"), ("MANIFEST.JSON", b"{\"x\":1}")]);
+        assert!(extract_zip_bounded(&dup_case, tmp.path(), 64, 1024 * 1024).is_err());
+    }
 }

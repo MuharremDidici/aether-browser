@@ -41,7 +41,11 @@ pub fn start_native_window_drag(window: &Window) {
     let _ = window.drag_window();
 }
 
-pub fn sync_global_launcher_hotkey(_window: &Window, _enabled: bool) -> bool {
+pub fn sync_global_launcher_hotkey(
+    _window: &Window,
+    _enabled: bool,
+    _override_combo: Option<&str>,
+) -> bool {
     false
 }
 

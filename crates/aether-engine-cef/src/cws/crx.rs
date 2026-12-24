@@ -67,6 +67,8 @@ pub enum PublisherKeyPin {
     Ed25519([u8; 32]),
     /// Pinned RSA DER public key (SPKI or PKCS#1).
     RsaDer(Vec<u8>),
+    /// Pinned ECDSA P-256 public key (canonical RFC 5480 SPKI DER or uncompressed SEC1 point).
+    EcdsaP256(Vec<u8>),
 }
 
 impl PublisherKeyPin {
@@ -79,6 +81,18 @@ impl PublisherKeyPin {
             }
             Self::Ed25519(expected_pk) => candidate_key == expected_pk.as_slice(),
             Self::RsaDer(expected_der) => candidate_key == expected_der.as_slice(),
+            Self::EcdsaP256(expected_key) => {
+                if candidate_key == expected_key.as_slice() {
+                    return true;
+                }
+                match (
+                    extract_p256_sec1_point(expected_key),
+                    extract_p256_sec1_point(candidate_key),
+                ) {
+                    (Ok(exp_sec1), Ok(cand_sec1)) => exp_sec1 == cand_sec1,
+                    _ => false,
+                }
+            }
         }
     }
 }
@@ -361,6 +375,133 @@ fn verify_ed25519(
     })
 }
 
+fn read_der_tlv(buf: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), CwsError> {
+    let (&tag, rest) = buf
+        .split_first()
+        .ok_or_else(|| CwsError::SignatureVerificationFailed("truncated DER TLV tag".into()))?;
+    if tag != expected_tag {
+        return Err(CwsError::SignatureVerificationFailed(format!(
+            "unexpected DER tag: expected 0x{expected_tag:02x}, got 0x{tag:02x}"
+        )));
+    }
+    let (&len_byte, rest) = rest
+        .split_first()
+        .ok_or_else(|| CwsError::SignatureVerificationFailed("truncated DER TLV length".into()))?;
+    let (len, after_len) = if len_byte & 0x80 == 0 {
+        (usize::from(len_byte), rest)
+    } else {
+        let num_bytes = usize::from(len_byte & 0x7f);
+        if num_bytes == 0 || num_bytes > std::mem::size_of::<usize>() {
+            return Err(CwsError::SignatureVerificationFailed(
+                "invalid DER length encoding".into(),
+            ));
+        }
+        if rest.len() < num_bytes {
+            return Err(CwsError::SignatureVerificationFailed(
+                "truncated DER long-form length".into(),
+            ));
+        }
+        if rest[0] == 0 {
+            return Err(CwsError::SignatureVerificationFailed(
+                "non-canonical DER length leading zero".into(),
+            ));
+        }
+        let mut val = 0usize;
+        for &b in &rest[..num_bytes] {
+            val = val
+                .checked_shl(8)
+                .and_then(|v| v.checked_add(usize::from(b)))
+                .ok_or_else(|| {
+                    CwsError::SignatureVerificationFailed("DER length overflow".into())
+                })?;
+        }
+        if val < 128 {
+            return Err(CwsError::SignatureVerificationFailed(
+                "non-canonical DER long-form length".into(),
+            ));
+        }
+        (val, &rest[num_bytes..])
+    };
+    if after_len.len() < len {
+        return Err(CwsError::SignatureVerificationFailed(
+            "truncated DER TLV value".into(),
+        ));
+    }
+    Ok((&after_len[..len], &after_len[len..]))
+}
+
+fn parse_p256_spki_der(spki_der: &[u8]) -> Result<&[u8], CwsError> {
+    // RFC 5480: id-ecPublicKey (1.2.840.10045.2.1) & prime256v1/secp256r1 (1.2.840.10045.3.1.7)
+    const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+    let (outer, trailing) = read_der_tlv(spki_der, 0x30)?;
+    if !trailing.is_empty() {
+        return Err(CwsError::SignatureVerificationFailed(
+            "trailing bytes after P-256 SPKI SEQUENCE".into(),
+        ));
+    }
+    let (alg_seq, rest) = read_der_tlv(outer, 0x30)?;
+    let (key_oid, alg_rest) = read_der_tlv(alg_seq, 0x06)?;
+    if key_oid != OID_EC_PUBLIC_KEY {
+        return Err(CwsError::SignatureVerificationFailed(
+            "P-256 SPKI algorithm OID is not id-ecPublicKey".into(),
+        ));
+    }
+    let (curve_oid, alg_trailing) = read_der_tlv(alg_rest, 0x06)?;
+    if curve_oid != OID_PRIME256V1 || !alg_trailing.is_empty() {
+        return Err(CwsError::SignatureVerificationFailed(
+            "P-256 SPKI curve OID is not prime256v1/secp256r1".into(),
+        ));
+    }
+    let (bit_str, spki_trailing) = read_der_tlv(rest, 0x03)?;
+    if !spki_trailing.is_empty() {
+        return Err(CwsError::SignatureVerificationFailed(
+            "trailing bytes inside P-256 SPKI SEQUENCE".into(),
+        ));
+    }
+    let (&unused_bits, sec1) = bit_str.split_first().ok_or_else(|| {
+        CwsError::SignatureVerificationFailed("empty P-256 SPKI BIT STRING".into())
+    })?;
+    if unused_bits != 0 {
+        return Err(CwsError::SignatureVerificationFailed(
+            "non-zero unused bits in P-256 SPKI BIT STRING".into(),
+        ));
+    }
+    let valid_uncompressed = sec1.len() == 65 && sec1[0] == 0x04;
+    let valid_compressed = sec1.len() == 33 && (sec1[0] == 0x02 || sec1[0] == 0x03);
+    if !valid_uncompressed && !valid_compressed {
+        return Err(CwsError::SignatureVerificationFailed(
+            "invalid SEC1 point encoding inside P-256 SPKI".into(),
+        ));
+    }
+    Ok(sec1)
+}
+
+fn extract_p256_sec1_point(public_key_bytes: &[u8]) -> Result<&[u8], CwsError> {
+    if public_key_bytes.len() == 65 && public_key_bytes[0] == 0x04 {
+        Ok(public_key_bytes)
+    } else {
+        parse_p256_spki_der(public_key_bytes)
+    }
+}
+
+fn verify_ecdsa_p256_sha256(
+    public_key_bytes: &[u8],
+    message: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), CwsError> {
+    use p256::ecdsa::signature::Verifier as _;
+    let sec1 = extract_p256_sec1_point(public_key_bytes)?;
+    let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
+        .map_err(|e| CwsError::SignatureVerificationFailed(format!("invalid P-256 key: {e}")))?;
+    let sig = p256::ecdsa::Signature::from_der(signature_bytes).map_err(|e| {
+        CwsError::SignatureVerificationFailed(format!("invalid P-256 DER sig: {e}"))
+    })?;
+    vk.verify(message, &sig)
+        .map_err(|e| CwsError::SignatureVerificationFailed(format!("P-256 sig mismatch: {e}")))
+}
+
 /// Verifies a CRX2/CRX3 archive's cryptographic signature AND checks publisher-key pinning.
 ///
 /// For CRX3, verifies against `b"CRX3 SignedData\x00" || u32_le(signed_header.len()) || signed_header || zip`.
@@ -409,33 +550,7 @@ pub fn verify_crx_publisher_signature(
                 return Ok(header);
             }
             CrxSignatureAlg::EcdsaP256Sha256 => {
-                // Support uncompressed SEC1 or trailing 65-byte uncompressed point from P-256 SPKI DER.
-                use p256::ecdsa::signature::Verifier as _;
-                let sec1 = if proof.public_key.len() == 65 && proof.public_key[0] == 0x04 {
-                    &proof.public_key[..]
-                } else if proof.public_key.len() > 65 {
-                    let tail = &proof.public_key[proof.public_key.len() - 65..];
-                    if tail[0] == 0x04 {
-                        tail
-                    } else {
-                        return Err(CwsError::SignatureVerificationFailed(
-                            "unsupported P-256 SPKI key encoding".to_string(),
-                        ));
-                    }
-                } else {
-                    return Err(CwsError::SignatureVerificationFailed(
-                        "invalid P-256 public key length".to_string(),
-                    ));
-                };
-                let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1).map_err(|e| {
-                    CwsError::SignatureVerificationFailed(format!("invalid P-256 key: {e}"))
-                })?;
-                let sig = p256::ecdsa::Signature::from_der(&proof.signature).map_err(|e| {
-                    CwsError::SignatureVerificationFailed(format!("invalid P-256 DER sig: {e}"))
-                })?;
-                vk.verify(&signed_payload, &sig).map_err(|e| {
-                    CwsError::SignatureVerificationFailed(format!("P-256 sig mismatch: {e}"))
-                })?;
+                verify_ecdsa_p256_sha256(&proof.public_key, &signed_payload, &proof.signature)?;
                 return Ok(header);
             }
         }
@@ -444,4 +559,112 @@ pub fn verify_crx_publisher_signature(
     Err(CwsError::SignatureVerificationFailed(
         "no CRX header key proof matched the pinned publisher key".to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p256::ecdsa::signature::Signer as _;
+
+    fn pb_varint(out: &mut Vec<u8>, mut val: u64) {
+        loop {
+            let mut b = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+
+    fn pb_bytes(out: &mut Vec<u8>, field: u64, data: &[u8]) {
+        pb_varint(out, (field << 3) | 2);
+        pb_varint(out, data.len() as u64);
+        out.extend_from_slice(data);
+    }
+
+    fn build_p256_crx3(sk: &p256::ecdsa::SigningKey, pub_key_bytes: &[u8], zip: &[u8]) -> Vec<u8> {
+        let digest = Sha256::digest(pub_key_bytes);
+        let mut signed_hdr = Vec::new();
+        pb_bytes(&mut signed_hdr, 1, &digest[..16]);
+
+        let mut msg = Vec::new();
+        msg.extend_from_slice(b"CRX3 SignedData\x00");
+        msg.extend_from_slice(&(signed_hdr.len() as u32).to_le_bytes());
+        msg.extend_from_slice(&signed_hdr);
+        msg.extend_from_slice(zip);
+
+        let sig: p256::ecdsa::Signature = sk.sign(&msg);
+        let mut proof = Vec::new();
+        pb_bytes(&mut proof, 1, pub_key_bytes);
+        pb_bytes(&mut proof, 2, sig.to_der().as_bytes());
+
+        let mut hdr = Vec::new();
+        pb_bytes(&mut hdr, 3, &proof);
+        pb_bytes(&mut hdr, 10000, &signed_hdr);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"Cr24");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&(hdr.len() as u32).to_le_bytes());
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(zip);
+        out
+    }
+
+    #[test]
+    fn strict_rfc5480_p256_spki_and_ecdsa_pin_reject_forged_prefix() {
+        let sk = p256::ecdsa::SigningKey::from_slice(&[0x33u8; 32]).unwrap();
+        let pk_point = sk.verifying_key().to_encoded_point(false);
+        let mut spki = vec![
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        spki.extend_from_slice(pk_point.as_bytes());
+
+        let zip = b"PK\x03\x04dummy-zip-body";
+        let valid_crx = build_p256_crx3(&sk, &spki, zip);
+        assert!(verify_crx_publisher_signature(
+            &valid_crx,
+            &PublisherKeyPin::EcdsaP256(spki.clone())
+        )
+        .is_ok());
+        assert!(verify_crx_publisher_signature(
+            &valid_crx,
+            &PublisherKeyPin::EcdsaP256(pk_point.as_bytes().to_vec())
+        )
+        .is_ok());
+
+        // Mismatched P-256 key pin is rejected.
+        let other_sk = p256::ecdsa::SigningKey::from_slice(&[0x44u8; 32]).unwrap();
+        let other_pk = other_sk.verifying_key().to_encoded_point(false);
+        assert!(verify_crx_publisher_signature(
+            &valid_crx,
+            &PublisherKeyPin::EcdsaP256(other_pk.as_bytes().to_vec())
+        )
+        .is_err());
+
+        // Forged garbage prefix + trailing 65-byte point must be rejected!
+        let mut fake_spki = b"garbage-prefix-not-der".to_vec();
+        fake_spki.extend_from_slice(pk_point.as_bytes());
+        let fake_crx = build_p256_crx3(&sk, &fake_spki, zip);
+        assert!(verify_crx_publisher_signature(
+            &fake_crx,
+            &PublisherKeyPin::Sha256PublicKey(Sha256::digest(&fake_spki).into())
+        )
+        .is_err());
+
+        // Wrong curve OID inside SPKI must be rejected.
+        let mut bad_oid = spki;
+        bad_oid[22] = 0x08;
+        let bad_oid_crx = build_p256_crx3(&sk, &bad_oid, zip);
+        assert!(verify_crx_publisher_signature(
+            &bad_oid_crx,
+            &PublisherKeyPin::Sha256PublicKey(Sha256::digest(&bad_oid).into())
+        )
+        .is_err());
+    }
 }

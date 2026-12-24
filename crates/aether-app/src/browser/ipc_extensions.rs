@@ -218,9 +218,39 @@ pub(crate) fn install_archive_into_root(
         }
     }
 
-    let id = sanitize_extension_id(&parsed.name);
+    let effective_chromium_id = crx_chromium_id.clone().or_else(|| {
+        parsed
+            .key
+            .as_deref()
+            .and_then(webview2_hooks::chromium_id_from_manifest_key)
+    });
+
+    let id = effective_chromium_id
+        .clone()
+        .unwrap_or_else(|| sanitize_extension_id(&parsed.name));
     let final_dir = install_root.join(&id);
     if final_dir.exists() {
+        let existing_manifest_cid = std::fs::read_to_string(final_dir.join("manifest.json"))
+            .ok()
+            .and_then(|raw| webview2_hooks::extensions::parse_manifest_json(&raw).ok())
+            .and_then(|m| {
+                m.key
+                    .as_deref()
+                    .and_then(webview2_hooks::chromium_id_from_manifest_key)
+            });
+        let dir_name_cid = final_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| s.len() == 32 && s.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+            .map(String::from);
+        let existing_chromium_id = existing_manifest_cid.or(dir_name_cid);
+        if existing_chromium_id != effective_chromium_id {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!(
+                "Refusing to overwrite existing extension at '{}' with mismatched Chromium ID ({existing_chromium_id:?} vs {effective_chromium_id:?})",
+                final_dir.display()
+            ));
+        }
         let _ = std::fs::remove_dir_all(&final_dir);
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
@@ -234,7 +264,7 @@ pub(crate) fn install_archive_into_root(
         id,
         parsed,
         &final_dir,
-        crx_chromium_id,
+        effective_chromium_id,
     ))
 }
 
@@ -958,6 +988,112 @@ mod tests {
         );
 
         crate::assets::remove_extension_icon(&ext.id);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_archive_keys_by_chromium_id_and_rejects_name_collision_overwrite() {
+        use base64::Engine as _;
+        use ed25519_dalek::Signer as _;
+
+        let base = std::env::temp_dir().join(format!("aether-ext-coll-{}", Uuid::new_v4()));
+        let root = base.join("extensions");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let pb_varint = |out: &mut Vec<u8>, mut val: u64| loop {
+            let mut b = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if val == 0 {
+                break;
+            }
+        };
+        let pb_bytes = |out: &mut Vec<u8>, field: u64, data: &[u8]| {
+            pb_varint(out, (field << 3) | 2);
+            pb_varint(out, data.len() as u64);
+            out.extend_from_slice(data);
+        };
+        let make_crx3 = |seed: u8, zip: &[u8]| -> (Vec<u8>, String) {
+            use sha2::{Digest, Sha256};
+            let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+            let pk = sk.verifying_key().to_bytes();
+            let digest = Sha256::digest(pk);
+            let mut signed_hdr = Vec::new();
+            pb_bytes(&mut signed_hdr, 1, &digest[..16]);
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"CRX3 SignedData\x00");
+            payload.extend_from_slice(&(signed_hdr.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&signed_hdr);
+            payload.extend_from_slice(zip);
+            let sig = sk.sign(&payload).to_bytes();
+            let mut proof = Vec::new();
+            pb_bytes(&mut proof, 1, &pk);
+            pb_bytes(&mut proof, 2, &sig);
+            let mut hdr = Vec::new();
+            pb_bytes(&mut hdr, 4, &proof);
+            pb_bytes(&mut hdr, 10000, &signed_hdr);
+            let mut out = Vec::new();
+            out.extend_from_slice(b"Cr24");
+            out.extend_from_slice(&3u32.to_le_bytes());
+            out.extend_from_slice(&(hdr.len() as u32).to_le_bytes());
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(zip);
+            let cid = crate::webview2_hooks::extensions::chromium_id_from_public_key(&pk).unwrap();
+            (out, cid)
+        };
+
+        // 1. Two signed CRX3 archives sharing the same manifest "name" install into distinct chromium_id dirs.
+        let zip_a = make_zip_bytes(&[(
+            "manifest.json",
+            br#"{"manifest_version":3,"name":"Shared Name","version":"1.0.0"}"#,
+        )]);
+        let zip_b = make_zip_bytes(&[(
+            "manifest.json",
+            br#"{"manifest_version":3,"name":"Shared Name","version":"2.0.0"}"#,
+        )]);
+        let (crx_a, cid_a) = make_crx3(0x11, &zip_a);
+        let (crx_b, cid_b) = make_crx3(0x22, &zip_b);
+        assert_ne!(cid_a, cid_b);
+
+        let crx_a_path = base.join("a.crx");
+        let crx_b_path = base.join("b.crx");
+        std::fs::write(&crx_a_path, &crx_a).unwrap();
+        std::fs::write(&crx_b_path, &crx_b).unwrap();
+
+        let ext_a = install_archive_into_root(&crx_a_path, &root).unwrap();
+        let ext_b = install_archive_into_root(&crx_b_path, &root).unwrap();
+        assert_eq!(ext_a.id, cid_a);
+        assert_eq!(ext_b.id, cid_b);
+        assert_ne!(ext_a.install_path, ext_b.install_path);
+        assert!(std::path::Path::new(&ext_a.install_path).is_dir());
+        assert!(std::path::Path::new(&ext_b.install_path).is_dir());
+
+        // 2. An unsigned ZIP cannot overwrite a legacy name-keyed directory that carries a manifest key.
+        let legacy_dir = root.join("legacy-ext");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode(b"existing-ext-public-key");
+        std::fs::write(
+            legacy_dir.join("manifest.json"),
+            format!(
+                r#"{{"manifest_version":3,"name":"Legacy Ext","version":"1.0.0","key":"{key_b64}"}}"#
+            ),
+        )
+        .unwrap();
+        let spoof_zip = make_zip_bytes(&[(
+            "manifest.json",
+            br#"{"manifest_version":3,"name":"Legacy Ext","version":"9.9.9"}"#,
+        )]);
+        let spoof_path = base.join("spoof.zip");
+        std::fs::write(&spoof_path, &spoof_zip).unwrap();
+
+        let err = install_archive_into_root(&spoof_path, &root).unwrap_err();
+        assert!(err.contains("mismatched Chromium ID"));
+        let still_original = std::fs::read_to_string(legacy_dir.join("manifest.json")).unwrap();
+        assert!(still_original.contains("1.0.0"));
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

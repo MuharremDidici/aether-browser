@@ -104,7 +104,6 @@ dependencies = [
  "aether-engine-cef",
  "aether-pilot",
  "aether-platform",
- "aether-platform-linux",
  "aether-platform-win",
  "aether-shell-native",
  "aether-shield",

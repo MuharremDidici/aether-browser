@@ -36,22 +36,58 @@ pub(super) fn resolve_boot_accent_hex_for_polarity(
         }
         "indigo" => {
             if is_dark {
-                "#6366f1"
+                "#818cf8"
             } else {
-                "#181c50"
+                "#4338ca"
             }
         }
-        "emerald" => "#10b981",
-        "cyan" => "#06b6d4",
-        "violet" => "#8b5cf6",
-        "rose" => "#f43f5e",
-        "amber" => "#f59e0b",
-        "sky" => "#0ea5e9",
+        "emerald" => {
+            if is_dark {
+                "#10b981"
+            } else {
+                "#047857"
+            }
+        }
+        "cyan" => {
+            if is_dark {
+                "#06b6d4"
+            } else {
+                "#0e7490"
+            }
+        }
+        "violet" => {
+            if is_dark {
+                "#a78bfa"
+            } else {
+                "#6d28d9"
+            }
+        }
+        "rose" => {
+            if is_dark {
+                "#f43f5e"
+            } else {
+                "#be123c"
+            }
+        }
+        "amber" => {
+            if is_dark {
+                "#f59e0b"
+            } else {
+                "#b45309"
+            }
+        }
+        "sky" => {
+            if is_dark {
+                "#0ea5e9"
+            } else {
+                "#0369a1"
+            }
+        }
         "teal" => {
             if is_dark {
                 "#14b8a6"
             } else {
-                "#0d9488"
+                "#0f766e"
             }
         }
         _ => {
@@ -119,9 +155,14 @@ pub(crate) fn build_chrome_boot_script(
     let boot_json = serde_json::json!({
         "theme": clean_theme,
         "accentColor": accent_color,
+        "accentId": settings.accent_id,
+        "customAccentHex": settings.custom_accent_hex,
+        "studioPalette": settings.studio_palette,
+        "language": settings.language,
         "micaBackdrop": mica_active,
         "isPrivate": is_private,
         "highContrast": settings.high_contrast,
+        "ecoMode": eco_mode,
         "eco": { "mode": eco_mode },
         "chromeStyle": chrome_style,
     })

@@ -167,8 +167,9 @@ fn attach_chrome_protocol_handler(
 }
 
 fn attach_chrome_navigation_guard(webview: &ICoreWebView2) -> Result<(), String> {
-    // SAFETY: Attaches the Chrome UI `NavigationStarting` allow-list guard on the UI STA
-    // thread owning `webview` BEFORE the initial `load_url` executes.
+    // SAFETY: Attaches the Chrome UI top-level `NavigationStarting` and subframe
+    // `FrameNavigationStarting` allow-list guards on the UI STA thread owning `webview`
+    // BEFORE the initial `load_url` executes.
     unsafe {
         let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else {
@@ -189,6 +190,26 @@ fn attach_chrome_navigation_guard(webview: &ICoreWebView2) -> Result<(), String>
         webview
             .add_NavigationStarting(&handler, &mut token)
             .map_err(|e| format!("add_NavigationStarting failed: {e}"))?;
+
+        let frame_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri_raw = PWSTR::null();
+            if args.Uri(&mut uri_raw).is_ok() {
+                let uri = take_pwstr(uri_raw);
+                if !crate::assets::is_allowed_chrome_uri(&uri) {
+                    let _ = args.SetCancel(true);
+                }
+            } else {
+                let _ = args.SetCancel(true);
+            }
+            Ok(())
+        }));
+        let mut frame_token = 0i64;
+        webview
+            .add_FrameNavigationStarting(&frame_handler, &mut frame_token)
+            .map_err(|e| format!("add_FrameNavigationStarting failed: {e}"))?;
     }
     Ok(())
 }

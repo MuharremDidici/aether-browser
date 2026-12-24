@@ -41,9 +41,6 @@ rsa = "0.9"
 ureq = { workspace = true, features = ["tls", "json"] }
 flate2 = "1"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-aether-platform-linux = { path = "../aether-platform-linux" }
-
 [target.'cfg(windows)'.dependencies]
 aether-platform-win = { path = "../aether-platform-win" }
 webview2-com = "0.36"

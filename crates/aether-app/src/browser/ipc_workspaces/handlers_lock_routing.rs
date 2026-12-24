@@ -2,12 +2,16 @@
 
 use super::super::{arg_str, BrowserEngine};
 use super::helpers::redact_tabs_for_locked_workspaces;
-use aether_core::models::{now_millis, SpaceRoutingRule, Tab, Workspace};
+use aether_core::models::{SpaceRoutingRule, Tab, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
 use aether_tunnel::{WorkspaceRouteMode, WorkspaceRoutePolicy};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tao::window::WindowId;
 
 pub(super) const BIOMETRIC_UNAVAILABLE_ERR: &str =
     "OS biometric verification is unavailable; configure Windows Hello or provide your Vault master password to unlock.";
@@ -15,8 +19,76 @@ pub(super) const BIOMETRIC_UNAVAILABLE_ERR: &str =
 const WIREGUARD_UNIMPLEMENTED_ERR: &str =
     "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
 
-static BIOMETRIC_UNLOCK_TIMESTAMPS: LazyLock<Mutex<HashMap<String, u64>>> =
+type BiometricUnlockKey = (Option<WindowId>, String);
+
+static BIOMETRIC_UNLOCK_TIMESTAMPS: LazyLock<Mutex<HashMap<BiometricUnlockKey, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static BIOMETRIC_PROMPT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct BiometricPromptGuard;
+
+impl BiometricPromptGuard {
+    fn enter() -> Self {
+        BIOMETRIC_PROMPT_ACTIVE.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for BiometricPromptGuard {
+    fn drop(&mut self) {
+        BIOMETRIC_PROMPT_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_foreground_window_same_process() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: Queries the current foreground window handle and its owning process ID.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut fg_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        fg_pid != 0 && fg_pid == std::process::id()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_foreground_window_same_process() -> bool {
+    false
+}
+
+/// Returns `true` when a window-blur event must NOT auto-lock biometric workspaces:
+/// either an OS biometric unlock prompt is currently active or focus moved to another
+/// window owned by this same process (sibling Aether window / native file picker / CredUI).
+pub(super) fn should_skip_blur_biometric_lock(
+    prompt_active: bool,
+    foreground_same_process: bool,
+) -> bool {
+    prompt_active || foreground_same_process
+}
+
+/// Verifies `password` against the on-disk encrypted Vault header/MAC WITHOUT unlocking
+/// `live_vault`. Temporary decrypted state is immediately locked and zeroized before return,
+/// while brute-force lockout checks and failed-attempt recording stay enforced on `live_vault`.
+pub(super) fn verify_vault_master_password_without_unlocking(
+    vault_file_path: &Path,
+    live_vault: &mut aether_vault::PasswordVault,
+    password: &str,
+) -> Result<bool, String> {
+    live_vault.check_lockout_now()?;
+    let mut probe = aether_vault::PasswordVault::new(vault_file_path.to_path_buf());
+    let res = probe.unlock(password);
+    probe.lock();
+    drop(probe);
+    if matches!(res, Ok(false)) {
+        live_vault.record_external_failed_attempt();
+    }
+    res
+}
 
 pub(super) fn validate_workspace_route_mode(raw: &str) -> Result<WorkspaceRouteMode, String> {
     let trimmed = raw.trim();
@@ -48,34 +120,37 @@ pub(super) fn parse_optional_route_mode_patch(
     validate_workspace_route_mode(trimmed).map(Some)
 }
 
-pub(super) fn record_biometric_unlocked_at(ws_id: &str, now_ms: u64) {
+pub(super) fn record_biometric_unlocked_at(window_id: Option<WindowId>, ws_id: &str, now: Instant) {
     if let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() {
-        map.insert(ws_id.to_string(), now_ms);
+        map.insert((window_id, ws_id.to_string()), now);
     }
 }
 
 pub(super) fn clear_biometric_unlock_time(ws_id: &str) {
     if let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() {
-        map.remove(ws_id);
+        map.retain(|(_, id), _| id != ws_id);
     }
 }
 
-/// Evaluates workspaces eligible for biometric auto-lock at `now_ms`, seeding missing timers
-/// lazily so unlocked workspaces restored from disk start counting from first observation.
+/// Evaluates workspaces eligible for biometric auto-lock at monotonic `now`, seeding missing
+/// timers lazily so unlocked workspaces restored from disk start counting from first observation.
 pub(super) fn collect_auto_lock_due_workspaces(
+    window_id: Option<WindowId>,
     workspaces: &[Workspace],
-    unlock_times: &mut HashMap<String, u64>,
-    now_ms: u64,
+    unlock_times: &mut HashMap<BiometricUnlockKey, Instant>,
+    now: Instant,
 ) -> Vec<String> {
     let mut due = Vec::new();
     for ws in workspaces {
+        let key = (window_id, ws.id.clone());
         if ws.locked_by_biometric || ws.biometric_auto_lock_minutes == 0 {
-            unlock_times.remove(&ws.id);
+            unlock_times.remove(&key);
             continue;
         }
-        let limit_ms = u64::from(ws.biometric_auto_lock_minutes).saturating_mul(60_000);
-        let last_ms = *unlock_times.entry(ws.id.clone()).or_insert(now_ms);
-        if now_ms.saturating_sub(last_ms) >= limit_ms {
+        let limit =
+            Duration::from_secs(u64::from(ws.biometric_auto_lock_minutes).saturating_mul(60));
+        let last = *unlock_times.entry(key).or_insert(now);
+        if now.saturating_duration_since(last) >= limit {
             due.push(ws.id.clone());
         }
     }
@@ -134,7 +209,13 @@ impl BrowserEngine {
         mode: WorkspaceRouteMode,
     ) -> Result<(), String> {
         let Some(ref tunnel) = self.tunnel else {
-            return Ok(());
+            if mode == WorkspaceRouteMode::Direct {
+                return Ok(());
+            }
+            return Err(format!(
+                "Cannot apply workspace routeMode '{}': Aether Tunnel subsystem is unavailable",
+                mode.as_str()
+            ));
         };
         if mode == WorkspaceRouteMode::Direct {
             let _ = tunnel.remove_workspace_lane(ws_id);
@@ -212,7 +293,7 @@ impl BrowserEngine {
                         let updated = ws.clone();
                         self.storage_lock()
                             .save_workspaces(self.tab_state.workspaces.clone());
-                        self.emit_workspaces_updated();
+                        self.emit_and_broadcast_workspaces_updated(None);
                         Ok(json!(updated))
                     }
                 }
@@ -249,7 +330,7 @@ impl BrowserEngine {
                 let updated = ws.clone();
                 self.storage_lock()
                     .save_workspaces(self.tab_state.workspaces.clone());
-                self.emit_workspaces_updated();
+                self.emit_and_broadcast_workspaces_updated(None);
                 self.emit_tabs_now();
                 Ok(json!({ "ok": true, "workspace": updated }))
             }
@@ -282,6 +363,7 @@ impl BrowserEngine {
                 let outcome = if bypass_for_test {
                     aether_platform::BiometricOutcome::Verified
                 } else {
+                    let _prompt_guard = BiometricPromptGuard::enter();
                     match crate::vault_hello::request_os_verification(reason) {
                         crate::vault_hello::HelloVerificationOutcome::Verified => {
                             aether_platform::BiometricOutcome::Verified
@@ -302,9 +384,15 @@ impl BrowserEngine {
                 let mut master_password = obj
                     .and_then(|o| o.get("masterPassword").and_then(|v| v.as_str()))
                     .map(str::to_string);
+                let vault_path = self.runtime.data_dir.join("vault.enc.json");
                 let resolution =
                     resolve_workspace_unlock_outcome(outcome, master_password.as_deref(), |pw| {
-                        self.vault_lock().unlock(pw)
+                        let mut live_vault = self.vault_lock();
+                        verify_vault_master_password_without_unlocking(
+                            &vault_path,
+                            &mut live_vault,
+                            pw,
+                        )
                     });
                 if let Some(ref mut pw) = master_password {
                     aether_vault::zeroize_string(pw);
@@ -316,11 +404,11 @@ impl BrowserEngine {
                             return Some(Err(format!("Workspace not found: {ws_id}")));
                         };
                         ws.locked_by_biometric = false;
-                        record_biometric_unlocked_at(&ws_id, now_millis());
+                        record_biometric_unlocked_at(self.window_id, &ws_id, Instant::now());
                         let updated = ws.clone();
                         self.storage_lock()
                             .save_workspaces(self.tab_state.workspaces.clone());
-                        self.emit_workspaces_updated();
+                        self.emit_and_broadcast_workspaces_updated(None);
                         self.emit_tabs_now();
                         Ok(json!({
                             "ok": true,
@@ -341,11 +429,17 @@ impl BrowserEngine {
         if self.tab_state.workspaces.iter().any(|w| {
             w.id == active_id && !w.locked_by_biometric && w.biometric_auto_lock_minutes > 0
         }) {
-            record_biometric_unlocked_at(active_id, now_millis());
+            record_biometric_unlocked_at(self.window_id, active_id, Instant::now());
         }
     }
 
     pub fn on_window_blur_biometric_lock(&mut self) {
+        if should_skip_blur_biometric_lock(
+            BIOMETRIC_PROMPT_ACTIVE.load(Ordering::Acquire),
+            is_foreground_window_same_process(),
+        ) {
+            return;
+        }
         let mut locked_any = false;
         for ws in &mut self.tab_state.workspaces {
             if ws.biometric_lock_on_blur && !ws.locked_by_biometric {
@@ -357,18 +451,23 @@ impl BrowserEngine {
         if locked_any {
             self.storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
-            self.emit_workspaces_updated();
+            self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();
         }
     }
 
     pub fn check_biometric_auto_lock(&mut self) {
-        let now_ms = now_millis();
+        let now = Instant::now();
         let due = {
             let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() else {
                 return;
             };
-            collect_auto_lock_due_workspaces(&self.tab_state.workspaces, &mut map, now_ms)
+            collect_auto_lock_due_workspaces(
+                self.window_id,
+                &self.tab_state.workspaces,
+                &mut map,
+                now,
+            )
         };
         if due.is_empty() {
             return;
@@ -384,7 +483,7 @@ impl BrowserEngine {
         if locked_any {
             self.storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
-            self.emit_workspaces_updated();
+            self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();
         }
     }

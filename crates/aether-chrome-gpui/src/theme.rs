@@ -112,8 +112,8 @@ impl Default for GpuiLayoutTokens {
     fn default() -> Self {
         Self {
             radius_sm: 6.0,
-            radius_md: 10.0,
-            radius_lg: 14.0,
+            radius_md: 8.0,
+            radius_lg: 12.0,
             tab_height: 34.0,
             sidebar_width: 244.0,
             border_width: 1.0,
@@ -652,5 +652,18 @@ fn parse_bool_token(raw: &str) -> Option<bool> {
         "true" | "1" | "yes" => Some(true),
         "false" | "0" | "no" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GpuiLayoutTokens;
+
+    #[test]
+    fn default_layout_radii_match_design_tokens_json() {
+        let layout = GpuiLayoutTokens::default();
+        assert_eq!(layout.radius_sm, 6.0);
+        assert_eq!(layout.radius_md, 8.0);
+        assert_eq!(layout.radius_lg, 12.0);
     }
 }

@@ -1,6 +1,6 @@
 use super::AsWebViewRef;
 use crate::events::UserEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
@@ -182,10 +182,27 @@ pub fn parse_key_combo(raw: &str) -> Option<KeyCombo> {
     })
 }
 
+/// Returns `true` for standard web-editor/terminal shortcuts (`Ctrl+B/U/K/D/E/G`,
+/// `Ctrl+Shift+C`, `Alt+Z/Up/Down`) that must pass through to web content tabs unless
+/// the user explicitly configured an override binding for that combo.
+pub fn is_web_editor_reserved_combo(combo: KeyCombo) -> bool {
+    if combo.ctrl && !combo.shift && !combo.alt {
+        return matches!(combo.vk, 0x42 | 0x55 | 0x4B | 0x44 | 0x45 | 0x47);
+    }
+    if combo.ctrl && combo.shift && !combo.alt {
+        return combo.vk == 0x43;
+    }
+    if !combo.ctrl && !combo.shift && combo.alt {
+        return matches!(combo.vk, 0x5A | 0x26 | 0x28);
+    }
+    false
+}
+
 /// Dynamic shortcut table synced from `BrowserSettings.shortcut_overrides`.
 #[derive(Debug, Clone)]
 pub struct ShortcutMap {
     bindings: HashMap<KeyCombo, String>,
+    overridden_combos: HashSet<KeyCombo>,
 }
 
 impl Default for ShortcutMap {
@@ -293,7 +310,10 @@ impl Default for ShortcutMap {
         add(true, false, false, 0x47, "tools.findNext");
         add(true, true, false, 0x47, "tools.findPrev");
 
-        Self { bindings }
+        Self {
+            bindings,
+            overridden_combos: HashSet::new(),
+        }
     }
 }
 
@@ -315,11 +335,12 @@ impl ShortcutMap {
                 .retain(|_, existing| canonical_action_id(existing).as_ref() != action_id.as_ref());
             if let Some(combo) = parse_key_combo(combo_str) {
                 self.bindings.insert(combo, action_id.into_owned());
+                self.overridden_combos.insert(combo);
             }
         }
     }
 
-    /// Resolves `(vk, ctrl, shift, alt)` to `(shortcut_id, swallow_key)`.
+    /// Resolves `(vk, ctrl, shift, alt)` against the full canonical shortcut table.
     /// `chrome_webview` never emits `nav.escape` so Escape is never double-fired into Chrome UI.
     pub fn lookup(
         &self,
@@ -342,6 +363,31 @@ impl ShortcutMap {
             vk,
         };
         self.bindings.get(&key).map(|id| (id.clone(), true))
+    }
+
+    /// Resolves an accelerator key press inside WebView2 `AcceleratorKeyPressed`, letting
+    /// default web-editor shortcuts (`Ctrl+B/U/K/D/E/G`, `Ctrl+Shift+C`, `Alt+Z/Up/Down`)
+    /// pass through untouched to web tabs unless explicitly bound in `shortcut_overrides`.
+    pub fn lookup_for_accelerator(
+        &self,
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        is_chrome_webview: bool,
+    ) -> Option<(String, bool)> {
+        if !is_chrome_webview {
+            let key = KeyCombo {
+                ctrl,
+                shift,
+                alt,
+                vk,
+            };
+            if is_web_editor_reserved_combo(key) && !self.overridden_combos.contains(&key) {
+                return None;
+            }
+        }
+        self.lookup(vk, ctrl, shift, alt, is_chrome_webview)
     }
 }
 
@@ -405,10 +451,9 @@ pub fn attach_accelerator_keys<W: AsWebViewRef + ?Sized>(
                 return Ok(());
             }
 
-            let matched = shortcut_map
-                .lock()
-                .ok()
-                .and_then(|map| map.lookup(vk, ctrl, shift, alt, is_chrome_webview));
+            let matched = shortcut_map.lock().ok().and_then(|map| {
+                map.lookup_for_accelerator(vk, ctrl, shift, alt, is_chrome_webview)
+            });
 
             if let Some((shortcut_id, swallow)) = matched {
                 if swallow {
@@ -545,5 +590,69 @@ mod tests {
             Some(("tab.index.1".to_string(), true))
         );
         assert_eq!(map.lookup(0x39, true, false, false, false), None);
+    }
+
+    #[test]
+    fn web_editor_shortcuts_pass_through_in_web_tabs_unless_explicitly_overridden() {
+        let map = ShortcutMap::default();
+        let editor_combos = [
+            (0x42u32, true, false, false, "view.sidebar"), // Ctrl+B
+            (0x55, true, false, false, "tools.viewSource"), // Ctrl+U
+            (0x4B, true, false, false, "view.commandPalette"), // Ctrl+K
+            (0x44, true, false, false, "tools.bookmark"),  // Ctrl+D
+            (0x45, true, false, false, "nav.focusSearch"), // Ctrl+E
+            (0x47, true, false, false, "tools.findNext"),  // Ctrl+G
+            (0x43, true, true, false, "nav.copy-clean-url"), // Ctrl+Shift+C
+            (0x5A, false, false, true, "ui.toggle-zen-mode"), // Alt+Z
+            (0x26, false, false, true, "workspace.prev"),  // Alt+Up
+            (0x28, false, false, true, "workspace.next"),  // Alt+Down
+        ];
+        for (vk, ctrl, shift, alt, expected_id) in editor_combos {
+            // Canonical map retains full parity AND Chrome UI still receives all 10 combos.
+            assert_eq!(
+                map.lookup(vk, ctrl, shift, alt, false),
+                Some((expected_id.to_string(), true)),
+                "canonical lookup must retain {expected_id}"
+            );
+            assert_eq!(
+                map.lookup_for_accelerator(vk, ctrl, shift, alt, true),
+                Some((expected_id.to_string(), true)),
+                "chrome UI must still handle {expected_id}"
+            );
+            // Web tabs let all 10 editor shortcuts pass through by default.
+            assert_eq!(
+                map.lookup_for_accelerator(vk, ctrl, shift, alt, false),
+                None,
+                "web tab must not hijack editor combo for {expected_id}"
+            );
+        }
+
+        // Core browser shortcuts still fire in web tabs.
+        assert_eq!(
+            map.lookup_for_accelerator(0x54, true, false, false, false),
+            Some(("tab.new".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup_for_accelerator(0x4C, true, false, false, false),
+            Some(("nav.focusOmnibox".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup_for_accelerator(0x4C, false, false, true, false),
+            Some(("workspace.lock".to_string(), true))
+        );
+
+        // Explicit user override opts back into web-tab interception for that combo.
+        let mut overrides = HashMap::new();
+        overrides.insert("view.commandPalette".to_string(), "Ctrl+K".to_string());
+        let custom = ShortcutMap::from_overrides(&overrides);
+        assert_eq!(
+            custom.lookup_for_accelerator(0x4B, true, false, false, false),
+            Some(("view.commandPalette".to_string(), true))
+        );
+        // Unoverridden editor combos still pass through.
+        assert_eq!(
+            custom.lookup_for_accelerator(0x42, true, false, false, false),
+            None
+        );
     }
 }
