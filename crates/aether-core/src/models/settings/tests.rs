@@ -296,13 +296,56 @@ fn persona_capabilities_rtl_locales_and_v4_settings_defaults() {
     assert!(priv_cap.aggressive_shield_default);
 
     let perf = FeatureCapabilities::for_preset("performance");
+    assert_eq!(perf.persona, PersonaPreset::Gamer);
     assert_eq!(perf.ai_posture, AiPosture::Pure);
     assert!(perf.eco_hud_enabled);
     assert!(perf.game_detection_enabled);
 
     let res = FeatureCapabilities::for_preset("research");
+    assert_eq!(res.persona, PersonaPreset::AiStudio);
     assert_eq!(res.ai_posture, AiPosture::Pilot);
     assert!(res.work_canvas_enabled);
+
+    let custom = FeatureCapabilities::for_preset("custom");
+    assert_eq!(custom.persona, PersonaPreset::Custom);
+    assert_eq!(custom.ai_posture, AiPosture::Assist);
+    assert!(custom.tunnel_ui_enabled);
+    assert!(custom.work_canvas_enabled);
+    assert!(custom.eco_hud_enabled);
+    assert!(!custom.game_detection_enabled);
+
+    // Serde matches TS union strings and preserves backward-compat aliases.
+    assert_eq!(
+        serde_json::to_string(&PersonaPreset::Gamer).unwrap(),
+        "\"gamer\""
+    );
+    assert_eq!(
+        serde_json::to_string(&PersonaPreset::AiStudio).unwrap(),
+        "\"ai-studio\""
+    );
+    assert_eq!(
+        serde_json::to_string(&PersonaPreset::Custom).unwrap(),
+        "\"custom\""
+    );
+    assert_eq!(
+        serde_json::from_str::<PersonaPreset>("\"performance\"").unwrap(),
+        PersonaPreset::Gamer
+    );
+    assert_eq!(
+        serde_json::from_str::<PersonaPreset>("\"research\"").unwrap(),
+        PersonaPreset::AiStudio
+    );
+    assert_eq!(
+        serde_json::from_str::<PersonaPreset>("\"ai-studio\"").unwrap(),
+        PersonaPreset::AiStudio
+    );
+    assert_eq!(
+        serde_json::from_str::<PersonaPreset>("\"custom\"").unwrap(),
+        PersonaPreset::Custom
+    );
+    assert_eq!(PersonaPreset::Gamer.as_str(), "gamer");
+    assert_eq!(PersonaPreset::AiStudio.as_str(), "ai-studio");
+    assert_eq!(PersonaPreset::Custom.as_str(), "custom");
 
     assert!(is_rtl_locale("ar"));
     assert!(is_rtl_locale("ar-SA"));
@@ -333,4 +376,38 @@ fn persona_capabilities_rtl_locales_and_v4_settings_defaults() {
     .unwrap();
     assert_eq!(boost_v2.hidden_selectors, vec![".ad-banner"]);
     assert_eq!(boost_v2.font_family.as_deref(), Some("Space Grotesk"));
+}
+
+#[test]
+fn safe_mode_and_feature_capabilities_override_round_trip_camel_case() {
+    let default_settings = BrowserSettings::default();
+    assert!(!default_settings.safe_mode);
+    assert!(default_settings.feature_capabilities_override.is_none());
+    let default_json = serde_json::to_value(&default_settings).unwrap();
+    assert_eq!(default_json["safeMode"], false);
+    assert!(default_json.get("featureCapabilitiesOverride").is_none());
+
+    let patched_json = r#"{
+        "personaPreset": "ai-studio",
+        "safeMode": true,
+        "featureCapabilitiesOverride": {
+            "glanceEnabled": false,
+            "splitMaxPanes": 3
+        }
+    }"#;
+    let parsed: BrowserSettings = serde_json::from_str(patched_json).unwrap();
+    assert_eq!(parsed.persona_preset, PersonaPreset::AiStudio);
+    assert!(parsed.safe_mode);
+    let ov = parsed
+        .feature_capabilities_override
+        .as_ref()
+        .expect("override should deserialize");
+    assert_eq!(ov["glanceEnabled"], false);
+    assert_eq!(ov["splitMaxPanes"], 3);
+
+    let round_trip = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(round_trip["personaPreset"], "ai-studio");
+    assert_eq!(round_trip["safeMode"], true);
+    assert_eq!(round_trip["featureCapabilitiesOverride"]["glanceEnabled"], false);
+    assert_eq!(round_trip["featureCapabilitiesOverride"]["splitMaxPanes"], 3);
 }

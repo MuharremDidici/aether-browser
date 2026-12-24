@@ -5,20 +5,22 @@ use super::{arg_str, BrowserEngine};
 use aether_core::models::{now_millis, AetherModManifest, AiPosture, Tab, TabFolder, TabGroup};
 use aether_core::pwa::{parse_web_app_manifest, validate_public_pwa_url, InstalledWebApp};
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
+use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
 use aether_pilot::{
-    build_tidy_payloads, classify_action, enforce_llm_policy, sanitize_boost_css,
+    build_tidy_payloads, canonical_origin, classify_action, enforce_llm_policy, sanitize_boost_css,
     sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data, ActionKind,
     AetherCliCommand, AgentActor, CheckpointGrant, ExternalAgentPolicy, MemoryStore, PilotPosture,
     RawTabMetadata, SanitizedAxTree, SpotlightedWebData, TabPrivacyContext, UnifiedActionPolicy,
     UnifiedActionRequest, UnifiedPolicyDecision, WorkspacePolicyContext,
 };
 #[cfg(test)]
-use aether_pilot::{canonical_origin, McpDecision, RiskTier};
+use aether_pilot::{McpDecision, RiskTier};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+#[cfg(test)]
 use std::time::Duration;
 use tao::window::Window;
 use uuid::Uuid;
@@ -354,111 +356,18 @@ fn call_ai_provider_for_boost_css(
     domain: &str,
     prompt: &str,
 ) -> Result<String, String> {
-    let prov = provider.trim().to_ascii_lowercase();
-    let trimmed_ep = endpoint.trim().trim_end_matches('/');
-    let model_name = crate::translator::effective_ai_model(&prov, model);
     let (messages, _spot) = prepare_boost_llm_messages(domain, prompt);
-    let system_prompt = messages[0].1.as_str();
-    crate::translator::validate_ai_chat_preflight(&prov, trimmed_ep, api_key, &messages, false)?;
-
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(6))
-        .timeout_write(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
-        .build();
-
-    let resp = match prov.as_str() {
-        "ollama" => {
-            let base = if trimmed_ep.is_empty() {
-                "http://127.0.0.1:11434".to_string()
-            } else {
-                trimmed_ep
-                    .strip_suffix("/api/chat")
-                    .or_else(|| trimmed_ep.strip_suffix("/api/tags"))
-                    .unwrap_or(trimmed_ep)
-                    .trim_end_matches('/')
-                    .to_string()
-            };
-            let target = format!("{base}/api/chat");
-            agent
-                .post(&target)
-                .set("Content-Type", "application/json")
-                .send_json(json!({
-                    "model": model_name,
-                    "messages": messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect::<Vec<_>>(),
-                    "stream": false,
-                    "think": false,
-                }))
-                .map_err(|e| format!("Ollama boost request failed: {e}"))?
-        }
-        "anthropic" => {
-            let target = if trimmed_ep.is_empty() {
-                "https://api.anthropic.com/v1/messages".to_string()
-            } else if trimmed_ep.ends_with("/v1/messages") {
-                trimmed_ep.to_string()
-            } else {
-                format!("{trimmed_ep}/v1/messages")
-            };
-            agent
-                .post(&target)
-                .set("Content-Type", "application/json")
-                .set("x-api-key", api_key.trim())
-                .set("anthropic-version", "2023-06-01")
-                .send_json(json!({
-                    "model": model_name,
-                    "max_tokens": 512,
-                    "system": system_prompt,
-                    "messages": [{ "role": "user", "content": messages[1].1 }],
-                }))
-                .map_err(|e| format!("Anthropic boost request failed: {e}"))?
-        }
-        _ => {
-            let target = if trimmed_ep.is_empty() {
-                "https://api.openai.com/v1/chat/completions".to_string()
-            } else if trimmed_ep.ends_with("/chat/completions") {
-                trimmed_ep.to_string()
-            } else if trimmed_ep.ends_with("/v1") {
-                format!("{trimmed_ep}/chat/completions")
-            } else {
-                format!("{trimmed_ep}/v1/chat/completions")
-            };
-            let mut req = agent.post(&target).set("Content-Type", "application/json");
-            if !api_key.trim().is_empty() {
-                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
-            }
-            req.send_json(json!({
-                "model": model_name,
-                "messages": messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect::<Vec<_>>(),
-                "stream": false,
-            }))
-            .map_err(|e| format!("AI boost request failed: {e}"))?
-        }
-    };
-
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("Invalid AI boost response JSON: {e}"))?;
-    let raw_reply = body
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            body.get("choices")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| {
-            body.get("content")
-                .and_then(|arr| arr.get(0))
-                .and_then(|b| b.get("text"))
-                .and_then(|v| v.as_str())
-        })
-        .ok_or_else(|| "AI boost response contained no text".to_string())?;
-    Ok(extract_css_from_llm_reply(raw_reply))
+    // Reuse translator's SSRF-pinned, proxy-aware agent (`active_ai_agent` + `X-Aether-No-Lan: 1`).
+    let raw_reply = crate::translator::ai_chat_sync_cancellable_with_images(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        &messages,
+        &[],
+        None,
+    )?;
+    Ok(extract_css_from_llm_reply(&raw_reply))
 }
 
 pub(super) fn ai_posture_to_pilot(posture: AiPosture) -> PilotPosture {
@@ -785,7 +694,7 @@ impl BrowserEngine {
     }
 
     /// Issues a real HMAC-signed `CheckpointGrant`, stores it as pending, and notifies the shell modal.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_pilot_checkpoint(
         &mut self,
         tab_id: &str,
@@ -900,49 +809,161 @@ impl BrowserEngine {
         self.emit("event:pilot-status-updated", status.clone());
         Ok(status)
     }
+}
 
-    fn execute_mcp_ax_action(
+fn derive_mcp_navigate_action_kind(current_url: &str, target_url: &str) -> ActionKind {
+    if let (Ok(curr_origin), Ok(target_origin)) =
+        (canonical_origin(current_url), canonical_origin(target_url))
+    {
+        if curr_origin == target_origin {
+            return ActionKind::NavigateSameOrigin;
+        }
+    }
+    ActionKind::NavigateCrossOrigin
+}
+
+fn derive_mcp_click_action_kind(role: &str, name: &str) -> ActionKind {
+    // Strictly ignore any caller-supplied action_kind hint; classify only from verified AX metadata.
+    let role_lower = role.trim().to_ascii_lowercase();
+    let name_lower = name.trim().to_ascii_lowercase();
+    if role_lower == "file" {
+        return ActionKind::FileUpload;
+    }
+    if role_lower == "password" {
+        return ActionKind::LoginOAuth;
+    }
+    let call = PilotToolCall {
+        id: String::new(),
+        name: "click".to_string(),
+        arguments: json!({}),
+    };
+    let base = classify_pilot_tool_action(&call, None, Some(name));
+    if base != ActionKind::ClickSafe {
+        return base;
+    }
+    let has_word = |word: &str| {
+        name_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|tok| tok == word)
+    };
+    if has_word("download") || has_word("export") {
+        return ActionKind::FileDownload;
+    }
+    if has_word("destroy") || has_word("erase") {
+        return ActionKind::DeleteResource;
+    }
+    ActionKind::ClickSafe
+}
+
+fn parse_mcp_ax_action_result(
+    raw: &str,
+    action_name: &str,
+    tab_id: &str,
+    handle: &str,
+    hash_hex: &str,
+) -> Result<Value, (i64, String, Option<Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+        return Err((
+            ERR_INTERNAL,
+            format!("DOM {action_name} script returned empty or null result"),
+            None,
+        ));
+    }
+    let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+        (
+            ERR_INTERNAL,
+            format!("DOM {action_name} script returned invalid JSON: {e}"),
+            None,
+        )
+    })?;
+    let val = if let Some(inner) = parsed.as_str() {
+        serde_json::from_str::<Value>(inner).map_err(|e| {
+            (
+                ERR_INTERNAL,
+                format!("DOM {action_name} script returned invalid double-encoded JSON: {e}"),
+                None,
+            )
+        })?
+    } else {
+        parsed
+    };
+    if val.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({
+            "ok": true,
+            "action": action_name,
+            "tabId": tab_id,
+            "handle": handle,
+            "verifiedDomHash": hash_hex,
+        }));
+    }
+    let err_code = val
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown-dom-error");
+    let decision = match err_code {
+        "password-field-blocked" => "denied",
+        "stale-node" | "toctou-hit-mismatch" | "toctou-name-changed" | "toctou-role-changed" => {
+            "checkpoint_invalid"
+        }
+        _ => "failed",
+    };
+    Err((
+        ERR_POLICY_DENIED,
+        format!("DOM {action_name} action failed: {err_code}"),
+        Some(json!({ "decision": decision, "error": err_code })),
+    ))
+}
+
+impl BrowserEngine {
+    fn execute_mcp_ax_action_async(
         &self,
         tab_id: &str,
         handle: &str,
         expected_dom_hash: [u8; 32],
         text: Option<&str>,
-    ) -> Result<Value, (i64, String, Option<Value>)> {
+        responder: McpBridgeResponder,
+    ) {
         let locked: std::collections::HashSet<String> = self
             .locked_workspace_ids()
             .into_iter()
             .map(String::from)
             .collect();
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
-            return Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None));
+            let _ = responder.send(Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None)));
+            return;
         };
         if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
-            return Err((
+            let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
                 "external agents are hard-blocked on private or locked tabs".to_string(),
                 Some(json!({ "decision": "denied" })),
-            ));
+            )));
+            return;
         }
         let Some((binding, hash_hex)) = get_cached_ax_binding(&tab.id, handle) else {
-            return Err((
+            let _ = responder.send(Err((
                 ERR_NOT_FOUND,
                 format!("Unknown AX handle '{handle}' for tab '{tab_id}'; call aether_read_ax_tree first"),
                 None,
-            ));
+            )));
+            return;
         };
         if binding.dom_node_hash != expected_dom_hash {
-            return Err((
+            let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
                 "TOCTOU check failed: target DOM node hash changed".to_string(),
                 Some(json!({ "decision": "checkpoint_invalid" })),
-            ));
+            )));
+            return;
         }
         let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
-            return Err((
+            let _ = responder.send(Err((
                 ERR_NOT_FOUND,
                 format!("tab '{tab_id}' has no active WebView"),
                 None,
-            ));
+            )));
+            return;
         };
         let (action_name, script) = match text {
             None => (
@@ -958,15 +979,63 @@ impl BrowserEngine {
                 ),
             ),
         };
-        match crate::webview2_hooks::AsWebViewRef::wv_eval(wv, &script) {
-            Ok(()) => Ok(json!({
-                "ok": true,
-                "action": action_name,
-                "tabId": tab.id,
-                "handle": handle,
-                "verifiedDomHash": hash_hex,
-            })),
-            Err(e) => Err((ERR_INTERNAL, e, None)),
+        #[cfg(target_os = "windows")]
+        {
+            use webview2_com::ExecuteScriptCompletedHandler;
+            use windows::core::HSTRING;
+
+            let Some(core) = crate::webview2_hooks::AsWebViewRef::wv_core(wv) else {
+                let _ = responder.send(Err((
+                    ERR_INTERNAL,
+                    "WebView2 CoreWebView2 unavailable; cannot verify AX action result"
+                        .to_string(),
+                    None,
+                )));
+                return;
+            };
+            let script_h = HSTRING::from(script);
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(responder)));
+            let cb_slot = std::sync::Arc::clone(&slot);
+            let tid = tab.id.clone();
+            let h = handle.to_string();
+            let action = action_name.to_string();
+            // SAFETY: Executes the TOCTOU-checked AX action script on a live `ICoreWebView2` on the UI STA thread.
+            unsafe {
+                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+                    let res = if hr.is_ok() {
+                        parse_mcp_ax_action_result(&raw, &action, &tid, &h, &hash_hex)
+                    } else {
+                        Err((
+                            ERR_INTERNAL,
+                            format!("ExecuteScript failed for {action}: {hr:?}"),
+                            None,
+                        ))
+                    };
+                    if let Some(tx) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        let _ = tx.send(res);
+                    }
+                    Ok(())
+                }));
+                if core.ExecuteScript(&script_h, &handler).is_err() {
+                    if let Some(tx) = slot.lock().ok().and_then(|mut g| g.take()) {
+                        let _ = tx.send(Err((
+                            ERR_INTERNAL,
+                            "ExecuteScript COM call failed; cannot verify AX action result"
+                                .to_string(),
+                            None,
+                        )));
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (wv, action_name, script, hash_hex);
+            let _ = responder.send(Err((
+                ERR_INTERNAL,
+                "AX action result verification requires the Windows WebView2 runtime".to_string(),
+                None,
+            )));
         }
     }
 
@@ -1033,17 +1102,11 @@ impl BrowserEngine {
                 self.navigate(&tab.id, &url, window);
                 Ok(json!({ "ok": true, "tabId": tab.id, "url": url }))
             }
-            DeferredMcpCommand::Click {
-                tab_id,
-                handle,
-                dom_hash,
-            } => self.execute_mcp_ax_action(&tab_id, &handle, dom_hash, None),
-            DeferredMcpCommand::Type {
-                tab_id,
-                handle,
-                text,
-                dom_hash,
-            } => self.execute_mcp_ax_action(&tab_id, &handle, dom_hash, Some(&text)),
+            DeferredMcpCommand::Click { .. } | DeferredMcpCommand::Type { .. } => Err((
+                ERR_INTERNAL,
+                "Click/Type deferred commands must execute asynchronously".to_string(),
+                None,
+            )),
             DeferredMcpCommand::TidyTabs { ws_filter } => self
                 .tidy_tabs_with_apply(ws_filter.as_deref(), true)
                 .map_err(|e| (ERR_INTERNAL, e, None)),
@@ -1153,10 +1216,44 @@ impl BrowserEngine {
                 if let Some(tx) = pending.responder {
                     let _ = tx.send(true);
                 }
-                let exec_res = pending.deferred_mcp.map(|deferred| {
-                    let res = self.execute_deferred_mcp_action(deferred.command, window);
-                    let _ = deferred.mcp_responder.send(res.clone());
-                    res
+                let mut async_dispatched = false;
+                let exec_res = pending.deferred_mcp.and_then(|deferred| match deferred.command {
+                    DeferredMcpCommand::Click {
+                        tab_id,
+                        handle,
+                        dom_hash,
+                    } => {
+                        async_dispatched = true;
+                        self.execute_mcp_ax_action_async(
+                            &tab_id,
+                            &handle,
+                            dom_hash,
+                            None,
+                            deferred.mcp_responder,
+                        );
+                        None
+                    }
+                    DeferredMcpCommand::Type {
+                        tab_id,
+                        handle,
+                        text,
+                        dom_hash,
+                    } => {
+                        async_dispatched = true;
+                        self.execute_mcp_ax_action_async(
+                            &tab_id,
+                            &handle,
+                            dom_hash,
+                            Some(&text),
+                            deferred.mcp_responder,
+                        );
+                        None
+                    }
+                    other => {
+                        let res = self.execute_deferred_mcp_action(other, window);
+                        let _ = deferred.mcp_responder.send(res.clone());
+                        Some(res)
+                    }
                 });
                 self.emit(
                     "event:pilot-checkpoint",
@@ -1172,6 +1269,12 @@ impl BrowserEngine {
                         "result": result,
                     })),
                     Some(Err((_, msg, _))) => Err(msg),
+                    None if async_dispatched => Ok(json!({
+                        "ok": true,
+                        "approved": true,
+                        "grantId": grant_id,
+                        "pendingDomAction": true,
+                    })),
                     None => Ok(json!({ "ok": true, "approved": true, "grantId": grant_id })),
                 }
             }
@@ -1632,10 +1735,8 @@ impl BrowserEngine {
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
-                let action_kind = params
-                    .get("action_kind")
-                    .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
-                    .unwrap_or(ActionKind::NavigateCrossOrigin);
+                // Never trust caller-supplied action_kind; opening a new tab is always cross-origin.
+                let action_kind = ActionKind::NavigateCrossOrigin;
                 let grant = params
                     .get("checkpoint_grant")
                     .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
@@ -1703,10 +1804,8 @@ impl BrowserEngine {
                     let grant = params
                         .get("checkpoint_grant")
                         .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
-                    let action_kind = params
-                        .get("action_kind")
-                        .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
-                        .unwrap_or(ActionKind::ClickSafe);
+                    // Never trust caller-supplied action_kind; tab tidying is derived server-side.
+                    let action_kind = ActionKind::ClickSafe;
                     let scope_id = format!("tidy:{ws_scope}");
                     let target_hash = compute_mcp_target_hash(&scope_id);
                     let cmd = AetherCliCommand::Click {
@@ -1993,10 +2092,8 @@ impl BrowserEngine {
                     )));
                     return;
                 }
-                let action_kind = params
-                    .get("action_kind")
-                    .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
-                    .unwrap_or(ActionKind::NavigateCrossOrigin);
+                // Derive navigation action kind strictly server-side from tab URL vs target URL.
+                let action_kind = derive_mcp_navigate_action_kind(&tab.url, &clean_url);
                 let grant = params
                     .get("checkpoint_grant")
                     .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
@@ -2103,11 +2200,9 @@ impl BrowserEngine {
                     )));
                     return;
                 };
+                // Derive click/type action kind strictly server-side from verified AX node metadata.
                 let action_kind = if is_click {
-                    params
-                        .get("action_kind")
-                        .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
-                        .unwrap_or(ActionKind::ClickSafe)
+                    derive_mcp_click_action_kind(&binding.role, &binding.name)
                 } else {
                     ActionKind::FormInput
                 };
@@ -2170,13 +2265,14 @@ impl BrowserEngine {
                         return;
                     }
                 }
-                self.execute_mcp_ax_action(
+                self.execute_mcp_ax_action_async(
                     &tab.id,
                     &handle,
                     binding.dom_node_hash,
                     if is_click { None } else { Some(text.as_str()) },
-                )
-                .map(Some)
+                    responder.clone(),
+                );
+                Ok(None)
             }
             other => Err((
                 ERR_METHOD_NOT_FOUND,
@@ -3241,5 +3337,82 @@ mod tests {
             BrowserEngine::ai_llm_endpoint_kind("llamacpp", ""),
             LlmEndpointKind::LocalLlamaServer
         );
+    }
+
+    #[test]
+    fn mcp_action_kind_is_derived_server_side_and_ax_results_fail_closed() {
+        assert_eq!(
+            derive_mcp_navigate_action_kind("https://example.com/a", "https://example.com/b"),
+            ActionKind::NavigateSameOrigin
+        );
+        assert_eq!(
+            derive_mcp_navigate_action_kind("https://example.com/a", "https://evil.example/b"),
+            ActionKind::NavigateCrossOrigin
+        );
+        assert_eq!(
+            derive_mcp_click_action_kind("button", "Buy Now"),
+            ActionKind::PaymentCheckout
+        );
+        assert_eq!(
+            derive_mcp_click_action_kind("button", "Delete account"),
+            ActionKind::DeleteResource
+        );
+        assert_eq!(
+            derive_mcp_click_action_kind("file", "Choose file"),
+            ActionKind::FileUpload
+        );
+        assert_eq!(
+            derive_mcp_click_action_kind("button", "Download invoice"),
+            ActionKind::FileDownload
+        );
+        assert_eq!(
+            derive_mcp_click_action_kind("button", "Next page"),
+            ActionKind::ClickSafe
+        );
+
+        let ok = parse_mcp_ax_action_result(
+            r#"{"ok":true,"action":"click"}"#,
+            "click",
+            "t1",
+            "e1",
+            "abcd",
+        )
+        .expect("ok result succeeds");
+        assert_eq!(ok["ok"], true);
+
+        let stale = parse_mcp_ax_action_result(
+            r#""{\"ok\":false,\"error\":\"stale-node\"}""#,
+            "click",
+            "t1",
+            "e1",
+            "abcd",
+        )
+        .expect_err("stale-node must fail closed");
+        assert_eq!(stale.0, ERR_POLICY_DENIED);
+        assert!(stale.1.contains("stale-node"));
+
+        let pw_err = parse_mcp_ax_action_result(
+            r#"{"ok":false,"error":"password-field-blocked"}"#,
+            "type",
+            "t1",
+            "e1",
+            "abcd",
+        )
+        .expect_err("password field error must fail closed");
+        assert_eq!(pw_err.0, ERR_POLICY_DENIED);
+        assert_eq!(pw_err.2.unwrap()["decision"], "denied");
+
+        assert!(parse_mcp_ax_action_result("null", "click", "t1", "e1", "abcd").is_err());
+
+        // Boost CSS call must use SSRF-hardened translator path and reject cloud metadata URLs.
+        let ssrf = call_ai_provider_for_boost_css(
+            "openai",
+            "http://169.254.169.254/latest/meta-data",
+            "gpt-4o-mini",
+            "sk-test",
+            "example.com",
+            "dark theme",
+        );
+        assert!(ssrf.is_err());
     }
 }

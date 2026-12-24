@@ -1552,7 +1552,13 @@ pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), Strin
     })();
     if let Err(copy_err) = write_res {
         let _ = fs::remove_file(&args.target_exe);
-        let _ = fs::rename(&old_path, &args.target_exe);
+        if let Err(rollback_err) = fs::rename(&old_path, &args.target_exe) {
+            return Err(format!(
+                "Failed writing staged update into target: {copy_err}. Rollback failed ({rollback_err}); your previous executable is preserved at '{}' — rename it back to '{}' to recover.",
+                old_path.display(),
+                args.target_exe.display()
+            ));
+        }
         return Err(format!(
             "Failed writing staged update into target: {copy_err}"
         ));

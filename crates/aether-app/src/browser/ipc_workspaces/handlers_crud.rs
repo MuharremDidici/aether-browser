@@ -182,6 +182,17 @@ impl BrowserEngine {
                                 .filter(|s| !s.is_empty())
                                 .map(String::from);
                         }
+                        if let Some(mins) = patch
+                            .get("biometricAutoLockMinutes")
+                            .and_then(|v| v.as_u64())
+                        {
+                            w.biometric_auto_lock_minutes = mins.min(u64::from(u32::MAX)) as u32;
+                        }
+                        if let Some(lock_blur) =
+                            patch.get("biometricLockOnBlur").and_then(|v| v.as_bool())
+                        {
+                            w.biometric_lock_on_blur = lock_blur;
+                        }
                         w.clone()
                     });
                 if updated.is_some() {
@@ -212,6 +223,7 @@ impl BrowserEngine {
                     self.validate_split_during_workspace_switch();
 
                     self.tab_state.active_workspace_id = ws_id.clone();
+                    self.on_window_focus_biometric_touch();
                     let effective = self.effective_theme_for_workspace(&ws_id);
                     for tab in &self.tabs {
                         if tab.workspace_id == ws_id {
@@ -316,6 +328,7 @@ impl BrowserEngine {
         self.handle_removed_tabs_in_split(&doomed_refs);
 
         self.tab_state.workspaces.retain(|w| w.id != ws_id);
+        super::handlers_lock_routing::clear_biometric_unlock_time(ws_id);
         self.tabs.retain(|t| t.workspace_id != ws_id);
         self.tab_state
             .tab_groups

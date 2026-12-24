@@ -53,15 +53,21 @@ pub fn is_windows_alt_gr(lctrl: bool, rctrl: bool, ralt: bool) -> bool {
     lctrl && ralt && !rctrl
 }
 
-fn canonical_action_id(raw: &str) -> &str {
+fn canonical_action_id(raw: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if let Some(suffix) = raw.strip_prefix("tab.select-") {
+        if suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9') {
+            return Cow::Owned(format!("tab.index.{suffix}"));
+        }
+    }
     match raw {
-        "privacy.shieldPanel" => "security.shieldPopover",
-        "nav.focus-omnibox" => "nav.focusOmnibox",
-        "ui.command-palette" => "view.commandPalette",
-        "view.settings" => "app.settings",
-        "view.bookmarksPage" => "tools.bookmarks",
-        "tools.readerMode" => "view.readerMode",
-        _ => raw,
+        "privacy.shieldPanel" => Cow::Borrowed("security.shieldPopover"),
+        "nav.focus-omnibox" => Cow::Borrowed("nav.focusOmnibox"),
+        "ui.command-palette" => Cow::Borrowed("view.commandPalette"),
+        "view.settings" => Cow::Borrowed("app.settings"),
+        "view.bookmarksPage" => Cow::Borrowed("tools.bookmarks"),
+        "tools.readerMode" => Cow::Borrowed("view.readerMode"),
+        _ => Cow::Borrowed(raw),
     }
 }
 
@@ -218,7 +224,7 @@ impl Default for ShortcutMap {
         for n in 1u32..=9 {
             add(true, false, false, 0x30 + n, &format!("tab.index.{n}"));
         }
-        for n in 1u32..=4 {
+        for n in 1u32..=9 {
             add(
                 false,
                 false,
@@ -227,6 +233,14 @@ impl Default for ShortcutMap {
                 &format!("workspace.select-{n}"),
             );
         }
+        add(false, true, true, 0x50, "tab.pinEssential");
+        add(true, false, true, 0xDC, "view.splitCycleLayout");
+        add(false, false, true, 0x53, "view.compactSidebar");
+        add(false, false, true, 0x47, "view.glance");
+        add(true, true, false, 0x20, "tools.globalLauncher");
+        add(false, false, true, 0x28, "workspace.next");
+        add(false, false, true, 0x26, "workspace.prev");
+        add(false, false, true, 0x4C, "workspace.lock");
 
         add(true, false, false, 0x4C, "nav.focusOmnibox");
         add(false, false, true, 0x44, "nav.focusOmnibox");
@@ -298,9 +312,9 @@ impl ShortcutMap {
                 continue;
             }
             self.bindings
-                .retain(|_, existing| canonical_action_id(existing) != action_id);
+                .retain(|_, existing| canonical_action_id(existing).as_ref() != action_id.as_ref());
             if let Some(combo) = parse_key_combo(combo_str) {
-                self.bindings.insert(combo, action_id.to_string());
+                self.bindings.insert(combo, action_id.into_owned());
             }
         }
     }
@@ -472,9 +486,9 @@ mod tests {
     }
 
     #[test]
-    fn alt_1_through_4_switch_workspaces_inside_webpages() {
+    fn alt_1_through_9_and_new_defaults_match_shared_shortcuts() {
         let map = ShortcutMap::default();
-        for n in 1u32..=4 {
+        for n in 1u32..=9 {
             assert_eq!(
                 map.lookup(0x30 + n, false, false, true, false),
                 Some((format!("workspace.select-{n}"), true))
@@ -484,6 +498,52 @@ mod tests {
                 Some((format!("workspace.select-{n}"), true))
             );
         }
-        assert_eq!(map.lookup(0x35, false, false, true, false), None);
+        assert_eq!(
+            map.lookup(0x50, false, true, true, false),
+            Some(("tab.pinEssential".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0xDC, true, false, true, false),
+            Some(("view.splitCycleLayout".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x53, false, false, true, false),
+            Some(("view.compactSidebar".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x47, false, false, true, false),
+            Some(("view.glance".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x20, true, true, false, false),
+            Some(("tools.globalLauncher".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x28, false, false, true, false),
+            Some(("workspace.next".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x26, false, false, true, false),
+            Some(("workspace.prev".to_string(), true))
+        );
+        assert_eq!(
+            map.lookup(0x4C, false, false, true, false),
+            Some(("workspace.lock".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn tab_select_aliases_override_and_clear_tab_index_bindings() {
+        let mut overrides = HashMap::new();
+        overrides.insert("tab.select-1".to_string(), "Ctrl+Alt+1".to_string());
+        overrides.insert("tab.select-9".to_string(), String::new());
+        let map = ShortcutMap::from_overrides(&overrides);
+
+        assert_eq!(map.lookup(0x31, true, false, false, false), None);
+        assert_eq!(
+            map.lookup(0x31, true, false, true, false),
+            Some(("tab.index.1".to_string(), true))
+        );
+        assert_eq!(map.lookup(0x39, true, false, false, false), None);
     }
 }

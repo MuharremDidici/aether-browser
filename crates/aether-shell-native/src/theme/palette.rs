@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_LIGHT_ACCENT: Rgb8 = Rgb8::new(0x25, 0x63, 0xEB);
 /// Default Cobalt accent on dark polarity (`#5b8def`, matching `.dark --aether-accent`).
 pub const DEFAULT_DARK_ACCENT: Rgb8 = Rgb8::new(0x5B, 0x8D, 0xEF);
+/// Nord theme accent (`#7aa2f7`, matching `design-tokens.json` `themes.nord.accent`).
+pub const NORD_DARK_ACCENT: Rgb8 = Rgb8::new(0x7A, 0xA2, 0xF7);
 /// Private mode Graphite-Plum accent (`#a78bfa`, matching `html.aether-private-mode --aether-accent`).
 pub const PRIVATE_ACCENT: Rgb8 = Rgb8::new(0xA7, 0x8B, 0xFA);
 /// Private high-contrast accent (`#c4b5fd`, matching `html.aether-private-mode.high-contrast`).
@@ -123,7 +125,7 @@ impl ThemePalette {
                 Rgb8::new(0x23, 0x28, 0x32),
                 Rgb8::new(0x2E, 0x34, 0x40),
                 Rgb8::new(0xEC, 0xEF, 0xF4),
-                DEFAULT_DARK_ACCENT,
+                NORD_DARK_ACCENT,
             ),
             // `.theme-rose-pine` in src/renderer/src/index.css
             ThemePreset::RosePine => Self::new(

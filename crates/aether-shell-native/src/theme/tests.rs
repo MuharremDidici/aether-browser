@@ -106,7 +106,7 @@ fn palette_matches_renderer_index_css_hex_and_colorref_exactly() {
             true,
             Rgb8::new(0x23, 0x28, 0x32),
             0x0032_2823,
-            DEFAULT_DARK_ACCENT,
+            Rgb8::new(0x7A, 0xA2, 0xF7),
         ),
         (
             ThemePreset::RosePine,
@@ -262,4 +262,17 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
     );
     assert_eq!(Rgb8::from(hc_light.warning_fg), Rgb8::new(0x5C, 0x2D, 0x08));
     assert!(wcag_contrast_ratio(hc_light.warning_fg, hc_light.bg) >= 7.5);
+
+    let nord = ShellThemeTokens::resolve(ThemePreset::Nord, ThemeModifiers::default());
+    assert_eq!(Rgb8::from(nord.accent), Rgb8::new(0x7A, 0xA2, 0xF7));
+    assert_eq!(Rgb8::from(nord.accent_hover), Rgb8::new(0x94, 0xB8, 0xFF));
+    assert_eq!(nord.transition_ms, 160);
+
+    let paper = ShellThemeTokens::resolve(ThemePreset::Paper, ThemeModifiers::default());
+    assert_eq!(paper.border, super::Rgba8::rgba(38, 30, 18, 24));
+    assert_eq!(paper.border_strong, super::Rgba8::rgba(38, 30, 18, 48));
+    assert_eq!(paper.transition_ms, 160);
+
+    assert_eq!(crate::layout::VERTICAL_RAIL_COLLAPSED_WIDTH, 56.0);
+    assert_eq!(crate::layout::OMNIBOX_MAX_WIDTH, 560.0);
 }

@@ -103,10 +103,13 @@ pub(crate) fn handle_window_event(
                 if let Some(bw) = state.windows.get(&window_id) {
                     bw.engine.mark_window_activated();
                     bw.engine.on_window_focused();
+                    bw.engine.on_window_focus_biometric_touch();
                     let _ = state
                         .proxy
                         .send_event(UserEvent::RestoreWindowFocus(window_id));
                 }
+            } else if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.on_window_blur_biometric_lock();
             }
             if let Some(bw) = state.windows.get_mut(&window_id) {
                 let st = bw.engine.window_state(&bw.window);

@@ -262,7 +262,7 @@ pub fn sync_with_byos(
     raw_endpoint_url: &str,
     bearer_token: Option<&str>,
     proxy_url: Option<&str>,
-    proxy_is_tor: bool,
+    _proxy_is_tor: bool,
     now_ms: u64,
 ) -> Result<(), String> {
     let kdf = state
@@ -274,7 +274,6 @@ pub fn sync_with_byos(
     let namespace_id = subkeys.namespace_id.clone();
 
     let active_proxy = proxy_url.map(str::trim).filter(|s| !s.is_empty());
-    let _ = proxy_is_tor;
     // Skip OS clearnet DNS resolution whenever ANY proxy is active so hostnames resolve
     // strictly inside the tunnel, while still rejecting literal private/loopback IPs locally.
     let validated = if active_proxy.is_some() {

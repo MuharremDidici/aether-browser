@@ -38,7 +38,12 @@ pub(crate) fn schedule_coalesced_origin_zoom_save(
             if dirty.swap(false, Ordering::AcqRel) {
                 let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let snapshot = zooms.lock().map(|m| m.clone()).unwrap_or_default();
-                let _ = write_json_atomic(&path, &snapshot);
+                if let Err(err) = write_json_atomic(&path, &snapshot) {
+                    eprintln!(
+                        "[aether-runtime] failed atomic zoom save to {}: {err}",
+                        path.display()
+                    );
+                }
             }
             if !dirty.load(Ordering::Acquire) {
                 worker_active_bg.store(false, Ordering::Release);

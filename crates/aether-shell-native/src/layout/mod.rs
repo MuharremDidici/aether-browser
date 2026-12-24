@@ -56,7 +56,7 @@ pub const VERTICAL_RAIL_MIN_WIDTH: f32 = 180.0;
 /// Maximum expanded vertical rail width in logical DIPs (matches `VerticalTabBar.tsx`).
 pub const VERTICAL_RAIL_MAX_WIDTH: f32 = 380.0;
 /// Collapsed icon-only vertical rail width in logical DIPs.
-pub const VERTICAL_RAIL_COLLAPSED_WIDTH: f32 = 52.0;
+pub const VERTICAL_RAIL_COLLAPSED_WIDTH: f32 = 56.0;
 
 /// Horizontal tab height in logical DIPs.
 pub const HORIZONTAL_TAB_HEIGHT: f32 = 34.0;
@@ -72,7 +72,7 @@ pub const MAX_HORIZONTAL_TAB_WIDTH: f32 = 200.0;
 /// Preferred minimum Omnibox capsule width in logical DIPs.
 pub const OMNIBOX_MIN_WIDTH: f32 = 180.0;
 /// Preferred maximum Omnibox capsule width in logical DIPs.
-pub const OMNIBOX_MAX_WIDTH: f32 = 440.0;
+pub const OMNIBOX_MAX_WIDTH: f32 = 560.0;
 
 /// Split-view divider width in logical DIPs (matches `App.tsx` `w-[6px]` and `layout_chrome.rs`).
 pub const SPLIT_DIVIDER_WIDTH: f32 = 6.0;

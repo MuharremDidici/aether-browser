@@ -421,6 +421,7 @@ fn handle_tick_metrics_and_runtime_event(
             for bw in state.windows.values_mut() {
                 bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.sweep_idle_tabs(&bw.window);
+                bw.engine.check_biometric_auto_lock();
                 if !auto_sync_ticked && !bw.engine.is_private_window_context() {
                     bw.engine.maybe_tick_auto_sync();
                     auto_sync_ticked = true;

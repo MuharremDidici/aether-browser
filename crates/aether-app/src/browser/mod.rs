@@ -515,8 +515,7 @@ impl BrowserEngine {
     #[cfg(feature = "cef")]
     #[allow(dead_code)]
     pub fn is_cef_backend_available(&self) -> bool {
-        aether_engine_cef::DEFAULT_UPDATE_CHECK_INTERVAL_SECS > 0
-            && !aether_engine_cef::is_valid_chromium_id("")
+        aether_engine_cef::discover_cef_runtime(None).is_ok()
     }
 
     pub fn is_coalesced_dirty(&self) -> bool {

@@ -45,7 +45,65 @@ const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 const PINNED_MODEL_URL_PREFIX: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 const MISSING_VOICE_ASSETS_ERROR: &str =
     "Local Whisper model or binary not installed yet. Download a local model in AI Settings (strictly offline; zero cloud audio upload).";
+const NO_WAV_AUDIO_ERROR: &str =
+    "No WAV audio payload supplied; attach or record a WAV clip to transcribe.";
 const PURE_MODE_VOICE_ERROR: &str = "Local voice transcription is disabled in Pure mode";
+
+/// Pinned SHA-256 checksums for official `ggerganov/whisper.cpp` GGML binaries on Hugging Face.
+const PINNED_MODEL_SHA256: &[(&str, &str)] = &[
+    (
+        "ggml-tiny.bin",
+        "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    ),
+    (
+        "ggml-tiny.en.bin",
+        "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+    ),
+    (
+        "ggml-base.bin",
+        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    ),
+    (
+        "ggml-base.en.bin",
+        "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+    ),
+    (
+        "ggml-small.bin",
+        "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    ),
+    (
+        "ggml-small.en.bin",
+        "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
+    ),
+];
+
+fn pinned_model_sha256(model_id: &str) -> Option<&'static str> {
+    PINNED_MODEL_SHA256
+        .iter()
+        .find(|(id, _)| *id == model_id)
+        .map(|(_, digest)| *digest)
+}
+
+fn verify_model_sha256(model_id: &str, bytes: &[u8]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let Some(expected_hex) = pinned_model_sha256(model_id) else {
+        return Err(format!(
+            "No pinned SHA-256 digest registered for Whisper model '{model_id}'"
+        ));
+    };
+    let digest = Sha256::digest(bytes);
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(actual_hex, "{b:02x}");
+    }
+    if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+        return Err(format!(
+            "SHA-256 verification failed for '{model_id}': expected {expected_hex}, got {actual_hex}"
+        ));
+    }
+    Ok(())
+}
 
 const WHISPER_BINARY_CANDIDATES: &[&str] =
     &["whisper-cli.exe", "whisper-cli", "whisper.exe", "whisper"];
@@ -602,6 +660,7 @@ fn download_pinned_model_bytes(model_id: &'static str) -> Result<Vec<u8>, String
             MAX_VOICE_MODEL_BYTES / (1024 * 1024)
         ));
     }
+    verify_model_sha256(model_id, &bytes)?;
     Ok(bytes)
 }
 
@@ -683,16 +742,24 @@ pub(crate) fn voice_start(
     let audio_b64 = args
         .first()
         .and_then(|v| v.get("audioWavBase64"))
-        .and_then(|v| v.as_str());
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
     let Some(raw_b64) = audio_b64 else {
         let state = with_controller(|ctrl| {
             ctrl.model_id = model_id;
-            ctrl.enabled = true;
-            ctrl.capturing = true;
-            ctrl.error = None;
+            ctrl.enabled = false;
+            ctrl.capturing = false;
+            ctrl.error = Some(NO_WAV_AUDIO_ERROR.to_string());
             ctrl.snapshot(data_dir, false)
         });
-        return (json!({ "ok": true, "state": state }), None);
+        return (
+            json!({
+                "ok": false,
+                "error": NO_WAV_AUDIO_ERROR,
+                "state": state,
+            }),
+            None,
+        );
     };
 
     let mut wav_bytes = match decode_wav_base64_zeroed(raw_b64) {
@@ -1023,5 +1090,48 @@ mod tests {
         assert!(decode_wav_base64_zeroed(&huge_b64).is_err());
 
         assert!(decode_wav_base64_zeroed("   ").is_err());
+    }
+
+    #[test]
+    fn voice_start_without_wav_payload_fails_honestly_without_faking_capture() {
+        let _test_guard = VOICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_test_dir("no-wav");
+        let models_dir = dir.join(VOICE_MODELS_DIR);
+        fs::create_dir_all(&models_dir).expect("create models dir");
+        fs::write(models_dir.join("ggml-tiny.en.bin"), b"stub-model").expect("write model");
+        let bin_name = if cfg!(windows) {
+            "whisper-cli.exe"
+        } else {
+            "whisper-cli"
+        };
+        let bin_path = models_dir.join(bin_name);
+        fs::write(&bin_path, b"stub-bin").expect("write bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bin_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bin_path, perms).unwrap();
+        }
+
+        let (resp, ev) = voice_start(&dir, false, &[json!({ "modelId": "ggml-tiny.en.bin" })]);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"], NO_WAV_AUDIO_ERROR);
+        assert_eq!(resp["state"]["enabled"], false);
+        assert_eq!(resp["state"]["capturing"], false);
+        assert!(ev.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_model_sha256_table_covers_allowlist_and_rejects_tampering() {
+        for model in ALLOWED_VOICE_MODELS {
+            let digest = pinned_model_sha256(model).expect("every allowed model must be pinned");
+            assert_eq!(digest.len(), 64);
+            assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert!(verify_model_sha256("ggml-tiny.en.bin", b"tampered-bytes").is_err());
+        assert!(verify_model_sha256("unpinned-model.bin", b"anything").is_err());
     }
 }

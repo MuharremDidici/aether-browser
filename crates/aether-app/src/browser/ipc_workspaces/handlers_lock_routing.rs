@@ -2,13 +2,66 @@
 
 use super::super::{arg_str, BrowserEngine};
 use super::helpers::redact_tabs_for_locked_workspaces;
-use aether_core::models::{SpaceRoutingRule, Tab};
+use aether_core::models::{now_millis, SpaceRoutingRule, Tab, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
+use aether_tunnel::{WorkspaceRouteMode, WorkspaceRoutePolicy};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 
 pub(super) const BIOMETRIC_UNAVAILABLE_ERR: &str =
     "OS biometric verification is unavailable; configure Windows Hello or provide your Vault master password to unlock.";
+
+const WIREGUARD_UNIMPLEMENTED_ERR: &str =
+    "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
+
+static BIOMETRIC_UNLOCK_TIMESTAMPS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn validate_workspace_route_mode(raw: &str) -> Result<WorkspaceRouteMode, String> {
+    let trimmed = raw.trim();
+    let Some(mode) = WorkspaceRouteMode::parse_str(trimmed) else {
+        return Err(format!("Invalid workspace routeMode: '{trimmed}'"));
+    };
+    if mode == WorkspaceRouteMode::WireGuard {
+        return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
+    }
+    Ok(mode)
+}
+
+pub(super) fn record_biometric_unlocked_at(ws_id: &str, now_ms: u64) {
+    if let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() {
+        map.insert(ws_id.to_string(), now_ms);
+    }
+}
+
+pub(super) fn clear_biometric_unlock_time(ws_id: &str) {
+    if let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() {
+        map.remove(ws_id);
+    }
+}
+
+/// Evaluates workspaces eligible for biometric auto-lock at `now_ms`, seeding missing timers
+/// lazily so unlocked workspaces restored from disk start counting from first observation.
+pub(super) fn collect_auto_lock_due_workspaces(
+    workspaces: &[Workspace],
+    unlock_times: &mut HashMap<String, u64>,
+    now_ms: u64,
+) -> Vec<String> {
+    let mut due = Vec::new();
+    for ws in workspaces {
+        if ws.locked_by_biometric || ws.biometric_auto_lock_minutes == 0 {
+            unlock_times.remove(&ws.id);
+            continue;
+        }
+        let limit_ms = u64::from(ws.biometric_auto_lock_minutes).saturating_mul(60_000);
+        let last_ms = *unlock_times.entry(ws.id.clone()).or_insert(now_ms);
+        if now_ms.saturating_sub(last_ms) >= limit_ms {
+            due.push(ws.id.clone());
+        }
+    }
+    due
+}
 
 /// Evaluates whether biometric verification may be bypassed for automated tests.
 /// Non-test builds MUST always pass `is_test_build = false` (and additionally gate at compile time).
@@ -84,19 +137,51 @@ impl BrowserEngine {
                                 return Some(Err(format!("Invalid SpaceRoutingRule list: {e}")))
                             }
                         };
-                        let route_mode = obj
+                        let route_mode = match obj
                             .get("routeMode")
                             .and_then(|v| v.as_str())
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .map(String::from);
+                        {
+                            Some(raw_mode) => match validate_workspace_route_mode(raw_mode) {
+                                Ok(m) => Some(m),
+                                Err(e) => return Some(Err(e)),
+                            },
+                            None => None,
+                        };
+                        if !self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
+                            return Some(Err(format!("Workspace not found: {ws_id}")));
+                        }
+                        let custom_proxy_url = {
+                            let storage = self.storage_lock();
+                            let raw = storage.settings_ref().tunnel.custom_proxy_url.trim();
+                            (!raw.is_empty()).then(|| raw.to_string())
+                        };
+                        if let Some(mode) = route_mode {
+                            if let Some(ref tunnel) = self.tunnel {
+                                if mode == WorkspaceRouteMode::Direct {
+                                    let _ = tunnel.remove_workspace_lane(&ws_id);
+                                } else {
+                                    let mut policy = match WorkspaceRoutePolicy::new(&ws_id, mode) {
+                                        Ok(p) => p,
+                                        Err(e) => return Some(Err(e)),
+                                    };
+                                    if mode == WorkspaceRouteMode::CustomProxy {
+                                        policy.custom_proxy_url = custom_proxy_url;
+                                    }
+                                    if let Err(e) = tunnel.set_workspace_lane(policy) {
+                                        return Some(Err(e));
+                                    }
+                                }
+                            }
+                        }
                         let Some(ws) = self.tab_state.workspaces.iter_mut().find(|w| w.id == ws_id)
                         else {
                             return Some(Err(format!("Workspace not found: {ws_id}")));
                         };
                         ws.routing_rules = rules;
                         if let Some(mode) = route_mode {
-                            ws.route_mode = mode;
+                            ws.route_mode = mode.as_str().to_string();
                         }
                         let updated = ws.clone();
                         self.storage_lock()
@@ -134,6 +219,7 @@ impl BrowserEngine {
                     return Some(Err(format!("Workspace not found: {ws_id}")));
                 };
                 ws.locked_by_biometric = true;
+                clear_biometric_unlock_time(&ws_id);
                 let updated = ws.clone();
                 self.storage_lock()
                     .save_workspaces(self.tab_state.workspaces.clone());
@@ -204,6 +290,7 @@ impl BrowserEngine {
                             return Some(Err(format!("Workspace not found: {ws_id}")));
                         };
                         ws.locked_by_biometric = false;
+                        record_biometric_unlocked_at(&ws_id, now_millis());
                         let updated = ws.clone();
                         self.storage_lock()
                             .save_workspaces(self.tab_state.workspaces.clone());
@@ -221,6 +308,59 @@ impl BrowserEngine {
             _ => return None,
         };
         Some(res)
+    }
+
+    pub fn on_window_focus_biometric_touch(&self) {
+        let active_id = self.tab_state.active_workspace_id.as_str();
+        if self.tab_state.workspaces.iter().any(|w| {
+            w.id == active_id && !w.locked_by_biometric && w.biometric_auto_lock_minutes > 0
+        }) {
+            record_biometric_unlocked_at(active_id, now_millis());
+        }
+    }
+
+    pub fn on_window_blur_biometric_lock(&mut self) {
+        let mut locked_any = false;
+        for ws in &mut self.tab_state.workspaces {
+            if ws.biometric_lock_on_blur && !ws.locked_by_biometric {
+                ws.locked_by_biometric = true;
+                clear_biometric_unlock_time(&ws.id);
+                locked_any = true;
+            }
+        }
+        if locked_any {
+            self.storage_lock()
+                .save_workspaces(self.tab_state.workspaces.clone());
+            self.emit_workspaces_updated();
+            self.emit_tabs_now();
+        }
+    }
+
+    pub fn check_biometric_auto_lock(&mut self) {
+        let now_ms = now_millis();
+        let due = {
+            let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() else {
+                return;
+            };
+            collect_auto_lock_due_workspaces(&self.tab_state.workspaces, &mut map, now_ms)
+        };
+        if due.is_empty() {
+            return;
+        }
+        let mut locked_any = false;
+        for ws in &mut self.tab_state.workspaces {
+            if due.iter().any(|id| id == &ws.id) && !ws.locked_by_biometric {
+                ws.locked_by_biometric = true;
+                clear_biometric_unlock_time(&ws.id);
+                locked_any = true;
+            }
+        }
+        if locked_any {
+            self.storage_lock()
+                .save_workspaces(self.tab_state.workspaces.clone());
+            self.emit_workspaces_updated();
+            self.emit_tabs_now();
+        }
     }
 
     pub(in crate::browser) fn locked_workspace_ids(&self) -> HashSet<&str> {

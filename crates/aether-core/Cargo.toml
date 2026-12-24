@@ -14,7 +14,7 @@ scrypt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-subtle = "2"
+subtle.workspace = true
 ureq = { workspace = true, features = ["tls", "json"] }
 uuid.workspace = true
 url.workspace = true

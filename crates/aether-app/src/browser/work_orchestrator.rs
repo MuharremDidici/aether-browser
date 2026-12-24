@@ -713,7 +713,9 @@ fn strip_link_id_markers(raw: &str) -> String {
                 continue;
             }
         }
-        let ch = raw[i..].chars().next().unwrap();
+        let Some(ch) = raw[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -770,7 +772,9 @@ fn reindex_link_markers(text: &str, id_map: &HashMap<String, String>) -> String 
                 }
             }
         }
-        let ch = text[i..].chars().next().unwrap();
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

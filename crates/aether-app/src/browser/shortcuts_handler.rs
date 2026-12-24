@@ -18,7 +18,8 @@ impl BrowserEngine {
                     if !self.overlay_visible && !self.overlay_interactive {
                         self.focus_active_tab();
                     }
-                } else {
+                } else if should_emit_page_escape_for_chrome(self.html_fullscreen, self.f11_fullscreen)
+                {
                     self.emit("event:shortcut-triggered", json!(shortcut_id));
                 }
             }
@@ -122,6 +123,13 @@ impl BrowserEngine {
     }
 }
 
+pub(crate) fn should_emit_page_escape_for_chrome(
+    html_fullscreen: bool,
+    f11_fullscreen: bool,
+) -> bool {
+    html_fullscreen || f11_fullscreen
+}
+
 pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
     matches!(
         shortcut_id,
@@ -132,6 +140,7 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "view.commandPalette"
             | "ui.command-palette"
             | "tools.findInPage"
+            | "tools.globalLauncher"
             | "tab.find"
             | "tab.search"
             | "tab.visual-switcher"
@@ -154,7 +163,7 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_requires_chrome_focus;
+    use super::{should_emit_page_escape_for_chrome, shortcut_requires_chrome_focus};
 
     #[test]
     fn shortcut_requires_chrome_focus_distinguishes_ui_and_page_actions() {
@@ -164,6 +173,7 @@ mod tests {
             "nav.focusSearch",
             "view.commandPalette",
             "tools.findInPage",
+            "tools.globalLauncher",
             "privacy.clear-data",
             "app.settings",
             "tools.screenshot",
@@ -190,5 +200,10 @@ mod tests {
                 "expected {page_shortcut} not to steal page focus"
             );
         }
+
+        assert!(!should_emit_page_escape_for_chrome(false, false));
+        assert!(should_emit_page_escape_for_chrome(true, false));
+        assert!(should_emit_page_escape_for_chrome(false, true));
+        assert!(should_emit_page_escape_for_chrome(true, true));
     }
 }

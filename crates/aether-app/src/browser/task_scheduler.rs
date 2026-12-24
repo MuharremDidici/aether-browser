@@ -505,11 +505,19 @@ impl BrowserEngine {
                 if let Some(updated) = rt.scheduler.get(&task.id).cloned() {
                     events_to_emit.push((action, updated, Some(decision)));
                 }
-            } else if let Ok(updated) =
-                rt.scheduler
-                    .finish_run(&task.id, ScheduledTaskStatus::Completed, now_unix)
-            {
-                events_to_emit.push(("completed", updated, None));
+            } else {
+                // Zero tools actually run during headless scheduler ticks; never report Completed.
+                let decision = UnifiedPolicyDecision::PauseForCheckpoint {
+                    tier: RiskTier::Tier1LowRisk,
+                    reason: "Headless background skill execution requires an active Aether Work session"
+                        .to_string(),
+                };
+                let _ = rt
+                    .scheduler
+                    .apply_headless_policy_decision(&task.id, &decision);
+                if let Some(updated) = rt.scheduler.get(&task.id).cloned() {
+                    events_to_emit.push(("paused-checkpoint", updated, Some(decision)));
+                }
             }
         }
 
@@ -680,6 +688,34 @@ mod tests {
             .scheduler
             .get("rollback-me")
             .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn task_scheduler_never_reports_completed_when_headless_runs_zero_tools() {
+        let (dir, _el, mut engine) = make_task_test_engine();
+        let upsert = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "read-only-watch",
+            "name": "Read-Only Watch",
+            "skillId": "compare-tabs",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "ws-default",
+            "maxSteps": 4,
+            "maxDurationSecs": 60,
+            "allowedOrigins": ["https://example.com"]
+        })]);
+        assert_eq!(upsert["ok"], json!(true));
+
+        engine.tick_scheduled_pilot_tasks();
+        let listed = engine.handle_pilot_tasks_list();
+        assert_eq!(listed["ok"], json!(true));
+        let task = &listed["tasks"][0];
+        assert_eq!(task["lastRunStatus"], json!("paused-checkpoint"));
+        assert_eq!(
+            task["pendingCheckpointReason"],
+            json!("Headless background skill execution requires an active Aether Work session")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

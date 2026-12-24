@@ -149,8 +149,21 @@ impl BackgroundWriter {
         if let Err(mpsc::SendError(WriteCmd::Enqueue { path, job })) =
             self.tx.send(WriteCmd::Enqueue { path, job })
         {
-            if let Ok(payload) = job() {
-                let _ = write_string_atomic(&path, &payload);
+            match job() {
+                Ok(payload) => {
+                    if let Err(err) = write_string_atomic(&path, &payload) {
+                        eprintln!(
+                            "[aether-storage] fallback atomic write failed for {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[aether-storage] fallback serialization failed for {}: {err}",
+                        path.display()
+                    );
+                }
             }
         }
     }
@@ -171,8 +184,21 @@ impl BackgroundWriter {
         if let Err(mpsc::SendError(WriteCmd::Enqueue { path, job })) =
             self.tx.send(WriteCmd::Enqueue { path, job })
         {
-            if let Ok(payload) = job() {
-                let _ = write_string_atomic(&path, &payload);
+            match job() {
+                Ok(payload) => {
+                    if let Err(err) = write_string_atomic(&path, &payload) {
+                        eprintln!(
+                            "[aether-storage] fallback atomic write failed for {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[aether-storage] fallback serialization failed for {}: {err}",
+                        path.display()
+                    );
+                }
             }
         }
     }

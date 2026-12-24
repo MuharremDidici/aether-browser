@@ -276,3 +276,73 @@ fn sanitize_external_agent_policy_validates_allowlist_and_forces_private_blocked
         Some("blocked")
     );
 }
+
+#[test]
+fn route_mode_validation_rejects_unknown_and_unimplemented_wireguard() {
+    use super::handlers_lock_routing::validate_workspace_route_mode;
+    use aether_tunnel::WorkspaceRouteMode;
+
+    assert_eq!(
+        validate_workspace_route_mode("direct"),
+        Ok(WorkspaceRouteMode::Direct)
+    );
+    assert_eq!(
+        validate_workspace_route_mode("tor"),
+        Ok(WorkspaceRouteMode::Tor)
+    );
+    assert_eq!(
+        validate_workspace_route_mode("doh3-only"),
+        Ok(WorkspaceRouteMode::Doh3Only)
+    );
+    assert_eq!(
+        validate_workspace_route_mode("dpi-ech-bypass"),
+        Ok(WorkspaceRouteMode::DpiEchBypass)
+    );
+    assert_eq!(
+        validate_workspace_route_mode("custom-proxy"),
+        Ok(WorkspaceRouteMode::CustomProxy)
+    );
+    assert!(validate_workspace_route_mode("wire-guard")
+        .unwrap_err()
+        .contains("not implemented"));
+    assert!(validate_workspace_route_mode("wg")
+        .unwrap_err()
+        .contains("not implemented"));
+    assert!(validate_workspace_route_mode("magic-vpn").is_err());
+}
+
+#[test]
+fn biometric_auto_lock_seeds_lazily_and_locks_after_idle_minutes() {
+    use super::handlers_lock_routing::collect_auto_lock_due_workspaces;
+    use aether_core::models::Workspace;
+    use std::collections::HashMap;
+
+    let ws = Workspace {
+        id: "ws-bio".into(),
+        name: "Bio".into(),
+        icon: "lock".into(),
+        color: "indigo".into(),
+        partition: "persist:ws-bio".into(),
+        is_private: false,
+        strict_isolation: false,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 5,
+        biometric_lock_on_blur: true,
+        external_agent_policy: "read-only".into(),
+        routing_rules: Vec::new(),
+    };
+    let mut times = HashMap::new();
+    // First observation seeds timer instead of locking immediately.
+    assert!(collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000).is_empty());
+    assert_eq!(times.get("ws-bio").copied(), Some(10_000));
+    // Before 5 minutes, stays unlocked.
+    assert!(collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000 + 299_999).is_empty());
+    // At 5 minutes, marked due for lock.
+    assert_eq!(
+        collect_auto_lock_due_workspaces(&[ws], &mut times, 10_000 + 300_000),
+        vec!["ws-bio".to_string()]
+    );
+}

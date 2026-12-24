@@ -23,15 +23,21 @@ pub struct ArchiveExtractReport {
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, CwsError> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| CwsError::InvalidArchive("offset overflow reading ZIP u16".into()))?;
     let slice = buf
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| CwsError::InvalidArchive("unexpected EOF reading ZIP u16".into()))?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, CwsError> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| CwsError::InvalidArchive("offset overflow reading ZIP u32".into()))?;
     let slice = buf
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| CwsError::InvalidArchive("unexpected EOF reading ZIP u32".into()))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }

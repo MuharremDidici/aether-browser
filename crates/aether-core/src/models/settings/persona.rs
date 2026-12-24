@@ -5,14 +5,20 @@ fn default_wcag_level() -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum PersonaPreset {
     #[default]
+    #[serde(rename = "minimal")]
     Minimal,
+    #[serde(rename = "spatial")]
     Spatial,
+    #[serde(rename = "privacy")]
     Privacy,
-    Performance,
-    Research,
+    #[serde(rename = "gamer", alias = "performance")]
+    Gamer,
+    #[serde(rename = "ai-studio", alias = "research")]
+    AiStudio,
+    #[serde(rename = "custom")]
+    Custom,
 }
 
 impl PersonaPreset {
@@ -20,8 +26,9 @@ impl PersonaPreset {
         match raw.trim().to_ascii_lowercase().as_str() {
             "spatial" | "productivity" => Self::Spatial,
             "privacy" | "freedom" => Self::Privacy,
-            "performance" | "gamer" | "gaming" => Self::Performance,
-            "research" | "studio" | "ai" => Self::Research,
+            "gamer" | "gaming" | "performance" => Self::Gamer,
+            "ai-studio" | "research" | "studio" | "ai" => Self::AiStudio,
+            "custom" => Self::Custom,
             _ => Self::Minimal,
         }
     }
@@ -31,8 +38,9 @@ impl PersonaPreset {
             Self::Minimal => "minimal",
             Self::Spatial => "spatial",
             Self::Privacy => "privacy",
-            Self::Performance => "performance",
-            Self::Research => "research",
+            Self::Gamer => "gamer",
+            Self::AiStudio => "ai-studio",
+            Self::Custom => "custom",
         }
     }
 }
@@ -130,7 +138,7 @@ impl FeatureCapabilities {
                 biometric_space_lock_enabled: true,
                 ai_posture: AiPosture::Pure,
             },
-            PersonaPreset::Performance => Self {
+            PersonaPreset::Gamer => Self {
                 persona,
                 chrome_style: "island".into(),
                 spaces_enabled: true,
@@ -147,7 +155,7 @@ impl FeatureCapabilities {
                 biometric_space_lock_enabled: false,
                 ai_posture: AiPosture::Pure,
             },
-            PersonaPreset::Research => Self {
+            PersonaPreset::AiStudio => Self {
                 persona,
                 chrome_style: "spatial".into(),
                 spaces_enabled: true,
@@ -163,6 +171,23 @@ impl FeatureCapabilities {
                 work_canvas_enabled: true,
                 biometric_space_lock_enabled: true,
                 ai_posture: AiPosture::Pilot,
+            },
+            PersonaPreset::Custom => Self {
+                persona,
+                chrome_style: "spatial".into(),
+                spaces_enabled: true,
+                space_router_enabled: true,
+                essentials_and_today_enabled: true,
+                glance_enabled: true,
+                split_max_panes: 4,
+                nested_and_live_folders_enabled: true,
+                tunnel_ui_enabled: true,
+                aggressive_shield_default: false,
+                eco_hud_enabled: true,
+                game_detection_enabled: false,
+                work_canvas_enabled: true,
+                biometric_space_lock_enabled: true,
+                ai_posture: AiPosture::Assist,
             },
         }
     }

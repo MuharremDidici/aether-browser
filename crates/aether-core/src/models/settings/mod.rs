@@ -191,6 +191,10 @@ pub struct BrowserSettings {
     pub gesture_bindings: HashMap<String, String>,
     #[serde(default)]
     pub aether_mods: Vec<AetherModManifest>,
+    #[serde(default)]
+    pub safe_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_capabilities_override: Option<serde_json::Value>,
 }
 
 impl Default for BrowserSettings {
@@ -253,6 +257,8 @@ impl Default for BrowserSettings {
             toolbar_slots: Vec::new(),
             gesture_bindings: HashMap::new(),
             aether_mods: Vec::new(),
+            safe_mode: false,
+            feature_capabilities_override: None,
         }
     }
 }
