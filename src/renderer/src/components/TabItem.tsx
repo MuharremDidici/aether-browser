@@ -345,7 +345,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             <span
               aria-hidden="true"
               data-tab-container-underline={unifiedMode && workspaceColorHex ? 'true' : undefined}
-              className="pointer-events-none absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
+              className="pointer-events-none absolute start-2 end-2 bottom-0 h-[2px] rounded-full"
               style={{
                 backgroundColor:
                   unifiedMode && workspaceColorHex && !isInSplit
@@ -357,19 +357,19 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {dropIndicator === 'before' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute start-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
             />
           )}
           {dropIndicator === 'after' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute right-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute end-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
             />
           )}
           {/* Crisp top accent hairline on active tab (container / group / island aware) */}
           {isActive && (
             <span
-              className="pointer-events-none absolute top-0 left-3 right-3 h-[2px] rounded-b-full"
+              className="pointer-events-none absolute top-0 start-3 end-3 h-[2px] rounded-b-full"
               style={{
                 backgroundColor: tab.isPrivate
                   ? 'var(--aether-private-accent)'
@@ -388,7 +388,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             onClick={() => {
               if (!isActive) onActivate(tab.id);
             }}
-            className={`flex items-center gap-1.5 min-w-0 h-full text-left cursor-pointer select-none rounded-ae-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            className={`flex items-center gap-1.5 min-w-0 h-full text-start cursor-pointer select-none rounded-ae-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
               tab.isPinned ? 'w-full justify-center' : 'flex-1'
             }`}
           >
@@ -419,13 +419,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {tab.isPinned && tab.isPrivate && (
             <span
               title={t('private.badge')}
-              className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
+              className="pointer-events-none absolute top-0.5 end-0.5 text-[var(--aether-private-fg)]"
             >
               <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
             </span>
           )}
 
-          {tab.isPinned && renderCornerAudioBadge('-bottom-0.5 -right-0.5')}
+          {tab.isPinned && renderCornerAudioBadge('-bottom-0.5 -end-0.5')}
 
           {/* Non-overlapping inline action slot for Mute & Close */}
           {!tab.isPinned && (
@@ -509,13 +509,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {dropIndicator === 'before' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute start-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
             />
           )}
           {dropIndicator === 'after' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute right-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute end-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
             />
           )}
           <button
@@ -535,7 +535,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {tab.isPrivate && (
             <span
               title={t('private.badge')}
-              className="pointer-events-none absolute top-1 left-1 text-[var(--aether-private-fg)]"
+              className="pointer-events-none absolute top-1 start-1 text-[var(--aether-private-fg)]"
             >
               <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
             </span>
@@ -642,13 +642,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         {dropIndicator === 'before' && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
+            className="pointer-events-none absolute top-0 start-2 end-2 h-[2px] rounded-full bg-accent z-20"
           />
         )}
         {dropIndicator === 'after' && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
+            className="pointer-events-none absolute bottom-0 start-2 end-2 h-[2px] rounded-full bg-accent z-20"
           />
         )}
 
@@ -695,7 +695,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         {collapsed && tab.isPrivate && (
           <span
             title={t('private.badge')}
-            className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
+            className="pointer-events-none absolute top-0.5 end-0.5 text-[var(--aether-private-fg)]"
           >
             <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
           </span>

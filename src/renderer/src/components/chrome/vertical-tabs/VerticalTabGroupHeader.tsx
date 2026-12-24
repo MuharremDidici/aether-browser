@@ -81,7 +81,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
           className="flex items-center gap-1.5 flex-1 min-w-0 text-start rounded-ae-sm py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           {isGroupCollapsed ? (
-            <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
+            <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180" strokeWidth={1.75} />
           ) : (
             <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
           )}
@@ -227,7 +227,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
           className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-micro font-semibold text-chrome hover:text-accent"
         >
           {isCollapsed ? (
-            <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
+            <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180" strokeWidth={1.75} />
           ) : (
             <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
           )}

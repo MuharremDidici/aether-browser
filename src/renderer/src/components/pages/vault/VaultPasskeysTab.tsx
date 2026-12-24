@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -12,78 +12,19 @@ import {
   Terminal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   PasskeyAlgorithm,
   SshKeyAlgorithm,
+  VaultApiSecretSummary,
   VaultPasskeySummary,
   VaultSshKeySummary,
 } from '@shared/types';
 import { useI18n } from '../../../i18n';
-import { useApi } from '../../../store/useBrowserStore';
+import { useApi, useTabsCore } from '../../../store/useBrowserStore';
+import { getLocalizedWorkspaceName } from '../../../utils/workspace';
 import { formatRelativeDays } from '../../vault/vaultUtils';
-
-interface VaultApiSecretSummary {
-  id: string;
-  workspaceId: string;
-  name: string;
-  service: string;
-  envVarName?: string;
-  createdAt: number;
-  updatedAt: number;
-  lastUsedAt?: number;
-}
-
-interface ExtendedVaultDevApi {
-  passkeysList?: (rpId?: string) => Promise<VaultPasskeySummary[]>;
-  passkeysCreate?: (payload: {
-    rpId: string;
-    userName: string;
-    userHandle?: string;
-    algorithm: PasskeyAlgorithm;
-  }) => Promise<VaultPasskeySummary>;
-  passkeysDelete?: (id: string) => Promise<boolean>;
-  sshList?: (workspaceId?: string) => Promise<VaultSshKeySummary[]>;
-  sshGenerate?: (payload: {
-    label: string;
-    algorithm: SshKeyAlgorithm;
-    comment?: string;
-    workspaceScope?: string;
-  }) => Promise<VaultSshKeySummary>;
-  sshImport?: (payload: {
-    label: string;
-    privateKey: string;
-    algorithm?: SshKeyAlgorithm;
-    comment?: string;
-    workspaceScope?: string;
-  }) => Promise<VaultSshKeySummary>;
-  sshDelete?: (id: string) => Promise<boolean>;
-  sshSign?: (payload: { id: string; message?: string; dataB64?: string }) => Promise<{
-    keyId: string;
-    algorithm: SshKeyAlgorithm;
-    fingerprintSha256: string;
-    signatureB64: string;
-  }>;
-  apiSecretsList?: (workspaceId?: string) => Promise<VaultApiSecretSummary[]>;
-  apiSecretsSave?: (payload: {
-    workspaceId: string;
-    name: string;
-    service: string;
-    envVarName?: string;
-    value: string;
-    notes?: string;
-  }) => Promise<VaultApiSecretSummary>;
-  apiSecretsGet?: (payload: {
-    id: string;
-    workspaceId: string;
-  }) => Promise<{ id: string; workspaceId: string; value: string }>;
-  apiSecretsExportEnv?: (workspaceId: string) => Promise<{
-    workspaceId: string;
-    envText: string;
-    count: number;
-  }>;
-  apiSecretsDelete?: (id: string) => Promise<boolean>;
-}
 
 export interface VaultPasskeysTabProps {
   compact: boolean;
@@ -91,7 +32,7 @@ export interface VaultPasskeysTabProps {
   onCountsLoaded?: (passkeysCount: number, sshCount: number) => void;
 }
 
-const DEFAULT_WORKSPACE = 'ws-default';
+const FALLBACK_WORKSPACE = 'ws-default';
 
 export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   compact,
@@ -99,16 +40,23 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   onCountsLoaded,
 }) => {
   const api = useApi();
-  const devApi = api.vault as unknown as ExtendedVaultDevApi;
+  const { workspaces, activeWorkspaceId } = useTabsCore();
   const { t } = useI18n();
+
+  const initialWorkspaceId = activeWorkspaceId || workspaces[0]?.id || FALLBACK_WORKSPACE;
 
   const [passkeys, setPasskeys] = useState<VaultPasskeySummary[]>([]);
   const [sshKeys, setSshKeys] = useState<VaultSshKeySummary[]>([]);
   const [apiSecrets, setApiSecrets] = useState<VaultApiSecretSummary[]>([]);
-  const [workspaceFilter, setWorkspaceFilter] = useState(DEFAULT_WORKSPACE);
+  const [workspaceFilter, setWorkspaceFilter] = useState(initialWorkspaceId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Two-step inline delete confirmation states
+  const [confirmDeletePkId, setConfirmDeletePkId] = useState<string | null>(null);
+  const [confirmDeleteSshId, setConfirmDeleteSshId] = useState<string | null>(null);
+  const [confirmDeleteSecId, setConfirmDeleteSecId] = useState<string | null>(null);
 
   // Passkey creation form
   const [showPasskeyForm, setShowPasskeyForm] = useState(false);
@@ -140,6 +88,20 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   const revealTimersRef = useRef<Record<string, number>>({});
   const mountedRef = useRef(true);
 
+  const workspaceOptions = useMemo(() => {
+    const items = workspaces.map((ws) => ({
+      id: ws.id,
+      label: getLocalizedWorkspaceName(ws, t),
+    }));
+    if (items.length === 0) {
+      items.push({ id: FALLBACK_WORKSPACE, label: t('containers.personal') });
+    }
+    if (workspaceFilter && !items.some((item) => item.id === workspaceFilter)) {
+      items.push({ id: workspaceFilter, label: workspaceFilter });
+    }
+    return items;
+  }, [workspaces, workspaceFilter, t]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -156,32 +118,64 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       setLoading(true);
       setError('');
       try {
-        const [pkList, sshList, secList] = await Promise.all([
-          typeof devApi.passkeysList === 'function'
-            ? devApi.passkeysList().catch(() => [] as VaultPasskeySummary[])
+        const [pkRes, sshRes, secRes] = await Promise.allSettled([
+          typeof api.vault.passkeysList === 'function'
+            ? api.vault.passkeysList()
             : Promise.resolve([] as VaultPasskeySummary[]),
-          typeof devApi.sshList === 'function'
-            ? devApi.sshList().catch(() => [] as VaultSshKeySummary[])
+          typeof api.vault.sshList === 'function'
+            ? api.vault.sshList()
             : Promise.resolve([] as VaultSshKeySummary[]),
-          typeof devApi.apiSecretsList === 'function'
-            ? devApi
-                .apiSecretsList(wsScope.trim() || undefined)
-                .catch(() => [] as VaultApiSecretSummary[])
+          typeof api.vault.apiSecretsList === 'function'
+            ? api.vault.apiSecretsList(wsScope.trim() || undefined)
             : Promise.resolve([] as VaultApiSecretSummary[]),
         ]);
         if (!mountedRef.current) return;
-        const safePk = Array.isArray(pkList) ? pkList : [];
-        const safeSsh = Array.isArray(sshList) ? sshList : [];
-        const safeSec = Array.isArray(secList) ? secList : [];
+        const errors: string[] = [];
+        const safePk =
+          pkRes.status === 'fulfilled' && Array.isArray(pkRes.value)
+            ? pkRes.value
+            : (() => {
+                if (pkRes.status === 'rejected') {
+                  errors.push(
+                    pkRes.reason instanceof Error ? pkRes.reason.message : String(pkRes.reason)
+                  );
+                }
+                return [] as VaultPasskeySummary[];
+              })();
+        const safeSsh =
+          sshRes.status === 'fulfilled' && Array.isArray(sshRes.value)
+            ? sshRes.value
+            : (() => {
+                if (sshRes.status === 'rejected') {
+                  errors.push(
+                    sshRes.reason instanceof Error ? sshRes.reason.message : String(sshRes.reason)
+                  );
+                }
+                return [] as VaultSshKeySummary[];
+              })();
+        const safeSec =
+          secRes.status === 'fulfilled' && Array.isArray(secRes.value)
+            ? secRes.value
+            : (() => {
+                if (secRes.status === 'rejected') {
+                  errors.push(
+                    secRes.reason instanceof Error ? secRes.reason.message : String(secRes.reason)
+                  );
+                }
+                return [] as VaultApiSecretSummary[];
+              })();
         setPasskeys(safePk);
         setSshKeys(safeSsh);
         setApiSecrets(safeSec);
+        if (errors.length > 0) {
+          setError(errors.join(' · '));
+        }
         onCountsLoaded?.(safePk.length, safeSsh.length);
       } finally {
         if (mountedRef.current) setLoading(false);
       }
     },
-    [devApi, onCountsLoaded]
+    [api.vault, onCountsLoaded]
   );
 
   useEffect(() => {
@@ -190,14 +184,14 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
 
   const handleCreatePasskey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (typeof devApi.passkeysCreate !== 'function') {
-      setError('Passkey creation IPC is unavailable');
+    if (typeof api.vault.passkeysCreate !== 'function') {
+      setError(t('vault.pkIpcUnavailable'));
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await devApi.passkeysCreate({
+      await api.vault.passkeysCreate({
         rpId: pkRpId.trim(),
         userName: pkUserName.trim(),
         algorithm: pkAlgorithm,
@@ -214,11 +208,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleDeletePasskey = async (id: string) => {
-    if (typeof devApi.passkeysDelete !== 'function') return;
+    if (typeof api.vault.passkeysDelete !== 'function') return;
     setBusy(true);
     setError('');
+    setConfirmDeletePkId(null);
     try {
-      await devApi.passkeysDelete(id);
+      await api.vault.passkeysDelete(id);
       await loadAll(workspaceFilter);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -233,20 +228,20 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
     setError('');
     try {
       if (sshFormMode === 'generate') {
-        if (typeof devApi.sshGenerate !== 'function') {
-          throw new Error('SSH key generation IPC is unavailable');
+        if (typeof api.vault.sshGenerate !== 'function') {
+          throw new Error(t('vault.sshGenUnavailable'));
         }
-        await devApi.sshGenerate({
+        await api.vault.sshGenerate({
           label: sshLabel.trim(),
           algorithm: sshAlg,
           comment: sshComment.trim() || undefined,
           workspaceScope: sshScope.trim() || undefined,
         });
       } else if (sshFormMode === 'import') {
-        if (typeof devApi.sshImport !== 'function') {
-          throw new Error('SSH key import IPC is unavailable');
+        if (typeof api.vault.sshImport !== 'function') {
+          throw new Error(t('vault.sshImportUnavailable'));
         }
-        await devApi.sshImport({
+        await api.vault.sshImport({
           label: sshLabel.trim(),
           privateKey: sshPrivateKey.trim(),
           algorithm: sshAlg,
@@ -268,11 +263,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleDeleteSsh = async (id: string) => {
-    if (typeof devApi.sshDelete !== 'function') return;
+    if (typeof api.vault.sshDelete !== 'function') return;
     setBusy(true);
     setError('');
+    setConfirmDeleteSshId(null);
     try {
-      await devApi.sshDelete(id);
+      await api.vault.sshDelete(id);
       if (signingKeyId === id) {
         setSigningKeyId(null);
         setLastSignature('');
@@ -286,11 +282,11 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleSignSsh = async (id: string) => {
-    if (typeof devApi.sshSign !== 'function' || !signMessage.trim()) return;
+    if (typeof api.vault.sshSign !== 'function' || !signMessage.trim()) return;
     setBusy(true);
     setError('');
     try {
-      const res = await devApi.sshSign({ id, message: signMessage });
+      const res = await api.vault.sshSign({ id, message: signMessage });
       setLastSignature(res.signatureB64);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -301,15 +297,15 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
 
   const handleSaveApiSecret = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (typeof devApi.apiSecretsSave !== 'function') {
-      setError('API secret save IPC is unavailable');
+    if (typeof api.vault.apiSecretsSave !== 'function') {
+      setError(t('vault.secSaveUnavailable'));
       return;
     }
-    const targetWs = workspaceFilter.trim() || DEFAULT_WORKSPACE;
+    const targetWs = workspaceFilter.trim() || initialWorkspaceId;
     setBusy(true);
     setError('');
     try {
-      await devApi.apiSecretsSave({
+      await api.vault.apiSecretsSave({
         workspaceId: targetWs,
         name: secName.trim(),
         service: secService.trim(),
@@ -349,10 +345,10 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
       clearRevealedSecret(sec.id);
       return;
     }
-    if (typeof devApi.apiSecretsGet !== 'function') return;
+    if (typeof api.vault.apiSecretsGet !== 'function') return;
     setError('');
     try {
-      const res = await devApi.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
+      const res = await api.vault.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
       if (!mountedRef.current) return;
       setRevealedSecrets((prev) => ({ ...prev, [sec.id]: res.value }));
       if (revealTimersRef.current[sec.id] !== undefined) {
@@ -374,10 +370,10 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleCopyApiSecret = async (sec: VaultApiSecretSummary) => {
-    if (typeof devApi.apiSecretsGet !== 'function') return;
+    if (typeof api.vault.apiSecretsGet !== 'function') return;
     setError('');
     try {
-      const res = await devApi.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
+      const res = await api.vault.apiSecretsGet({ id: sec.id, workspaceId: sec.workspaceId });
       await onCopySecret(res.value, sec.envVarName || sec.name);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -385,25 +381,25 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleExportEnv = async () => {
-    const ws = workspaceFilter.trim() || DEFAULT_WORKSPACE;
+    const ws = workspaceFilter.trim() || initialWorkspaceId;
     setError('');
     try {
-      if (typeof devApi.apiSecretsExportEnv === 'function') {
-        const res = await devApi.apiSecretsExportEnv(ws);
+      if (typeof api.vault.apiSecretsExportEnv === 'function') {
+        const res = await api.vault.apiSecretsExportEnv(ws);
         if (!res.envText) {
-          setError(`No .env variables configured for ${ws}`);
+          setError(t('vault.secEnvEmpty', { workspace: ws }));
           return;
         }
         await onCopySecret(res.envText, `${ws}.env`);
-      } else if (typeof devApi.apiSecretsGet === 'function') {
+      } else if (typeof api.vault.apiSecretsGet === 'function') {
         const envRows = apiSecrets.filter((s) => s.envVarName);
         if (envRows.length === 0) {
-          setError(`No .env variables configured for ${ws}`);
+          setError(t('vault.secEnvEmpty', { workspace: ws }));
           return;
         }
         const lines: string[] = [];
         for (const row of envRows) {
-          const val = await devApi.apiSecretsGet({ id: row.id, workspaceId: row.workspaceId });
+          const val = await api.vault.apiSecretsGet({ id: row.id, workspaceId: row.workspaceId });
           lines.push(`${row.envVarName}=${JSON.stringify(val.value)}`);
         }
         await onCopySecret(lines.join('\n'), `${ws}.env`);
@@ -414,12 +410,13 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   };
 
   const handleDeleteApiSecret = async (id: string) => {
-    if (typeof devApi.apiSecretsDelete !== 'function') return;
+    if (typeof api.vault.apiSecretsDelete !== 'function') return;
     setBusy(true);
     setError('');
+    setConfirmDeleteSecId(null);
     try {
       clearRevealedSecret(id);
-      await devApi.apiSecretsDelete(id);
+      await api.vault.apiSecretsDelete(id);
       await loadAll(workspaceFilter);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -438,9 +435,12 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto space-y-6 min-h-0 pr-1">
+    <div className="flex-1 overflow-y-auto space-y-6 min-h-0 pe-1">
       {error && (
-        <div className="rounded-ae-xl bg-status-danger-bg text-status-danger-fg px-3.5 py-2.5 text-caption">
+        <div
+          role="alert"
+          className="rounded-ae-xl bg-status-danger-bg text-status-danger-fg px-3.5 py-2.5 text-caption"
+        >
           {error}
         </div>
       )}
@@ -461,7 +461,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Passkey</span>
+            <span>{t('vault.pkNewBtn')}</span>
           </button>
         </div>
 
@@ -473,7 +473,8 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <input
               type="text"
               required
-              placeholder="RP ID (e.g. github.com)"
+              aria-label={t('vault.pkRpIdAria')}
+              placeholder={t('vault.pkRpIdPlaceholder')}
               value={pkRpId}
               onChange={(e) => setPkRpId(e.target.value)}
               className="aether-input text-caption"
@@ -481,12 +482,14 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             <input
               type="text"
               required
-              placeholder="User name / email"
+              aria-label={t('vault.pkUserAria')}
+              placeholder={t('vault.pkUserPlaceholder')}
               value={pkUserName}
               onChange={(e) => setPkUserName(e.target.value)}
               className="aether-input text-caption"
             />
             <select
+              aria-label={t('vault.pkAlgAria')}
               value={pkAlgorithm}
               onChange={(e) => setPkAlgorithm(e.target.value as PasskeyAlgorithm)}
               className="aether-input text-caption"
@@ -499,7 +502,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               disabled={busy}
               className="aether-btn-primary px-3 py-2"
             >
-              Create
+              {t('vault.pkCreateBtn')}
             </button>
           </form>
         )}
@@ -532,7 +535,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                   </span>
                 </div>
                 <div className="text-micro font-mono text-chrome-muted truncate">
-                  signCount: {pk.signCount} · {pk.credentialId.slice(0, 22)}...
+                  {t('vault.pkSignCount', { count: pk.signCount })} · {pk.credentialId.slice(0, 22)}...
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-chrome text-micro text-chrome-muted">
                   <span className="tabular-nums">
@@ -541,21 +544,44 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => void onCopySecret(pk.publicKeyB64, `${pk.rpId} public key`)}
+                      onClick={() =>
+                        void onCopySecret(pk.publicKeyB64, t('vault.pkCopyLabel', { rpId: pk.rpId }))
+                      }
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                     >
                       <Copy className="w-3 h-3" />
-                      <span>PubKey</span>
+                      <span>{t('vault.pkPubKeyBtn')}</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeletePasskey(pk.id)}
-                      aria-label={`Delete passkey ${pk.rpId}`}
-                      className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeletePkId === pk.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeletePasskey(pk.id)}
+                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                        >
+                          {t('vault.confirmDelete')}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.cancel')}
+                          onClick={() => setConfirmDeletePkId(null)}
+                          className="p-1 rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeletePkId(pk.id)}
+                        aria-label={t('vault.pkDeleteAria', { rpId: pk.rpId })}
+                        className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -581,7 +607,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Generate</span>
+              <span>{t('vault.sshGenerateBtn')}</span>
             </button>
             <button
               type="button"
@@ -589,7 +615,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Import</span>
+              <span>{t('vault.sshImportBtn')}</span>
             </button>
           </div>
         </div>
@@ -603,12 +629,14 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Label (e.g. Work GitHub)"
+                aria-label={t('vault.sshLabelAria')}
+                placeholder={t('vault.sshLabelPlaceholder')}
                 value={sshLabel}
                 onChange={(e) => setSshLabel(e.target.value)}
                 className="aether-input text-caption"
               />
               <select
+                aria-label={t('vault.sshAlgAria')}
                 value={sshAlg}
                 onChange={(e) => setSshAlg(e.target.value as SshKeyAlgorithm)}
                 className="aether-input text-caption"
@@ -618,24 +646,32 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               </select>
               <input
                 type="text"
-                placeholder="Comment (optional)"
+                aria-label={t('vault.sshCommentAria')}
+                placeholder={t('vault.sshCommentPlaceholder')}
                 value={sshComment}
                 onChange={(e) => setSshComment(e.target.value)}
                 className="aether-input text-caption"
               />
-              <input
-                type="text"
-                placeholder="Workspace scope (optional)"
+              <select
+                aria-label={t('vault.sshScopeAria')}
                 value={sshScope}
                 onChange={(e) => setSshScope(e.target.value)}
                 className="aether-input text-caption"
-              />
+              >
+                <option value="">{t('vault.sshScopeAll')}</option>
+                {workspaceOptions.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.label}
+                  </option>
+                ))}
+              </select>
             </div>
             {sshFormMode === 'import' && (
               <textarea
                 required
                 rows={4}
-                placeholder="Paste unencrypted OpenSSH private key PEM or 32-byte hex/base64 seed"
+                aria-label={t('vault.sshPrivateKeyAria')}
+                placeholder={t('vault.sshPrivateKeyPlaceholder')}
                 value={sshPrivateKey}
                 onChange={(e) => setSshPrivateKey(e.target.value)}
                 className="aether-input font-mono text-micro"
@@ -647,14 +683,16 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 onClick={() => setSshFormMode('none')}
                 className="aether-btn-secondary px-3 py-1.5"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="aether-btn-primary px-3.5 py-1.5"
               >
-                {sshFormMode === 'generate' ? 'Generate Key' : 'Import Key'}
+                {sshFormMode === 'generate'
+                  ? t('vault.sshGenerateSubmit')
+                  : t('vault.sshImportSubmit')}
               </button>
             </div>
           </form>
@@ -699,7 +737,8 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     <div className="flex gap-2">
                       <input
                         type="text"
-                        placeholder="Challenge / message to sign"
+                        aria-label={t('vault.sshSignMessageAria')}
+                        placeholder={t('vault.sshSignMessagePlaceholder')}
                         value={signMessage}
                         onChange={(e) => setSignMessage(e.target.value)}
                         className="aether-input flex-1 text-micro py-1.5"
@@ -710,7 +749,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         onClick={() => void handleSignSsh(key.id)}
                         className="aether-btn-primary px-2.5 py-1.5 text-micro"
                       >
-                        Sign
+                        {t('vault.sshSignBtn')}
                       </button>
                     </div>
                     {lastSignature && (
@@ -720,10 +759,15 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => void onCopySecret(lastSignature, `${key.label} signature`)}
+                          onClick={() =>
+                            void onCopySecret(
+                              lastSignature,
+                              t('vault.sshSigCopyLabel', { label: key.label })
+                            )
+                          }
                           className="text-micro text-tonal-teal shrink-0"
                         >
-                          Copy
+                          {t('common.copy')}
                         </button>
                       </div>
                     )}
@@ -743,7 +787,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
                     >
                       <FileSignature className="w-3 h-3" />
-                      <span>Sign</span>
+                      <span>{t('vault.sshSignBtn')}</span>
                     </button>
                     <button
                       type="button"
@@ -753,15 +797,36 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                       <Copy className="w-3 h-3" />
                       <span>{t('common.copy')}</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeleteSsh(key.id)}
-                      aria-label={`Delete SSH key ${key.label}`}
-                      className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteSshId === key.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteSsh(key.id)}
+                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                        >
+                          {t('vault.confirmDelete')}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.cancel')}
+                          onClick={() => setConfirmDeleteSshId(null)}
+                          className="p-1 rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteSshId(key.id)}
+                        aria-label={t('vault.sshDeleteAria', { label: key.label })}
+                        className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -775,27 +840,31 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-subhead font-semibold text-chrome flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-tonal-teal" />
-            <span>Workspace API &amp; .env Secrets</span>
+            <span>{t('vault.secTitle')}</span>
             <span className="font-mono text-micro text-chrome-muted tabular-nums">
               ({apiSecrets.length})
             </span>
           </h2>
           <div className="flex flex-wrap items-center gap-1.5">
-            <input
-              type="text"
+            <select
               value={workspaceFilter}
               onChange={(e) => setWorkspaceFilter(e.target.value)}
-              placeholder="Workspace ID"
-              aria-label="Workspace scope filter"
-              className="aether-input w-32 py-1.5 font-mono text-micro"
-            />
+              aria-label={t('vault.secWorkspaceAria')}
+              className="aether-input w-40 py-1.5 text-micro"
+            >
+              {workspaceOptions.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.label}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={() => void handleExportEnv()}
               className="aether-btn-secondary px-2.5 py-1.5 text-micro"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export .env</span>
+              <span>{t('vault.secExportEnvBtn')}</span>
             </button>
             <button
               type="button"
@@ -803,7 +872,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Secret</span>
+              <span>{t('vault.secAddBtn')}</span>
             </button>
           </div>
         </div>
@@ -817,21 +886,24 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Name (e.g. OpenAI Prod)"
+                aria-label={t('vault.secNameAria')}
+                placeholder={t('vault.secNamePlaceholder')}
                 value={secName}
                 onChange={(e) => setSecName(e.target.value)}
                 className="aether-input text-caption"
               />
               <input
                 type="text"
-                placeholder="Service (e.g. openai)"
+                aria-label={t('vault.secServiceAria')}
+                placeholder={t('vault.secServicePlaceholder')}
                 value={secService}
                 onChange={(e) => setSecService(e.target.value)}
                 className="aether-input text-caption"
               />
               <input
                 type="text"
-                placeholder="ENV var (e.g. OPENAI_API_KEY)"
+                aria-label={t('vault.secEnvVarAria')}
+                placeholder={t('vault.secEnvVarPlaceholder')}
                 value={secEnvVar}
                 onChange={(e) => setSecEnvVar(e.target.value)}
                 className="aether-input font-mono text-caption"
@@ -839,7 +911,9 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
               <input
                 type="password"
                 required
-                placeholder="Secret value"
+                autoComplete="new-password"
+                aria-label={t('vault.secValueAria')}
+                placeholder={t('vault.secValuePlaceholder')}
                 value={secValue}
                 onChange={(e) => setSecValue(e.target.value)}
                 className="aether-input font-mono text-caption"
@@ -847,7 +921,8 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
             </div>
             <input
               type="text"
-              placeholder="Notes (optional)"
+              aria-label={t('vault.secNotesAria')}
+              placeholder={t('vault.secNotesPlaceholder')}
               value={secNotes}
               onChange={(e) => setSecNotes(e.target.value)}
               className="aether-input text-caption"
@@ -858,14 +933,14 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                 onClick={() => setShowSecretForm(false)}
                 className="aether-btn-secondary px-3 py-1.5"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="aether-btn-primary px-3.5 py-1.5"
               >
-                Save Secret
+                {t('vault.secSaveBtn')}
               </button>
             </div>
           </form>
@@ -873,7 +948,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
 
         {apiSecrets.length === 0 ? (
           <div className="rounded-ae-2xl bg-tonal-surface-low py-8 px-6 text-center text-body font-medium text-chrome-secondary">
-            No API secrets saved for workspace <span className="font-mono">{workspaceFilter || DEFAULT_WORKSPACE}</span>.
+            {t('vault.secEmpty', { workspace: workspaceFilter || initialWorkspaceId })}
           </div>
         ) : (
           <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
@@ -917,7 +992,9 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         ) : (
                           <Eye className="w-3 h-3" />
                         )}
-                        <span>{revealedVal !== undefined ? 'Hide' : 'Reveal'}</span>
+                        <span>
+                          {revealedVal !== undefined ? t('vault.secHideBtn') : t('vault.secRevealBtn')}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -927,15 +1004,36 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                         <Copy className="w-3 h-3" />
                         <span>{t('common.copy')}</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDeleteApiSecret(sec.id)}
-                        aria-label={`Delete secret ${sec.name}`}
-                        className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteSecId === sec.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteApiSecret(sec.id)}
+                            className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                          >
+                            {t('vault.confirmDelete')}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t('common.cancel')}
+                            onClick={() => setConfirmDeleteSecId(null)}
+                            className="p-1 rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteSecId(sec.id)}
+                          aria-label={t('vault.secDeleteAria', { name: sec.name })}
+                          className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

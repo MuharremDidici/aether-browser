@@ -433,7 +433,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             disabled={!resolvedTabId || !resolvedTab?.canGoBack}
             className="aether-btn-secondary px-4 py-2 text-body"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
             <span>{t('error.goBack')}</span>
           </button>
 

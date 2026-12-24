@@ -543,7 +543,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                         ? `${paneTooltip} · ${getLocalizedWorkspaceName(pane.ws, t)}`
                         : paneTooltip
                     }
-                    className={`min-w-0 flex-1 pl-2.5 pr-1 py-0.5 truncate text-left inline-flex items-center gap-1.5 ${
+                    className={`min-w-0 flex-1 ps-2.5 pe-1 py-0.5 truncate text-start inline-flex items-center gap-1.5 ${
                       isPaneActive ? 'font-semibold' : ''
                     }`}
                   >
@@ -569,7 +569,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                     aria-controls={pickerPaneIndex === idx ? listboxId : undefined}
                     title={t('split.changePaneTab')}
                     onClick={(e) => handleTogglePanePicker(idx, e)}
-                    className="h-6 px-1.5 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-l border-chrome/50"
+                    className="h-6 px-1.5 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-s border-chrome/50"
                   >
                     <ChevronDown
                       className={`w-3 h-3 transition-transform ${
@@ -645,7 +645,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
             })}
           </div>
 
-          <span className="hidden lg:inline text-micro text-chrome-muted mr-0.5">
+          <span className="hidden lg:inline text-micro text-chrome-muted me-0.5">
             {t('split.ratio')}
           </span>
           <div className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5">
@@ -783,7 +783,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                       void handleAssignTabToPane(pickerPaneIndex, candidate.id);
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-xl text-left transition-colors ${
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-xl text-start transition-colors ${
                     isCurrentPaneTab
                       ? 'bg-accent-soft text-accent font-semibold'
                       : isHighlighted

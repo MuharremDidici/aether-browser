@@ -373,7 +373,7 @@ export const ShieldPopover: React.FC = () => {
                 {showSiteControls ? (
                   <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted" />
+                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted rtl:rotate-180" />
                 )}
               </button>
 
@@ -493,7 +493,7 @@ export const ShieldPopover: React.FC = () => {
             {showAdvanced ? (
               <ChevronDown className="w-4 h-4 text-chrome-muted" />
             ) : (
-              <ChevronRight className="w-4 h-4 text-chrome-muted" />
+              <ChevronRight className="w-4 h-4 text-chrome-muted rtl:rotate-180" />
             )}
           </button>
 
@@ -570,7 +570,7 @@ export const ShieldPopover: React.FC = () => {
                     {t('shield.noneBlockedYet')}
                   </div>
                 ) : (
-                  <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                  <div className="max-h-28 overflow-y-auto space-y-1 pe-0.5">
                     {tabBlocked.slice(0, 12).map((ev, i) => (
                       <div
                         key={`${ev.timestamp}-${i}`}

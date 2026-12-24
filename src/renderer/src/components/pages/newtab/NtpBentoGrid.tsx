@@ -111,7 +111,7 @@ const BentoHideOverlayButton: React.FC<{
       onClick={onHide}
       aria-label={label}
       title={label}
-      className="absolute top-3 right-3 w-6 h-6 rounded-ae-md bg-tonal-surface hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg flex items-center justify-center transition-colors z-10"
+      className="absolute top-3 end-3 w-6 h-6 rounded-ae-md bg-tonal-surface hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg flex items-center justify-center transition-colors z-10"
     >
       <X className="w-3.5 h-3.5" />
     </button>
@@ -130,7 +130,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
           label={t('bento.hideWidget')}
           onHide={onHide}
         />
-        <div className="flex items-center justify-between gap-2 pr-6">
+        <div className="flex items-center justify-between gap-2 pe-6">
           <div className="flex items-center gap-2 min-w-0">
             <Timer className="w-4 h-4 text-tonal-teal shrink-0" />
             <h3 className="text-subhead font-semibold text-chrome truncate">
@@ -234,7 +234,7 @@ const DailyBriefCard: React.FC<{
         label={t('bento.hideWidget')}
         onHide={onHide}
       />
-      <div className="flex items-center justify-between gap-2 pr-6">
+      <div className="flex items-center justify-between gap-2 pe-6">
         <div className="flex items-center gap-2 min-w-0">
           <BookOpen className="w-4 h-4 text-tonal-teal shrink-0" />
           <h3 className="text-subhead font-semibold text-chrome truncate">
@@ -268,7 +268,7 @@ const DailyBriefCard: React.FC<{
         <button
           type="button"
           onClick={() => onOpenAi(t('palette.aiSynthesizeTabs'))}
-          className="w-full text-left py-2.5 last:pb-1 -mx-2 px-2 rounded-ae-md hover:bg-tonal-surface space-y-0.5 transition-colors"
+          className="w-full text-start py-2.5 last:pb-1 -mx-2 px-2 rounded-ae-md hover:bg-tonal-surface space-y-0.5 transition-colors"
         >
           <div className="text-micro font-medium text-tonal-indigo">
             {t('bento.briefAiEyebrow')}
@@ -331,7 +331,7 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
           label={t('bento.hideWidget')}
           onHide={onHide}
         />
-        <div className="flex items-center justify-between gap-2 pr-6">
+        <div className="flex items-center justify-between gap-2 pe-6">
           <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-tonal-indigo shrink-0" />
             <h3 className="text-subhead font-semibold text-chrome truncate">
@@ -346,7 +346,7 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
           </span>
         </div>
 
-        <div className="flex-1 min-h-[104px] max-h-[144px] overflow-y-auto divide-y divide-[var(--aether-border)] pr-0.5">
+        <div className="flex-1 min-h-[104px] max-h-[144px] overflow-y-auto divide-y divide-[var(--aether-border)] pe-0.5">
           {tasks.length === 0 ? (
             <div className="h-full min-h-[96px] flex items-center justify-center px-3 text-caption text-chrome-muted text-center">
               {t('bento.tasksEmpty')}
@@ -360,7 +360,7 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
                 <button
                   type="button"
                   onClick={() => toggleTask(item.id)}
-                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-start"
                 >
                   <span
                     className={`w-[18px] h-[18px] rounded-ae-pill border flex items-center justify-center shrink-0 transition-colors ${
@@ -455,7 +455,7 @@ const ContinueBrowsingCard: React.FC<{
           label={t('bento.hideWidget')}
           onHide={onHide}
         />
-        <div className="flex items-center justify-between gap-2 pr-6">
+        <div className="flex items-center justify-between gap-2 pe-6">
           <div className="flex items-center gap-2 min-w-0">
             <History className="w-4 h-4 text-tonal-indigo shrink-0" />
             <h3 className="text-subhead font-semibold text-chrome truncate">
@@ -486,7 +486,7 @@ const ContinueBrowsingCard: React.FC<{
                   key={item.id}
                   type="button"
                   onClick={() => onOpenUrl(item.url)}
-                  className="flex items-center gap-3 rounded-ae-lg hover:bg-tonal-surface p-2 -mx-2 text-left transition-colors"
+                  className="flex items-center gap-3 rounded-ae-lg hover:bg-tonal-surface p-2 -mx-2 text-start transition-colors"
                 >
                   <div className="w-12 h-11 rounded-ae-md bg-tonal-surface flex items-center justify-center shrink-0">
                     {isSafeChromeImageSrc(item.favicon) ? (
@@ -541,7 +541,7 @@ const PrivacyPerfCard: React.FC<{
         label={t('bento.hideWidget')}
         onHide={onHide}
       />
-      <div className="flex items-center justify-between gap-2 pr-6">
+      <div className="flex items-center justify-between gap-2 pe-6">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck className="w-4 h-4 text-tonal-teal shrink-0" />
           <h3 className="text-subhead font-semibold text-chrome truncate">
@@ -561,8 +561,8 @@ const PrivacyPerfCard: React.FC<{
         </button>
       </div>
 
-      <div className="grid grid-cols-2 divide-x divide-[var(--aether-border)] border-t border-[var(--aether-border)] pt-3">
-        <div className="pr-3 flex flex-col justify-between gap-1.5">
+      <div className="grid grid-cols-2 divide-x rtl:divide-x-reverse divide-[var(--aether-border)] border-t border-[var(--aether-border)] pt-3">
+        <div className="pe-3 flex flex-col justify-between gap-1.5">
           <div className="font-display text-display font-bold tabular-nums text-tonal-teal leading-none">
             {totalBlocked}
           </div>
@@ -570,7 +570,7 @@ const PrivacyPerfCard: React.FC<{
             {t('bento.trackersBlocked')}
           </div>
         </div>
-        <div className="pl-3 flex flex-col justify-between gap-1.5">
+        <div className="ps-3 flex flex-col justify-between gap-1.5">
           <div className="font-display text-display font-bold tabular-nums text-tonal-indigo leading-none">
             {formattedRam}
           </div>

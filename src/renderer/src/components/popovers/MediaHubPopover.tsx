@@ -312,11 +312,11 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                   <button
                     type="button"
                     onClick={() => void handleReturnToTab(s, true)}
-                    aria-label={`Return to Tab: ${s.title}`}
+                    aria-label={`${t('media.returnToTab')}: ${s.title}`}
                     className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-semibold text-chrome transition-colors"
                   >
-                    <CornerUpLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
-                    <span>Return to Tab</span>
+                    <CornerUpLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] rtl:rotate-180" />
+                    <span>{t('media.returnToTab')}</span>
                   </button>
                 )}
               </div>

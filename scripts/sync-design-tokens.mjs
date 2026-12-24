@@ -48,8 +48,6 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-bg-rgb: ${hexToRgbTriplet(theme.bg)};`);
   lines.push(`  --aether-surface: ${theme.surface};`);
   lines.push(`  --aether-surface-rgb: ${hexToRgbTriplet(theme.surface)};`);
-  lines.push(`  --aether-surface-2: ${theme.surface2};`);
-  lines.push(`  --aether-surface-2-rgb: ${hexToRgbTriplet(theme.surface2)};`);
   lines.push(`  --aether-input: ${theme.input};`);
   lines.push(`  --aether-input-rgb: ${hexToRgbTriplet(theme.input)};`);
   lines.push(`  --aether-elevated: ${theme.elevated};`);
@@ -98,7 +96,6 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-accent-rgb: ${hexToRgbTriplet(theme.accent)};`);
   lines.push(`  --aether-accent-hover: ${theme.accentHover};`);
   lines.push(`  --aether-accent-soft: ${theme.accentSoft};`);
-  lines.push(`  --aether-accent-soft-30: ${theme.accentSoft30};`);
   lines.push(`  --aether-accent-ring: ${theme.accentRing};`);
   lines.push(`  --aether-accent-fg: ${theme.accentFg};`);
   lines.push(`  --aether-accent-text: ${theme.accentText};`);
@@ -155,10 +152,8 @@ function renderThemeBlock(spec, theme, tokens) {
     lines.push('  /* Declarative Aether Mods (--mod-*) CSS variable hooks */');
     lines.push('  --mod-radius-scale: 1;');
     lines.push('  --mod-tab-height: var(--aether-tab-h);');
-    lines.push('  --mod-chrome-density: 1;');
     lines.push('  --mod-surface-tint: transparent;');
     lines.push('  --mod-border-width: 1px;');
-    lines.push('  --mod-accent-override: var(--aether-accent);');
     lines.push('  --aether-grain-opacity: 0;');
   }
 

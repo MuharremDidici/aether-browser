@@ -257,7 +257,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             if (activePopover !== 'workspace') onBeforeActionOpen?.();
             setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace');
           }}
-          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-micro font-semibold border shrink-0"
+          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 me-0.5 rounded-full text-micro font-semibold border shrink-0"
           style={{
             borderColor: `${activeWorkspaceHex}66`,
             backgroundColor: `${activeWorkspaceHex}1c`,
@@ -426,7 +426,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         >
           <KeyRound className="w-3.5 h-3.5" />
           {passwordPrompt && (
-            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]" />
+            <span className="absolute top-0.5 end-0.5 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]" />
           )}
         </button>
       )}
@@ -598,7 +598,7 @@ const PageActionItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-left transition-colors ${
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-start transition-colors ${
       active
         ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium'
         : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
@@ -764,6 +764,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     }
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
+                  aria-label={t('bookmarks.folderPlaceholder')}
                   className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
                 />
                 <button

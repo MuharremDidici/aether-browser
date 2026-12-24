@@ -512,7 +512,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                 {tl('work.noEligibleTabs', 'Open one or more web pages to start an expedition.')}
               </p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pe-1">
                 {eligibleTabs.map((tab) => {
                   const ws = workspaceMap.get(tab.workspaceId);
                   const isPrivate = Boolean(tab.isPrivate || ws?.isPrivate);
@@ -666,11 +666,11 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
               <div className="overflow-x-auto">
                 <table
                   data-testid="work-comparison-table"
-                  className="w-full text-left border-collapse text-caption"
+                  className="w-full text-start border-collapse text-caption"
                 >
                   <thead>
                     <tr className="border-b border-chrome">
-                      <th className="py-2 pr-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
+                      <th className="py-2 pe-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
                         {tl('work.entityColumn', 'Entity')}
                       </th>
                       {canvas.columns.map((col) => (
@@ -682,7 +682,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                         </th>
                       ))}
                       {hasAnyRowUrl && (
-                        <th className="py-2 pl-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
+                        <th className="py-2 ps-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
                           {tl('work.linkColumn', 'Link')}
                         </th>
                       )}
@@ -701,13 +701,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                           key={`${row.entity}-${rowIdx}`}
                           className="border-b border-[var(--aether-border)]/70 last:border-b-0 align-top"
                         >
-                          <td className="py-2.5 pr-3 font-semibold text-chrome max-w-[280px]">
+                          <td className="py-2.5 pe-3 font-semibold text-chrome max-w-[280px]">
                             {safeRowUrl ? (
                               <button
                                 type="button"
                                 title={safeRowUrl}
                                 onClick={() => void handleOpenUrl(safeRowUrl)}
-                                className="group inline-flex items-start gap-1.5 text-left text-chrome hover:text-tonal-indigo hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-ae-sm"
+                                className="group inline-flex items-start gap-1.5 text-start text-chrome hover:text-tonal-indigo hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-ae-sm"
                               >
                                 <span className="break-words">{row.entity}</span>
                                 <ExternalLink
@@ -757,7 +757,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                             );
                           })}
                           {hasAnyRowUrl && (
-                            <td className="py-2.5 pl-3 whitespace-nowrap">
+                            <td className="py-2.5 ps-3 whitespace-nowrap">
                               {safeRowUrl ? (
                                 <button
                                   type="button"
@@ -838,7 +838,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                             setMarkdownPreview(null);
                             void hydrateCanvas(exp.id);
                           }}
-                          className={`w-full text-left px-2.5 py-2 rounded-ae-md transition-colors space-y-1 ${
+                          className={`w-full text-start px-2.5 py-2 rounded-ae-md transition-colors space-y-1 ${
                             selected
                               ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                               : 'bg-tonal-tile hover:bg-tonal-surface'

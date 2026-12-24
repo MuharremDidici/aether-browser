@@ -9,8 +9,9 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { Tab } from '@shared/types';
-import { useApi } from '../../../store/useBrowserStore';
+import { useApi, useSettingsCore } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { PrivateModeBadge } from '../PrivateModeBadge';
 
@@ -45,7 +46,10 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
     onToggleTabSearch,
   }) => {
     const api = useApi();
+    const { settings } = useSettingsCore();
     const { t } = useI18n();
+    const tabSearchShortcut =
+      resolveEffectiveShortcuts(settings.shortcutOverrides)['tab.search'] || 'Ctrl+Shift+A';
 
     return (
       <>
@@ -61,7 +65,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               title={t('toolbar.back')}
               className="btn-ghost w-7 h-7 rounded-ae-md text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
             >
-              <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -73,7 +77,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               title={t('toolbar.forward')}
               className="btn-ghost w-7 h-7 rounded-ae-md text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
             >
-              <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -157,7 +161,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               data-tab-search-trigger="true"
               aria-label={t('tabs.searchTabs')}
               aria-expanded={activePopover === 'tab-search'}
-              title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+              title={`${t('tabs.searchTabs')} (${tabSearchShortcut})`}
               onClick={onToggleTabSearch}
               className={`btn-ghost w-8 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
                 activePopover === 'tab-search'

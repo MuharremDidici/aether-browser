@@ -67,7 +67,7 @@ export const BACKDROPS: BackdropOption[] = [
   {
     id: 'mesh-violet',
     labelKey: 'newtab.backdropMeshViolet',
-    label: 'Nebula Mesh',
+    label: 'Cool Tint',
     className: '',
     backgroundImage:
       'radial-gradient(ellipse 72% 48% at 24% 0%, rgba(100, 108, 148, 0.11), transparent 72%), linear-gradient(180deg, rgba(100, 116, 139, 0.05) 0%, transparent 48%)',
@@ -76,7 +76,7 @@ export const BACKDROPS: BackdropOption[] = [
   {
     id: 'mesh-sunset',
     labelKey: 'newtab.backdropMeshSunset',
-    label: 'Horizon Mesh',
+    label: 'Warm Tint',
     className: '',
     backgroundImage:
       'radial-gradient(ellipse 72% 48% at 76% 0%, rgba(168, 132, 108, 0.11), transparent 72%), linear-gradient(180deg, rgba(120, 113, 108, 0.05) 0%, transparent 48%)',

@@ -22,10 +22,3 @@ export function getLocalizedWorkspaceName(
   if (ws.id === 'ws-private' && ws.name === 'Private') return t('containers.private');
   return ws.name;
 }
-
-export function getLocalizedGroupColorName(
-  color: TabGroupColor,
-  t: (key: string) => string
-): string {
-  return t(GROUP_COLOR_I18N_KEYS[color]);
-}

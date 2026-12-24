@@ -283,7 +283,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             {isOpen ? (
               <ChevronDown className="w-3 h-3 shrink-0 opacity-75" strokeWidth={1.75} />
             ) : (
-              <ChevronRight className="w-3 h-3 shrink-0 opacity-75" strokeWidth={1.75} />
+              <ChevronRight className="w-3 h-3 shrink-0 opacity-75 rtl:rotate-180" strokeWidth={1.75} />
             )}
             <span className="aether-sidebar-eyebrow truncate">{t('newtab.quickDials')}</span>
           </button>

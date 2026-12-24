@@ -231,7 +231,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => onSelectBackdrop(b.id)}
-                    className={`group relative flex flex-col gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-colors ${
+                    className={`group relative flex flex-col gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                       isSelected
                         ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                         : 'hover:bg-tonal-surface'

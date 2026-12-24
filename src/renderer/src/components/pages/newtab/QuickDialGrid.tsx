@@ -380,7 +380,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               placeholder="https://example.com"
               className="aether-input flex-[1.4] min-w-[140px]"
             />
-            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <div className="flex items-center gap-1.5 shrink-0 ms-auto">
               <button
                 type="submit"
                 className="aether-btn-primary whitespace-nowrap"
@@ -460,7 +460,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               placeholder="https://example.com"
               className="aether-input flex-[1.4] min-w-[130px]"
             />
-            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            <div className="flex items-center gap-1.5 shrink-0 ms-auto">
               <button
                 type="submit"
                 className="aether-btn-primary whitespace-nowrap"
@@ -548,7 +548,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   setOpenMenuId(null);
                   onOpenUrl(dial.url);
                 }}
-                className="w-full flex items-center gap-3 p-3 rounded-ae-lg cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                className="w-full flex items-center gap-3 p-3 rounded-ae-lg cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
                 <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface shrink-0">
                   {showFavicon && faviconSrc ? (
@@ -575,7 +575,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   )}
                 </div>
 
-                <div className="min-w-0 flex-1 pr-4">
+                <div className="min-w-0 flex-1 pe-4">
                   <div className="text-body font-semibold text-chrome truncate leading-tight">
                     {dial.title}
                   </div>
@@ -598,7 +598,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   e.stopPropagation();
                   setOpenMenuId((prev) => (prev === dial.id ? null : dial.id));
                 }}
-                className={`absolute top-2 right-2 w-6 h-6 rounded-ae-sm bg-tonal-surface flex items-center justify-center transition-opacity hover:text-accent ${
+                className={`absolute top-2 end-2 w-6 h-6 rounded-ae-sm bg-tonal-surface flex items-center justify-center transition-opacity hover:text-accent ${
                   menuOpen
                     ? 'opacity-100 text-accent'
                     : 'opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
@@ -612,13 +612,13 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   role="menu"
                   data-dial-menu="true"
                   onClick={(e) => e.stopPropagation()}
-                  className="surface-popover aether-pop-in absolute top-9 right-2 z-popover w-36 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-micro"
+                  className="surface-popover aether-pop-in absolute top-9 end-2 z-popover w-36 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-micro"
                 >
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => startEditDial(dial)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
                   >
                     <Edit2 className="w-3 h-3 text-chrome-muted" />
                     <span>{t('common.edit')}</span>
@@ -628,9 +628,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                       type="button"
                       role="menuitem"
                       onClick={() => reorderDials(index, index - 1)}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
                     >
-                      <ChevronLeft className="w-3 h-3 text-chrome-muted" />
+                      <ChevronLeft className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
                       <span>{t('newtab.moveLeft')}</span>
                     </button>
                   )}
@@ -639,9 +639,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                       type="button"
                       role="menuitem"
                       onClick={() => reorderDials(index, index + 1)}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
                     >
-                      <ChevronRight className="w-3 h-3 text-chrome-muted" />
+                      <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
                       <span>{t('newtab.moveRight')}</span>
                     </button>
                   )}
@@ -649,7 +649,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                     type="button"
                     role="menuitem"
                     onClick={() => handleRemoveDial(dial.id, dial.title)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-status-danger-bg text-status-danger-fg"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-status-danger-bg text-status-danger-fg"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>{t('common.delete')}</span>
@@ -671,7 +671,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563EB');
             setAddingDial((v) => !v);
           }}
-          className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-left"
+          className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-start"
         >
           <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface-low group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
             <Plus className="w-4 h-4" />

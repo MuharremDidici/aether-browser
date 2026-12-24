@@ -262,7 +262,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     {addresses.confirmDeleteAddressId === addr.id ? (
-                      <div className="inline-flex items-center gap-1 ml-1">
+                      <div className="inline-flex items-center gap-1 ms-1">
                         <button
                           type="button"
                           onClick={async () => {

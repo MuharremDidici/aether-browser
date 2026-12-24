@@ -218,7 +218,7 @@ export const SyncTierCard: React.FC<{
     e.preventDefault();
     if (effectiveBusy || !sendTabUrl.trim()) return;
     if (typeof bridge.sendTab !== 'function') {
-      showToast('Send-Tab IPC bridge not yet connected', 'error');
+      showToast(t('sync.sendTabUnavailable'), 'error');
       return;
     }
     setCardBusy('send-tab');
@@ -230,7 +230,7 @@ export const SyncTierCard: React.FC<{
       if (res.ok) {
         setSendTabUrl('');
         setSendTabTitle('');
-        showToast('Tab sent via E2EE relay', 'success');
+        showToast(t('sync.sendTabSuccess'), 'success');
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
@@ -244,7 +244,7 @@ export const SyncTierCard: React.FC<{
   const handlePollSentTabs = async () => {
     if (effectiveBusy) return;
     if (typeof bridge.pollSentTabs !== 'function') {
-      showToast('Send-Tab IPC bridge not yet connected', 'error');
+      showToast(t('sync.sendTabUnavailable'), 'error');
       return;
     }
     setCardBusy('poll-tabs');
@@ -287,8 +287,8 @@ export const SyncTierCard: React.FC<{
   const tierOptions = [
     {
       id: 'tier1-spake2' as SyncTier,
-      title: 'Tier 1 · Account-Free Pairing (E2EE Code-Room)',
-      desc: 'Zero-knowledge pairing via scrypt + AES-256-GCM code-room relay or offline code.',
+      title: t('sync.tier1Title'),
+      desc: t('sync.tier1Desc'),
     },
     {
       id: 'tier2-byoc' as SyncTier,
@@ -317,7 +317,7 @@ export const SyncTierCard: React.FC<{
               type="button"
               aria-pressed={active}
               onClick={() => onSelectTier(tierOpt.id)}
-              className={`flex flex-col gap-1 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-colors ${
+              className={`flex flex-col gap-1 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -346,7 +346,7 @@ export const SyncTierCard: React.FC<{
           <div className="space-y-2">
             <label className="block space-y-1">
               <span className="text-caption font-medium text-chrome-secondary">
-                Relay Server URL (optional — leave empty for offline code pairing)
+                {t('sync.relayUrlLabel')}
               </span>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -354,7 +354,7 @@ export const SyncTierCard: React.FC<{
                   value={relayUrl}
                   onChange={(e) => setRelayUrl(e.target.value)}
                   placeholder="https://relay.example.com (or http://127.0.0.1:8787)"
-                  aria-label="Relay Server URL"
+                  aria-label={t('sync.relayUrlAria')}
                   className="aether-input flex-1 text-caption font-mono"
                 />
                 <button
@@ -370,7 +370,7 @@ export const SyncTierCard: React.FC<{
             <Checkbox
               checked={allowLoopback}
               onChange={setAllowLoopback}
-              label="Allow plaintext HTTP on localhost / 127.0.0.1 (self-hosted testing)"
+              label={t('sync.allowLoopbackHttp')}
             />
           </div>
 
@@ -416,8 +416,12 @@ export const SyncTierCard: React.FC<{
 
           {(localPairingRoomId || localPairingMode) && (
             <div className="text-micro font-mono text-chrome-muted flex flex-wrap gap-3">
-              {localPairingRoomId && <span>Room ID: {localPairingRoomId}</span>}
-              {localPairingMode && <span>Mode: {localPairingMode}</span>}
+              {localPairingRoomId && (
+                <span>{t('sync.roomIdMeta', { id: localPairingRoomId })}</span>
+              )}
+              {localPairingMode && (
+                <span>{t('sync.pairingModeMeta', { mode: localPairingMode })}</span>
+              )}
             </div>
           )}
 
@@ -429,8 +433,8 @@ export const SyncTierCard: React.FC<{
               type="text"
               value={joinRoomId}
               onChange={(e) => setJoinRoomId(e.target.value.trim())}
-              placeholder="Room ID (for relay pairing)"
-              aria-label="Pairing Room ID"
+              placeholder={t('sync.roomIdPlaceholder')}
+              aria-label={t('sync.roomIdAria')}
               className="aether-input sm:w-52 text-caption font-mono"
             />
             <input
@@ -455,7 +459,7 @@ export const SyncTierCard: React.FC<{
           {relayUrl.trim() && (
             <div className="pt-2 border-t border-[var(--aether-border)] space-y-2">
               <div className="text-caption font-medium text-chrome-secondary">
-                Send Tab via E2EE Relay
+                {t('sync.sendTabTitle')}
               </div>
               <form
                 onSubmit={(e) => void handleSendTab(e)}
@@ -466,15 +470,15 @@ export const SyncTierCard: React.FC<{
                   value={sendTabUrl}
                   onChange={(e) => setSendTabUrl(e.target.value)}
                   placeholder="https://example.com"
-                  aria-label="Send Tab URL"
+                  aria-label={t('sync.sendTabUrlAria')}
                   className="aether-input flex-1 text-caption font-mono"
                 />
                 <input
                   type="text"
                   value={sendTabTitle}
                   onChange={(e) => setSendTabTitle(e.target.value)}
-                  placeholder="Title (optional)"
-                  aria-label="Send Tab Title"
+                  placeholder={t('sync.sendTabTitlePlaceholder')}
+                  aria-label={t('sync.sendTabTitleAria')}
                   className="aether-input sm:w-44 text-caption"
                 />
                 <button
@@ -483,7 +487,7 @@ export const SyncTierCard: React.FC<{
                   className="aether-btn-primary shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  Send Tab
+                  {t('sync.sendTabBtn')}
                 </button>
                 <button
                   type="button"
@@ -492,7 +496,7 @@ export const SyncTierCard: React.FC<{
                   className="aether-btn-secondary shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${cardBusy === 'poll-tabs' ? 'animate-spin' : ''}`} />
-                  Inbox
+                  {t('sync.sendTabInbox')}
                 </button>
               </form>
               {sentTabs.length > 0 && (
@@ -547,31 +551,42 @@ export const SyncTierCard: React.FC<{
                     onByocPathChange(e.target.value);
                   }}
                   placeholder="https://cloud.example.com/remote.php/dav/files/user/Aether"
-                  aria-label="WebDAV HTTPS URL"
+                  aria-label={t('sync.webdavUrlAria')}
                   className="aether-input sm:col-span-2 text-caption font-mono"
                 />
                 <input
                   type="text"
+                  autoComplete="username"
                   value={webdavUsername}
                   onChange={(e) => setWebdavUsername(e.target.value)}
-                  placeholder="Username (for Basic auth)"
-                  aria-label="WebDAV Username"
+                  placeholder={t('sync.webdavUsernamePlaceholder')}
+                  aria-label={t('sync.webdavUsernameAria')}
                   className="aether-input text-caption"
                 />
                 <input
                   type="password"
+                  autoComplete="current-password"
                   value={webdavPassword}
                   onChange={(e) => setWebdavPassword(e.target.value)}
-                  placeholder={hasWebdavPassword ? 'Password saved (DPAPI)' : 'App password (Basic auth)'}
-                  aria-label="WebDAV Password"
+                  placeholder={
+                    hasWebdavPassword
+                      ? t('sync.webdavPasswordSaved')
+                      : t('sync.webdavPasswordPlaceholder')
+                  }
+                  aria-label={t('sync.webdavPasswordAria')}
                   className="aether-input text-caption"
                 />
                 <input
                   type="password"
+                  autoComplete="off"
                   value={webdavToken}
                   onChange={(e) => setWebdavToken(e.target.value)}
-                  placeholder={hasWebdavToken ? 'Bearer token saved (DPAPI)' : 'Bearer token (optional, overrides Basic)'}
-                  aria-label="WebDAV Bearer Token"
+                  placeholder={
+                    hasWebdavToken
+                      ? t('sync.webdavTokenSaved')
+                      : t('sync.webdavTokenPlaceholder')
+                  }
+                  aria-label={t('sync.webdavTokenAria')}
                   className="aether-input sm:col-span-2 text-caption"
                 />
               </div>

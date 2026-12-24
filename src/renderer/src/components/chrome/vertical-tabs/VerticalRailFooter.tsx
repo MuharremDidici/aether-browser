@@ -38,6 +38,14 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
     const shieldTooltip = `${t('shield.title')} · ${
       shieldEnabled ? t('shell.shieldActive') : t('shield.paused')
     } · ${t('shell.blockedCount', { count: String(totalBlocked) })}`;
+    const sleepLabel =
+      hibernatedCount > 0
+        ? `${t('tabs.sleepIdle')} (${hibernatedCount} ${t('tabs.hibernated')})`
+        : t('tabs.sleepIdle');
+    const sleepTitle =
+      hibernatedCount > 0
+        ? `${t('eco.hibernateNow')} · ${hibernatedCount} ${t('tabs.hibernated')}`
+        : t('eco.hibernateNow');
 
     const handleSleepIdle = async () => {
       try {
@@ -79,8 +87,8 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
           <button
             type="button"
             onClick={() => void handleSleepIdle()}
-            aria-label={t('tabs.sleepIdle')}
-            title={t('eco.hibernateNow')}
+            aria-label={sleepLabel}
+            title={sleepTitle}
             className="relative btn-ghost w-9 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
           >
             <Moon className="w-3.5 h-3.5 text-status-warning-fg" strokeWidth={1.75} />
@@ -143,8 +151,8 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
           <button
             type="button"
             onClick={() => void handleSleepIdle()}
-            aria-label={t('tabs.sleepIdle')}
-            title={t('eco.hibernateNow')}
+            aria-label={sleepLabel}
+            title={sleepTitle}
             className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-1.5 text-micro font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
               isNarrowWidth ? 'shrink-0' : 'flex-1 max-w-fit'
             }`}

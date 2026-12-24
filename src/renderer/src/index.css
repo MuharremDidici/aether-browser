@@ -47,8 +47,6 @@
   --aether-bg-rgb: 242 243 247;
   --aether-surface: #ffffff;
   --aether-surface-rgb: 255 255 255;
-  --aether-surface-2: #edeef2;
-  --aether-surface-2-rgb: 237 238 242;
   --aether-input: #e7e8ec;
   --aether-input-rgb: 231 232 236;
   --aether-elevated: #ffffff;
@@ -58,7 +56,7 @@
   --aether-tonal-surface-low: #f2f3f7;
   --aether-tonal-surface: #edeef2;
   --aether-tonal-surface-high: #e7e8ec;
-  --aether-tonal-surface-highest: #e1e2e6;
+  --aether-tonal-surface-highest: #d5d8e2;
   --aether-tonal-surface-lowest: #ffffff;
   --aether-tonal-tile: #ffffff;
   --aether-tonal-indigo: #2461e6;
@@ -97,7 +95,6 @@
   --aether-accent-rgb: 37 99 235;
   --aether-accent-hover: #1d4ed8;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.10);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.24);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.26);
   --aether-accent-fg: #ffffff;
   --aether-accent-text: #1d4ed8;
@@ -151,10 +148,8 @@
   /* Declarative Aether Mods (--mod-*) CSS variable hooks */
   --mod-radius-scale: 1;
   --mod-tab-height: var(--aether-tab-h);
-  --mod-chrome-density: 1;
   --mod-surface-tint: transparent;
   --mod-border-width: 1px;
-  --mod-accent-override: var(--aether-accent);
   --aether-grain-opacity: 0;
 }
 
@@ -165,8 +160,6 @@
   --aether-bg-rgb: 243 237 224;
   --aether-surface: #fdfaf3;
   --aether-surface-rgb: 253 250 243;
-  --aether-surface-2: #f7f1e5;
-  --aether-surface-2-rgb: 247 241 229;
   --aether-input: #eee7d8;
   --aether-input-rgb: 238 231 216;
   --aether-elevated: #e8dfcc;
@@ -209,13 +202,12 @@
   --aether-text-rgb: 31 28 24;
   --aether-text-secondary: #3f382f;
   --aether-text-secondary-rgb: 63 56 47;
-  --aether-text-muted: #5c5346;
-  --aether-text-muted-rgb: 92 83 70;
+  --aether-text-muted: #52493d;
+  --aether-text-muted-rgb: 82 73 61;
   --aether-accent: #2563eb;
   --aether-accent-rgb: 37 99 235;
   --aether-accent-hover: #1d4ed8;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.13);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.30);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.26);
   --aether-accent-fg: #ffffff;
   --aether-accent-text: #1d4ed8;
@@ -256,8 +248,6 @@
   --aether-bg-rgb: 17 20 22;
   --aether-surface: #191c1f;
   --aether-surface-rgb: 25 28 31;
-  --aether-surface-2: #1d2023;
-  --aether-surface-2-rgb: 29 32 35;
   --aether-input: #14171a;
   --aether-input-rgb: 20 23 26;
   --aether-elevated: #272a2d;
@@ -306,7 +296,6 @@
   --aether-accent-rgb: 91 141 239;
   --aether-accent-hover: #7ca5f5;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.14);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #0f172a;
   --aether-accent-text: #82abff;
@@ -347,8 +336,6 @@
   --aether-bg-rgb: 0 0 0;
   --aether-surface: #0b0d13;
   --aether-surface-rgb: 11 13 19;
-  --aether-surface-2: #10131c;
-  --aether-surface-2-rgb: 16 19 28;
   --aether-input: #06070b;
   --aether-input-rgb: 6 7 11;
   --aether-elevated: #141822;
@@ -358,7 +345,7 @@
   --aether-tonal-surface-low: #0b0d13;
   --aether-tonal-surface: #10131c;
   --aether-tonal-surface-high: #141822;
-  --aether-tonal-surface-highest: #1d2230;
+  --aether-tonal-surface-highest: #252c3f;
   --aether-tonal-surface-lowest: #000000;
   --aether-tonal-tile: #141822;
   --aether-tonal-indigo: #5f90ef;
@@ -397,7 +384,6 @@
   --aether-accent-rgb: 91 141 239;
   --aether-accent-hover: #7ca5f5;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.18);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #0f172a;
   --aether-accent-text: #82abff;
@@ -438,8 +424,6 @@
   --aether-bg-rgb: 35 40 50;
   --aether-surface: #2e3440;
   --aether-surface-rgb: 46 52 64;
-  --aether-surface-2: #353c4a;
-  --aether-surface-2-rgb: 53 60 74;
   --aether-input: #1f242d;
   --aether-input-rgb: 31 36 45;
   --aether-elevated: #3b4252;
@@ -488,7 +472,6 @@
   --aether-accent-rgb: 122 162 247;
   --aether-accent-hover: #94b8ff;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.14);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #0f172a;
   --aether-accent-text: #94b8ff;
@@ -529,8 +512,6 @@
   --aether-bg-rgb: 23 21 34;
   --aether-surface: #1f1d2e;
   --aether-surface-rgb: 31 29 46;
-  --aether-surface-2: #242136;
-  --aether-surface-2-rgb: 36 33 54;
   --aether-input: #14121e;
   --aether-input-rgb: 20 18 30;
   --aether-elevated: #28253d;
@@ -579,7 +560,6 @@
   --aether-accent-rgb: 91 141 239;
   --aether-accent-hover: #7ca5f5;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.14);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #0f172a;
   --aether-accent-text: #82abff;
@@ -620,8 +600,6 @@
   --aether-bg-rgb: 12 21 17;
   --aether-surface: #122019;
   --aether-surface-rgb: 18 32 25;
-  --aether-surface-2: #16271f;
-  --aether-surface-2-rgb: 22 39 31;
   --aether-input: #09110d;
   --aether-input-rgb: 9 17 13;
   --aether-elevated: #1a2d23;
@@ -670,7 +648,6 @@
   --aether-accent-rgb: 91 141 239;
   --aether-accent-hover: #7ca5f5;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.14);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #0f172a;
   --aether-accent-text: #82abff;
@@ -711,8 +688,6 @@ html.aether-private-mode {
   --aether-bg-rgb: 19 17 24;
   --aether-surface: #1b1823;
   --aether-surface-rgb: 27 24 35;
-  --aether-surface-2: #221e2c;
-  --aether-surface-2-rgb: 34 30 44;
   --aether-input: #15121d;
   --aether-input-rgb: 21 18 29;
   --aether-elevated: #282334;
@@ -761,7 +736,6 @@ html.aether-private-mode {
   --aether-accent-rgb: 167 139 250;
   --aether-accent-hover: #c4b5fd;
   --aether-accent-soft: rgba(167, 139, 250, 0.15);
-  --aether-accent-soft-30: rgba(167, 139, 250, 0.28);
   --aether-accent-ring: rgba(167, 139, 250, 0.36);
   --aether-accent-fg: #0f0a1a;
   --aether-accent-text: #ddd6fe;
@@ -802,8 +776,6 @@ html.aether-private-mode {
   --aether-bg-rgb: 255 255 255;
   --aether-surface: #ffffff;
   --aether-surface-rgb: 255 255 255;
-  --aether-surface-2: #f8fafc;
-  --aether-surface-2-rgb: 248 250 252;
   --aether-input: #ffffff;
   --aether-input-rgb: 255 255 255;
   --aether-elevated: #f1f5f9;
@@ -852,7 +824,6 @@ html.aether-private-mode {
   --aether-accent-rgb: 18 49 128;
   --aether-accent-hover: #0c225a;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.14);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.28);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.34);
   --aether-accent-fg: #ffffff;
   --aether-accent-text: #123180;
@@ -893,8 +864,6 @@ html.aether-private-mode {
   --aether-bg-rgb: 0 0 0;
   --aether-surface: #08080a;
   --aether-surface-rgb: 8 8 10;
-  --aether-surface-2: #101218;
-  --aether-surface-2-rgb: 16 18 24;
   --aether-input: #000000;
   --aether-input-rgb: 0 0 0;
   --aether-elevated: #14161f;
@@ -943,7 +912,6 @@ html.aether-private-mode {
   --aether-accent-rgb: 147 197 253;
   --aether-accent-hover: #bfdbfe;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.18);
-  --aether-accent-soft-30: rgb(var(--aether-accent-rgb) / 0.30);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.42);
   --aether-accent-fg: #000000;
   --aether-accent-text: #bfdbfe;
@@ -984,8 +952,6 @@ html.aether-private-mode.high-contrast {
   --aether-bg-rgb: 12 9 20;
   --aether-surface: #120e1f;
   --aether-surface-rgb: 18 14 31;
-  --aether-surface-2: #181329;
-  --aether-surface-2-rgb: 24 19 41;
   --aether-input: #090610;
   --aether-input-rgb: 9 6 16;
   --aether-elevated: #1c1630;
@@ -1034,7 +1000,6 @@ html.aether-private-mode.high-contrast {
   --aether-accent-rgb: 196 181 253;
   --aether-accent-hover: #ddd6fe;
   --aether-accent-soft: rgba(196, 181, 253, 0.22);
-  --aether-accent-soft-30: rgba(196, 181, 253, 0.34);
   --aether-accent-ring: rgba(221, 214, 254, 0.55);
   --aether-accent-fg: #000000;
   --aether-accent-text: #ede9fe;
@@ -1762,12 +1727,6 @@ html.aether-private-mode .aether-stage-frame {
     border-inline-end: 1px solid var(--aether-border);
   }
 
-  .aether-sidebar-divider {
-    height: 1px;
-    width: 100%;
-    background-color: var(--aether-border);
-  }
-
   .aether-sidebar-eyebrow {
     font-size: 11px;
     font-weight: 600;
@@ -1808,11 +1767,6 @@ html.aether-private-mode .aether-stage-frame {
     border: 1px solid var(--aether-border);
     background-color: var(--aether-tonal-surface);
     box-shadow: var(--aether-specular), var(--aether-shadow-rest);
-  }
-
-  .aether-space-dock {
-    border-top: 1px solid var(--aether-border);
-    background-color: var(--aether-sidebar-bg, var(--aether-tonal-surface-low));
   }
 
   .aether-group-card {
@@ -2270,39 +2224,6 @@ html.aether-eco .aether-grain-surface::before {
   opacity: 0;
 }
 
-/* 0px Auto-Hide Compact Mode: opacity-only, zero-transform so Win32 WebView2 cutouts never drift */
-.aether-compact-hotspot {
-  position: fixed;
-  top: var(--aether-chrome-top, 0px);
-  bottom: 0;
-  inset-inline-start: 0;
-  width: 6px;
-  z-index: 40;
-  background: transparent;
-}
-
-.aether-compact-rail {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
-}
-
-.aether-compact-rail[data-expanded="true"] {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.aether-compact-topbar {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
-}
-
-.aether-compact-topbar[data-expanded="true"] {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* Declarative Aether Mods (--mod-*) surface hook */
 [data-aether-mods] .aether-tab-capsule {
   min-height: var(--mod-tab-height, var(--aether-tab-h));
@@ -2323,16 +2244,9 @@ html[dir="rtl"] .aether-menu-item {
   text-align: start;
 }
 
-html[dir="rtl"] .aether-rail-card,
-html[dir="rtl"] .aether-sidebar-rail,
 html[dir="rtl"] .aether-sidebar-surface {
   border-inline-end: 1px solid var(--aether-border);
   border-inline-start: 0;
-}
-
-html[dir="rtl"] .aether-compact-hotspot {
-  inset-inline-start: 0;
-  inset-inline-end: auto;
 }
 
 html[dir="rtl"] .aether-tab-actions-fade {

@@ -433,13 +433,13 @@ export const TabContextMenu: React.FC = () => {
               role={itemRole}
               aria-expanded={showContainers}
               onClick={() => setShowContainers((s) => !s)}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
             >
               <span className="flex items-center gap-2.5">
                 <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                 <span>{t('containers.title')}</span>
               </span>
-              <span className="text-micro text-chrome-muted">
+              <span className={`text-micro text-chrome-muted ${showContainers ? '' : 'inline-block rtl:rotate-180'}`}>
                 {showContainers ? '▾' : '▸'}
               </span>
             </button>
@@ -467,7 +467,7 @@ export const TabContextMenu: React.FC = () => {
                           showToast(t('common.actionFailed'), 'error');
                         }
                       }}
-                      className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                      className="flex items-center gap-2 flex-1 min-w-0 text-start"
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -527,7 +527,7 @@ export const TabContextMenu: React.FC = () => {
               clearTabSelection();
               close();
             }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
           >
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -579,6 +579,7 @@ export const TabContextMenu: React.FC = () => {
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
+              aria-label={t('tabs.groupNamePlaceholder')}
               className="w-full px-2.5 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -700,7 +701,7 @@ const MenuItem: React.FC<{
     role={role}
     disabled={disabled}
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-left transition-colors ${
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-start transition-colors ${
       disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-[var(--aether-tonal-surface-high)]'
     }`}
   >

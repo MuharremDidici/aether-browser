@@ -129,7 +129,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
             {!verticalTabsCollapsed &&
               (folder.collapsed ? (
                 <ChevronRight
-                  className="w-3 h-3 text-chrome-muted shrink-0"
+                  className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180"
                   strokeWidth={1.75}
                 />
               ) : (

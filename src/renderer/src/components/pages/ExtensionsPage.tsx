@@ -44,6 +44,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
   ({ ext, pinned, onToggle, onPin, onRemove }) => {
     const { t } = useI18n();
     const [iconFailed, setIconFailed] = useState(false);
+    const [confirmingRemove, setConfirmingRemove] = useState(false);
     useEffect(() => {
       setIconFailed(false);
     }, [ext.iconUrl]);
@@ -107,7 +108,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                 </p>
               )}
               <div className="text-micro text-chrome-muted mt-1.5 font-mono truncate">
-                <span className="font-sans font-medium text-chrome-secondary mr-1">
+                <span className="font-sans font-medium text-chrome-secondary me-1">
                   {t('extensions.installPath')}:
                 </span>
                 {ext.installPath}
@@ -136,21 +137,45 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               onChange={(next) => onToggle(ext.id, next)}
               ariaLabel={`${ext.name} ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
             />
-            <button
-              type="button"
-              aria-label={`${t('extensions.remove')} ${ext.name}`}
-              title={t('extensions.remove')}
-              onClick={() => onRemove(ext.id)}
-              className="aether-btn-danger px-2.5 py-1.5 text-micro"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{t('extensions.remove')}</span>
-            </button>
+            {confirmingRemove ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={`${t('vault.confirmDelete')} ${ext.name}`}
+                  onClick={() => {
+                    setConfirmingRemove(false);
+                    onRemove(ext.id);
+                  }}
+                  className="aether-btn-danger px-2.5 py-1.5 text-micro"
+                >
+                  {t('vault.confirmDelete')}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('common.cancel')}
+                  onClick={() => setConfirmingRemove(false)}
+                  className="p-1.5 rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label={`${t('extensions.remove')} ${ext.name}`}
+                title={t('extensions.remove')}
+                onClick={() => setConfirmingRemove(true)}
+                className="aether-btn-danger px-2.5 py-1.5 text-micro"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t('extensions.remove')}</span>
+              </button>
+            )}
           </div>
         </div>
 
         <div className="pt-2.5 border-t border-chrome flex items-center gap-1.5 flex-wrap">
-          <span className="text-micro font-semibold text-chrome-muted mr-1">
+          <span className="text-micro font-semibold text-chrome-muted me-1">
             {t('extensions.permissions')}:
           </span>
           {ext.permissions && ext.permissions.length > 0 ? (

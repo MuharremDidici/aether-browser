@@ -214,7 +214,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               title={t('common.go')}
               className="inline-flex items-center justify-center w-7 h-7 rounded-ae-md bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
           ) : (
             <button

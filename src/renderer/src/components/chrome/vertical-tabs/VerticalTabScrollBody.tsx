@@ -97,7 +97,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         {externalDropPreview.active && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute left-2 right-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-popover"
+            className="pointer-events-none absolute start-2 end-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-popover"
             style={{
               top: `calc(${Math.max(0.02, Math.min(0.98, externalDropPreview.ratio ?? 0.5)) * 100}%)`,
             }}

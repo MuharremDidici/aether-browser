@@ -221,7 +221,7 @@ export const EcoPopover: React.FC = () => {
       }
       title={t('eco.title')}
       headerExtra={
-        <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums mr-1">
+        <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums me-1">
           {metrics ? `${metrics.totalCpuPercent.toFixed(1)}% ${t('perf.colCpu')}` : '—'}
         </span>
       }
@@ -290,7 +290,7 @@ export const EcoPopover: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => void handleSetEcoMode(p.mode)}
-                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-ae-lg shadow-ae-rest text-left transition-colors ${
+                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors ${
                   active
                     ? p.accent
                     : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'

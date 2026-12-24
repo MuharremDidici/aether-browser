@@ -401,7 +401,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t('history.strictIsolationNotice')}</span>
             {activeWorkspace && (
-              <span className="ml-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome shrink-0">
+              <span className="ms-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome shrink-0">
                 <span
                   className="w-2 h-2 rounded-full"
                   style={{ backgroundColor: getGroupColorHex(activeWorkspace.color) }}
@@ -601,7 +601,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                               openUrl(item.url, true);
                             }
                           }}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                         >
                           {showFavicon && item.favicon ? (
                             <img
@@ -658,7 +658,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                           {host && (
                             isConfirmingDomain ? (
                               <div
-                                className="inline-flex items-center gap-1 mr-1"
+                                className="inline-flex items-center gap-1 me-1"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button

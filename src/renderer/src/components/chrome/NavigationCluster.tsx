@@ -110,7 +110,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
               if (activeTabId) void api.tabs.goBack(activeTabId);
             }}
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
           </NavButton>
 
           <NavButton
@@ -137,7 +137,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
               if (activeTabId) void api.tabs.goForward(activeTabId);
             }}
           >
-            <ArrowRight className="w-4 h-4" />
+            <ArrowRight className="w-4 h-4 rtl:rotate-180" />
           </NavButton>
 
           <NavButton
@@ -205,7 +205,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                       void api.tabs.create({ url: entry.url, activate: false });
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
                 >
                   <SiteFavicon src={entry.favicon} />
                   <div className="min-w-0 flex-1">

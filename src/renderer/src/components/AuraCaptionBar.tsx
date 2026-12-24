@@ -43,7 +43,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
 
   const wsColor = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#2563eb';
+    : 'var(--aether-accent)';
   const isWorkspaceOpen = activePopover === 'workspace';
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
 

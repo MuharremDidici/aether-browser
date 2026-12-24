@@ -9,6 +9,7 @@ import type {
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import {
   ACCENT_PRESET_TOKENS,
+  DESIGN_TOKENS,
   THEME_ELEVATED_HEX,
   THEME_SURFACE_HEX,
 } from '@shared/generatedTokens';
@@ -81,101 +82,70 @@ export interface ThemeDefinition {
   swatches: ThemePalettePreview;
 }
 
+function toThemeSwatches(themeKey: keyof typeof DESIGN_TOKENS.themes): ThemePalettePreview {
+  const tokens = DESIGN_TOKENS.themes[themeKey];
+  return {
+    bg: tokens.bg,
+    surface: tokens.surface,
+    elevated: tokens.elevated,
+    border: tokens.border,
+    text: tokens.text,
+  };
+}
+
 export const THEME_DEFINITIONS: ThemeDefinition[] = [
   {
     id: 'dark',
     polarity: 'dark',
     labelKey: 'settings.themeDark',
-    swatches: {
-      bg: '#111416',
-      surface: '#191c1f',
-      elevated: '#272a2d',
-      border: 'rgba(255,255,255,0.08)',
-      text: '#e1e2e6',
-    },
+    swatches: toThemeSwatches('dark'),
   },
   {
     id: 'light',
     polarity: 'light',
     labelKey: 'settings.themeLight',
-    swatches: {
-      bg: '#f2f3f7',
-      surface: '#ffffff',
-      elevated: '#edeef2',
-      border: 'rgba(24,28,80,0.08)',
-      text: '#191c1f',
-    },
+    swatches: toThemeSwatches('light'),
   },
   {
     id: 'midnight',
     polarity: 'dark',
     labelKey: 'settings.themeMidnight',
-    swatches: {
-      bg: '#000000',
-      surface: '#0b0d13',
-      elevated: '#141822',
-      border: 'rgba(255,255,255,0.085)',
-      text: '#f8fafc',
-    },
+    swatches: toThemeSwatches('midnight'),
   },
   {
     id: 'nord',
     polarity: 'dark',
     labelKey: 'settings.themeNord',
-    swatches: {
-      bg: '#232832',
-      surface: '#2e3440',
-      elevated: '#3b4252',
-      border: 'rgba(216,222,233,0.11)',
-      text: '#eceff4',
-    },
+    swatches: toThemeSwatches('nord'),
   },
   {
     id: 'rose-pine',
     polarity: 'dark',
     labelKey: 'settings.themeRosePine',
-    swatches: {
-      bg: '#171522',
-      surface: '#1f1d2e',
-      elevated: '#28253d',
-      border: 'rgba(224,222,244,0.1)',
-      text: '#e0def4',
-    },
+    swatches: toThemeSwatches('rose-pine'),
   },
   {
     id: 'forest',
     polarity: 'dark',
     labelKey: 'settings.themeForest',
-    swatches: {
-      bg: '#0c1511',
-      surface: '#122019',
-      elevated: '#1a2d23',
-      border: 'rgba(209,250,229,0.095)',
-      text: '#ecfdf5',
-    },
+    swatches: toThemeSwatches('forest'),
   },
   {
     id: 'paper',
     polarity: 'light',
     labelKey: 'settings.themePaper',
-    swatches: {
-      bg: '#f3ede0',
-      surface: '#fdfaf3',
-      elevated: '#e8dfcc',
-      border: 'rgba(31,28,24,0.1)',
-      text: '#1f1c18',
-    },
+    swatches: toThemeSwatches('paper'),
   },
   {
     id: 'system',
     polarity: 'system',
     labelKey: 'settings.themeSystem',
     swatches: {
-      bg: '#111416',
-      surface: '#f2f3f7',
-      elevated: '#272a2d',
+      bg: DESIGN_TOKENS.themes.dark.bg,
+      surface: DESIGN_TOKENS.themes.light.bg,
+      elevated: DESIGN_TOKENS.themes.dark.elevated,
       border: 'rgba(148,163,184,0.3)',
-      text: '#e1e2e6',
+      text: DESIGN_TOKENS.themes.dark.text,
     },
   },
 ];
@@ -460,25 +430,6 @@ export function shouldReduceMotionForEco(
   return ecoMode === 'ultra-eco' || systemReduced;
 }
 
-/**
- * Apply motion-killing classes (`eco-reduced-motion`, `aether-eco`) ONLY when
- * `ecoMode === 'ultra-eco'` or OS `prefers-reduced-motion: reduce` is active.
- * Standard `eco` mode keeps smooth 120Hz micro-transitions, `.animate-spin`,
- * `.aether-loading-bar`, and `.aether-streaming-cursor` active while retaining
- * zero-blur GPU hygiene.
- */
-export function applyEcoVisualPolicy(
-  ecoMode?: EcoMode | string | null,
-  prefersReducedMotion?: boolean
-): boolean {
-  const reduceMotion = shouldReduceMotionForEco(ecoMode, prefersReducedMotion);
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.classList.toggle('eco-reduced-motion', reduceMotion);
-    document.documentElement.classList.toggle('aether-eco', reduceMotion);
-  }
-  return reduceMotion;
-}
-
 export function applyMicaBackdrop(enabled: boolean): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
@@ -704,10 +655,6 @@ export function applyThemeToDocument(
   root.style.setProperty(
     '--aether-accent-soft',
     studioTokens?.accentSoft ?? `rgba(${r}, ${g}, ${b}, ${softAlpha})`
-  );
-  root.style.setProperty(
-    '--aether-accent-soft-30',
-    studioTokens?.accentSoft30 ?? `rgba(${r}, ${g}, ${b}, 0.28)`
   );
   root.style.setProperty(
     '--aether-accent-ring',

@@ -144,6 +144,7 @@ export const TabGroupContextMenu: React.FC<{
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
+              aria-label={t('tabs.groupNamePlaceholder')}
               className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <button
@@ -180,7 +181,7 @@ export const TabGroupContextMenu: React.FC<{
           <button
             type="button"
             onClick={() => void handleUngroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
           >
             <Ungroup className="w-3.5 h-3.5 text-chrome-muted" />
             <span>{t('islands.ungroup')}</span>
@@ -188,7 +189,7 @@ export const TabGroupContextMenu: React.FC<{
           <button
             type="button"
             onClick={() => void handleCloseGroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-left transition-colors"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-start transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>

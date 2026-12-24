@@ -531,7 +531,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
         <button
           ref={overflowBtnRef}
           type="button"
-          aria-label={t('bookmarks.more')}
+          aria-label={`${t('bookmarks.more')} (${totalOverflowCount})`}
           title={`${t('bookmarks.more')} (${totalOverflowCount})`}
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((v) => !v)}
@@ -541,7 +541,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
-          <ChevronsRight className="w-3.5 h-3.5" />
+          <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" />
           <span className="font-mono tabular-nums font-medium">{totalOverflowCount}</span>
         </button>
       )}

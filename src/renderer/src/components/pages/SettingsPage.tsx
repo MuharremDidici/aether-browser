@@ -62,7 +62,7 @@ const SyncSection = lazy(() =>
   }))
 );
 
-const SectionFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
+const SectionFallback: React.FC<{ label: string }> = ({ label }) => (
   <div role="status" aria-live="polite" className="py-12 flex items-center justify-center">
     <div
       aria-hidden="true"

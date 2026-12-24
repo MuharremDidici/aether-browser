@@ -156,6 +156,7 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
                         </button>
                         <button
                           type="button"
+                          aria-label={t('common.cancel')}
                           onClick={onCancelDelete}
                           className="p-1 rounded-ae-md bg-tonal-tile text-chrome-muted"
                         >

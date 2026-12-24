@@ -25,12 +25,14 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   className = '',
 }) => {
   const isActive = checked || indeterminate;
+  const fallbackId = useId();
+  const controlId = id ?? fallbackId;
   const labelId = useId();
   const descId = useId();
 
   const box = (
     <button
-      id={id}
+      id={controlId}
       type="button"
       role="checkbox"
       aria-checked={indeterminate ? 'mixed' : checked}
@@ -61,10 +63,8 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   }
 
   return (
-    <div
-      onClick={() => {
-        if (!disabled) onChange(!checked);
-      }}
+    <label
+      htmlFor={controlId}
       className={`flex items-start gap-2.5 select-none ${
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
       } ${className}`}
@@ -82,6 +82,6 @@ export const Checkbox: React.FC<CheckboxProps> = ({
           </span>
         )}
       </span>
-    </div>
+    </label>
   );
 };

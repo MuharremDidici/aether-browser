@@ -102,7 +102,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
   onHover,
   positionClassName = 'absolute',
   topClassName = 'top-[calc(100%+6px)]',
-  panelClassName = 'left-0 right-0',
+  panelClassName = 'inset-x-0',
   style,
 }) => {
   const { t } = useI18n();
@@ -148,7 +148,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
                 onSelect(item);
               }}
               onMouseEnter={() => onHover(idx)}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-ae-xl text-left transition-colors ${
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-ae-xl text-start transition-colors ${
                 idx === selectedIndex
                   ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/20 text-chrome'
                   : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'

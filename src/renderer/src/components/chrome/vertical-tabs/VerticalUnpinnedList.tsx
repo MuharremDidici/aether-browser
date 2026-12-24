@@ -121,11 +121,11 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
                         }}
                       />
                     )}
-                    <div className={`relative space-y-0.5 ${verticalTabsCollapsed ? '' : 'pl-3'}`}>
+                    <div className={`relative space-y-0.5 ${verticalTabsCollapsed ? '' : 'ps-3'}`}>
                       {!verticalTabsCollapsed && (
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute left-[5px] top-1.5 bottom-1.5 w-[2px] rounded-full"
+                          className="pointer-events-none absolute start-[5px] top-1.5 bottom-1.5 w-[2px] rounded-full"
                           style={{
                             backgroundColor: `color-mix(in srgb, ${hex} 42%, transparent)`,
                           }}

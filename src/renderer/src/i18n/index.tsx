@@ -213,6 +213,33 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 };
 
+export function createTl(
+  t: (key: string, vars?: Record<string, string | number>) => string
+): (key: string, fallback: string, vars?: Record<string, string | number>) => string {
+  return (key, fallback, vars) => {
+    const translated = t(key, vars);
+    if (translated !== key) return translated;
+    if (!vars) return fallback;
+    return fallback.replace(/\{(\w+)\}/g, (_, k: string) =>
+      vars[k] !== undefined ? String(vars[k]) : `{${k}}`
+    );
+  };
+}
+
+export function tl(
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  key: string,
+  fallback: string,
+  vars?: Record<string, string | number>
+): string {
+  const translated = t(key, vars);
+  if (translated !== key) return translated;
+  if (!vars) return fallback;
+  return fallback.replace(/\{(\w+)\}/g, (_, k: string) =>
+    vars[k] !== undefined ? String(vars[k]) : `{${k}}`
+  );
+}
+
 export function useI18n(): I18nContextValue {
   const ctx = useContext(I18nContext);
   if (!ctx) throw new Error('useI18n must be used inside I18nProvider');

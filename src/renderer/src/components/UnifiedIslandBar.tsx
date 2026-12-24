@@ -241,7 +241,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
             }`}
           >
-            <ChevronsRight className="w-4 h-4" />
+            <ChevronsRight className="w-4 h-4 rtl:rotate-180" />
           </button>
         </span>
 

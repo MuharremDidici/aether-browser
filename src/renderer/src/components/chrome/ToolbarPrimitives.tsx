@@ -132,7 +132,7 @@ export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ c
       >
         <Leaf className="w-4 h-4" />
         <span
-          className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+          className={`absolute bottom-1.5 end-1.5 w-1.5 h-1.5 rounded-full ${
             limiterActive
               ? 'bg-[var(--aether-danger-fg)]'
               : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
@@ -253,10 +253,16 @@ export const TunnelStatusButton: React.FC<{
           ? 'hidden xl:inline tabular-nums leading-none'
           : 'hidden lg:inline tabular-nums leading-none';
 
+  const tunnelAriaLabel = isError
+    ? `${t('tunnel.title')}: ${t('tunnel.tooltipError')}`
+    : isActive
+      ? `${t('tunnel.title')}: ${label}`
+      : `${t('tunnel.title')}: ${t('tunnel.tooltipOff')}`;
+
   return (
     <button
       type="button"
-      aria-label={t('tunnel.title')}
+      aria-label={tunnelAriaLabel}
       aria-expanded={isOpen}
       title={tooltip}
       onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
@@ -369,7 +375,7 @@ export const DownloadsBadgeButton: React.FC<{
       {!hasActive && hasUnreadDownload && (
         <span
           aria-hidden="true"
-          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]"
+          className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]"
         />
       )}
     </button>
@@ -385,7 +391,7 @@ export const OverflowItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-md hover:bg-tonal-surface-high text-left transition-colors duration-ae-micro ease-ae-out ${className}`}
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-md hover:bg-tonal-surface-high text-start transition-colors duration-ae-micro ease-ae-out ${className}`}
   >
     <span className="shrink-0">{icon}</span>
     <span className="truncate">{label}</span>
