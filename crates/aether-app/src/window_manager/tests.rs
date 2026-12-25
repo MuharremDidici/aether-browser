@@ -60,6 +60,7 @@ fn initial_window_theme_prefers_detached_workspace_override_then_global() {
         certificate: None,
         media_state: None,
         has_password_form: false,
+        proxy_port: 0,
         workspaces: vec![ws],
         insets: ChromeLayoutInsets::default(),
     };

@@ -532,7 +532,7 @@ fn crx3_ed25519_and_rsa_pinning_and_id_derivation() {
 
     // 2. RSA CRX3 verification + SPKI DER Chromium ID & manifest "key" parity
     let mut rng = rand::thread_rng();
-    let rsa_priv = RsaPrivateKey::new(&mut rng, 1024).unwrap();
+    let rsa_priv = RsaPrivateKey::new(&mut rng, 2048).unwrap();
     let rsa_pub = RsaPublicKey::from(&rsa_priv);
     let spki_der = rsa_pub.to_public_key_der().unwrap();
     let spki_bytes = spki_der.as_bytes();

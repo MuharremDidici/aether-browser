@@ -256,11 +256,20 @@ fn file_count_and_uncompressed_size_caps_are_enforced() {
         deflate: true,
         external_attrs: 0,
     }]);
-    // Even if an attacker forges declared uncompressed_size in CD header to 100 bytes:
-    // CD entry is right before EOCD (last 22 bytes). Patch declared uncompressed_size to 100.
+    // (a) Patching ONLY CD uncompressed_size to 100 triggers LFH/CD mismatch protection.
+    // CD entry is right before EOCD (last 22 bytes).
     let cd_uncomp_off = big_zip.len() - 22 - ("big.bin".len() + 46) + 24;
     big_zip[cd_uncomp_off..cd_uncomp_off + 4].copy_from_slice(&100u32.to_le_bytes());
 
+    let err_mismatch = extract_extension_archive(&big_zip, &dest).unwrap_err();
+    assert!(
+        err_mismatch.contains("Local File Header") && err_mismatch.contains("mismatch"),
+        "expected LFH/CD mismatch error, got: {err_mismatch}"
+    );
+
+    // (b) Even if an attacker patches BOTH LFH and CD declared uncompressed_size to 100,
+    // actual decompressed stream size still trips the 64 MB uncompressed limit.
+    big_zip[22..26].copy_from_slice(&100u32.to_le_bytes());
     let err_size = extract_extension_archive(&big_zip, &dest).unwrap_err();
     assert!(err_size.contains("uncompressed limit"));
 

@@ -37,6 +37,19 @@ pub(crate) fn take_nav_history(tab_id: &str) -> Option<TabNavStack> {
         .and_then(|mut map| map.remove(tab_id))
 }
 
+pub(crate) fn detached_webview_matches_env(
+    wv_is_tunneled: bool,
+    wv_is_private: bool,
+    src_proxy_port: u16,
+    want_tunneled: bool,
+    target_port: u16,
+    want_private: bool,
+) -> bool {
+    wv_is_tunneled == want_tunneled
+        && !(want_tunneled && src_proxy_port != 0 && src_proxy_port != target_port)
+        && wv_is_private == want_private
+}
+
 pub(crate) fn validate_redock_isolation(parity_mismatch: bool) -> Result<(), String> {
     if parity_mismatch {
         Err(
@@ -147,7 +160,11 @@ impl BrowserEngine {
         self.tab_state.pending_suspend_tabs.remove(tab_id);
         self.tab_state.tab_visual_state.remove(tab_id);
         self.security.pending_allowed_local_files.remove(tab_id);
-        self.tab_state.tab_env_proxy_ports.remove(tab_id);
+        let proxy_port = self
+            .tab_state
+            .tab_env_proxy_ports
+            .remove(tab_id)
+            .unwrap_or(0);
         self.tab_state.pending_env_migration_tabs.remove(tab_id);
         self.tab_state.last_thumbnail_capture.remove(tab_id);
         self.tab_state.tab_activation_history.retain(|id| id != tab_id);
@@ -228,6 +245,7 @@ impl BrowserEngine {
             certificate,
             media_state,
             has_password_form,
+            proxy_port,
             workspaces: self.tab_state.workspaces.clone(),
             insets: self.insets,
         })
@@ -262,16 +280,18 @@ impl BrowserEngine {
         );
 
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
-        let src_proxy_port = self
-            .tab_state
-            .tab_env_proxy_ports
-            .remove(&tab_id)
-            .unwrap_or(0);
+        self.tab_state.tab_env_proxy_ports.remove(&tab_id);
+        let src_proxy_port = detached.proxy_port;
         let mut adopted_wv = detached.webview;
         if adopted_wv.as_ref().is_some_and(|wv| {
-            wv.is_tunneled() != want_tunneled
-                || (want_tunneled && src_proxy_port != 0 && src_proxy_port != target_port)
-                || wv.is_private() != (tab.is_private || tor_ephemeral)
+            !detached_webview_matches_env(
+                wv.is_tunneled(),
+                wv.is_private(),
+                src_proxy_port,
+                want_tunneled,
+                target_port,
+                tab.is_private || tor_ephemeral,
+            )
         }) {
             drop(adopted_wv.take());
         }
@@ -348,6 +368,7 @@ impl BrowserEngine {
                     certificate: detached.certificate,
                     media_state: detached.media_state,
                     has_password_form: detached.has_password_form,
+                    proxy_port: detached.proxy_port,
                     workspaces: detached.workspaces,
                     insets: detached.insets,
                 }),
@@ -369,15 +390,17 @@ impl BrowserEngine {
 
         let mut webview = detached.webview;
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
-        let src_proxy_port = self
-            .tab_state
-            .tab_env_proxy_ports
-            .remove(&tab_id)
-            .unwrap_or(0);
+        self.tab_state.tab_env_proxy_ports.remove(&tab_id);
+        let src_proxy_port = detached.proxy_port;
         if webview.as_ref().is_some_and(|wv| {
-            wv.is_tunneled() != want_tunneled
-                || (want_tunneled && src_proxy_port != 0 && src_proxy_port != target_port)
-                || wv.is_private() != (tab.is_private || tor_ephemeral)
+            !detached_webview_matches_env(
+                wv.is_tunneled(),
+                wv.is_private(),
+                src_proxy_port,
+                want_tunneled,
+                target_port,
+                tab.is_private || tor_ephemeral,
+            )
         }) {
             // Drop mismatched-container WebView so ensure_tab_webview creates a fresh WebView
             // in the target workspace/private/tunnel profile.
@@ -534,6 +557,15 @@ mod tests {
         assert!(mismatch);
         assert!(super::validate_redock_isolation(mismatch).is_err());
         assert!(super::validate_redock_isolation(false).is_ok());
+    }
+
+    #[test]
+    fn detached_webview_matches_env_checks_source_proxy_port() {
+        assert!(super::detached_webview_matches_env(true, false, 18080, true, 18080, false));
+        assert!(!super::detached_webview_matches_env(true, false, 18080, true, 19090, false));
+        assert!(!super::detached_webview_matches_env(true, false, 18080, false, 0, false));
+        assert!(!super::detached_webview_matches_env(false, true, 0, false, 0, false));
+        assert!(super::detached_webview_matches_env(false, false, 0, false, 0, false));
     }
 
     #[test]

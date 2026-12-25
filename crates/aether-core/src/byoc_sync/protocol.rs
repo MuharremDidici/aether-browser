@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::sync::{
-    constant_time_eq, derive_sync_format_key, is_safe_synced_url, sanitize_delta_v2_fields,
-    sanitize_snapshot_on_import, sanitize_synced_favicon, BookmarkNode, BookmarkNodeKind,
-    HlcTimestamp, SendTabPayload, SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry,
-    SyncedSpaceRule, SyncedTask, SyncedVaultEntry, MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN,
-    SYNC_NONCE_LEN,
+    constant_time_eq, derive_sync_format_key, is_safe_synced_url,
+    sanitize_delta_v2_fields_with_private_workspaces, sanitize_snapshot_on_import,
+    sanitize_synced_favicon, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
+    SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule, SyncedTask,
+    SyncedVaultEntry, MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN,
 };
 
 pub const BYOC_ROOT_DIR: &str = "AetherSyncV2";
@@ -236,11 +236,22 @@ fn sanitize_checkpoint_v2(ckpt: &mut SyncCheckpointV2) {
     ckpt.send_tab_inbox
         .retain(|id, st| !id.trim().is_empty() && !st.id.trim().is_empty() && is_safe_synced_url(&st.url, true));
 
+    // Collect custom private workspace IDs BEFORE sanitize_snapshot_on_import strips them.
+    let private_ws_ids = ckpt
+        .snapshot
+        .as_ref()
+        .map(crate::sync::collect_private_workspace_ids)
+        .unwrap_or_default();
     let mut notes: Vec<SyncedNote> = std::mem::take(&mut ckpt.notes).into_values().collect();
     let mut tasks: Vec<SyncedTask> = std::mem::take(&mut ckpt.tasks).into_values().collect();
     let mut exts: Vec<SyncedExtensionManifest> =
         std::mem::take(&mut ckpt.extensions).into_values().collect();
-    sanitize_delta_v2_fields(&mut notes, &mut tasks, &mut exts);
+    sanitize_delta_v2_fields_with_private_workspaces(
+        &mut notes,
+        &mut tasks,
+        &mut exts,
+        &private_ws_ids,
+    );
     ckpt.notes = notes.into_iter().map(|n| (n.id.clone(), n)).collect();
     ckpt.tasks = tasks.into_iter().map(|t| (t.id.clone(), t)).collect();
     ckpt.extensions = exts.into_iter().map(|e| (e.id.clone(), e)).collect();

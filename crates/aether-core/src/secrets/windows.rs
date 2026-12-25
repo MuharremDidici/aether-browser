@@ -259,7 +259,7 @@ struct SecurityDescriptorGuard(windows::Win32::Security::PSECURITY_DESCRIPTOR);
 impl Drop for SecurityDescriptorGuard {
     fn drop(&mut self) {
         if !self.0 .0.is_null() {
-            // SAFETY: `self.0` was allocated by `GetNamedSecurityInfoW` via `LocalAlloc`.
+            // SAFETY: `self.0` was allocated by `GetSecurityInfo` via `LocalAlloc`.
             unsafe {
                 let _ = windows::Win32::Foundation::LocalFree(Some(
                     windows::Win32::Foundation::HLOCAL(self.0 .0),
@@ -597,7 +597,7 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         .chain(std::iter::once(0))
         .collect();
     // Open strictly this single file/directory handle with `WRITE_DAC` and apply via
-    // `SetKernelObjectSecurity`, avoiding `SetNamedSecurityInfoW`'s recursive child tree walk.
+    // `SetKernelObjectSecurity`, avoiding recursive child tree walks.
     // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
     let obj_handle = unsafe {
         CreateFileW(

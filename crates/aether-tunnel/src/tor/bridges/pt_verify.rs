@@ -337,17 +337,135 @@ fn check_windows_pt_dir_acl(pt_dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Computes lowercase hex SHA-256 of a file using an open handle bounded to 128 MiB.
-pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+/// Opens a pluggable transport binary without following symlinks/reparse points and verifies
+/// via handle metadata that it is a regular file (never a directory or reparse point).
+fn open_regular_pt_binary(path: &Path) -> Result<(std::fs::File, u64), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_READ, OPEN_EXISTING,
+        };
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide_path` is NUL-terminated UTF-16. On success, `handle` is validated as a
+        // non-reparse regular file before ownership transfers to `std::fs::File::from_raw_handle`.
+        unsafe {
+            let handle = CreateFileW(
+                wide_path.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(format!(
+                    "failed opening pluggable transport binary '{}': {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut file_info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(handle, &mut file_info) == 0 {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(handle);
+                return Err(format!(
+                    "failed inspecting handle metadata on pluggable transport binary '{}': {err}",
+                    path.display()
+                ));
+            }
+            if (file_info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+                != 0
+            {
+                CloseHandle(handle);
+                return Err(format!(
+                    "pluggable transport binary '{}' is invalid or a reparse point",
+                    path.display()
+                ));
+            }
+            let size = ((file_info.nFileSizeHigh as u64) << 32) | (file_info.nFileSizeLow as u64);
+            let file = std::fs::File::from_raw_handle(handle as _);
+            Ok((file, size))
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+        opts.custom_flags(0o0100000); // O_NOFOLLOW (Linux arm/aarch64)
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "arm", target_arch = "aarch64"))
+        ))]
+        opts.custom_flags(0o0400000); // O_NOFOLLOW (Linux x86/x86_64/etc.)
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        opts.custom_flags(0x0100); // O_NOFOLLOW (macOS/BSD)
+        let file = opts.open(path).map_err(|e| {
+            format!(
+                "failed opening pluggable transport binary '{}': {e}",
+                path.display()
+            )
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            format!(
+                "failed inspecting pluggable transport binary '{}': {e}",
+                path.display()
+            )
+        })?;
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
+            return Err(format!(
+                "pluggable transport binary '{}' is invalid or a symlink",
+                path.display()
+            ));
+        }
+        Ok((file, meta.len()))
+    }
+    #[cfg(all(not(unix), not(target_os = "windows")))]
+    {
+        let meta = std::fs::symlink_metadata(path).map_err(|e| {
+            format!(
+                "failed inspecting pluggable transport binary '{}': {e}",
+                path.display()
+            )
+        })?;
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
+            return Err(format!(
+                "pluggable transport binary '{}' is invalid or a symlink",
+                path.display()
+            ));
+        }
+        let file = std::fs::File::open(path).map_err(|e| {
+            format!(
+                "failed opening pluggable transport binary '{}': {e}",
+                path.display()
+            )
+        })?;
+        Ok((file, meta.len()))
+    }
+}
+
+fn sha256_handle_hex(file: std::fs::File, path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     const MAX_PT_BINARY_BYTES: u64 = 128 * 1024 * 1024;
-    let file = std::fs::File::open(path).map_err(|e| {
-        format!(
-            "failed opening pluggable transport binary '{}': {e}",
-            path.display()
-        )
-    })?;
     let mut hasher = Sha256::new();
     let mut limited = file.take(MAX_PT_BINARY_BYTES + 1);
     let mut buf = [0u8; 8192];
@@ -374,16 +492,18 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     Ok(aether_core::crypto_util::hex_encode(&hasher.finalize()))
 }
 
+/// Computes lowercase hex SHA-256 of a file using a reparse-safe open handle bounded to 128 MiB.
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let (file, _size) = open_regular_pt_binary(path)?;
+    sha256_handle_hex(file, path)
+}
+
 /// Pre-launch integrity verification hook for pluggable transport binaries.
-/// Verifies a pinned lowercase/uppercase SHA-256 hex digest when supplied, and rejects empty files.
+/// Opens the file without following symlinks/reparse points, verifies it is non-empty via handle
+/// metadata, and hashes that same handle when a pinned SHA-256 hex digest is supplied.
 pub fn verify_pt_binary_file(path: &Path, expected_sha256_hex: Option<&str>) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        format!(
-            "failed inspecting pluggable transport binary '{}': {e}",
-            path.display()
-        )
-    })?;
-    if is_symlink_or_reparse(&meta) || !meta.is_file() || meta.len() == 0 {
+    let (file, size) = open_regular_pt_binary(path)?;
+    if size == 0 {
         return Err(format!(
             "pluggable transport binary '{}' is invalid, empty, or a reparse point",
             path.display()
@@ -393,7 +513,7 @@ pub fn verify_pt_binary_file(path: &Path, expected_sha256_hex: Option<&str>) -> 
         if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid pinned SHA-256 hex digest format for pluggable transport".into());
         }
-        let actual = sha256_file_hex(path)?;
+        let actual = sha256_handle_hex(file, path)?;
         let expected_lower = expected.to_ascii_lowercase();
         if !bool::from(subtle::ConstantTimeEq::ct_eq(
             actual.as_bytes(),

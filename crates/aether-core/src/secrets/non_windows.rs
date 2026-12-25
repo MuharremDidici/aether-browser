@@ -84,10 +84,29 @@ pub(super) fn decrypt_bytes_with_entropy(
     Err(NON_WINDOWS_SECRET_ENCRYPTION_ERR.to_string())
 }
 
+#[cfg(unix)]
+fn apply_no_follow_flag(opts: &mut std::fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+    opts.custom_flags(0o0100000); // O_NOFOLLOW (Linux arm/aarch64)
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "arm", target_arch = "aarch64"))
+    ))]
+    opts.custom_flags(0o0400000); // O_NOFOLLOW (Linux x86/x86_64/etc.)
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    opts.custom_flags(0x0100); // O_NOFOLLOW (macOS/BSD)
+}
+
 pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return false;
         };
@@ -98,10 +117,7 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
         // On Linux/macOS, re-verify inode identity through an opened handle without following symlinks.
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true);
-        #[cfg(target_os = "linux")]
-        opts.custom_flags(0o0400000); // O_NOFOLLOW
-        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-        opts.custom_flags(0x0100); // O_NOFOLLOW
+        apply_no_follow_flag(&mut opts);
         match opts.open(path) {
             Ok(file) => match file.metadata() {
                 Ok(opened) => {
@@ -125,7 +141,7 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
 pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let meta = std::fs::symlink_metadata(path).map_err(|e| {
             format!("Failed to inspect metadata on {}: {e}", path.display())
         })?;
@@ -138,10 +154,7 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         let mode = if meta.is_dir() { 0o700 } else { 0o600 };
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true);
-        #[cfg(target_os = "linux")]
-        opts.custom_flags(0o0400000); // O_NOFOLLOW
-        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-        opts.custom_flags(0x0100); // O_NOFOLLOW
+        apply_no_follow_flag(&mut opts);
         let file = opts.open(path).map_err(|e| {
             format!("Failed to open {} without following symlinks: {e}", path.display())
         })?;

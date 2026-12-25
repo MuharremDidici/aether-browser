@@ -16,7 +16,10 @@ use crate::models::Bookmark;
 
 use super::crypto::{constant_time_eq, derive_sync_format_key};
 use crate::crypto_util::hex_encode;
-use super::sanitize::{is_safe_synced_url, sanitize_delta_v2_fields, sanitize_synced_favicon};
+use super::sanitize::{
+    collect_private_workspace_ids, is_safe_synced_url,
+    sanitize_delta_v2_fields_with_private_workspaces, sanitize_synced_favicon,
+};
 use super::types::default_true;
 use super::{MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN};
 
@@ -565,10 +568,16 @@ pub fn seal_delta_v2(delta: &SyncDeltaV2, enc_key: &[u8; SYNC_KEY_LEN]) -> Resul
     normalized
         .bookmark_nodes
         .retain(|bn| sanitize_bookmark_node(bn.clone()).is_some());
-    sanitize_delta_v2_fields(
+    let private_ws_ids = normalized
+        .snapshot_patch
+        .as_ref()
+        .map(collect_private_workspace_ids)
+        .unwrap_or_default();
+    sanitize_delta_v2_fields_with_private_workspaces(
         &mut normalized.notes,
         &mut normalized.tasks,
         &mut normalized.extensions,
+        &private_ws_ids,
     );
     if let Some(ref patch) = normalized.snapshot_patch {
         normalized.snapshot_patch = Some(super::sanitize::sanitize_snapshot_for_export(patch));
@@ -675,7 +684,17 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
         .filter_map(sanitize_bookmark_node)
         .collect();
     delta.bookmark_nodes = sanitized_nodes;
-    sanitize_delta_v2_fields(&mut delta.notes, &mut delta.tasks, &mut delta.extensions);
+    let private_ws_ids = delta
+        .snapshot_patch
+        .as_ref()
+        .map(collect_private_workspace_ids)
+        .unwrap_or_default();
+    sanitize_delta_v2_fields_with_private_workspaces(
+        &mut delta.notes,
+        &mut delta.tasks,
+        &mut delta.extensions,
+        &private_ws_ids,
+    );
     if let Some(ref patch) = delta.snapshot_patch {
         delta.snapshot_patch = Some(super::sanitize::sanitize_snapshot_on_import(patch));
     }

@@ -665,12 +665,25 @@ impl StorageManager {
                         None => true,
                     };
                     if should_write {
-                        // Save a local backup copy before replacing an existing vault envelope.
-                        if let Some(existing) = existing_raw.as_deref() {
+                        // Save a local backup copy before replacing an existing vault envelope;
+                        // abort the overwrite if backup creation fails so we never risk wiping it.
+                        let backup_ok = if let Some(existing) = existing_raw.as_deref() {
                             let backup_path = self.data_dir.join("vault.enc.json.bak");
-                            let _ = write_bytes_atomic(&backup_path, existing.as_bytes());
-                        }
-                        if write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok() {
+                            match write_bytes_atomic(&backup_path, existing.as_bytes()) {
+                                Ok(()) => true,
+                                Err(err) => {
+                                    eprintln!(
+                                        "[aether-sync] aborting vault overwrite: failed to write backup {}: {err}",
+                                        backup_path.display()
+                                    );
+                                    false
+                                }
+                            }
+                        } else {
+                            true
+                        };
+                        if backup_ok && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
+                        {
                             counts.vault = 1;
                         }
                     }
