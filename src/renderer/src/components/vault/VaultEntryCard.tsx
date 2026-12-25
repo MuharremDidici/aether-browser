@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Edit2, Eye, EyeOff, FileText, Star, Trash2, User } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useI18n } from '../../i18n';
+import { DEFAULT_FALLBACK_COLOR } from '../../utils/theme';
 import { formatTotpDisplay } from './vaultUtils';
 import { TotpCountdownRing } from './TotpCountdownRing';
 
@@ -9,7 +10,7 @@ const AVATAR_PALETTE = [
   '#2563EB',
   '#0891b2',
   '#059669',
-  '#6366f1',
+  DEFAULT_FALLBACK_COLOR,
   '#d97706',
   '#e11d48',
   '#0d9488',
@@ -21,7 +22,7 @@ export function getEntryAvatarColor(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? '#2563EB';
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? DEFAULT_FALLBACK_COLOR;
 }
 
 export function getEntryMonogram(title: string, origin: string): string {

@@ -83,9 +83,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const vaultMenuBtnRef = useRef<HTMLButtonElement>(null);
 
-  const rawSettingsLabel = t('vault.settingsMenu');
-  const vaultSettingsLabel =
-    rawSettingsLabel === 'vault.settingsMenu' ? 'Vault Settings' : rawSettingsLabel;
+  const vaultSettingsLabel = t('vault.settingsMenu');
 
   const modeBadgeLabel =
     protectionMode === 'device-seamless'
@@ -297,7 +295,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
             type="button"
             aria-label={t('common.close')}
             onClick={onDismissActionError}
-            className="p-0.5 rounded-ae-xs hover:bg-status-danger-bg"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

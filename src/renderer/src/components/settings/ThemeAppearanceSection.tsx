@@ -14,7 +14,7 @@ import { BACKDROP_KEY, loadBackdrop } from '../pages/newtab/ntpTypes';
 import {
   applyAetherModsToDocument,
   applyMicaBackdrop,
-  applyThemeToDocument,
+  applySettingsTheme,
   computeStudioPaletteTokens,
   getEffectiveSurfaceHex,
   getGroupColorHex,
@@ -28,7 +28,13 @@ import {
   saveCustomAccentHex,
   shouldReduceMotionForEco,
 } from '../../utils/theme';
-import { useActiveTab, useApi, useSettingsCore, useTabsList, useToast } from '../../store/useBrowserStore';
+import {
+  useActiveTabSummary,
+  useApi,
+  useSettingsCore,
+  useToast,
+  useWorkspaceSummary,
+} from '../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
@@ -45,8 +51,8 @@ export const ThemeAppearanceSection: React.FC<{
 }> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets, onSettingSaved }) => {
   const api = useApi();
   const { settings, accentId, setAccentId, setCustomAccentHex } = useSettingsCore();
-  const { activeTab } = useActiveTab();
-  const { activeWorkspace } = useTabsList();
+  const activeTab = useActiveTabSummary();
+  const { activeWorkspace } = useWorkspaceSummary();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
 
@@ -102,11 +108,10 @@ export const ThemeAppearanceSection: React.FC<{
   const [studioPaletteDraft, setStudioPaletteDraft] = useState<StudioPaletteConfig | null>(null);
   const colorPickerTimerRef = useRef<number | null>(null);
   const colorPickerRafRef = useRef<number | null>(null);
+  const pendingCustomAccentHexRef = useRef<string | null>(null);
   const studioPaletteTimerRef = useRef<number | null>(null);
   const studioPaletteLatestRef = useRef<StudioPaletteConfig | null>(null);
-  const updateSettingsRef = useRef<
-    (patch: Partial<BrowserSettings>, onRollback?: () => void) => void
-  >(() => {});
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     setHexInput(globalAccent.hex);
@@ -131,19 +136,34 @@ export const ThemeAppearanceSection: React.FC<{
   }, [ntpWidgets.customWallpaperUrl]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (colorPickerTimerRef.current !== null) window.clearTimeout(colorPickerTimerRef.current);
+      mountedRef.current = false;
       if (colorPickerRafRef.current !== null) window.cancelAnimationFrame(colorPickerRafRef.current);
+      if (colorPickerTimerRef.current !== null) {
+        window.clearTimeout(colorPickerTimerRef.current);
+        colorPickerTimerRef.current = null;
+        const pendingHex = pendingCustomAccentHexRef.current;
+        pendingCustomAccentHexRef.current = null;
+        if (pendingHex) {
+          void api.settings
+            .update({ accentId: 'custom', customAccentHex: pendingHex })
+            .catch((err) => logIgnoredError('ThemeAppearanceSection.flushAccent', err));
+        }
+      }
       if (studioPaletteTimerRef.current !== null) {
         window.clearTimeout(studioPaletteTimerRef.current);
         studioPaletteTimerRef.current = null;
         const latest = studioPaletteLatestRef.current;
+        studioPaletteLatestRef.current = null;
         if (latest) {
-          void updateSettingsRef.current({ studioPalette: latest });
+          void api.settings
+            .update({ studioPalette: latest })
+            .catch((err) => logIgnoredError('ThemeAppearanceSection.flushStudioPalette', err));
         }
       }
     };
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     setMods(settings.aetherMods ?? []);
@@ -188,19 +208,23 @@ export const ThemeAppearanceSection: React.FC<{
     void api.settings
       .update(patch)
       .then(() => {
-        onSettingSaved?.();
+        if (mountedRef.current) onSettingSaved?.();
       })
       .catch((err) => {
         onRollback?.();
-        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        if (mountedRef.current) {
+          showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        } else {
+          logIgnoredError('ThemeAppearanceSection.updateSetting', err);
+        }
       });
   };
-  updateSettingsRef.current = updateSetting;
 
   const handleSelectPresetAccent = (id: string) => {
     if (colorPickerTimerRef.current !== null) {
       window.clearTimeout(colorPickerTimerRef.current);
       colorPickerTimerRef.current = null;
+      pendingCustomAccentHexRef.current = null;
     }
     if (colorPickerRafRef.current !== null) {
       window.cancelAnimationFrame(colorPickerRafRef.current);
@@ -214,7 +238,7 @@ export const ThemeAppearanceSection: React.FC<{
     setAccentId(id);
     setCustomAccentHex('');
     if (!wsAccentOverride) {
-      applyThemeToDocument({
+      applySettingsTheme(settings, {
         theme: displayedTheme,
         accentId: id,
         ecoReducedMotion: ecoReduced,
@@ -222,17 +246,17 @@ export const ThemeAppearanceSection: React.FC<{
         highContrast,
         workspaceTintHex,
         isPrivateMode,
-        micaBackdrop: settings.micaBackdrop,
-        studioPalette: settings.studioPalette,
       });
     }
     updateSetting({ accentId: id, customAccentHex: '' }, () => {
       saveAccentId(prevAccentId);
       saveCustomAccentHex(prevCustomHex);
-      setAccentId(prevAccentId);
-      setCustomAccentHex(prevCustomHex);
+      if (mountedRef.current) {
+        setAccentId(prevAccentId);
+        setCustomAccentHex(prevCustomHex);
+      }
       if (!wsAccentOverride) {
-        applyThemeToDocument({
+        applySettingsTheme(settings, {
           theme: displayedTheme,
           accentId: prevAccentId,
           ecoReducedMotion: ecoReduced,
@@ -240,8 +264,6 @@ export const ThemeAppearanceSection: React.FC<{
           highContrast,
           workspaceTintHex,
           isPrivateMode,
-          micaBackdrop: settings.micaBackdrop,
-          studioPalette: settings.studioPalette,
         });
       }
     });
@@ -267,7 +289,7 @@ export const ThemeAppearanceSection: React.FC<{
         colorPickerRafRef.current = null;
       }
       if (immediate) {
-        applyThemeToDocument({
+        applySettingsTheme(settings, {
           theme: displayedTheme,
           accentId: 'custom',
           ecoReducedMotion: ecoReduced,
@@ -275,13 +297,11 @@ export const ThemeAppearanceSection: React.FC<{
           highContrast,
           workspaceTintHex,
           isPrivateMode,
-          micaBackdrop: settings.micaBackdrop,
-          studioPalette: settings.studioPalette,
         });
       } else {
         colorPickerRafRef.current = window.requestAnimationFrame(() => {
           colorPickerRafRef.current = null;
-          applyThemeToDocument({
+          applySettingsTheme(settings, {
             theme: displayedTheme,
             accentId: 'custom',
             ecoReducedMotion: ecoReduced,
@@ -289,8 +309,6 @@ export const ThemeAppearanceSection: React.FC<{
             highContrast,
             workspaceTintHex,
             isPrivateMode,
-            micaBackdrop: settings.micaBackdrop,
-            studioPalette: settings.studioPalette,
           });
         });
       }
@@ -302,11 +320,13 @@ export const ThemeAppearanceSection: React.FC<{
     const rollback = () => {
       saveAccentId(prevAccentId);
       saveCustomAccentHex(prevCustomHex);
-      setAccentId(prevAccentId);
-      setCustomAccentHex(prevCustomHex);
-      setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex, darkPolarity).hex);
+      if (mountedRef.current) {
+        setAccentId(prevAccentId);
+        setCustomAccentHex(prevCustomHex);
+        setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex, darkPolarity).hex);
+      }
       if (!wsAccentOverride) {
-        applyThemeToDocument({
+        applySettingsTheme(settings, {
           theme: displayedTheme,
           accentId: prevAccentId,
           ecoReducedMotion: ecoReduced,
@@ -314,16 +334,17 @@ export const ThemeAppearanceSection: React.FC<{
           highContrast,
           workspaceTintHex,
           isPrivateMode,
-          micaBackdrop: settings.micaBackdrop,
-          studioPalette: settings.studioPalette,
         });
       }
     };
     if (immediate) {
+      pendingCustomAccentHexRef.current = null;
       updateSetting({ accentId: 'custom', customAccentHex: normalized }, rollback);
     } else {
+      pendingCustomAccentHexRef.current = normalized;
       colorPickerTimerRef.current = window.setTimeout(() => {
         colorPickerTimerRef.current = null;
+        pendingCustomAccentHexRef.current = null;
         updateSetting({ accentId: 'custom', customAccentHex: normalized }, rollback);
       }, 150);
     }
@@ -380,7 +401,7 @@ export const ThemeAppearanceSection: React.FC<{
     setStudioPaletteDraft(next);
     studioPaletteLatestRef.current = next;
     if (!wsAccentOverride) {
-      applyThemeToDocument({
+      applySettingsTheme(settings, {
         theme: displayedTheme,
         accentId: effectivePreviewAccentId,
         ecoReducedMotion: ecoReduced,
@@ -388,7 +409,6 @@ export const ThemeAppearanceSection: React.FC<{
         highContrast,
         workspaceTintHex,
         isPrivateMode,
-        micaBackdrop: settings.micaBackdrop,
         studioPalette: next,
       });
     }
@@ -459,12 +479,11 @@ export const ThemeAppearanceSection: React.FC<{
   };
 
   const handleToggleMod = async (id: string, enabled: boolean) => {
+    if (typeof api.mods?.toggle !== 'function') return;
     try {
-      if (typeof api.mods?.toggle === 'function') {
-        const next = await api.mods.toggle(id, enabled);
-        setMods(next);
-        applyAetherModsToDocument(next, Boolean(settings.safeMode));
-      }
+      const next = await api.mods.toggle(id, enabled);
+      setMods(next);
+      applyAetherModsToDocument(next, Boolean(settings.safeMode));
       onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -472,12 +491,11 @@ export const ThemeAppearanceSection: React.FC<{
   };
 
   const handleRemoveMod = async (id: string) => {
+    if (typeof api.mods?.remove !== 'function') return;
     try {
-      if (typeof api.mods?.remove === 'function') {
-        const next = await api.mods.remove(id);
-        setMods(next);
-        applyAetherModsToDocument(next, Boolean(settings.safeMode));
-      }
+      const next = await api.mods.remove(id);
+      setMods(next);
+      applyAetherModsToDocument(next, Boolean(settings.safeMode));
       onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -509,10 +527,20 @@ export const ThemeAppearanceSection: React.FC<{
               type="button"
               aria-pressed={lang === l.code}
               onClick={() => {
-                void setLang(l.code).then(() => {
-                  onSettingSaved?.();
-                  showToast(`${translateCached(l.code, 'common.language')}: ${l.nativeName}`, 'success');
-                });
+                void setLang(l.code)
+                  .then(() => {
+                    if (mountedRef.current) {
+                      onSettingSaved?.();
+                      showToast(
+                        `${translateCached(l.code, 'common.language')}: ${l.nativeName}`,
+                        'success'
+                      );
+                    }
+                  })
+                  .catch((err) => {
+                    logIgnoredError('ThemeAppearanceSection.setLang', err);
+                    if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+                  });
               }}
               className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium transition-colors ${
                 lang === l.code
@@ -576,7 +604,12 @@ export const ThemeAppearanceSection: React.FC<{
         onModNameChange={setModName}
         onModTokenKeyChange={setModTokenKey}
         onModTokenValueChange={setModTokenValue}
-        onToggleSafeMode={(v) => updateSetting({ safeMode: v })}
+        onToggleSafeMode={(v) => {
+          const prevSafeMode = Boolean(settings.safeMode);
+          updateSetting({ safeMode: v }, () => {
+            applyAetherModsToDocument(mods, prevSafeMode);
+          });
+        }}
         onToggleMod={(id, enabled) => void handleToggleMod(id, enabled)}
         onRemoveMod={(id) => void handleRemoveMod(id)}
         onSaveMod={(mod) => void handleSaveMod(mod)}

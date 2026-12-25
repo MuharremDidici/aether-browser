@@ -1,9 +1,10 @@
-import React, { useContext } from 'react';
+import React, { use, useContext } from 'react';
 import { Puzzle } from 'lucide-react';
 import { INTERNAL_EXTENSIONS_URL } from '@shared/constants';
 import type { UserAgentPreset } from '@shared/types';
-import { TabsCoreContext, useApi, useToast } from '../../../store/useBrowserStore';
+import { TabsActionsContext, TabsCoreContext, useApi, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import { SettingCard, SettingRow } from '../SettingsPrimitives';
 
@@ -21,7 +22,9 @@ export const ExtensionsAndUaCards: React.FC<ExtensionsAndUaCardsProps> = ({
   onSettingSaved,
 }) => {
   const api = useApi();
-  const tabsCore = useContext(TabsCoreContext);
+  const tabsActions = useContext(TabsActionsContext);
+  const tabsCore = tabsActions ? null : use(TabsCoreContext);
+  const openInternalPage = tabsActions?.openInternalPage ?? tabsCore?.openInternalPage;
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -61,10 +64,18 @@ export const ExtensionsAndUaCards: React.FC<ExtensionsAndUaCardsProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (tabsCore?.openInternalPage) {
-                void tabsCore.openInternalPage('extensions');
+              if (openInternalPage) {
+                fireAndForgetIpc(openInternalPage('extensions'), {
+                  label: 'ExtensionsAndUaCards.openExtensions',
+                  notify: showToast,
+                  errorMessage: t('common.actionFailed'),
+                });
               } else {
-                void api.tabs.create({ url: INTERNAL_EXTENSIONS_URL, activate: true });
+                fireAndForgetIpc(api.tabs.create({ url: INTERNAL_EXTENSIONS_URL, activate: true }), {
+                  label: 'ExtensionsAndUaCards.createExtensionsTab',
+                  notify: showToast,
+                  errorMessage: t('common.actionFailed'),
+                });
               }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome shrink-0"

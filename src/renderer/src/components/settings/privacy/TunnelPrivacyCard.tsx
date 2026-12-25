@@ -15,9 +15,11 @@ import {
 } from 'lucide-react';
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { TunnelMode } from '@shared/security-types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { useToast, useTunnel } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { isValidCustomProxyUrl, resolveIntlLocale } from '../../../utils/format';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import { SettingCard, SettingRow } from '../SettingsPrimitives';
 
@@ -48,11 +50,12 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
   const [confirmProxySwitch, setConfirmProxySwitch] = useState(false);
   const [switchingMode, setSwitchingMode] = useState(false);
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
+  const [savingProxy, setSavingProxy] = useState(false);
   const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
   const chunkTimerRef = useRef<number | null>(null);
   const pendingChunkSizeRef = useRef<number | null>(null);
-  const updateTunnelConfigRef = useRef(updateTunnelConfig);
-  updateTunnelConfigRef.current = updateTunnelConfig;
+  const mountedRef = useRef(true);
+  const updateTunnelConfigRef = useLatestRef(updateTunnelConfig);
 
   const regionNames = useMemo(() => {
     try {
@@ -79,18 +82,22 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
   }, [tunnelStatus.mode]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (chunkTimerRef.current !== null) {
         window.clearTimeout(chunkTimerRef.current);
         chunkTimerRef.current = null;
         if (pendingChunkSizeRef.current !== null) {
           const pending = pendingChunkSizeRef.current;
           pendingChunkSizeRef.current = null;
-          void updateTunnelConfigRef.current({ dpiChunkSize: pending });
+          void updateTunnelConfigRef
+            .current({ dpiChunkSize: pending })
+            .catch((err) => logIgnoredError('TunnelPrivacyCard.flushDpiChunkSize', err));
         }
       }
     };
-  }, []);
+  }, [updateTunnelConfigRef]);
 
   const handleSelectTunnelMode = async (mode: TunnelMode) => {
     if (switchingMode) return;
@@ -122,6 +129,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
   };
 
   const handleSaveCustomProxy = async (skipConfirm = false) => {
+    if (savingProxy) return;
     const trimmed = customProxyDraft.trim();
     if (!trimmed) {
       setCustomProxyError('');
@@ -129,15 +137,21 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       if (!tunnelConfig.customProxyUrl) {
         return;
       }
+      setSavingProxy(true);
       try {
         await updateTunnelConfig({
           customProxyUrl: '',
           ...(tunnelStatus.mode === 'proxy' ? { mode: 'off' as const } : {}),
         });
+        if (!mountedRef.current) return;
         onSettingSaved?.();
         showToast(t('tunnel.saveCustomProxy'), 'shield');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        if (mountedRef.current) {
+          showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        }
+      } finally {
+        if (mountedRef.current) setSavingProxy(false);
       }
       return;
     }
@@ -154,12 +168,18 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       return;
     }
     setConfirmProxySwitch(false);
+    setSavingProxy(true);
     try {
       await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+      if (!mountedRef.current) return;
       onSettingSaved?.();
       showToast(t('tunnel.saveCustomProxy'), 'shield');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
+    } finally {
+      if (mountedRef.current) setSavingProxy(false);
     }
   };
 
@@ -247,10 +267,10 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
           type="button"
           disabled={tunnelTesting}
           onClick={() => void testTunnelConnection()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-medium text-chrome disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome disabled:opacity-50"
         >
           {tunnelTesting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[var(--aether-tonal-indigo)]" />
           ) : (
             <Activity className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
           )}
@@ -290,7 +310,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                   </span>
                 )}
               </div>
-              <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
+              <p className="text-caption text-chrome-muted leading-snug">{opt.desc}</p>
             </button>
           );
         })}
@@ -315,9 +335,9 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               type="button"
               disabled={rotatingCircuit}
               onClick={() => void handleTorAction()}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-micro font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-caption font-semibold disabled:opacity-50"
             >
-              <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               {tunnelStatus.state === 'error'
                 ? t('tunnel.torRetry')
                 : t('tunnel.newTorCircuit')}
@@ -385,7 +405,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
 
       {lastTestResult && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-xl border text-micro ${
+          className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-xl border text-caption ${
             lastTestResult.ok
               ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
               : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
@@ -409,7 +429,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       )}
 
       {tunnelStatus.lastError && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-micro">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span className="break-words">{tunnelStatus.lastError}</span>
         </div>
@@ -471,7 +491,15 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                   chunkTimerRef.current = window.setTimeout(() => {
                     chunkTimerRef.current = null;
                     pendingChunkSizeRef.current = null;
-                    void updateTunnelConfigRef.current({ dpiChunkSize: nextVal });
+                    void updateTunnelConfigRef
+                      .current({ dpiChunkSize: nextVal })
+                      .then(() => {
+                        if (mountedRef.current) onSettingSaved?.();
+                      })
+                      .catch((err) => {
+                        logIgnoredError('TunnelPrivacyCard.dpiChunkSize', err);
+                        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+                      });
                   }, 180);
                 }}
                 className="w-32 accent-[var(--aether-accent)]"
@@ -570,30 +598,32 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               />
               <button
                 type="submit"
-                disabled={!customProxyDraft.trim() && !tunnelConfig.customProxyUrl}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
+                disabled={savingProxy || (!customProxyDraft.trim() && !tunnelConfig.customProxyUrl)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
               >
                 <Check className="w-3 h-3" />
                 {t('tunnel.saveCustomProxy')}
               </button>
             </form>
             {confirmProxySwitch && (
-              <div className="w-full rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-micro">
+              <div className="w-full rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-caption">
                 <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                   {t('tunnel.confirmSwitchToProxy')}
                 </p>
                 <div className="flex items-center justify-end gap-1.5">
                   <button
                     type="button"
+                    disabled={savingProxy}
                     onClick={() => setConfirmProxySwitch(false)}
-                    className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome"
+                    className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome disabled:opacity-50"
                   >
                     {t('common.cancel')}
                   </button>
                   <button
                     type="button"
+                    disabled={savingProxy}
                     onClick={() => void handleSaveCustomProxy(true)}
-                    className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95"
+                    className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 disabled:opacity-50"
                   >
                     {t('common.confirm')}
                   </button>
@@ -601,10 +631,10 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               </div>
             )}
             {customProxyError && (
-              <span className="text-micro text-[var(--aether-danger-fg)]">{customProxyError}</span>
+              <span className="text-caption text-[var(--aether-danger-fg)]">{customProxyError}</span>
             )}
             {tunnelStatus.customProxyDisplay && (
-              <span className="text-micro font-mono text-chrome-muted">
+              <span className="text-caption font-mono text-chrome-muted">
                 {tunnelStatus.customProxyDisplay}
               </span>
             )}
@@ -612,7 +642,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
       </div>
 
-      <p className="text-micro text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-ae-lg px-3.5 py-2.5">
+      <p className="text-caption text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-ae-lg px-3.5 py-2.5">
         {t('tunnel.settingsLiveDohNote')}
       </p>
     </SettingCard>

@@ -20,13 +20,12 @@ import type {
 import { useI18n } from '../../../i18n';
 import { useApi, useToast } from '../../../store/useBrowserStore';
 import { Checkbox } from '../../Checkbox';
+import { NeverSaveOriginsList } from '../../vault/NeverSaveOriginsList';
 import { PasswordStrengthMeter } from '../../vault/PasswordStrengthMeter';
 import {
   CLIPBOARD_TIMEOUT_OPTIONS,
   MIN_MASTER_PASSWORD_LENGTH,
-  clearNeverSaveOrigins,
   loadClipboardTimeoutSecs,
-  removeNeverSaveOrigin,
   saveClipboardTimeoutSecs,
   scorePasswordStrength,
 } from '../../vault/vaultUtils';
@@ -376,7 +375,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                 disabled={switchBusy}
                 className="aether-btn-primary px-4 py-1.5"
               >
-                {switchBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {switchBusy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />}
                 <span>{t('vault.switchModeConfirm')}</span>
               </button>
             </div>
@@ -511,52 +510,11 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
       </section>
 
       {/* Never-Save Sites Manager */}
-      <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <div className="text-body font-semibold text-chrome">
-              {t('vault.neverSaveTitle')} ({neverSaveOrigins.length})
-            </div>
-            <p className="text-micro text-chrome-muted">{t('vault.neverSaveDesc')}</p>
-          </div>
-          {neverSaveOrigins.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                clearNeverSaveOrigins();
-                onClearedNeverSave();
-              }}
-              className="text-micro font-medium text-status-danger-fg hover:underline shrink-0"
-            >
-              {t('common.clear')}
-            </button>
-          )}
-        </div>
-        {neverSaveOrigins.length === 0 ? (
-          <p className="text-caption text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {neverSaveOrigins.map((item) => (
-              <span
-                key={item}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-mono"
-              >
-                <span className="truncate max-w-[240px]" title={item}>
-                  {item}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`${t('vault.neverSaveRemove')}: ${item}`}
-                  title={t('vault.neverSaveRemove')}
-                  onClick={() => removeNeverSaveOrigin(item)}
-                  className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-status-danger-fg hover:bg-status-danger-bg"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+      <section className="rounded-ae-2xl bg-tonal-surface-low p-4">
+        <NeverSaveOriginsList
+          origins={neverSaveOrigins}
+          onCleared={onClearedNeverSave}
+        />
       </section>
     </div>
   );

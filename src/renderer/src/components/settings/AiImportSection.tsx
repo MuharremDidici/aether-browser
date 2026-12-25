@@ -5,6 +5,7 @@ import type { VaultStatus } from '@shared/security-types';
 import { useApi, useBookmarks, useTabsActions, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { Checkbox } from '../Checkbox';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { SectionTitle, SettingCard } from './SettingsPrimitives';
 import { AiPostureCard } from './ai-import/AiPostureCard';
 import { AiProviderCard } from './ai-import/AiProviderCard';
@@ -52,12 +53,14 @@ export const BrowserImporterSection: React.FC = () => {
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [lastImportResult, setLastImportResult] = useState<ImportResult | null>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const pendingCsvClickRef = useRef(false);
 
   const refreshVaultStatus = useCallback(async () => {
     try {
       const st = await api.vault.getStatus();
       setVaultStatus(st);
-    } catch {
+    } catch (err) {
+      logIgnoredError('AiImportSection.refreshVaultStatus', err);
       setVaultStatus(null);
     }
   }, [api]);
@@ -67,7 +70,8 @@ export const BrowserImporterSection: React.FC = () => {
     try {
       const found = await api.importer.detect();
       setDetectedBrowsers(found);
-    } catch {
+    } catch (err) {
+      logIgnoredError('AiImportSection.detectBrowsers', err);
       setDetectedBrowsers([]);
     } finally {
       setDetectingBrowsers(false);
@@ -100,17 +104,27 @@ export const BrowserImporterSection: React.FC = () => {
     return () => window.removeEventListener('focus', onFocus);
   }, [importPasswordsCsv, refreshVaultStatus]);
 
+  const vaultLockedKnown =
+    vaultStatus !== null && (!vaultStatus.initialized || !vaultStatus.unlocked);
   const vaultLockedForCsv =
-    importPasswordsCsv && (vaultStatus === null || !vaultStatus.initialized || !vaultStatus.unlocked);
-  const showVaultLockedHint =
-    importPasswordsCsv && vaultStatus !== null && (!vaultStatus.initialized || !vaultStatus.unlocked);
+    importPasswordsCsv && (vaultStatus === null || vaultLockedKnown);
+  const showVaultLockedHint = importPasswordsCsv && vaultLockedKnown;
 
   useEffect(() => {
     if (vaultLockedForCsv) {
       setPasswordsCsvText('');
       setPasswordsCsvName('');
+      pendingCsvClickRef.current = false;
     }
   }, [vaultLockedForCsv]);
+
+  useEffect(() => {
+    if (!importPasswordsCsv || vaultLockedForCsv || !pendingCsvClickRef.current) return;
+    if (csvInputRef.current) {
+      pendingCsvClickRef.current = false;
+      csvInputRef.current.click();
+    }
+  }, [importPasswordsCsv, vaultLockedForCsv]);
 
   const MAX_CSV_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -182,11 +196,16 @@ export const BrowserImporterSection: React.FC = () => {
 
   const handleSelectUniversalSource = (sourceId: string, kind: 'browser' | 'vault') => {
     if (kind === 'vault') {
-      setImportPasswordsCsv(true);
-      if (passwordsCsvText.trim()) {
+      if (vaultLockedKnown) return;
+      if (passwordsCsvText.trim() && !vaultLockedForCsv) {
         void handleRunImport(sourceId, true);
-      } else {
-        csvInputRef.current?.click();
+        return;
+      }
+      if (!importPasswordsCsv) {
+        pendingCsvClickRef.current = true;
+        setImportPasswordsCsv(true);
+      } else if (csvInputRef.current && !vaultLockedForCsv) {
+        csvInputRef.current.click();
       }
     } else {
       void handleRunImport(sourceId, false);
@@ -248,7 +267,7 @@ export const BrowserImporterSection: React.FC = () => {
             onClick={() => void detectBrowsers()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium disabled:opacity-50 shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             {t('importer.detectBtn')}
           </button>
         </div>
@@ -265,6 +284,7 @@ export const BrowserImporterSection: React.FC = () => {
         <UniversalSourcesGrid
           importingBrowserId={importingBrowserId}
           canImportBrowser={canImportBrowser}
+          vaultLocked={vaultLockedKnown}
           onSelectSource={handleSelectUniversalSource}
         />
       </SettingCard>

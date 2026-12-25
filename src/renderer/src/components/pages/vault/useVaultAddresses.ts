@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultAddress, VaultAddressInput } from '@shared/security-types';
@@ -10,6 +10,8 @@ interface UseVaultAddressesParams {
   vaultAutofillRef: React.RefObject<VaultAutofillContextValue | null>;
   vaultAddresses: VaultAddress[];
   search: string;
+  mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   refreshCardsAndAddresses: () => Promise<void>;
   setActionError: (msg: string) => void;
   showToastRef: React.RefObject<ShowToastFn>;
@@ -57,12 +59,15 @@ export function useVaultAddresses({
   vaultAutofillRef,
   vaultAddresses,
   search,
+  mountedRef,
+  vaultEpochRef,
   refreshCardsAndAddresses,
   setActionError,
   showToastRef,
   tRef,
   onOpenAddressesView,
 }: UseVaultAddressesParams): VaultAddressesController {
+  const savingAddressRef = useRef(false);
   const [confirmDeleteAddressId, setConfirmDeleteAddressId] = useState<string | null>(null);
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [addressEditId, setAddressEditId] = useState<string | undefined>(undefined);
@@ -127,6 +132,8 @@ export function useVaultAddresses({
   const handleSaveAddress = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
+      if (savingAddressRef.current) return;
+      const epoch = vaultEpochRef.current;
       const t = tRef.current;
       if (!addrFullName.trim() && !addrLine1.trim() && !addrLabel.trim()) {
         setActionError(t('vault.addressFullName'));
@@ -146,6 +153,7 @@ export function useVaultAddresses({
         postalCode: addrPostal.trim(),
         country: addrCountry.trim(),
       };
+      savingAddressRef.current = true;
       try {
         const ctx = vaultAutofillRef.current;
         let saved: VaultAddress | null = null;
@@ -153,13 +161,19 @@ export function useVaultAddresses({
           saved = await ctx.saveVaultAddress(payload);
         } else if (typeof api.vault.saveAddress === 'function') {
           saved = await api.vault.saveAddress(payload);
-          await refreshCardsAndAddresses();
+          if (mountedRef.current && vaultEpochRef.current === epoch) {
+            await refreshCardsAndAddresses();
+          }
         }
-        if (!saved) return;
+        if (!saved || !mountedRef.current || vaultEpochRef.current !== epoch) return;
         closeAddressForm();
         showToastRef.current(t('vault.addressSavedToast'), 'success');
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+        }
+      } finally {
+        savingAddressRef.current = false;
       }
     },
     [
@@ -176,17 +190,22 @@ export function useVaultAddresses({
       addressEditId,
       api,
       closeAddressForm,
+      mountedRef,
       refreshCardsAndAddresses,
       setActionError,
       showToastRef,
       tRef,
       vaultAutofillRef,
+      vaultEpochRef,
     ]
   );
 
   const handleDeleteAddress = useCallback(
     async (id: string) => {
+      if (savingAddressRef.current) return;
+      const epoch = vaultEpochRef.current;
       setActionError('');
+      savingAddressRef.current = true;
       try {
         const ctx = vaultAutofillRef.current;
         const ok = ctx
@@ -194,8 +213,10 @@ export function useVaultAddresses({
           : typeof api.vault.deleteAddress === 'function'
             ? await api.vault.deleteAddress(id)
             : false;
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         if (!ctx && ok) {
           await refreshCardsAndAddresses();
+          if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         }
         if (ok) {
           if (addressEditId === id) {
@@ -204,10 +225,14 @@ export function useVaultAddresses({
           showToastRef.current(tRef.current('vault.addressDeletedToast'), 'info');
         }
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+        }
+      } finally {
+        savingAddressRef.current = false;
       }
     },
-    [api, addressEditId, closeAddressForm, refreshCardsAndAddresses, setActionError, showToastRef, tRef, vaultAutofillRef]
+    [api, addressEditId, closeAddressForm, mountedRef, refreshCardsAndAddresses, setActionError, showToastRef, tRef, vaultAutofillRef, vaultEpochRef]
   );
 
   const filteredAddresses = useMemo(() => {

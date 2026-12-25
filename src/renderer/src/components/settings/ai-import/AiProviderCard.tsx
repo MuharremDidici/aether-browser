@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { useApi, useSettingsCore, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
+import { AI_PROVIDER_DEFAULTS, isLocalAiEndpoint, isValidAiEndpoint } from '../../../utils/aiDefaults';
 import { SettingCard } from '../SettingsPrimitives';
-import { AI_PROVIDER_DEFAULTS, isValidAiEndpoint } from './aiConstants';
 
 export const AiProviderCard: React.FC<{
   compact: boolean;
@@ -25,10 +26,12 @@ export const AiProviderCard: React.FC<{
   );
   const [aiApiKey, setAiApiKey] = useState(settings.aiApiKey || '');
   const [aiKeyDirty, setAiKeyDirty] = useState(false);
-  const aiKeyDirtyRef = useRef(false);
-  aiKeyDirtyRef.current = aiKeyDirty;
+  const aiKeyDirtyRef = useLatestRef(aiKeyDirty);
+  const aiEndpointRef = useLatestRef(aiEndpoint);
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiEndpointError, setAiEndpointError] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [clearingKey, setClearingKey] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionResult, setConnectionResult] = useState<{ ok: boolean; msg: string } | null>(
     null
@@ -88,7 +91,7 @@ export const AiProviderCard: React.FC<{
 
   useEffect(() => {
     if (aiProvider === 'ollama') {
-      void fetchOllamaModels(aiEndpoint);
+      void fetchOllamaModels(settings.aiEndpoint || aiEndpointRef.current);
     } else {
       modelsReqSeqRef.current++;
       setOllamaModels([]);
@@ -102,16 +105,14 @@ export const AiProviderCard: React.FC<{
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
     setAiEndpointError('');
+    setConnectionResult(null);
     const preset = AI_PROVIDER_DEFAULTS[nextProvider];
     if (preset) {
       const isKnownDefaultEndpoint =
         !aiEndpoint.trim() ||
         Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.endpoint && d.endpoint === aiEndpoint);
       if (nextProvider === 'ollama') {
-        const isLocalOllama = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
-          aiEndpoint.trim()
-        );
-        if (isKnownDefaultEndpoint || !isLocalOllama) {
+        if (isKnownDefaultEndpoint || !isLocalAiEndpoint(aiEndpoint)) {
           setAiEndpoint(preset.endpoint);
         }
       } else if (isKnownDefaultEndpoint) {
@@ -140,6 +141,7 @@ export const AiProviderCard: React.FC<{
 
   const handleSaveAiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingConfig) return;
     if (!isValidAiEndpoint(aiEndpoint, aiProvider)) {
       const msg = t('ai.invalidEndpoint');
       setAiEndpointError(msg);
@@ -147,6 +149,7 @@ export const AiProviderCard: React.FC<{
       return;
     }
     setAiEndpointError('');
+    setSavingConfig(true);
     try {
       await api.settings.update(buildAiUpdatePatch());
       setAiApiKey('');
@@ -156,10 +159,14 @@ export const AiProviderCard: React.FC<{
       showToast(`${t('ai.title')} — ${t('common.save')}`, 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setSavingConfig(false);
     }
   };
 
   const handleClearApiKey = async () => {
+    if (clearingKey) return;
+    setClearingKey(true);
     try {
       await api.settings.update({ aiApiKey: '' });
       setAiApiKey('');
@@ -169,6 +176,8 @@ export const AiProviderCard: React.FC<{
       showToast(t('ai.keyCleared'), 'info');
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setClearingKey(false);
     }
   };
 
@@ -286,7 +295,7 @@ export const AiProviderCard: React.FC<{
                     onClick={() => void fetchOllamaModels()}
                     className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                   </button>
                 )}
               </div>
@@ -372,6 +381,7 @@ export const AiProviderCard: React.FC<{
               {(settings.aiApiKeyConfigured || aiApiKey.length > 0) && (
                 <button
                   type="button"
+                  disabled={clearingKey}
                   onClick={() => void handleClearApiKey()}
                   aria-label={t('ai.clearKey')}
                   title={t('ai.clearKey')}
@@ -411,7 +421,7 @@ export const AiProviderCard: React.FC<{
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium disabled:opacity-50"
             >
               {testingConnection ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[var(--aether-tonal-indigo)]" />
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               )}
@@ -419,6 +429,7 @@ export const AiProviderCard: React.FC<{
             </button>
             <button
               type="submit"
+              disabled={savingConfig}
               className="aether-btn-primary px-3.5 py-1.5"
             >
               <Save className="w-3.5 h-3.5" />

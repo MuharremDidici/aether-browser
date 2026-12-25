@@ -128,7 +128,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onClick={() => onChangeSearch('')}
-              className="p-0.5 rounded-full text-chrome-muted hover:text-chrome shrink-0"
+              className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome shrink-0"
             >
               <X className="w-3 h-3" />
             </button>

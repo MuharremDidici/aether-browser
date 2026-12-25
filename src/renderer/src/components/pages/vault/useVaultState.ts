@@ -6,6 +6,7 @@ import type {
   VaultHelloStatus,
   VaultStatus,
 } from '@shared/security-types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { flushClipboardAutoClear } from '../../../utils/clipboard';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { normalizeTimestampMs } from '../../vault/vaultUtils';
@@ -32,6 +33,7 @@ interface UseVaultStateParams {
   compact: boolean;
   view: VaultView;
   mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   showToast: ShowToastFn;
   t: TranslateFn;
   showForm: boolean;
@@ -95,6 +97,7 @@ export function useVaultState({
   compact,
   view,
   mountedRef,
+  vaultEpochRef,
   showToast,
   t,
   showForm,
@@ -126,17 +129,21 @@ export function useVaultState({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [changeMasterOpen, setChangeMasterOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
+  const [pendingRecoveryKey, setPendingRecoveryKey] = useState<string | null>(null);
 
-  const selectedEntryIdRef = useRef<string | null>(selectedEntryId);
-  selectedEntryIdRef.current = selectedEntryId;
-  const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
-  const tRef = useRef(t);
-  tRef.current = t;
+  const selectedEntryIdRef = useLatestRef<string | null>(selectedEntryId);
+  const showToastRef = useLatestRef(showToast);
+  const tRef = useLatestRef(t);
   const lockedUntilMsRef = useRef(0);
   const wasUnlockedRef = useRef(false);
   const authTransitioningRef = useRef(false);
+  const loadVaultSeqRef = useRef(0);
   const loadVaultPromiseRef = useRef<Promise<void> | null>(null);
+  const loadVaultPromiseEpochRef = useRef(-1);
+
+  const clearPendingRecoveryKey = useCallback(() => {
+    setPendingRecoveryKey(null);
+  }, []);
 
   const clearSearch = useCallback(() => {
     setSearch('');
@@ -171,6 +178,7 @@ export function useVaultState({
     api,
     search,
     mountedRef,
+    vaultEpochRef,
     setActionError,
     showToastRef,
     tRef,
@@ -181,13 +189,20 @@ export function useVaultState({
   const secrets = useVaultSecrets({
     api,
     mountedRef,
+    vaultEpochRef,
     setActionError,
     showToastRef,
     tRef,
     onApplyGeneratedPassword: applyGeneratedPassword,
   });
 
-  const healthState = useVaultHealth({ api, mountedRef, setActionError, tRef });
+  const healthState = useVaultHealth({
+    api,
+    mountedRef,
+    vaultEpochRef,
+    setActionError,
+    tRef,
+  });
 
   const { healthSeverityMap, healthIssuesMap, issueEntryIds } = useMemo(() => {
     const severityMap: Record<string, 'none' | 'warning' | 'critical'> = {};
@@ -215,7 +230,12 @@ export function useVaultState({
   }, [healthState.health]);
 
   const wipeUnlockedState = useCallback(() => {
+    vaultEpochRef.current += 1;
+    loadVaultSeqRef.current += 1;
+    loadVaultPromiseRef.current = null;
+    loadVaultPromiseEpochRef.current = -1;
     void flushClipboardAutoClear();
+    clearPendingRecoveryKey();
     setEntries([]);
     setSelectedEntryId(null);
     clearTotpState();
@@ -228,27 +248,43 @@ export function useVaultState({
     closeForm();
   }, [
     autofill.resetAutofillItems,
+    clearPendingRecoveryKey,
     clearTotpState,
     closeForm,
     healthState.resetHealthState,
     secrets.resetSecretsState,
+    vaultEpochRef,
   ]);
 
   const syncHelloStatus = useCallback(() => {
     if (typeof api.vault.helloStatus !== 'function') return;
+    const epoch = vaultEpochRef.current;
     void api.vault
       .helloStatus()
       .then((hs) => {
-        if (mountedRef.current) setHelloStatus(hs);
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setHelloStatus(hs);
+        }
       })
       .catch((err) => logIgnoredError('useVaultState.helloStatus', err));
-  }, [api, mountedRef]);
+  }, [api, mountedRef, vaultEpochRef]);
 
   const loadVault = useCallback(async () => {
-    if (loadVaultPromiseRef.current) return loadVaultPromiseRef.current;
+    const startEpoch = vaultEpochRef.current;
+    if (loadVaultPromiseRef.current && loadVaultPromiseEpochRef.current === startEpoch) {
+      return loadVaultPromiseRef.current;
+    }
+    const reqSeq = ++loadVaultSeqRef.current;
+    loadVaultPromiseEpochRef.current = startEpoch;
+    const isStale = () =>
+      !mountedRef.current ||
+      vaultEpochRef.current !== startEpoch ||
+      loadVaultSeqRef.current !== reqSeq;
+
     const task = (async () => {
       try {
         const st = await api.vault.getStatus();
+        if (isStale()) return;
         setStatus(st);
         syncHelloStatus();
         wasUnlockedRef.current = Boolean(st.unlocked);
@@ -261,6 +297,7 @@ export function useVaultState({
 
         if (st.unlocked) {
           const list = await api.vault.list();
+          if (isStale()) return;
           setEntries(list);
           const prevSelectedId = selectedEntryIdRef.current;
           const nextSelectedId =
@@ -284,21 +321,32 @@ export function useVaultState({
             autofill.refreshCardsAndAddresses(),
             api.vault
               .getHealth()
-              .then(healthState.setHealth)
+              .then((report) => {
+                if (!isStale()) {
+                  healthState.setHealth(report);
+                }
+              })
               .catch((err) => {
-                showToastRef.current(
-                  err instanceof Error ? err.message : tRef.current('vault.healthTitle'),
-                  'error'
-                );
+                if (!isStale()) {
+                  showToastRef.current(
+                    err instanceof Error ? err.message : tRef.current('vault.healthTitle'),
+                    'error'
+                  );
+                }
               }),
           ]);
         } else {
           wipeUnlockedState();
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : tRef.current('vault.loading'));
+        if (!isStale()) {
+          setError(err instanceof Error ? err.message : tRef.current('vault.loading'));
+        }
       } finally {
-        loadVaultPromiseRef.current = null;
+        if (loadVaultSeqRef.current === reqSeq) {
+          loadVaultPromiseRef.current = null;
+          loadVaultPromiseEpochRef.current = -1;
+        }
       }
     })();
     loadVaultPromiseRef.current = task;
@@ -307,18 +355,23 @@ export function useVaultState({
     api,
     autofill.refreshCardsAndAddresses,
     healthState.setHealth,
+    mountedRef,
     pruneTotpForEntries,
     refreshTotpCodes,
+    selectedEntryIdRef,
     setAutoLockMinutes,
     shouldFetchTotpOnLoad,
+    showToastRef,
     syncHelloStatus,
+    tRef,
+    vaultEpochRef,
     wipeUnlockedState,
   ]);
 
   const applyVaultStatusEvent = useCallback(
     (nextStatus: VaultStatus) => {
+      if (!mountedRef.current) return;
       setStatus(nextStatus);
-      syncHelloStatus();
       if (typeof nextStatus.autoLockMinutes === 'number' && nextStatus.autoLockMinutes >= 0) {
         setAutoLockMinutes(nextStatus.autoLockMinutes);
       }
@@ -332,13 +385,20 @@ export function useVaultState({
         wasUnlockedRef.current = true;
         if (!authTransitioningRef.current) void loadVault();
       }
+      syncHelloStatus();
     },
-    [loadVault, setAutoLockMinutes, syncHelloStatus, wipeUnlockedState]
+    [loadVault, mountedRef, setAutoLockMinutes, syncHelloStatus, wipeUnlockedState]
   );
 
   const auth = useVaultAuth({
     api,
     helloStatus,
+    mountedRef,
+    vaultEpochRef,
+    pendingRecoveryKey,
+    setPendingRecoveryKey,
+    clearPendingRecoveryKey,
+    onLockStart: wipeUnlockedState,
     setStatus,
     setHelloStatus,
     lockoutSecs,
@@ -356,14 +416,14 @@ export function useVaultState({
   const handleModeSwitched = useCallback(
     async (nextStatus: VaultStatus | undefined, recoveryKey?: string) => {
       if (recoveryKey) {
-        auth.setPendingRecoveryKey(recoveryKey);
+        setPendingRecoveryKey(recoveryKey);
       }
       if (nextStatus) {
         setStatus(nextStatus);
       }
       await loadVault();
     },
-    [auth, loadVault]
+    [loadVault]
   );
 
   const entriesCtrl = useVaultEntries({
@@ -378,6 +438,8 @@ export function useVaultState({
     issueEntryIds,
     selectedEntryId,
     setSelectedEntryId,
+    mountedRef,
+    vaultEpochRef,
     showForm,
     showFormRef,
     form,

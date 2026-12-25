@@ -4,6 +4,7 @@ import type { BounceTrackerStatus } from '@shared/types';
 import { useApi, useToast } from '../../../store/useBrowserStore';
 import { tl, useI18n } from '../../../i18n';
 import { formatNumber } from '../../../utils/format';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { SettingCard } from '../SettingsPrimitives';
 
 export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ onSettingSaved }) => {
@@ -19,8 +20,8 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
     try {
       const next = await api.security.getBounceStatus();
       setStatus(next);
-    } catch {
-      // ignore if unsupported
+    } catch (err) {
+      logIgnoredError('BounceTrackerCard.loadStatus', err);
     }
   }, [api]);
 
@@ -159,7 +160,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
                 type="button"
                 aria-label={`${t('common.delete')} ${origin}`}
                 onClick={() => void handleRemoveProtected(origin)}
-                className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>

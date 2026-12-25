@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
 import type { SecurityAuditSummary, ShieldConfig } from '@shared/security-types';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatNumber } from '../../utils/format';
@@ -41,6 +42,17 @@ export const PrivacySecuritySection: React.FC<{
   const [customFilterUrlInput, setCustomFilterUrlInput] = useState('');
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const [securityAudit, setSecurityAudit] = useState<SecurityAuditSummary | null>(null);
+  const tRef = useLatestRef(t);
+  const showToastRef = useLatestRef(showToast);
+  const filterReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearDataShortcut = useMemo(
     () => resolveEffectiveShortcuts(settings.shortcutOverrides)['privacy.clear-data'],
@@ -49,17 +61,21 @@ export const PrivacySecuritySection: React.FC<{
 
   useEffect(() => {
     let active = true;
+    const initSeq = filterReqSeqRef.current;
     const syncNeverSave = () => setNeverSaveOrigins(loadNeverSaveOrigins());
     window.addEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
     window.addEventListener('storage', syncNeverSave);
     api.security
       .getFilterLists()
       .then((res) => {
-        if (active) setFilterStatus(res);
+        if (active && filterReqSeqRef.current === initSeq) setFilterStatus(res);
       })
       .catch((err) => {
         if (active) {
-          showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
+          showToastRef.current(
+            err instanceof Error ? err.message : tRef.current('filters.title'),
+            'error'
+          );
         }
       });
     if (typeof api.security.getAudit === 'function') {
@@ -75,7 +91,7 @@ export const PrivacySecuritySection: React.FC<{
       window.removeEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
       window.removeEventListener('storage', syncNeverSave);
     };
-  }, [api, showToast, t]);
+  }, [api, showToastRef, tRef]);
 
   const updateShieldSafe = async (patch: Partial<ShieldConfig>) => {
     try {
@@ -86,52 +102,70 @@ export const PrivacySecuritySection: React.FC<{
     }
   };
 
-  const applyFilterStatusResponse = async (res: {
-    totalRules?: number;
-    lists?: FilterListInfo[];
-  }) => {
+  const applyFilterStatusResponse = async (
+    res: {
+      totalRules?: number;
+      lists?: FilterListInfo[];
+    },
+    seq: number
+  ) => {
     if (Array.isArray(res.lists)) {
-      setFilterStatus({ totalRules: res.totalRules ?? 0, lists: res.lists });
+      if (mountedRef.current && filterReqSeqRef.current === seq) {
+        setFilterStatus({ totalRules: res.totalRules ?? 0, lists: res.lists });
+      }
     } else {
       const fresh = await api.security.getFilterLists();
-      setFilterStatus(fresh);
+      if (mountedRef.current && filterReqSeqRef.current === seq) {
+        setFilterStatus(fresh);
+      }
     }
   };
 
   const handleUpdateFilterLists = async () => {
+    const seq = ++filterReqSeqRef.current;
     setUpdatingLists(true);
     try {
       const res = await api.security.updateFilterLists();
       const fresh = await api.security.getFilterLists();
+      if (!mountedRef.current || filterReqSeqRef.current !== seq) return;
       setFilterStatus(fresh);
       const total = res.totalRules ?? fresh.totalRules;
       showToast(t('filters.updated', { count: formatNumber(total, lang) }), 'shield');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
+      }
     } finally {
-      setUpdatingLists(false);
+      if (mountedRef.current) setUpdatingLists(false);
     }
   };
 
   const handleToggleFilterList = async (fl: FilterListInfo, enabled: boolean) => {
+    const seq = ++filterReqSeqRef.current;
     setPendingListIds((prev) => ({ ...prev, [fl.id]: true }));
     try {
       const res = await api.security.setFilterListEnabled?.(fl.id, enabled);
       if (!res || res.ok === false) {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
         return;
       }
-      await applyFilterStatusResponse(res);
-      onSettingSaved?.();
-      showToast(`${fl.name}: ${enabled ? t('common.active') : t('common.disabled')}`, 'shield');
+      await applyFilterStatusResponse(res, seq);
+      if (mountedRef.current) {
+        onSettingSaved?.();
+        showToast(`${fl.name}: ${enabled ? t('common.active') : t('common.disabled')}`, 'shield');
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setPendingListIds((prev) => {
-        const next = { ...prev };
-        delete next[fl.id];
-        return next;
-      });
+      if (mountedRef.current) {
+        setPendingListIds((prev) => {
+          const next = { ...prev };
+          delete next[fl.id];
+          return next;
+        });
+      }
     }
   };
 
@@ -146,38 +180,46 @@ export const PrivacySecuritySection: React.FC<{
       setCustomFilterUrlInput('');
       return;
     }
+    const seq = ++filterReqSeqRef.current;
     setCustomFilterBusy(true);
     try {
       const res = await api.security.addCustomFilterUrl?.(trimmed);
       if (!res || res.ok === false) {
-        showToast(t('filters.invalidFilterUrl'), 'error');
+        if (mountedRef.current) showToast(t('filters.invalidFilterUrl'), 'error');
         return;
       }
       setCustomFilterUrlInput('');
-      await applyFilterStatusResponse(res);
-      onSettingSaved?.();
-      showToast(`${t('filters.title')}: ${trimmed}`, 'shield');
+      await applyFilterStatusResponse(res, seq);
+      if (mountedRef.current) {
+        onSettingSaved?.();
+        showToast(`${t('filters.title')}: ${trimmed}`, 'shield');
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setCustomFilterBusy(false);
+      if (mountedRef.current) setCustomFilterBusy(false);
     }
   };
 
   const handleRemoveCustomFilterUrl = async (url: string) => {
+    const seq = ++filterReqSeqRef.current;
     setCustomFilterBusy(true);
     try {
       const res = await api.security.removeCustomFilterUrl?.(url);
       if (!res || res.ok === false) {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
         return;
       }
-      await applyFilterStatusResponse(res);
-      onSettingSaved?.();
+      await applyFilterStatusResponse(res, seq);
+      if (mountedRef.current) onSettingSaved?.();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setCustomFilterBusy(false);
+      if (mountedRef.current) setCustomFilterBusy(false);
     }
   };
 

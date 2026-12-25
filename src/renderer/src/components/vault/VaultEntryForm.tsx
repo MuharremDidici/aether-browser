@@ -47,7 +47,7 @@ interface VaultEntryFormProps {
   onToggleFavorite?: () => void;
   onChangeTags?: (tags: string[]) => void;
   onGeneratePassword: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent, overrides?: { origin?: string; tags?: string[] }) => void;
   onCancel: () => void;
 }
 
@@ -95,13 +95,13 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
   const normalizedOrigin = isNote ? '' : normalizeVaultOrigin(origin);
   const originValid = isNote || normalizedOrigin !== null;
 
-  const commitTags = (raw: string) => {
-    if (!onChangeTags) return;
+  const commitTags = (raw: string): string[] => {
+    if (!onChangeTags) return tags;
     const parts = raw
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (parts.length === 0) return;
+    if (parts.length === 0) return tags;
     const existing = new Set(tags.map((tg) => tg.toLowerCase()));
     const next = [...tags];
     for (const part of parts) {
@@ -112,6 +112,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
     }
     onChangeTags(next);
     setTagDraft('');
+    return next;
   };
 
   const removeTag = (tagToRemove: string) => {
@@ -153,11 +154,10 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             onChangeOrigin(normalizedOrigin);
           }
         }
-        if (tagDraft.trim()) {
-          commitTags(tagDraft);
-        }
+        const committedOrigin = !isNote && normalizedOrigin ? normalizedOrigin : origin;
+        const committedTags = tagDraft.trim() ? commitTags(tagDraft) : tags;
         setFormError('');
-        onSubmit(e);
+        onSubmit(e, { origin: committedOrigin, tags: committedTags });
       }}
       className="p-4 rounded-ae-2xl bg-tonal-surface-low space-y-3.5"
     >

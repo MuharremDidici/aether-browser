@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { clipboardAutoClear } from '../../../utils/clipboard';
 import { loadClipboardTimeoutSecs } from '../../vault/vaultUtils';
 import type { DetailCopyField, ShowToastFn, TranslateFn } from './vaultTypes';
@@ -8,6 +9,7 @@ import type { DetailCopyField, ShowToastFn, TranslateFn } from './vaultTypes';
 interface UseVaultSecretsParams {
   api: AetherAPI;
   mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   setActionError: (msg: string) => void;
   showToastRef: React.RefObject<ShowToastFn>;
   tRef: React.RefObject<TranslateFn>;
@@ -57,15 +59,17 @@ export interface VaultSecretsController {
 export function useVaultSecrets({
   api,
   mountedRef,
+  vaultEpochRef,
   setActionError,
   showToastRef,
   tRef,
   onApplyGeneratedPassword,
 }: UseVaultSecretsParams): VaultSecretsController {
   const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const revealedRef = useRef(revealed);
-  revealedRef.current = revealed;
+  const revealedRef = useLatestRef(revealed);
   const revealTimersRef = useRef<Record<string, number>>({});
+  const revealSeqRef = useRef<Map<string, number>>(new Map());
+  const genSeqRef = useRef(0);
 
   const [detailCopied, setDetailCopied] = useState<DetailCopyField | null>(null);
   const detailCopyTimerRef = useRef<number | null>(null);
@@ -92,11 +96,13 @@ export function useVaultSecrets({
   }, []);
 
   useEffect(() => {
+    const seqMap = revealSeqRef.current;
     return () => {
       if (detailCopyTimerRef.current !== null) {
         window.clearTimeout(detailCopyTimerRef.current);
       }
       clearAllRevealTimers();
+      seqMap.clear();
     };
   }, [clearAllRevealTimers]);
 
@@ -106,15 +112,17 @@ export function useVaultSecrets({
       window.clearTimeout(detailCopyTimerRef.current);
     }
     detailCopyTimerRef.current = window.setTimeout(() => {
-      setDetailCopied(null);
       detailCopyTimerRef.current = null;
+      if (mountedRef.current) setDetailCopied(null);
     }, 1600);
-  }, []);
+  }, [mountedRef]);
 
   const copySecret = useCallback(
     async (text: string, label: string): Promise<boolean> => {
+      const epoch = vaultEpochRef.current;
       const secs = loadClipboardTimeoutSecs();
       const ok = await clipboardAutoClear(text, secs * 1000);
+      if (!mountedRef.current || vaultEpochRef.current !== epoch) return false;
       if (ok) {
         showToastRef.current(
           `${label} · ${tRef.current('vault.clipboardCopiedAutoClear', { secs })}`,
@@ -125,35 +133,40 @@ export function useVaultSecrets({
       }
       return ok;
     },
-    [setActionError, showToastRef, tRef]
+    [mountedRef, setActionError, showToastRef, tRef, vaultEpochRef]
   );
 
   const handleCopyTotp = useCallback(
     async (code: string): Promise<boolean> => {
       const ok = await copySecret(code, tRef.current('vault.totpCode'));
-      if (ok) flashDetailCopy('totp');
+      if (ok && mountedRef.current) flashDetailCopy('totp');
       return ok;
     },
-    [copySecret, flashDetailCopy, tRef]
+    [copySecret, flashDetailCopy, mountedRef, tRef]
   );
 
   const copyEntryPassword = useCallback(
     async (id: string): Promise<boolean> => {
+      const epoch = vaultEpochRef.current;
       try {
         const full = await api.vault.get(id);
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return false;
         if (full) {
           return await copySecret(full.password, tRef.current('vault.passBtn'));
         }
         return false;
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.password'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.password'));
+        }
         return false;
       }
     },
-    [api, copySecret, setActionError, tRef]
+    [api, copySecret, mountedRef, setActionError, tRef, vaultEpochRef]
   );
 
   const clearRevealedEntry = useCallback((id: string) => {
+    revealSeqRef.current.set(id, (revealSeqRef.current.get(id) ?? 0) + 1);
     if (revealTimersRef.current[id] !== undefined) {
       window.clearTimeout(revealTimersRef.current[id]);
       delete revealTimersRef.current[id];
@@ -172,34 +185,57 @@ export function useVaultSecrets({
         clearRevealedEntry(id);
         return;
       }
+      const epoch = vaultEpochRef.current;
+      const reqSeq = (revealSeqRef.current.get(id) ?? 0) + 1;
+      revealSeqRef.current.set(id, reqSeq);
       setActionError('');
       try {
         const full = await api.vault.get(id);
-        if (full && mountedRef.current) {
-          setRevealed((prev) => ({ ...prev, [id]: full.password }));
-          if (revealTimersRef.current[id] !== undefined) {
-            window.clearTimeout(revealTimersRef.current[id]);
-          }
-          revealTimersRef.current[id] = window.setTimeout(() => {
-            delete revealTimersRef.current[id];
-            if (!mountedRef.current) return;
-            setRevealed((prev) => {
-              if (!prev[id]) return prev;
-              const next = { ...prev };
-              delete next[id];
-              return next;
-            });
-          }, 30_000);
+        if (
+          !full ||
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          revealSeqRef.current.get(id) !== reqSeq
+        ) {
+          return;
         }
+        setRevealed((prev) => ({ ...prev, [id]: full.password }));
+        if (revealTimersRef.current[id] !== undefined) {
+          window.clearTimeout(revealTimersRef.current[id]);
+        }
+        revealTimersRef.current[id] = window.setTimeout(() => {
+          delete revealTimersRef.current[id];
+          if (
+            !mountedRef.current ||
+            vaultEpochRef.current !== epoch ||
+            revealSeqRef.current.get(id) !== reqSeq
+          ) {
+            return;
+          }
+          setRevealed((prev) => {
+            if (!prev[id]) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }, 30_000);
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.password'));
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          revealSeqRef.current.get(id) === reqSeq
+        ) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.password'));
+        }
       }
     },
-    [api, clearRevealedEntry, mountedRef, setActionError, tRef]
+    [api, clearRevealedEntry, mountedRef, revealedRef, setActionError, tRef, vaultEpochRef]
   );
 
   const handleGenerate = useCallback(
     async (applyToForm = true) => {
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++genSeqRef.current;
       setActionError('');
       try {
         const opts =
@@ -221,10 +257,23 @@ export function useVaultSecrets({
                 excludeAmbiguous: genExcludeAmbiguous,
               };
         const pwd = await api.vault.generatePassword(genLength, opts);
+        if (
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          genSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         setGeneratedPreview(pwd);
         if (applyToForm) onApplyGeneratedPassword(pwd);
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.generate'));
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          genSeqRef.current === reqSeq
+        ) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.generate'));
+        }
       }
     },
     [
@@ -240,9 +289,11 @@ export function useVaultSecrets({
       genSymbols,
       genUpper,
       genWordCount,
+      mountedRef,
       onApplyGeneratedPassword,
       setActionError,
       tRef,
+      vaultEpochRef,
     ]
   );
 
@@ -262,17 +313,26 @@ export function useVaultSecrets({
     if (next && !generatedPreview) {
       void handleGenerate(false);
     } else if (!next) {
+      genSeqRef.current += 1;
       setGeneratedPreview('');
     }
   }, [generatedPreview, generatorOpen, handleGenerate]);
 
   const closeGenerator = useCallback(() => {
+    genSeqRef.current += 1;
     setGeneratorOpen(false);
     setGeneratedPreview('');
   }, []);
 
   const resetSecretsState = useCallback(() => {
+    genSeqRef.current += 1;
+    revealSeqRef.current.clear();
     clearAllRevealTimers();
+    if (detailCopyTimerRef.current !== null) {
+      window.clearTimeout(detailCopyTimerRef.current);
+      detailCopyTimerRef.current = null;
+    }
+    setDetailCopied(null);
     setRevealed({});
     setGeneratorOpen(false);
     setGeneratedPreview('');

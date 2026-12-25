@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Flame, KeyRound, Plus, X } from 'lucide-react';
+import { Flame, Plus, X } from 'lucide-react';
 import type { ShieldConfig } from '@shared/security-types';
 import { useApi, usePermissionPrompt, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
-import { clearNeverSaveOrigins, removeNeverSaveOrigin } from '../../vault/vaultUtils';
+import { NeverSaveOriginsList } from '../../vault/NeverSaveOriginsList';
+import { clearNeverSaveOrigins } from '../../vault/vaultUtils';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { SettingCard } from '../SettingsPrimitives';
 import { normalizeDomainInput } from './types';
@@ -155,7 +156,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                         showToast(t('common.actionFailed'), 'error');
                       });
                   }}
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ms-0.5"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -208,7 +209,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                       customWhitelist: customWhitelist.filter((x) => x !== site),
                     })
                   }
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -258,7 +259,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                       customBlocklist: customBlocklist.filter((x) => x !== r),
                     })
                   }
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -280,42 +281,19 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                 onSettingSaved?.();
                 showToast(t('common.clear'), 'info');
               }}
-              className="text-micro font-medium text-[var(--aether-danger-fg)] hover:underline"
+              className="text-caption font-medium text-[var(--aether-danger-fg)] hover:underline"
             >
               {t('common.clear')}
             </button>
           ) : undefined
         }
       >
-        {neverSaveOrigins.length === 0 ? (
-          <p className="text-micro text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {neverSaveOrigins.map((originItem) => (
-              <span
-                key={originItem}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
-              >
-                <KeyRound className="w-3 h-3 text-chrome-muted shrink-0" />
-                <span className="truncate max-w-[240px]" title={originItem}>
-                  {originItem}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`${t('vault.neverSaveRemove')}: ${originItem}`}
-                  title={t('vault.neverSaveRemove')}
-                  onClick={() => {
-                    removeNeverSaveOrigin(originItem);
-                    onSettingSaved?.();
-                  }}
-                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ms-0.5"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+        <NeverSaveOriginsList
+          origins={neverSaveOrigins}
+          showHeader={false}
+          showIcon
+          onRemoved={() => onSettingSaved?.()}
+        />
       </SettingCard>
     </>
   );

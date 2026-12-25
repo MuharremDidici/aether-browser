@@ -4,7 +4,7 @@ import type { BrowserSettings, ThemeMode } from '@shared/types';
 import {
   ACCENT_PRESETS,
   THEME_DEFINITIONS,
-  applyThemeToDocument,
+  applySettingsTheme,
   getContrastTextColor,
   isDarkTheme,
   normalizeHexColor,
@@ -159,7 +159,7 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
           checked={highContrast}
           onChange={(v) => {
             const prevHighContrast = highContrast;
-            applyThemeToDocument({
+            applySettingsTheme(settings, {
               theme: displayedTheme,
               accentId: effectivePreviewAccentId,
               ecoReducedMotion: ecoReduced,
@@ -167,11 +167,9 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
               highContrast: v,
               workspaceTintHex,
               isPrivateMode,
-              micaBackdrop: settings.micaBackdrop,
-              studioPalette: settings.studioPalette,
             });
             onUpdateSetting({ highContrast: v }, () => {
-              applyThemeToDocument({
+              applySettingsTheme(settings, {
                 theme: displayedTheme,
                 accentId: effectivePreviewAccentId,
                 ecoReducedMotion: ecoReduced,
@@ -179,8 +177,6 @@ export const ThemePresetsCard: React.FC<ThemePresetsCardProps> = ({
                 highContrast: prevHighContrast,
                 workspaceTintHex,
                 isPrivateMode,
-                micaBackdrop: settings.micaBackdrop,
-                studioPalette: settings.studioPalette,
               });
             });
           }}
