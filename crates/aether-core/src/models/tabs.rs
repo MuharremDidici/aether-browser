@@ -439,6 +439,12 @@ pub struct ChromeLayoutInsets {
         skip_serializing_if = "Option::is_none"
     )]
     pub sidebar_stage_rect: Option<SidebarStageRect>,
+    #[serde(
+        rename = "glanceStageRect",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub glance_stage_rect: Option<SidebarStageRect>,
 }
 
 impl Default for ChromeLayoutInsets {
@@ -449,6 +455,7 @@ impl Default for ChromeLayoutInsets {
             right: 0,
             bottom: 0,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         }
     }
 }

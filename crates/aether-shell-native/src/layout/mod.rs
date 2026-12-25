@@ -193,6 +193,7 @@ impl PartialEq for ShellLayout {
             && self.content_insets.right == other.content_insets.right
             && self.content_insets.bottom == other.content_insets.bottom
             && self.content_insets.sidebar_stage_rect == other.content_insets.sidebar_stage_rect
+            && self.content_insets.glance_stage_rect == other.content_insets.glance_stage_rect
             && self.interactive_exclusions == other.interactive_exclusions
             && self.is_rtl == other.is_rtl
     }
@@ -215,6 +216,7 @@ impl ShellLayout {
                 right: 0,
                 bottom: 0,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             };
             let mut interactive_exclusions = Vec::new();
             let split_divider_rect = if config.split_enabled && !config.is_fullscreen && vw > 0.0 {
@@ -346,6 +348,7 @@ impl ShellLayout {
             right: 0,
             bottom: 0,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         };
 
         let controls_left = window_controls.minimize.x;
@@ -576,5 +579,15 @@ mod tests {
                 height: 200,
             });
         assert_ne!(base, modified);
+
+        let mut glance_modified = base.clone();
+        glance_modified.content_insets.glance_stage_rect =
+            Some(aether_core::models::SidebarStageRect {
+                x: 20,
+                y: 20,
+                width: 300,
+                height: 400,
+            });
+        assert_ne!(base, glance_modified);
     }
 }

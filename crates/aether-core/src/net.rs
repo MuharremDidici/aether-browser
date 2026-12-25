@@ -329,7 +329,13 @@ pub const PUBLIC_SUFFIXES: &[&str] = &[
 ];
 
 /// Returns `true` if `host` equals `suffix` or is a subdomain of `suffix` at a label boundary.
+/// Trailing root dots (`.`) are stripped before comparison.
 pub fn host_matches_suffix(host: &str, suffix: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    let suffix = suffix.trim_end_matches('.');
+    if host.is_empty() || suffix.is_empty() {
+        return false;
+    }
     if host == suffix {
         return true;
     }
@@ -417,7 +423,9 @@ fn dynamic_aws_public_suffix(host: &str) -> Option<&str> {
 }
 
 /// Returns the matching multi-level or multi-tenant public suffix for a lowercase hostname.
+/// Trailing root dots (`.`) are stripped before matching.
 pub fn public_suffix_for_host(host: &str) -> Option<&str> {
+    let host = host.trim_end_matches('.');
     if host.is_empty() || host.parse::<IpAddr>().is_ok() || !host.contains('.') {
         return None;
     }
@@ -435,8 +443,9 @@ pub fn public_suffix_for_host(host: &str) -> Option<&str> {
 }
 
 /// Returns the registrable domain (eTLD+1) for a lowercase hostname, or `None` if `host` itself
-/// is a known public suffix.
+/// is a known public suffix. Trailing root dots (`.`) are stripped before parsing.
 pub fn registrable_domain(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.');
     if host.is_empty() || host.parse::<IpAddr>().is_ok() || !host.contains('.') {
         return Some(host.to_string());
     }
@@ -644,6 +653,42 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns `true` if `raw` begins with an ASCII case-insensitive `http://` or `https://` scheme.
+pub fn is_http_or_https_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+/// Returns `true` if `host` names a loopback address (`localhost`, `*.localhost`, `ip6-localhost`,
+/// `127.0.0.0/8`, `::1`, or IPv4-mapped loopback `::ffff:127.x.x.x`). Trailing root dots (`.`)
+/// and optional IPv6 brackets (`[...]`) are stripped before evaluation.
+pub fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.');
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let normalized = unbracketed.trim_end_matches('.');
+    if normalized.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+    }
+    let lower = normalized.to_ascii_lowercase();
+    lower == "localhost" || lower == "ip6-localhost" || lower.ends_with(".localhost")
+}
+
 /// Returns `true` if `raw` is a syntactically valid `http://` or `https://` URL with a
 /// non-empty host and no control characters or internal whitespace.
 pub fn is_safe_http_url(raw: &str) -> bool {
@@ -738,5 +783,43 @@ mod tests {
         assert!(!is_blocked_ip("1.1.1.1".parse().unwrap()));
         assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
         assert!(!is_ssrf_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn trailing_dot_hosts_and_url_loopback_helpers() {
+        assert!(host_matches_suffix("foo.local.", "local"));
+        assert!(host_matches_suffix("localhost.", "localhost"));
+        assert!(!host_matches_suffix("evil-local.", "local"));
+        assert!(!host_matches_suffix("example.com.", ""));
+        assert_eq!(
+            public_suffix_for_host("myblog.blogspot.co.uk."),
+            Some("blogspot.co.uk")
+        );
+        assert_eq!(
+            registrable_domain("myblog.blogspot.co.uk."),
+            Some("myblog.blogspot.co.uk".to_string())
+        );
+        assert_eq!(registrable_domain("s3.eu-central-1.amazonaws.com."), None);
+        assert_eq!(registrable_domain("localhost."), Some("localhost".to_string()));
+
+        assert!(is_http_or_https_url("http://example.com"));
+        assert!(is_http_or_https_url("  HTTPS://example.com/path "));
+        assert!(!is_http_or_https_url("javascript:alert(1)"));
+        assert!(!is_http_or_https_url("file:///c:/windows"));
+        assert!(!is_http_or_https_url("http:/bad"));
+
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST."));
+        assert!(is_loopback_host("api.localhost."));
+        assert!(is_loopback_host("ip6-localhost."));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.42.1.9"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("::ffff:127.0.0.1"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("example.com."));
+        assert!(!is_loopback_host("notlocalhost."));
+        assert!(!is_loopback_host(""));
     }
 }

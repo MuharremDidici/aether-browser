@@ -16,21 +16,6 @@ import type {
  * crossing the WebView2 JSON-RPC bridge (`nativeTransport`).
  */
 
-export interface IpcResponseEnvelope {
-  t: 'res';
-  id: string;
-  ok: boolean;
-  p?: unknown;
-}
-
-export interface IpcEventEnvelope {
-  t: 'ev';
-  ch: string;
-  p?: unknown;
-}
-
-export type IpcEnvelope = IpcResponseEnvelope | IpcEventEnvelope;
-
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -67,7 +52,9 @@ export function asArrayOrEmpty<T>(value: T[] | null | undefined): T[] {
  * Validates a decoded WebView2 `PostWebMessageAsJson` envelope (`res` or `ev`).
  * Returns `null` for malformed or unrelated payloads.
  */
-export function validateIpcEnvelope(raw: unknown): IpcEnvelope | null {
+export function validateIpcEnvelope(
+  raw: unknown
+): { t: 'res'; id: string; ok: boolean; p?: unknown } | { t: 'ev'; ch: string; p?: unknown } | null {
   if (!isRecord(raw)) return null;
   if (raw.t === 'res' && isString(raw.id)) {
     return {

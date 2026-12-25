@@ -62,18 +62,18 @@
     {
       "id": "cobalt",
       "label": "Cobalt",
-      "hex": "#5b8def",
+      "hex": "#709bf1",
       "lightHex": "#2563eb",
-      "hover": "#7ca5f5",
-      "soft": "rgba(91, 141, 239, 0.16)"
+      "hover": "#92b4f6",
+      "soft": "rgba(112, 155, 241, 0.16)"
     },
     {
       "id": "indigo",
       "label": "Indigo",
-      "hex": "#818cf8",
+      "hex": "#8893f8",
       "lightHex": "#4338ca",
       "hover": "#a5b4fc",
-      "soft": "rgba(129, 140, 248, 0.18)"
+      "soft": "rgba(136, 147, 248, 0.18)"
     },
     {
       "id": "emerald",
@@ -102,10 +102,10 @@
     {
       "id": "rose",
       "label": "Rose",
-      "hex": "#f43f5e",
+      "hex": "#fb7185",
       "lightHex": "#be123c",
-      "hover": "#fb7185",
-      "soft": "rgba(244, 63, 94, 0.18)"
+      "hover": "#fda4af",
+      "soft": "rgba(251, 113, 133, 0.18)"
     },
     {
       "id": "amber",

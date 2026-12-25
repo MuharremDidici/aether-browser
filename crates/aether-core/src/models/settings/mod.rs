@@ -181,6 +181,8 @@ pub struct BrowserSettings {
     pub global_launcher_enabled: bool,
     #[serde(default)]
     pub gesture_bindings: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub gesture_trail_enabled: bool,
     #[serde(default)]
     pub aether_mods: Vec<AetherModManifest>,
     #[serde(default)]
@@ -244,6 +246,7 @@ impl Default for BrowserSettings {
             today_auto_archive_hours: default_today_auto_archive_hours(),
             global_launcher_enabled: true,
             gesture_bindings: HashMap::new(),
+            gesture_trail_enabled: true,
             aether_mods: Vec::new(),
             safe_mode: false,
             feature_capabilities_override: None,
