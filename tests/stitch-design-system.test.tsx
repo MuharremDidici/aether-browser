@@ -152,7 +152,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       await Promise.resolve();
     });
 
-    expect(screen.queryByRole('group', { name: tEn('shell.viewModeAria') })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'shell.viewModeAria' })).toBeNull();
     const overviewBtn = screen.getByRole('button', { name: tEn('shell.tabOverview') });
     expect(overviewBtn.getAttribute('data-tab-overview-trigger')).toBe('true');
     expect(overviewBtn.getAttribute('aria-pressed')).toBe('false');

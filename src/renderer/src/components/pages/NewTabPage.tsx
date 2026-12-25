@@ -500,7 +500,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                 }
                 onOpenTunnel={() => setActivePopover('tunnel')}
                 onOpenAi={(prompt) => {
-                  if (prompt) setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
+                  if (prompt) setPrivatePendingAiPrompt(prompt, resolvedTabId ?? null);
                   setSidebarPanel('ai');
                 }}
               />

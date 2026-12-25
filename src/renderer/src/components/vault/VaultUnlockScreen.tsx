@@ -61,6 +61,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
 
   const [showRecoveryInput, setShowRecoveryInput] = useState(false);
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
+  const [seamlessUnlockFailed, setSeamlessUnlockFailed] = useState(false);
 
   const masterInputRef = useRef<HTMLInputElement>(null);
   const recoveryInputRef = useRef<HTMLInputElement>(null);
@@ -170,7 +171,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg">
+            <div
+              role="alert"
+              className="flex items-center gap-2 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg"
+            >
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -365,7 +369,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg text-start">
+            <div
+              role="alert"
+              className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg text-start"
+            >
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -374,12 +381,65 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void onUnlockDevice?.()}
+            onClick={() => {
+              void (async () => {
+                const ok = await onUnlockDevice?.();
+                if (!ok) setSeamlessUnlockFailed(true);
+                else setSeamlessUnlockFailed(false);
+              })();
+            }}
             className="aether-btn-primary w-full h-10 text-body"
           >
             <Unlock className="w-4 h-4" />
             <span>{t('vault.unlockDeviceBtn')}</span>
           </button>
+
+          {(seamlessUnlockFailed || Boolean(error) || showRecoveryInput) && (
+            <div className="space-y-3 pt-3 border-t border-chrome text-start">
+              <button
+                type="button"
+                aria-expanded={showRecoveryInput}
+                onClick={() => {
+                  onSetError('');
+                  setShowRecoveryInput((v) => !v);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{t('vault.unlockRecoveryToggle')}</span>
+                {showRecoveryInput ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {showRecoveryInput && (
+                <form onSubmit={handleRecoverySubmit} className="space-y-2.5">
+                  <input
+                    ref={recoveryInputRef}
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy || lockoutSecs > 0}
+                    value={recoveryKeyInput}
+                    onChange={(e) => setRecoveryKeyInput(e.target.value)}
+                    placeholder={t('vault.recoveryKeyPlaceholder')}
+                    aria-label={t('vault.recoveryKeyPlaceholder')}
+                    className="aether-input h-10 font-mono text-caption"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || lockoutSecs > 0 || !onUnlockDevice}
+                    className="aether-btn-secondary w-full h-9 text-caption font-semibold"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>{t('vault.unlockBtn')}</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -409,7 +469,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           </div>
 
           {lockoutSecs > 0 && (
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption">
+            <div
+              role="alert"
+              className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption"
+            >
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span className="tabular-nums font-medium">
                 {t('vault.lockedOut', { secs: lockoutSecs })}
@@ -418,7 +481,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           )}
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg">
+            <div
+              role="alert"
+              className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg"
+            >
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -510,7 +576,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
         </div>
 
         {lockoutSecs > 0 && (
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption">
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption"
+          >
             <AlertTriangle className="w-4 h-4 shrink-0 text-status-danger-fg" />
             <span className="tabular-nums font-medium">
               {t('vault.lockedOut', { secs: lockoutSecs })}
@@ -566,7 +635,10 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           )}
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg">
+            <div
+              role="alert"
+              className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-caption text-status-danger-fg"
+            >
               <ShieldAlert className="w-4 h-4 shrink-0 text-status-danger-fg" />
               <span>{error}</span>
             </div>

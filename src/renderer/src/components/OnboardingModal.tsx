@@ -64,6 +64,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [detectAttempted, setDetectAttempted] = useState(false);
   const [importingBrowserId, setImportingBrowserId] = useState<string | null>(null);
   const [importedCounts, setImportedCounts] = useState<Record<string, number>>({});
+  const [importErrors, setImportErrors] = useState<Record<string, string>>({});
 
   const open = (isOpen ?? extSettings.onboardingCompleted === false) && !dismissed;
 
@@ -131,7 +132,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const fallbackTopPx =
     currentShell === 'classic'
       ? (settings.compactMode
-          ? 78
+          ? LAYOUT_TOKENS.classicCompactTitlebarHeight + LAYOUT_TOKENS.classicCompactToolbarHeight
           : LAYOUT_TOKENS.classicTitlebarHeight + LAYOUT_TOKENS.classicToolbarHeight) +
         bookmarksOffset +
         6
@@ -251,6 +252,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const handleImportBrowser = async (browser: DetectedBrowser) => {
     if (importingBrowserId) return;
     setImportingBrowserId(browser.id);
+    setImportErrors((prev) => {
+      if (!(browser.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[browser.id];
+      return next;
+    });
     try {
       const res = await api.importer.run(browser.id, {
         bookmarks: browser.hasBookmarks,
@@ -258,13 +265,28 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         passwords: false,
       });
       const count = (res.bookmarksImported ?? 0) + (res.historyImported ?? 0);
-      setImportedCounts((prev) => ({ ...prev, [browser.id]: count }));
-      await bookmarksActions?.refreshBookmarks().catch(() => {});
-      if (res.errors && res.errors.length > 0) {
-        showToast(t('importer.partialError', { error: res.errors[0] ?? '' }), 'error');
+      const firstErr = res.errors?.[0];
+      if (firstErr) {
+        setImportErrors((prev) => ({ ...prev, [browser.id]: firstErr }));
+        if (count > 0) {
+          setImportedCounts((prev) => ({ ...prev, [browser.id]: count }));
+        } else {
+          setImportedCounts((prev) => {
+            if (!(browser.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[browser.id];
+            return next;
+          });
+        }
+        showToast(t('importer.partialError', { error: firstErr }), 'error');
+      } else {
+        setImportedCounts((prev) => ({ ...prev, [browser.id]: count }));
       }
+      await bookmarksActions?.refreshBookmarks().catch(() => {});
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      const msg = err instanceof Error && err.message ? err.message : t('onboarding.importFailed');
+      setImportErrors((prev) => ({ ...prev, [browser.id]: msg }));
+      showToast(msg, 'error');
     } finally {
       setImportingBrowserId(null);
     }
@@ -650,7 +672,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 {detectedBrowsers.map((browser) => {
                   const busy = importingBrowserId === browser.id;
                   const importedCount = importedCounts[browser.id];
-                  const isDone = typeof importedCount === 'number';
+                  const errorMsg = importErrors[browser.id];
+                  const hasFailed = Boolean(errorMsg);
+                  const isDone = typeof importedCount === 'number' && !hasFailed;
+                  const isPartial = typeof importedCount === 'number' && importedCount > 0 && hasFailed;
                   return (
                     <div
                       key={`${browser.id}-${browser.profilePath}`}
@@ -667,6 +692,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                             ? ` · ${browser.historyCountEstimate} ${t('importer.history')}`
                             : ''}
                         </div>
+                        {hasFailed && (
+                          <p role="alert" className="text-micro text-[var(--aether-danger-fg)] mt-1">
+                            {isPartial
+                              ? `${t('onboarding.importDone', { count: importedCount })} · ${errorMsg}`
+                              : errorMsg}
+                          </p>
+                        )}
                       </div>
 
                       {isDone ? (
@@ -687,7 +719,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                             <Upload className="w-3.5 h-3.5" />
                           )}
                           <span>
-                            {busy ? t('onboarding.importing') : t('onboarding.importNow')}
+                            {busy
+                              ? t('onboarding.importing')
+                              : hasFailed
+                                ? t('onboarding.importRetry')
+                                : t('onboarding.importNow')}
                           </span>
                         </button>
                       )}

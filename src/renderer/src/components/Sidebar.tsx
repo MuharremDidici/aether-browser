@@ -323,7 +323,9 @@ export const Sidebar: React.FC = React.memo(() => {
     let lastSentW = startW;
     let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
-      const next = clampDockedAppWidth(startW + (startX - ev.clientX));
+      const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+      const delta = isRtl ? ev.clientX - startX : startX - ev.clientX;
+      const next = clampDockedAppWidth(startW + delta);
       latestW = next;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
@@ -387,9 +389,11 @@ export const Sidebar: React.FC = React.memo(() => {
     let latestW = startW;
     let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
+      const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+      const delta = isRtl ? ev.clientX - startX : startX - ev.clientX;
       const next = Math.max(
         MIN_SIDEBAR_WIDTH,
-        Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + (startX - ev.clientX)))
+        Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + delta))
       );
       latestW = next;
       if (rafId === null) {
@@ -482,10 +486,14 @@ export const Sidebar: React.FC = React.memo(() => {
             aria-valuemin={MIN_SIDEBAR_WIDTH}
             aria-valuemax={MAX_SIDEBAR_WIDTH}
             onKeyDown={(e) => {
+              const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+              const delta = isRtl ? -16 : 16;
               let nextWidth: number | null = null;
-              if (e.key === 'ArrowLeft') nextWidth = Math.min(MAX_SIDEBAR_WIDTH, panelWidth + 16);
-              else if (e.key === 'ArrowRight') nextWidth = Math.max(MIN_SIDEBAR_WIDTH, panelWidth - 16);
-              else if (e.key === 'Home') nextWidth = MIN_SIDEBAR_WIDTH;
+              if (e.key === 'ArrowLeft') {
+                nextWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, panelWidth + delta));
+              } else if (e.key === 'ArrowRight') {
+                nextWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, panelWidth - delta));
+              } else if (e.key === 'Home') nextWidth = MIN_SIDEBAR_WIDTH;
               else if (e.key === 'End') nextWidth = MAX_SIDEBAR_WIDTH;
               if (nextWidth === null) return;
               e.preventDefault();
@@ -530,9 +538,11 @@ export const Sidebar: React.FC = React.memo(() => {
                 const idx = current ? tabEls.indexOf(current) : -1;
                 if (idx === -1) return;
                 e.preventDefault();
+                const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+                const dirStep = isRtl ? -1 : 1;
                 let nextIdx = idx;
-                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabEls.length;
-                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabEls.length) % tabEls.length;
+                if (e.key === 'ArrowRight') nextIdx = (idx + dirStep + tabEls.length) % tabEls.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - dirStep + tabEls.length) % tabEls.length;
                 else if (e.key === 'Home') nextIdx = 0;
                 else if (e.key === 'End') nextIdx = tabEls.length - 1;
                 tabEls[nextIdx]?.focus();
@@ -645,11 +655,13 @@ export const Sidebar: React.FC = React.memo(() => {
             aria-valuemax={MAX_DOCKED_APP_WIDTH}
             title={t('sidebarPanel.resizeHint')}
             onKeyDown={(e) => {
+              const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+              const delta = isRtl ? -16 : 16;
               let nextWidth: number | null = null;
               if (e.key === 'ArrowLeft') {
-                nextWidth = clampDockedAppWidth(effectiveDockedWidth + 16);
+                nextWidth = clampDockedAppWidth(effectiveDockedWidth + delta);
               } else if (e.key === 'ArrowRight') {
-                nextWidth = clampDockedAppWidth(effectiveDockedWidth - 16);
+                nextWidth = clampDockedAppWidth(effectiveDockedWidth - delta);
               } else if (e.key === 'Home') {
                 nextWidth = MIN_DOCKED_APP_WIDTH;
               } else if (e.key === 'End') {

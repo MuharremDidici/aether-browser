@@ -332,6 +332,8 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
                   <div
                     data-aether-internal-root="true"
+                    data-split-pane="left"
+                    data-pane-tab-id={leftSplitTab.id}
                     onMouseDown={() => {
                       if (splitView.activePane !== 'left') {
                         void api.splitView.setActivePane('left');
@@ -347,7 +349,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       reloadLabel={t('toolbar.reload')}
                       onReset={() => setInternalResetKey((k) => k + 1)}
                     >
-                      <InternalPageRouter url={leftSplitTab.url} />
+                      <InternalPageRouter url={leftSplitTab.url} tabId={leftSplitTab.id} />
                     </ErrorBoundary>
                   </div>
                 )}
@@ -355,6 +357,8 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
                   <div
                     data-aether-internal-root="true"
+                    data-split-pane="right"
+                    data-pane-tab-id={rightSplitTab.id}
                     onMouseDown={() => {
                       if (splitView.activePane !== 'right') {
                         void api.splitView.setActivePane('right');
@@ -370,7 +374,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       reloadLabel={t('toolbar.reload')}
                       onReset={() => setInternalResetKey((k) => k + 1)}
                     >
-                      <InternalPageRouter url={rightSplitTab.url} />
+                      <InternalPageRouter url={rightSplitTab.url} tabId={rightSplitTab.id} />
                     </ErrorBoundary>
                   </div>
                 )}
@@ -385,10 +389,12 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                     <div
                       key={`split-pane-${box.paneIndex}-${paneTab.id}`}
                       data-aether-internal-root="true"
+                      data-split-pane={String(box.paneIndex)}
+                      data-pane-tab-id={paneTab.id}
                       style={box.style}
                       onMouseDown={() => {
-                        if (box.paneIndex === 0 || box.paneIndex === 1) {
-                          void api.splitView.setActivePane(box.paneIndex === 0 ? 'left' : 'right');
+                        if (splitView.activePaneIndex !== box.paneIndex) {
+                          void api.splitView.setActivePane(box.paneIndex);
                         }
                       }}
                       className="absolute overflow-hidden bg-chrome-bg"
@@ -400,7 +406,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                         reloadLabel={t('toolbar.reload')}
                         onReset={() => setInternalResetKey((k) => k + 1)}
                       >
-                        <InternalPageRouter url={paneTab.url} />
+                        <InternalPageRouter url={paneTab.url} tabId={paneTab.id} />
                       </ErrorBoundary>
                     </div>
                   );
@@ -408,7 +414,11 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
               </>
             )
           ) : showInternalPage ? (
-            <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
+            <div
+              data-aether-internal-root="true"
+              data-pane-tab-id={activeTab?.id ?? undefined}
+              className="w-full h-full overflow-hidden"
+            >
               <ErrorBoundary
                 key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
                 title={t('error.pageTitle')}
@@ -416,7 +426,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 reloadLabel={t('toolbar.reload')}
                 onReset={() => setInternalResetKey((k) => k + 1)}
               >
-                <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
+                <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} tabId={activeTab?.id} />
               </ErrorBoundary>
             </div>
           ) : (

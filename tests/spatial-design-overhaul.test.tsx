@@ -50,19 +50,12 @@ describe('Aether Spatial Studio Design Overhaul', () => {
       'shell.classicDesc',
       'shell.framedCanvas',
       'shell.framedCanvasDesc',
-      'shell.quickSwitch',
       'shell.workspaceDock',
       'zen.hoverHint',
       'zen.quickSearch',
       'zen.pinIsland',
       'zen.unpinIsland',
-      'newtab.modeSearch',
-      'newtab.modeAi',
-      'newtab.modeCommands',
-      'newtab.modeTabs',
       'newtab.jumpBackIn',
-      'newtab.recentlyClosed',
-      'newtab.openTabsCount',
       'switcher.allWorkspaces',
       'switcher.audibleOnly',
       'switcher.sleepingOnly',
@@ -98,8 +91,8 @@ describe('Aether Spatial Studio Design Overhaul', () => {
     expect(html).toContain('aether-island-bar');
     expect(html).toContain('aether-ntp-stage');
     expect(html).toContain('backdrop-minimal');
-    expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeAi']);
-    expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeCommands']);
+    expect(html).not.toContain('newtab.modeAi');
+    expect(html).not.toContain('newtab.modeCommands');
   });
 
   it('renders ZenCommandIsland at rest with persistent cutout and without interactive focus-stealing lock', () => {

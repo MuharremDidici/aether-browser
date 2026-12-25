@@ -205,7 +205,7 @@ export const UniversalSourcesGrid: React.FC<{
   return (
     <div className="pt-3 border-t border-[var(--aether-border)] space-y-2.5">
       <div className="text-micro font-semibold text-chrome-secondary">
-        {t('importer.title')} · Universal Sources
+        {t('importer.title')} · {t('importer.universalSources')}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
         {UNIVERSAL_IMPORT_SOURCES.map((source) => {
@@ -226,7 +226,7 @@ export const UniversalSourcesGrid: React.FC<{
                   <span className="truncate">{source.name}</span>
                 </div>
                 <div className="text-micro text-chrome-muted truncate mt-0.5">
-                  {source.summary}
+                  {t(source.summaryKey)}
                 </div>
               </div>
               <button

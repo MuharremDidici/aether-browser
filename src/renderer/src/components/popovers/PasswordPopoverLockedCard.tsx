@@ -51,7 +51,10 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
       <div className="space-y-2.5">
         {renderSeamlessUnlock(false)}
         {errorMsg && (
-          <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
+          <div
+            role="alert"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+          >
             {errorMsg}
           </div>
         )}
@@ -72,7 +75,10 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         {renderHelloUnlock()}
         {renderRecoveryUnlock()}
         {errorMsg && (
-          <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
+          <div
+            role="alert"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+          >
             {errorMsg}
           </div>
         )}
@@ -97,7 +103,10 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         t={t}
       />
       {errorMsg && (
-        <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
+        <div
+          role="alert"
+          className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+        >
           {errorMsg}
         </div>
       )}

@@ -87,15 +87,34 @@ export const ThemeAppearanceSection: React.FC<{
   const [modTokenKey, setModTokenKey] = useState('--mod-radius-scale');
   const [modTokenValue, setModTokenValue] = useState('1.15');
   const [grainIntensity, setGrainIntensity] = useState<number>(() =>
-    settings.studioPalette?.microGrain ? 35 : 0
+    typeof settings.studioPalette?.grainIntensity === 'number'
+      ? settings.studioPalette.grainIntensity
+      : settings.studioPalette?.microGrain
+        ? 35
+        : 0
   );
+  const [studioPaletteDraft, setStudioPaletteDraft] = useState<StudioPaletteConfig | null>(null);
   const colorPickerTimerRef = useRef<number | null>(null);
   const colorPickerRafRef = useRef<number | null>(null);
+  const studioPaletteTimerRef = useRef<number | null>(null);
+  const studioPaletteLatestRef = useRef<StudioPaletteConfig | null>(null);
 
   useEffect(() => {
     setHexInput(globalAccent.hex);
     setHexError('');
   }, [globalAccent.hex]);
+
+  useEffect(() => {
+    if (studioPaletteTimerRef.current !== null) return;
+    setStudioPaletteDraft(null);
+    setGrainIntensity(
+      typeof settings.studioPalette?.grainIntensity === 'number'
+        ? settings.studioPalette.grainIntensity
+        : settings.studioPalette?.microGrain
+          ? 35
+          : 0
+    );
+  }, [settings.studioPalette]);
 
   useEffect(() => {
     setWallpaperInput(ntpWidgets.customWallpaperUrl ?? '');
@@ -106,6 +125,10 @@ export const ThemeAppearanceSection: React.FC<{
     return () => {
       if (colorPickerTimerRef.current !== null) window.clearTimeout(colorPickerTimerRef.current);
       if (colorPickerRafRef.current !== null) window.cancelAnimationFrame(colorPickerRafRef.current);
+      if (studioPaletteTimerRef.current !== null) {
+        window.clearTimeout(studioPaletteTimerRef.current);
+        studioPaletteTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -328,6 +351,7 @@ export const ThemeAppearanceSection: React.FC<{
   const studioPalette: StudioPaletteConfig = {
     ...DEFAULT_STUDIO_PALETTE,
     ...(settings.studioPalette ?? {}),
+    ...(studioPaletteDraft ?? {}),
   };
   const studioDarkPolarity = resolveThemePolarity(displayedTheme) === 'dark';
   const studioSurfaceHex = getEffectiveSurfaceHex(displayedTheme, highContrast);
@@ -337,8 +361,10 @@ export const ThemeAppearanceSection: React.FC<{
     studioSurfaceHex
   );
 
-  const updateStudioPalette = (patch: Partial<StudioPaletteConfig>) => {
+  const updateStudioPalette = (patch: Partial<StudioPaletteConfig>, immediate = false) => {
     const next: StudioPaletteConfig = { ...studioPalette, ...patch };
+    setStudioPaletteDraft(next);
+    studioPaletteLatestRef.current = next;
     if (!wsAccentOverride) {
       applyThemeToDocument({
         theme: displayedTheme,
@@ -352,7 +378,37 @@ export const ThemeAppearanceSection: React.FC<{
         studioPalette: next,
       });
     }
-    updateSetting({ studioPalette: next });
+    if (studioPaletteTimerRef.current !== null) {
+      window.clearTimeout(studioPaletteTimerRef.current);
+      studioPaletteTimerRef.current = null;
+    }
+    if (immediate) {
+      updateSetting({ studioPalette: next });
+      return;
+    }
+    studioPaletteTimerRef.current = window.setTimeout(() => {
+      studioPaletteTimerRef.current = null;
+      const latest = studioPaletteLatestRef.current ?? next;
+      updateSetting({ studioPalette: latest });
+    }, 150);
+  };
+
+  const handleSaveMod = async (mod: AetherModManifest) => {
+    try {
+      if (typeof api.mods?.save === 'function') {
+        const next = await api.mods.save(mod);
+        setMods(next);
+        applyAetherModsToDocument(next, Boolean(settings.safeMode));
+      } else {
+        const exists = mods.some((m) => m.id === mod.id);
+        const next = exists ? mods.map((m) => (m.id === mod.id ? mod : m)) : [...mods, mod];
+        setMods(next);
+        updateSetting({ aetherMods: next });
+      }
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleCreateMod = async (e: React.FormEvent) => {
@@ -509,6 +565,7 @@ export const ThemeAppearanceSection: React.FC<{
         onToggleSafeMode={(v) => updateSetting({ safeMode: v })}
         onToggleMod={(id, enabled) => void handleToggleMod(id, enabled)}
         onRemoveMod={(id) => void handleRemoveMod(id)}
+        onSaveMod={(mod) => void handleSaveMod(mod)}
         onCreateMod={(e) => void handleCreateMod(e)}
         t={t}
       />

@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Fingerprint, Lock, ShieldCheck } from 'lucide-react';
+import { Fingerprint, Lock, Settings, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { Workspace } from '@shared/types';
-import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
@@ -18,6 +18,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
 }) => {
   const api = useApi();
   const { activeWorkspace, workspaces, lockedWorkspaceIds } = useTabsCore();
+  const { sidebarPanel, setSidebarPanel } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [unlocking, setUnlocking] = useState(false);
@@ -28,7 +29,8 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
     ws && (ws.lockedByBiometric || lockedWorkspaceIds?.includes(ws.id))
   );
 
-  useFocusTrap(Boolean(ws && isLocked), dialogRef);
+  // Relax focus trap only while the user opened the Settings sidebar escape hatch.
+  useFocusTrap(Boolean(ws && isLocked && sidebarPanel !== 'settings'), dialogRef);
 
   const handleUnlock = useCallback(async () => {
     if (!ws || unlocking) return;
@@ -100,7 +102,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             <Fingerprint className="w-4 h-4" />
             <span>{t('spaces.biometricUnlock')}</span>
           </button>
-          {fallbackUnlockedWs && (
+          {fallbackUnlockedWs ? (
             <button
               type="button"
               disabled={unlocking}
@@ -109,6 +111,31 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             >
               {getLocalizedWorkspaceName(fallbackUnlockedWs, t)}
             </button>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-chrome">
+              <button
+                type="button"
+                disabled={unlocking}
+                onClick={() => setSidebarPanel('settings')}
+                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-micro"
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('settings.title')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={unlocking}
+                onClick={() => {
+                  void api.window
+                    .newWindow({ isPrivate: true })
+                    .catch(() => showToast(t('common.actionFailed'), 'error'));
+                }}
+                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-micro"
+              >
+                <VenetianMask className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('private.newWindow')}</span>
+              </button>
+            </div>
           )}
         </div>
       </div>

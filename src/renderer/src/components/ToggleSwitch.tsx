@@ -28,15 +28,15 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         isSm ? 'w-8 h-[18px]' : 'w-10 h-[22px]'
       } ${
         checked
-          ? 'bg-[var(--aether-tonal-indigo)] border-transparent shadow-ae-rest'
-          : 'bg-[var(--aether-tonal-surface-highest,var(--aether-switch-track-off))] border-transparent shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]'
+          ? 'bg-[var(--aether-tonal-indigo)] border-transparent [.high-contrast_&]:border-[var(--aether-border-strong)] shadow-ae-rest'
+          : 'bg-[var(--aether-switch-track-off,var(--aether-tonal-surface-highest))] border-[var(--aether-border-strong)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]'
       }`}
     >
       <span
         className={`block rounded-full transition-transform duration-150 ${
           checked
             ? 'bg-[var(--aether-tonal-on-indigo)] shadow-[0_1px_3px_rgba(0,0,0,0.28)]'
-            : 'bg-[var(--aether-tonal-surface-lowest,var(--aether-switch-thumb-off))] shadow-[0_1px_3px_rgba(0,0,0,0.24)]'
+            : 'bg-[var(--aether-switch-thumb-off,var(--aether-tonal-surface-lowest))] shadow-[0_1px_3px_rgba(0,0,0,0.24)]'
         } ${
           isSm
             ? `w-3 h-3 ${

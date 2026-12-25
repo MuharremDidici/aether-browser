@@ -64,6 +64,7 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-tonal-indigo-hover: ${theme.tonalIndigoHover};`);
   lines.push(`  --aether-tonal-on-indigo: ${theme.tonalOnIndigo};`);
   lines.push(`  --aether-tonal-teal: ${theme.tonalTeal};`);
+  lines.push(`  --aether-tonal-on-teal: ${theme.tonalOnTeal};`);
   lines.push(`  --aether-tonal-teal-soft: ${theme.tonalTealSoft};`);
   lines.push(`  --aether-tonal-on-teal-soft: ${theme.tonalOnTealSoft};`);
   lines.push(`  --aether-favicon-bg: ${theme.faviconBg};`);

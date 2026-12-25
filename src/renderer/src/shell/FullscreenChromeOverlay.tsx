@@ -17,6 +17,7 @@ export interface FullscreenChromeOverlayProps {
   setChromeRevealed: React.Dispatch<React.SetStateAction<boolean>>;
   useVerticalAura: boolean;
   useIslandHeader: boolean;
+  pinned?: boolean;
 }
 
 /**
@@ -33,6 +34,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     setChromeRevealed,
     useVerticalAura,
     useIslandHeader,
+    pinned = false,
   }) => {
     const api = useApi();
     const { t } = useI18n();
@@ -44,6 +46,8 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     const pendingFocusSearchRef = useRef<boolean | null>(null);
     const omniboxOpenRef = useRef(omniboxDropdownOpen);
     omniboxOpenRef.current = omniboxDropdownOpen;
+    const pinnedRef = useRef(pinned);
+    pinnedRef.current = pinned;
 
     useEffect(() => {
       if (!isFullScreen) {
@@ -119,7 +123,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     }, [setChromeRevealed]);
 
     const handleLeaveChrome = useCallback(() => {
-      if (omniboxOpenRef.current) return;
+      if (omniboxOpenRef.current || pinnedRef.current) return;
       const active = document.activeElement;
       if (active && chromeContainerRef.current?.contains(active)) {
         const tag = active.tagName;

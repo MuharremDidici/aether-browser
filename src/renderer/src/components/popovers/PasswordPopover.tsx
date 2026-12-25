@@ -756,7 +756,10 @@ export const PasswordPopover: React.FC = () => {
                 ))}
 
               {errorMsg && (
-                <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
+                <div
+                  role="alert"
+                  className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+                >
                   {errorMsg}
                 </div>
               )}
@@ -793,8 +796,12 @@ export const PasswordPopover: React.FC = () => {
                 onClick={() => void handleDismissPrompt(true)}
                 className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-lg text-micro text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-chrome-hover transition-colors"
               >
-                <Ban className="w-3 h-3" />
-                <span>{t('common.never')}</span>
+                <Ban className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {passwordPrompt.origin
+                    ? t('vault.neverForSite', { site: passwordPrompt.origin })
+                    : t('common.never')}
+                </span>
               </button>
             </div>
           </form>

@@ -107,8 +107,8 @@ export const PermissionPromptBanner: React.FC = () => {
 
   return (
     <div
-      role="alertdialog"
-      aria-live="polite"
+      role="region"
+      aria-live="assertive"
       aria-atomic="true"
       aria-labelledby={titleId}
       aria-describedby={descId}

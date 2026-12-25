@@ -85,6 +85,22 @@ async function importLocaleModule(code: LanguageCode): Promise<TranslationDictio
 }
 
 export async function loadLocale(code: LanguageCode): Promise<TranslationDictionary> {
+  // Preload English fallback whenever starting in a non-English locale so missing keys never render raw.
+  if (code !== 'en' && !localeCache.en && !inFlight.en) {
+    const enPromise = importLocaleModule('en')
+      .then((dict) => {
+        localeCache.en = dict;
+        delete inFlight.en;
+        return dict;
+      })
+      .catch((err) => {
+        delete inFlight.en;
+        throw err;
+      });
+    inFlight.en = enPromise;
+    void enPromise.catch(() => undefined);
+  }
+
   const cached = localeCache[code];
   if (cached) return cached;
 

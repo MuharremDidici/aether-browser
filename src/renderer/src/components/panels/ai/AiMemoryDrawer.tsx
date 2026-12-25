@@ -42,6 +42,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
     const [draftKey, setDraftKey] = useState('');
     const [draftValue, setDraftValue] = useState('');
     const [draftTags, setDraftTags] = useState('');
+    const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
     const label = (key: string, fallback: string) => {
       if (tl) return tl(key, fallback);
@@ -88,7 +89,19 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
     };
 
     return (
-      <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro">
+      <div
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            if (confirmDeleteId) {
+              setConfirmDeleteId(null);
+            } else {
+              onClose();
+            }
+          }
+        }}
+        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro"
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="text-caption font-semibold text-chrome truncate">
             {t('pilot.memoryTitle')}
@@ -232,18 +245,41 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       <Pencil className="w-3 h-3" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    aria-label={`${t('pilot.memoryDelete')}: ${fact.key}`}
-                    title={t('pilot.memoryDelete')}
-                    onClick={() => {
-                      if (formMode === 'edit' && editingId === fact.id) resetForm();
-                      onDeleteMemory(fact.id);
-                    }}
-                    className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+                  {confirmDeleteId === fact.id ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-micro text-status-danger-fg font-medium">
+                        {label('pilot.memoryDeleteConfirm', 'Delete?')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          if (formMode === 'edit' && editingId === fact.id) resetForm();
+                          onDeleteMemory(fact.id);
+                        }}
+                        className="aether-btn-danger py-0.5 px-1.5 text-micro"
+                      >
+                        {t('common.delete')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`${t('pilot.memoryDelete')}: ${fact.key}`}
+                      title={t('pilot.memoryDelete')}
+                      onClick={() => setConfirmDeleteId(fact.id)}
+                      className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

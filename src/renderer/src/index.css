@@ -63,6 +63,7 @@
   --aether-tonal-indigo-hover: #1d4ed8;
   --aether-tonal-on-indigo: #ffffff;
   --aether-tonal-teal: #0f766e;
+  --aether-tonal-on-teal: #ffffff;
   --aether-tonal-teal-soft: #d9f2ee;
   --aether-tonal-on-teal-soft: #0b5d56;
   --aether-favicon-bg: rgba(25, 28, 31, 0.025);
@@ -119,7 +120,7 @@
   --aether-private-border: rgba(124, 58, 237, 0.34);
   --aether-private-badge-bg: rgba(124, 58, 237, 0.16);
   --aether-private-accent: #7c3aed;
-  --aether-switch-track-off: #cfd6e4;
+  --aether-switch-track-off: #768298;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #ffffff;
   --reader-fg: #111827;
@@ -176,6 +177,7 @@
   --aether-tonal-indigo-hover: #1d4ed8;
   --aether-tonal-on-indigo: #fdfaf3;
   --aether-tonal-teal: #0b655e;
+  --aether-tonal-on-teal: #fdfaf3;
   --aether-tonal-teal-soft: #d8efeb;
   --aether-tonal-on-teal-soft: #0b4f49;
   --aether-favicon-bg: rgba(38, 30, 18, 0.028);
@@ -216,13 +218,13 @@
   --aether-danger-fg: #991b1b;
   --aether-danger-bg: rgba(185, 28, 28, 0.1);
   --aether-danger-border: rgba(185, 28, 28, 0.28);
-  --aether-warning-fg: #854d0e;
+  --aether-warning-fg: #78430b;
   --aether-warning-bg: rgba(180, 83, 9, 0.12);
   --aether-warning-border: rgba(180, 83, 9, 0.3);
   --aether-success-fg: #166534;
   --aether-success-bg: rgba(21, 128, 61, 0.1);
   --aether-success-border: rgba(21, 128, 61, 0.28);
-  --aether-info-fg: #1d4ed8;
+  --aether-info-fg: #1e40af;
   --aether-info-bg: rgba(37, 99, 235, 0.1);
   --aether-info-border: rgba(37, 99, 235, 0.28);
   --aether-private-fg: #5b21b6;
@@ -232,7 +234,7 @@
   --aether-private-border: rgba(124, 58, 237, 0.34);
   --aether-private-badge-bg: rgba(124, 58, 237, 0.16);
   --aether-private-accent: #7c3aed;
-  --aether-switch-track-off: #d5cbb8;
+  --aether-switch-track-off: #7b7162;
   --aether-switch-thumb-off: #fdfaf3;
   --reader-bg: #fbf6eb;
   --reader-fg: #262017;
@@ -264,6 +266,7 @@
   --aether-tonal-indigo-hover: #7ca5f5;
   --aether-tonal-on-indigo: #0f172a;
   --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-on-teal: #0f172a;
   --aether-tonal-teal-soft: #1d3637;
   --aether-tonal-on-teal-soft: #81e6d9;
   --aether-favicon-bg: rgba(255, 255, 255, 0.06);
@@ -320,8 +323,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #2c3347;
-  --aether-switch-thumb-off: #e2e8f0;
+  --aether-switch-track-off: #65718b;
+  --aether-switch-thumb-off: #f8fafc;
   --reader-bg: #13161f;
   --reader-fg: #e6ebf4;
   --reader-border: rgba(255, 255, 255, 0.09);
@@ -352,6 +355,7 @@
   --aether-tonal-indigo-hover: #7ca5f5;
   --aether-tonal-on-indigo: #0f172a;
   --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-on-teal: #0f172a;
   --aether-tonal-teal-soft: #162f31;
   --aether-tonal-on-teal-soft: #81e6d9;
   --aether-favicon-bg: rgba(255, 255, 255, 0.065);
@@ -408,8 +412,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #262b3b;
-  --aether-switch-thumb-off: #e2e8f0;
+  --aether-switch-track-off: #566078;
+  --aether-switch-thumb-off: #f8fafc;
   --reader-bg: #050609;
   --reader-fg: #f1f5f9;
   --reader-border: rgba(255, 255, 255, 0.1);
@@ -440,6 +444,7 @@
   --aether-tonal-indigo-hover: #a7c2f7;
   --aether-tonal-on-indigo: #0f172a;
   --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-on-teal: #0f172a;
   --aether-tonal-teal-soft: #2b444c;
   --aether-tonal-on-teal-soft: #81e6d9;
   --aether-favicon-bg: rgba(236, 239, 244, 0.075);
@@ -496,8 +501,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #4c566a;
-  --aether-switch-thumb-off: #eceff4;
+  --aether-switch-track-off: #7885a1;
+  --aether-switch-thumb-off: #ffffff;
   --reader-bg: #272c36;
   --reader-fg: #eceff4;
   --reader-border: rgba(216, 222, 233, 0.12);
@@ -528,6 +533,7 @@
   --aether-tonal-indigo-hover: #d4bef0;
   --aether-tonal-on-indigo: #171522;
   --aether-tonal-teal: #9ccfd8;
+  --aether-tonal-on-teal: #171522;
   --aether-tonal-teal-soft: rgba(156, 207, 216, 0.22);
   --aether-tonal-on-teal-soft: #e0def4;
   --aether-favicon-bg: rgba(224, 222, 244, 0.065);
@@ -584,7 +590,7 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #3c3759;
+  --aether-switch-track-off: #6f6894;
   --aether-switch-thumb-off: #e0def4;
   --reader-bg: #1b1929;
   --reader-fg: #e0def4;
@@ -616,6 +622,7 @@
   --aether-tonal-indigo-hover: #a7f3d0;
   --aether-tonal-on-indigo: #0c1511;
   --aether-tonal-teal: #5eead4;
+  --aether-tonal-on-teal: #0c1511;
   --aether-tonal-teal-soft: rgba(110, 231, 183, 0.22);
   --aether-tonal-on-teal-soft: #ecfdf5;
   --aether-favicon-bg: rgba(209, 250, 229, 0.065);
@@ -672,7 +679,7 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #284234;
+  --aether-switch-track-off: #4c735f;
   --aether-switch-thumb-off: #ecfdf5;
   --reader-bg: #101c16;
   --reader-fg: #ecfdf5;
@@ -704,6 +711,7 @@ html.aether-private-mode {
   --aether-tonal-indigo-hover: #cdc0fc;
   --aether-tonal-on-indigo: #0f0a1a;
   --aether-tonal-teal: #c4b5fd;
+  --aether-tonal-on-teal: #0f0a1a;
   --aether-tonal-teal-soft: #312548;
   --aether-tonal-on-teal-soft: #ede9fe;
   --aether-favicon-bg: rgba(235, 228, 255, 0.065);
@@ -760,7 +768,7 @@ html.aether-private-mode {
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.24);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #352b54;
+  --aether-switch-track-off: #6b5e8f;
   --aether-switch-thumb-off: #f3f1f8;
   --reader-bg: #15121d;
   --reader-fg: #f3f1f8;
@@ -792,6 +800,7 @@ html.aether-private-mode {
   --aether-tonal-indigo-hover: #0c225a;
   --aether-tonal-on-indigo: #ffffff;
   --aether-tonal-teal: #00574e;
+  --aether-tonal-on-teal: #ffffff;
   --aether-tonal-teal-soft: #d9f3f0;
   --aether-tonal-on-teal-soft: #003d37;
   --aether-favicon-bg: #f1f5f9;
@@ -848,8 +857,8 @@ html.aether-private-mode {
   --aether-private-border: #5b21b6;
   --aether-private-badge-bg: rgba(109, 40, 217, 0.22);
   --aether-private-accent: #4c1d95;
-  --aether-switch-track-off: #cbd5e1;
-  --aether-switch-thumb-off: #0f172a;
+  --aether-switch-track-off: #475569;
+  --aether-switch-thumb-off: #ffffff;
   --reader-bg: #ffffff;
   --reader-fg: #000000;
   --reader-border: #0f172a;
@@ -880,6 +889,7 @@ html.aether-private-mode {
   --aether-tonal-indigo-hover: #bfdbfe;
   --aether-tonal-on-indigo: #000000;
   --aether-tonal-teal: #5eead4;
+  --aether-tonal-on-teal: #000000;
   --aether-tonal-teal-soft: #0f4c48;
   --aether-tonal-on-teal-soft: #ffffff;
   --aether-favicon-bg: rgba(255, 255, 255, 0.14);
@@ -936,7 +946,7 @@ html.aether-private-mode {
   --aether-private-border: rgba(221, 214, 254, 0.75);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.32);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #334155;
+  --aether-switch-track-off: #6b7a91;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #000000;
   --reader-fg: #ffffff;
@@ -968,6 +978,7 @@ html.aether-private-mode.high-contrast {
   --aether-tonal-indigo-hover: #ddd6fe;
   --aether-tonal-on-indigo: #000000;
   --aether-tonal-teal: #a5b4fc;
+  --aether-tonal-on-teal: #000000;
   --aether-tonal-teal-soft: #241b45;
   --aether-tonal-on-teal-soft: #ede9fe;
   --aether-favicon-bg: rgba(221, 214, 254, 0.14);
@@ -1024,7 +1035,7 @@ html.aether-private-mode.high-contrast {
   --aether-private-border: rgba(221, 214, 254, 0.82);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.34);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #352b54;
+  --aether-switch-track-off: #73629e;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #0c0914;
   --reader-fg: #ffffff;
@@ -1233,7 +1244,7 @@ pre {
       transform var(--aether-dur-instant, 80ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .btn-ghost:hover:not(:disabled) {
+  :where(.btn-ghost):hover:where(:not(:disabled)) {
     background-color: var(--aether-hover);
     color: var(--aether-text);
   }
@@ -1480,7 +1491,7 @@ html.aether-private-mode .aether-stage-frame {
     color: var(--aether-text-muted);
   }
 
-  .aether-input:hover:not(:disabled) {
+  :where(.aether-input):hover:where(:not(:disabled)) {
     border-color: var(--aether-border-strong);
   }
 
@@ -1508,7 +1519,7 @@ html.aether-private-mode .aether-stage-frame {
       transform var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .aether-btn-primary:hover:not(:disabled) {
+  :where(.aether-btn-primary):hover:where(:not(:disabled)) {
     background-color: var(--aether-tonal-indigo-hover, var(--aether-accent-hover));
   }
 
@@ -1538,7 +1549,7 @@ html.aether-private-mode .aether-stage-frame {
       transform var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .aether-btn-secondary:hover:not(:disabled) {
+  :where(.aether-btn-secondary):hover:where(:not(:disabled)) {
     background-color: var(--aether-hover);
     border-color: var(--aether-border-strong);
   }
@@ -1569,7 +1580,7 @@ html.aether-private-mode .aether-stage-frame {
       transform var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .aether-btn-danger:hover:not(:disabled) {
+  :where(.aether-btn-danger):hover:where(:not(:disabled)) {
     opacity: 0.9;
   }
 
@@ -1616,7 +1627,7 @@ html.aether-private-mode .aether-stage-frame {
       color 120ms var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .aether-menu-item:hover:not(:disabled) {
+  :where(.aether-menu-item):hover:where(:not(:disabled)) {
     background-color: var(--aether-hover);
   }
 
@@ -1742,7 +1753,7 @@ html.aether-private-mode .aether-stage-frame {
       color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
   }
 
-  .aether-sidebar-pill:hover:not(:disabled) {
+  :where(.aether-sidebar-pill):hover:where(:not(:disabled)) {
     background-color: var(--aether-tonal-tile, var(--aether-surface));
     border-color: transparent;
     color: var(--aether-text);
@@ -1783,7 +1794,7 @@ html.aether-private-mode .aether-stage-frame {
       transform var(--aether-dur-instant, 80ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  .aether-quick-tile:hover:not(:disabled) {
+  :where(.aether-quick-tile):hover:where(:not(:disabled)) {
     background-color: var(--aether-tonal-tile);
     border-color: var(--aether-border-strong);
     box-shadow: var(--aether-shadow-rest);
@@ -2177,6 +2188,10 @@ html.aether-mica.aether-eco .aether-glass-capsule {
 
   .aether-glass-capsule {
     background-color: var(--aether-elevated);
+  }
+
+  .aether-grain-surface::before {
+    display: none;
   }
 }
 

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { Check, Copy } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { hasActiveFocusTrap } from '../../hooks/useFocusTrap';
 import { useI18n } from '../../i18n';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
 import { VaultRecoveryKeyModal } from '../vault/VaultRecoveryKeyModal';
@@ -223,6 +224,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         Boolean(target?.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (e.defaultPrevented || hasActiveFocusTrap()) return;
         e.preventDefault();
         if (!isEntryListView) setView('entries');
         window.setTimeout(() => searchInputRef.current?.focus(), 0);

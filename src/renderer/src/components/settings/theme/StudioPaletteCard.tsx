@@ -16,7 +16,7 @@ interface StudioPaletteCardProps {
   studioTokens: StudioPaletteTokensPreview;
   grainIntensity: number;
   getPolarityLabel: (polarity: 'light' | 'dark' | 'system') => string;
-  onUpdateStudioPalette: (patch: Partial<StudioPaletteConfig>) => void;
+  onUpdateStudioPalette: (patch: Partial<StudioPaletteConfig>, immediate?: boolean) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onGrainIntensityChange: (intensity: number) => void;
   t: (key: string, params?: Record<string, string | number>) => string;
@@ -60,7 +60,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         <ToggleSwitch
           ariaLabel={t('studio.customOklch')}
           checked={Boolean(studioPalette.customOklch)}
-          onChange={(v) => onUpdateStudioPalette({ customOklch: v })}
+          onChange={(v) => onUpdateStudioPalette({ customOklch: v }, true)}
         />
       </div>
 
@@ -86,20 +86,18 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         onKeyDown={(e) => {
           const hueStep = e.shiftKey ? 15 : 5;
           const chromaStep = e.shiftKey ? 0.04 : 0.01;
-          const isRtl =
-            typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-          const dirSign = isRtl ? -1 : 1;
+          // Spectrum gradient runs strictly left-to-right even in RTL locales.
           if (e.key === 'ArrowRight') {
             e.preventDefault();
             onUpdateStudioPalette({
               customOklch: true,
-              hue: (Math.round(studioPalette.hue) + hueStep * dirSign + 360) % 360,
+              hue: (Math.round(studioPalette.hue) + hueStep + 360) % 360,
             });
           } else if (e.key === 'ArrowLeft') {
             e.preventDefault();
             onUpdateStudioPalette({
               customOklch: true,
-              hue: (Math.round(studioPalette.hue) - hueStep * dirSign + 360) % 360,
+              hue: (Math.round(studioPalette.hue) - hueStep + 360) % 360,
             });
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
@@ -223,7 +221,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
               key={lvl}
               type="button"
               aria-pressed={studioPalette.wcagLevel === lvl}
-              onClick={() => onUpdateStudioPalette({ wcagLevel: lvl })}
+              onClick={() => onUpdateStudioPalette({ wcagLevel: lvl }, true)}
               className={`px-2.5 py-1 rounded-ae-md text-micro font-mono font-semibold transition-colors ${
                 studioPalette.wcagLevel === lvl
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -243,8 +241,9 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
             ariaLabel={t('studio.microGrain')}
             checked={Boolean(studioPalette.microGrain)}
             onChange={(v) => {
-              onGrainIntensityChange(v ? Math.max(20, grainIntensity || 35) : 0);
-              onUpdateStudioPalette({ microGrain: v });
+              const nextIntensity = v ? Math.max(20, grainIntensity || 35) : 0;
+              onGrainIntensityChange(nextIntensity);
+              onUpdateStudioPalette({ microGrain: v, grainIntensity: nextIntensity }, true);
             }}
           />
           <span className="text-caption font-medium text-chrome">{t('studio.microGrain')}</span>
@@ -267,7 +266,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
                   (val / 1000).toFixed(3)
                 );
               }
-              onUpdateStudioPalette({ microGrain: val > 0 });
+              onUpdateStudioPalette({ microGrain: val > 0, grainIntensity: val });
             }}
             className="w-24 accent-[var(--aether-accent)] h-1.5 cursor-pointer"
           />

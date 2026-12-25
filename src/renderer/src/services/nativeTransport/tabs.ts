@@ -464,7 +464,7 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
       disable: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_DISABLE),
       setRatio: (ratio: number) => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_RATIO, ratio),
       swap: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SWAP),
-      setActivePane: (pane: 'left' | 'right') =>
+      setActivePane: (pane: 'left' | 'right' | number) =>
         invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_ACTIVE_PANE, pane),
       setLayout: (layout: SplitLayoutPreset) =>
         invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_LAYOUT, layout),

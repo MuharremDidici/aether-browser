@@ -37,7 +37,7 @@ export const ClearDataModal: React.FC = () => {
         closedTabs: clearClosedTabs,
       });
       setClearDataModalOpen(false);
-      showToast(t('panic.doneToast'), 'success');
+      showToast(t('clearData.doneToast'), 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {

@@ -347,8 +347,8 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       )
     );
     expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.title']);
-    expect(islandHtml).not.toContain(TRANSLATIONS.tr['controlCenter.glassDrawer']);
-    expect(islandHtml).not.toContain(TRANSLATIONS.tr['controlCenter.toggleTheme']);
+    expect(islandHtml).not.toContain('controlCenter.glassDrawer');
+    expect(islandHtml).not.toContain('controlCenter.toggleTheme');
 
     const ntpHtml = renderToStaticMarkup(
       React.createElement(

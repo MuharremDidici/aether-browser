@@ -416,11 +416,13 @@ export function createWorkspacesDomain(state: PreviewFallbackState): PreviewWork
         state.emitSplit();
         return state.splitView;
       },
-      async setActivePane(pane: 'left' | 'right') {
+      async setActivePane(pane: 'left' | 'right' | number) {
+        const nextIndex = typeof pane === 'number' ? pane : pane === 'right' ? 1 : 0;
+        const nextSide: 'left' | 'right' = nextIndex === 1 ? 'right' : 'left';
         state.splitView = {
           ...state.splitView,
-          activePane: pane,
-          activePaneIndex: pane === 'right' ? 1 : 0,
+          activePane: nextSide,
+          activePaneIndex: nextIndex,
         };
         state.emitSplit();
         return state.splitView;

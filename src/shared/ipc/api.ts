@@ -196,7 +196,7 @@ export interface AetherAPI {
     disable(): Promise<SplitViewState>;
     setRatio(ratio: number): Promise<SplitViewState>;
     swap(): Promise<SplitViewState>;
-    setActivePane(pane: 'left' | 'right'): Promise<SplitViewState>;
+    setActivePane(pane: 'left' | 'right' | number): Promise<SplitViewState>;
     setLayout?(layout: SplitLayoutPreset): Promise<SplitViewState>;
     setPanes?(panes: SplitPaneSlot[]): Promise<SplitViewState>;
     setRatios?(ratios: {

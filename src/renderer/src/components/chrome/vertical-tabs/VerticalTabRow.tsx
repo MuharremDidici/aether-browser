@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Tab } from '@shared/types';
+import { getSplitPaneTabIds } from '../../../utils/splitView';
 import { TabItem } from '../../TabItem';
 import type { VerticalTabRowSharedProps } from './types';
 
@@ -35,8 +36,7 @@ export const VerticalTabRow: React.FC<VerticalTabRowProps> = React.memo(
         isSelected={shared.selectedSet.has(tab.id)}
         tabIndex={tab.id === shared.focusableTabId ? 0 : -1}
         isInSplit={
-          splitView.enabled &&
-          (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+          splitView.enabled && getSplitPaneTabIds(splitView).includes(tab.id)
         }
         variant="vertical"
         collapsed={shared.verticalTabsCollapsed}

@@ -748,7 +748,7 @@ describe('fix-fe-core regression & behavioral suite', () => {
     expect(tr['workspace.appearanceSection']).toBe('Tema ve Vurgu Özelleştirme');
     expect(tr['settings.workspaceThemeOverrideNotice']).toContain('{workspace}');
     expect(tr['settings.workspaceThemeOverrideNotice']).not.toContain('geçersiz kılıyor');
-    expect(tr['controlCenter.layoutTopGlass']).toBe('Üst Cam');
+    expect(tr['controlCenter.layoutTopGlass']).toBeUndefined();
     expect(tr['controlCenter.switchToTopGlass']).toBe('Üst Cam düzenine geç');
     expect(tr['controlCenter.quickZen']).toBe('Zen Modu');
 

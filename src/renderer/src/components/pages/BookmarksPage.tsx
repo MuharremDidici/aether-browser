@@ -367,7 +367,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > MAX_IMPORT_HTML_BYTES) {
-      showToast(t('common.actionFailed'), 'error');
+      showToast(t('bookmarks.importTooLarge', { maxMb: 20 }), 'error');
       e.target.value = '';
       return;
     }

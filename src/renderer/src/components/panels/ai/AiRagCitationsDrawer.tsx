@@ -50,9 +50,15 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
 
     const handleQuote = (item: RagQueryResult) => {
       const safeUrl = isSafeHttpUrl(item.citation.url);
-      const title = item.citation.title?.trim() || (safeUrl ? getHostname(safeUrl) : 'Local Note');
+      const title =
+        item.citation.title?.trim() ||
+        (safeUrl ? getHostname(safeUrl) : tl('rag.kindNote', 'Note'));
       const snippet = item.citation.quote?.trim() || title;
-      const sourceLine = safeUrl ? `Source: ${title} (${safeUrl})` : `Source: ${title}`;
+      const sourceLine = safeUrl
+        ? tl('rag.sourceWithUrl', 'Source: {title} ({url})')
+            .replace('{title}', title)
+            .replace('{url}', safeUrl)
+        : tl('rag.sourceOnly', 'Source: {title}').replace('{title}', title);
       onQuoteInPrompt(`> "${snippet}"\n${sourceLine}`);
       showToast(tl('rag.quoted', 'Citation inserted into prompt.'), 'info');
     };
