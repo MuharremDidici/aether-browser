@@ -142,6 +142,62 @@ export const PerformanceSettingsSection: React.FC<{
               }
             />
           </SettingRow>
+          <SettingRow
+            label={t('perf.reduceMotion')}
+            description={t('perf.reduceMotionDesc')}
+          >
+            <ToggleSwitch
+              ariaLabel={t('perf.reduceMotion')}
+              checked={Boolean(settings.eco.reduceMotion)}
+              onChange={(v) =>
+                void onRunUpdate(() =>
+                  api.performance.updateEcoPolicy({ reduceMotion: v })
+                )
+              }
+            />
+          </SettingRow>
+          <SettingRow label={t('perf.trySuspendDelay')}>
+            <select
+              aria-label={t('perf.trySuspendDelay')}
+              value={settings.eco.trySuspendDelaySecs ?? 30}
+              onChange={(e) =>
+                void onRunUpdate(() =>
+                  api.performance.updateEcoPolicy({
+                    trySuspendDelaySecs: Number(e.target.value),
+                  })
+                )
+              }
+              className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono tabular-nums text-chrome"
+            >
+              {[10, 30, 60, 120, 300, 600].map((secs) => (
+                <option key={secs} value={secs}>
+                  {secs} {t('common.unitSecShort')}
+                </option>
+              ))}
+            </select>
+          </SettingRow>
+          <SettingRow label={t('perf.memoryTrimEnabled')}>
+            <ToggleSwitch
+              ariaLabel={t('perf.memoryTrimEnabled')}
+              checked={Boolean(settings.eco.memoryTrimEnabled)}
+              onChange={(v) =>
+                void onRunUpdate(() =>
+                  api.performance.updateEcoPolicy({ memoryTrimEnabled: v })
+                )
+              }
+            />
+          </SettingRow>
+          <SettingRow label={t('perf.memoryUsageTargetLow')}>
+            <ToggleSwitch
+              ariaLabel={t('perf.memoryUsageTargetLow')}
+              checked={Boolean(settings.eco.memoryUsageTargetLow)}
+              onChange={(v) =>
+                void onRunUpdate(() =>
+                  api.performance.updateEcoPolicy({ memoryUsageTargetLow: v })
+                )
+              }
+            />
+          </SettingRow>
         </div>
       </SettingCard>
     </>

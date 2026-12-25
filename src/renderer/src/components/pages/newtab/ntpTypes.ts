@@ -19,7 +19,7 @@ export type BackdropId =
   | 'mesh-sunset'
   | 'minimal';
 
-export interface BackdropOption {
+interface BackdropOption {
   id: BackdropId;
   labelKey: string;
   label: string;
@@ -112,7 +112,6 @@ export const DIAL_COLORS = [
 export const QUICK_DIALS_KEY = 'aether.quickDials.v2';
 export const BACKDROP_KEY = 'aether.newtab.backdrop';
 export const IMPORT_CTA_DISMISSED_KEY = 'aether.newtab.importCtaDismissed';
-export const ONBOARDING_DISMISSED_KEY = 'aether.onboarding.dismissed';
 export const MAX_UPLOAD_WALLPAPER_BYTES = 2 * 1024 * 1024;
 
 export const DEFAULT_QUICK_DIALS: QuickDial[] = [

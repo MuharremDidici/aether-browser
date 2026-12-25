@@ -334,7 +334,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                 className="h-1.5 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
               >
                 <div
-                  className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left rtl:origin-right transition-transform duration-300"
+                  className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left rtl:origin-right transition-transform duration-ae-state"
                   style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                 />
               </div>

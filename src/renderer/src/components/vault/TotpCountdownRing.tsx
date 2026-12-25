@@ -71,7 +71,7 @@ export const TotpCountdownRing: React.FC<{
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
-          className="transition-[stroke-dashoffset] duration-300"
+          className="transition-[stroke-dashoffset] duration-ae-state"
         />
       </svg>
       <span

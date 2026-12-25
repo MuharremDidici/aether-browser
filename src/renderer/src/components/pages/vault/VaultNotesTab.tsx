@@ -5,7 +5,7 @@ import { useI18n } from '../../../i18n';
 import { EmptyState } from '../../ui/EmptyState';
 import { formatRelativeDays } from '../../vault/vaultUtils';
 
-export interface VaultNotesTabProps {
+interface VaultNotesTabProps {
   compact: boolean;
   notes: VaultEntrySummary[];
   search: string;

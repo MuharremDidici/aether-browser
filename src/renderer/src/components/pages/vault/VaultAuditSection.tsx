@@ -12,7 +12,7 @@ const VaultHealthPanel = lazy(() =>
   import('../../vault/VaultHealthPanel').then((m) => ({ default: m.VaultHealthPanel }))
 );
 
-export interface VaultAuditSectionProps {
+interface VaultAuditSectionProps {
   compact: boolean;
   entries: VaultEntrySummary[];
   health: VaultHealthReport | null;

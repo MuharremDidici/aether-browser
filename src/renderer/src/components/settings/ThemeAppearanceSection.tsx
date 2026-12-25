@@ -9,6 +9,7 @@ import type {
   StudioPaletteConfig,
 } from '@shared/types';
 import { translateCached, useI18n } from '../../i18n';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { BACKDROP_KEY, loadBackdrop } from '../pages/newtab/ntpTypes';
 import {
   applyAetherModsToDocument,
@@ -65,7 +66,11 @@ export const ThemeAppearanceSection: React.FC<{
     : wsAccentOverride
       ? ''
       : effectiveCustomHex;
-  const ecoReduced = shouldReduceMotionForEco(settings.eco.mode);
+  const ecoReduced = shouldReduceMotionForEco(
+    settings.eco.mode,
+    undefined,
+    settings.eco.reduceMotion
+  );
   const highContrast = Boolean(settings.highContrast);
   const wsThemeOverride = activeWorkspace?.themeOverride;
   const displayedTheme = wsThemeOverride
@@ -151,7 +156,7 @@ export const ThemeAppearanceSection: React.FC<{
         .then((list) => {
           if (active && Array.isArray(list)) setMods(list);
         })
-        .catch(() => {});
+        .catch((err) => logIgnoredError('ThemeAppearanceSection.listMods', err));
     }
     const unsub = api.on?.modsUpdated?.((next) => {
       if (active && Array.isArray(next)) setMods(next);

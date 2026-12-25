@@ -5,7 +5,7 @@ import { EmptyState } from '../../ui/EmptyState';
 import type { VaultAddressesController } from './useVaultAddresses';
 import { formatAddressSummary } from './vaultTypes';
 
-export interface VaultAddressesTabProps {
+interface VaultAddressesTabProps {
   compact: boolean;
   addresses: VaultAddressesController;
   onClearSearch: () => void;

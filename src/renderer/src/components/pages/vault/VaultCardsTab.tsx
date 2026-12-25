@@ -1,6 +1,7 @@
 import React from 'react';
 import { Copy, CreditCard, Edit2, Eye, EyeOff, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { tl, useI18n } from '../../../i18n';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { EmptyState } from '../../ui/EmptyState';
 import { detectCardBrand, type CardBrandKey } from '../../vault/vaultUtils';
 import type { VaultCardsController } from './useVaultCards';
@@ -22,7 +23,7 @@ const BRAND_BADGE_TONE: Record<CardBrandKey, string> = {
   generic: 'bg-[var(--aether-tonal-surface)] text-chrome-secondary',
 };
 
-export interface VaultCardsTabProps {
+interface VaultCardsTabProps {
   compact: boolean;
   cards: VaultCardsController;
   onClearSearch: () => void;
@@ -256,7 +257,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     void onCopySecret(loaded.cvc, t('vault.cardCvc'));
                   }
                 })
-                .catch(() => {});
+                .catch((err) => logIgnoredError('VaultCardsTab.copyFullField', err));
             };
 
             return (

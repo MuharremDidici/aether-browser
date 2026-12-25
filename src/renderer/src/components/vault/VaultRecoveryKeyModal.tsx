@@ -7,7 +7,7 @@ import { Checkbox } from '../Checkbox';
 import { ModalShell } from '../ModalShell';
 import { loadClipboardTimeoutSecs } from './vaultUtils';
 
-export interface VaultRecoveryKeyModalProps {
+interface VaultRecoveryKeyModalProps {
   open: boolean;
   recoveryKey: string;
   onConfirm: () => void;
@@ -21,25 +21,23 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
   const { t } = useI18n();
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
-  const [hasCopied, setHasCopied] = useState(false);
   const [hasDownloaded, setHasDownloaded] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
 
   useEffect(() => {
     setCopied(false);
-    setHasCopied(false);
     setHasDownloaded(false);
     setAcknowledged(false);
   }, [open, recoveryKey]);
 
-  const canConfirm = hasCopied || hasDownloaded || acknowledged;
+  // Clipboard auto-clears, so Copy alone must NOT unlock confirmation (UX-03).
+  const canConfirm = hasDownloaded || acknowledged;
 
   const handleCopy = async () => {
     const secs = loadClipboardTimeoutSecs();
     const ok = await clipboardAutoClear(recoveryKey, secs * 1000);
     if (ok) {
       setCopied(true);
-      setHasCopied(true);
       showToast(t('vault.clipboardCopiedAutoClear', { secs }), 'success');
       window.setTimeout(() => setCopied(false), 2000);
     } else {
@@ -89,7 +87,8 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
         <div className="rounded-ae-xl bg-tonal-surface border border-chrome p-4">
           <div
             data-testid="recovery-key-value"
-            className="font-mono text-subhead font-bold tracking-[0.06em] text-tonal-indigo break-all select-all text-center leading-relaxed"
+            dir="ltr"
+            className="font-mono text-subhead font-bold tracking-[0.06em] text-tonal-indigo break-all select-all text-center leading-relaxed [unicode-bidi:isolate]"
           >
             {recoveryKey}
           </div>
@@ -97,7 +96,10 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
 
         <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro leading-relaxed">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{t('vault.recoveryKeyWarning')}</span>
+          <div className="space-y-1">
+            <div>{t('vault.recoveryKeyWarning')}</div>
+            <div>{t('vault.recoveryKeyClipboardWarning')}</div>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -128,6 +130,12 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
           onChange={setAcknowledged}
           label={t('vault.recoveryKeyAckLabel')}
         />
+
+        {!canConfirm && (
+          <p className="text-micro text-chrome-muted text-center">
+            {t('vault.recoveryKeyConfirmHint')}
+          </p>
+        )}
 
         <button
           type="button"

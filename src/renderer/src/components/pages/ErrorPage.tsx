@@ -27,7 +27,7 @@ import { ModalShell } from '../ModalShell';
 
 export type ErrorKind = 'offline' | 'dns' | 'cert' | 'blocked' | 'generic';
 
-export interface ParsedErrorParams {
+interface ParsedErrorParams {
   targetUrl: string;
   kind: ErrorKind;
   code: string;
@@ -339,7 +339,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   className="h-1.5 rounded-full bg-tonal-surface overflow-hidden"
                 >
                   <div
-                    className="h-full w-full bg-tonal-teal origin-left rtl:origin-right transition-transform duration-300"
+                    className="h-full w-full bg-tonal-teal origin-left rtl:origin-right transition-transform duration-ae-state"
                     style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                   />
                 </div>

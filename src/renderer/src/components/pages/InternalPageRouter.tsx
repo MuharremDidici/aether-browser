@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { useI18n } from '../../i18n';
+import { useOptionalI18n } from '../../i18n';
 import type { SettingsSection } from './SettingsPage';
 
 const NewTabPage = lazy(() => import('./NewTabPage').then((m) => ({ default: m.NewTabPage })));
@@ -51,13 +51,8 @@ function parseSettingsSection(url: string): SettingsSection | undefined {
 }
 
 const PageFallback: React.FC = () => {
-  let label = 'Loading...';
-  try {
-    const { t } = useI18n();
-    label = t('common.loading');
-  } catch {
-    // Fallback cleanly if rendered outside I18nProvider in isolated tests
-  }
+  const i18n = useOptionalI18n();
+  const label = i18n ? i18n.t('common.loading') : 'Loading...';
   return (
     <div
       role="status"

@@ -4,6 +4,7 @@ import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { hasActiveFocusTrap } from '../../hooks/useFocusTrap';
 import { useI18n } from '../../i18n';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
 import { VaultRecoveryKeyModal } from '../vault/VaultRecoveryKeyModal';
 import { TotpCountdownRing } from '../vault/TotpCountdownRing';
@@ -319,7 +320,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   const handleOpenSite = useCallback(
     (safeUrl: string) => {
-      void api.tabs.create({ url: safeUrl }).catch(() => {
+      void api.tabs.create({ url: safeUrl }).catch((err) => {
+        logIgnoredError('VaultPage.openSite', err);
         showToast(t('common.actionFailed'), 'error');
       });
     },
@@ -472,6 +474,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               onChangeCapitalize={secrets.setGenCapitalize}
               onChangeIncludeNumber={secrets.setGenIncludeNumber}
               onGenerate={secrets.handleGenerate}
+              onUsePassword={(pwd) => {
+                secrets.applyPreviewToForm(pwd);
+                if (!showForm) setShowForm(true);
+              }}
               onCopy={(txt, lbl) => void secrets.copySecret(txt, lbl)}
               onClose={secrets.closeGenerator}
             />

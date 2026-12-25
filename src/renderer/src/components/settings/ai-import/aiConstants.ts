@@ -7,7 +7,7 @@ export const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: str
   custom: { endpoint: '', model: '' },
 };
 
-export interface UniversalImportSource {
+interface UniversalImportSource {
   id: string;
   name: string;
   kind: 'browser' | 'vault';

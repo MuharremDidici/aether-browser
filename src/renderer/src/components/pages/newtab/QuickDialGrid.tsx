@@ -534,7 +534,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               data-dial-id={dial.id}
               onPointerDown={(e) => startPointerDrag(e, dial)}
               className={`group relative rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface select-none transition-[background-color,transform,opacity] duration-ae-state ${
-                menuOpen ? 'z-20' : ''
+                menuOpen ? 'z-popover' : ''
               } ${
                 dragOverDialId === dial.id && draggedDialId !== dial.id
                   ? 'ring-2 ring-accent scale-[1.02]'

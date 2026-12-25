@@ -8,7 +8,7 @@ import {
 } from '../../vault/vaultUtils';
 import type { TranslateFn } from './vaultTypes';
 
-export interface UseVaultHealthParams {
+interface UseVaultHealthParams {
   api: AetherAPI;
   mountedRef: React.RefObject<boolean>;
   setActionError: (msg: string) => void;

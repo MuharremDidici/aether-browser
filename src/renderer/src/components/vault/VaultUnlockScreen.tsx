@@ -23,7 +23,7 @@ import { Checkbox } from '../Checkbox';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
 
-export interface VaultUnlockScreenProps {
+interface VaultUnlockScreenProps {
   isSetup: boolean;
   busy: boolean;
   lockoutSecs: number;
@@ -419,6 +419,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                   <input
                     ref={recoveryInputRef}
                     type="text"
+                    dir="ltr"
                     autoComplete="off"
                     spellCheck={false}
                     disabled={busy || lockoutSecs > 0}
@@ -426,7 +427,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                     onChange={(e) => setRecoveryKeyInput(e.target.value)}
                     placeholder={t('vault.recoveryKeyPlaceholder')}
                     aria-label={t('vault.recoveryKeyPlaceholder')}
-                    className="aether-input h-10 font-mono text-caption"
+                    className="aether-input h-10 font-mono text-caption [unicode-bidi:isolate]"
                   />
                   <button
                     type="submit"
@@ -524,6 +525,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                 <input
                   ref={recoveryInputRef}
                   type="text"
+                  dir="ltr"
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy || lockoutSecs > 0}
@@ -531,7 +533,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                   onChange={(e) => setRecoveryKeyInput(e.target.value)}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="aether-input h-10 font-mono text-caption"
+                  className="aether-input h-10 font-mono text-caption [unicode-bidi:isolate]"
                 />
                 <button
                   type="submit"

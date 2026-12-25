@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Activity, Gauge, Leaf, Moon, RefreshCw, Zap } from 'lucide-react';
 import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
+import { TelemetryDispatchContext } from '../../store/contexts';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { PageHeader } from '../ui/PageHeader';
 import { LiveMetricsSummary } from './performance/LiveMetricsSummary';
@@ -13,8 +15,26 @@ import { LiveTaskManager } from './performance/LiveTaskManager';
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const setMetrics = telemetryDispatch?.setMetrics;
   const { showToast } = useToast();
   const { t } = useI18n();
+
+  useEffect(() => {
+    let active = true;
+    const getMetricsFn = api.performance?.getMetrics;
+    if (typeof getMetricsFn !== 'function') return;
+    void getMetricsFn()
+      .then((m) => {
+        if (active && m && typeof setMetrics === 'function') {
+          setMetrics(m);
+        }
+      })
+      .catch((err) => logIgnoredError('PerformancePage.getMetrics', err));
+    return () => {
+      active = false;
+    };
+  }, [api, setMetrics]);
 
   const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
   const remoteLimiterRef = useRef<ResourceLimiterConfig>(remoteLimiter);
@@ -45,7 +65,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         inFlightCountRef.current += 1;
         void api.performance
           .updateLimiter(pending)
-          .catch(() => {})
+          .catch((err) => logIgnoredError('PerformancePage.flushLimiter', err))
           .finally(() => {
             inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
           });

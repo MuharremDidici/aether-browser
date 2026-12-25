@@ -89,8 +89,8 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
             { id: 'window.new', label: t('settings.scNewWindow') },
             { id: 'tab.close', label: t('settings.scCloseTab') },
             { id: 'tab.reopen', label: t('settings.scReopenTab') },
-            { id: 'tab.next', label: `${t('settings.scNextPrev')} (→)` },
-            { id: 'tab.prev', label: `${t('settings.scNextPrev')} (←)` },
+            { id: 'tab.next', label: t('settings.scNextTab') },
+            { id: 'tab.prev', label: t('settings.scPrevTab') },
             { id: 'tab.search', label: t('settings.scTabSearch') },
             { id: 'tab.visual-switcher', label: t('settings.scVisualSwitcher') },
             { id: 'tab.mute', label: t('settings.scMuteTab') },
@@ -318,6 +318,13 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
 
   return (
     <>
+      <div role="status" aria-live="polite" className="sr-only">
+        {recordingId
+          ? t('settings.shortcutRecordingLive', {
+              label: labelByActionId.get(recordingId) ?? recordingId,
+            })
+          : ''}
+      </div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <SectionTitle title={t('settings.shortcuts')} desc={t('settings.shortcutsDesc')} />
         {hasAnyOverride && (
@@ -341,7 +348,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('settings.scFilterPlaceholder')}
           aria-label={t('settings.scFilterPlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
+          className="flex-1 min-w-0 bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
         />
         {query && (
           <button
@@ -419,7 +426,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                               : isUnbound
                                 ? 'bg-[var(--aether-tonal-surface)] text-chrome-muted italic px-2.5'
                                 : isCustomized
-                                  ? 'bg-[var(--aether-tonal-teal-soft)]/50 hover:bg-[var(--aether-tonal-teal-soft)]'
+                                  ? 'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_50%,transparent)] hover:bg-[var(--aether-tonal-teal-soft)]'
                                   : 'bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)]'
                           }`}
                         >
@@ -478,7 +485,9 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
 
                     {disallowedHintId === sc.id && isRecording && (
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro">
-                        <span>{t('settings.shortcutPressKeys')} (Ctrl / Alt / F1–F12)</span>
+                        <span>
+                          {t('settings.shortcutPressKeys')} {t('settings.shortcutHintKeys')}
+                        </span>
                       </div>
                     )}
 

@@ -4,9 +4,10 @@ import type { AetherAPI } from '@shared/ipc';
 import type { VaultCard, VaultCardInput, VaultCardSummary } from '@shared/security-types';
 import { tl } from '../../../i18n';
 import type { VaultAutofillContextValue } from '../../../store/types';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import type { ShowToastFn, TranslateFn } from './vaultTypes';
 
-export interface UseVaultCardsParams {
+interface UseVaultCardsParams {
   api: AetherAPI;
   vaultAutofillRef: React.RefObject<VaultAutofillContextValue | null>;
   vaultCards: VaultCardSummary[];
@@ -166,7 +167,10 @@ export function useVaultCards({
         if (!loaded && mountedRef.current) {
           let verifyRequired = requireVerifyOnRevealRef.current;
           if (!verifyRequired && typeof api.vault.getStatus === 'function') {
-            const st = await api.vault.getStatus().catch(() => null);
+            const st = await api.vault.getStatus().catch((err) => {
+              logIgnoredError('useVaultCards.getStatus', err);
+              return null;
+            });
             if (st?.requireVerifyOnReveal && mountedRef.current) {
               verifyRequired = true;
               setRequireVerifyOnReveal(true);

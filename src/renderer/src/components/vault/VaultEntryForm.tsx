@@ -7,7 +7,7 @@ import { normalizeVaultOrigin, scorePasswordStrength } from './vaultUtils';
 
 export { normalizeVaultOrigin };
 
-export function isValidTotpInput(raw: string): boolean {
+function isValidTotpInput(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
   if (/^otpauth:\/\/totp\//i.test(trimmed)) {
@@ -23,7 +23,7 @@ export function isValidTotpInput(raw: string): boolean {
   return /^[A-Z2-7]{8,}=*$/i.test(cleaned);
 }
 
-export interface VaultEntryFormProps {
+interface VaultEntryFormProps {
   compact?: boolean;
   editId?: string;
   title: string;
@@ -420,7 +420,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 if (tagDraft.trim()) commitTags(tagDraft);
               }}
               placeholder={t('vault.tagsPlaceholder')}
-              className="flex-1 min-w-[120px] bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted py-0.5"
+              className="flex-1 min-w-[120px] bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted py-0.5"
             />
           </div>
         </div>

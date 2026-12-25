@@ -1,7 +1,11 @@
-import React from 'react';
-import { Check, Cloud, FolderOpen, Link2, RefreshCw, Send } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, Cloud, Copy, Eye, EyeOff, FolderOpen, Link2, RefreshCw, Send } from 'lucide-react';
 import type { ByocProvider, SyncTier } from '@shared/types';
+import { useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
+import { clipboardAutoClear } from '../../../utils/clipboard';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
+import { loadClipboardTimeoutSecs } from '../../vault/vaultUtils';
 import { Checkbox } from '../../Checkbox';
 import { SettingCard } from '../SettingsPrimitives';
 import { BYOC_PROVIDERS, type RelaySendTabItem } from './syncConstants';
@@ -105,8 +109,40 @@ export const SyncTierCard: React.FC<{
   onApplyByoc,
   onByocSyncNow,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const { showToast } = useToast();
+  const [revealRoomToken, setRevealRoomToken] = useState(false);
   const effectiveBusy = busyAction !== null;
+
+  const handleCopyValue = async (value: string, label: string, isSecret: boolean) => {
+    try {
+      let ok = false;
+      if (isSecret) {
+        ok = await clipboardAutoClear(value, loadClipboardTimeoutSecs() * 1000);
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      } else {
+        ok = await clipboardAutoClear(value, 0);
+      }
+      if (ok) {
+        showToast(t('sync.copiedValue', { label }), 'success');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    } catch (err) {
+      logIgnoredError('SyncTierCard.copyValue', err);
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const formattedExpiry = pairingExpiresAt
+    ? new Intl.DateTimeFormat(lang, {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }).format(new Date(pairingExpiresAt))
+    : null;
 
   const tierOptions = [
     {
@@ -175,11 +211,12 @@ export const SyncTierCard: React.FC<{
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="url"
+                  dir="ltr"
                   value={relayUrl}
                   onChange={(e) => onRelayUrlChange(e.target.value)}
-                  placeholder="https://relay.example.com (or http://127.0.0.1:8787)"
+                  placeholder={t('sync.relayUrlPlaceholder')}
                   aria-label={t('sync.relayUrlAria')}
-                  className="aether-input flex-1 text-caption font-mono"
+                  className="aether-input flex-1 text-caption font-mono [unicode-bidi:isolate]"
                 />
                 <button
                   type="button"
@@ -226,12 +263,23 @@ export const SyncTierCard: React.FC<{
             {pairingCode && (
               <div
                 data-testid="sync-pairing-code"
-                className="inline-flex items-center gap-2 px-3 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
+                className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
               >
-                <span className="break-all">{pairingCode}</span>
-                {pairingExpiresAt && (
-                  <span className="text-micro font-normal opacity-80 shrink-0">
-                    {new Date(pairingExpiresAt).toLocaleTimeString()}
+                <span dir="ltr" className="break-all [unicode-bidi:isolate]">
+                  {pairingCode}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t('sync.pairCodeCopy')}
+                  title={t('sync.pairCodeCopy')}
+                  onClick={() => void handleCopyValue(pairingCode, t('sync.pairCodeLabel'), false)}
+                  className="p-1 rounded-ae-sm hover:bg-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_14%,transparent)] shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                {formattedExpiry && (
+                  <span className="text-micro font-sans font-normal tracking-normal opacity-85 shrink-0">
+                    {t('sync.pairExpiresAt', { time: formattedExpiry })}
                   </span>
                 )}
               </div>
@@ -239,19 +287,58 @@ export const SyncTierCard: React.FC<{
           </div>
 
           {(pairingRoomId || pairingRoomToken || pairingMode) && (
-            <div className="text-micro font-mono text-chrome-muted flex flex-col gap-1">
-              <div className="flex flex-wrap gap-3">
+            <div className="text-micro font-mono text-chrome-muted flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-3">
                 {pairingRoomId && (
-                  <span>{t('sync.roomIdMeta', { id: pairingRoomId })}</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span dir="ltr" className="[unicode-bidi:isolate]">
+                      {t('sync.roomIdMeta', { id: pairingRoomId })}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t('sync.roomIdCopy')}
+                      title={t('sync.roomIdCopy')}
+                      onClick={() =>
+                        void handleCopyValue(pairingRoomId, t('sync.roomIdAria'), false)
+                      }
+                      className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
+                  </span>
                 )}
                 {pairingMode && (
                   <span>{t('sync.pairingModeMeta', { mode: pairingMode })}</span>
                 )}
               </div>
               {pairingRoomToken && (
-                <span className="break-all" data-testid="sync-pairing-room-token">
-                  Token: {pairingRoomToken}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="sync-pairing-room-token">
+                  <span dir="ltr" className="break-all [unicode-bidi:isolate]">
+                    {t('sync.roomTokenMeta', {
+                      token: revealRoomToken ? pairingRoomToken : '••••••••••••',
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
+                    title={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
+                    onClick={() => setRevealRoomToken((v) => !v)}
+                    className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                  >
+                    {revealRoomToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('sync.roomTokenCopy')}
+                    title={t('sync.roomTokenCopy')}
+                    onClick={() =>
+                      void handleCopyValue(pairingRoomToken, t('sync.roomTokenLabel'), true)
+                    }
+                    className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -261,34 +348,37 @@ export const SyncTierCard: React.FC<{
               <>
                 <input
                   type="text"
+                  dir="ltr"
                   value={joinRoomIdInput}
                   onChange={(e) => onJoinRoomIdChange(e.target.value.trim())}
                   placeholder={t('sync.roomIdPlaceholder')}
                   aria-label={t('sync.roomIdAria')}
-                  className="aether-input text-caption font-mono"
+                  className="aether-input text-caption font-mono [unicode-bidi:isolate]"
                 />
                 <input
                   type="password"
+                  dir="ltr"
                   autoComplete="off"
                   value={joinRoomTokenInput}
                   onChange={(e) => onJoinRoomTokenChange(e.target.value.trim())}
-                  placeholder="Room token"
-                  aria-label="Pairing room token"
-                  className="aether-input text-caption font-mono"
+                  placeholder={t('sync.roomTokenPlaceholder')}
+                  aria-label={t('sync.roomTokenAria')}
+                  className="aether-input text-caption font-mono [unicode-bidi:isolate]"
                 />
               </>
             )}
             <input
               type="text"
+              dir="ltr"
               value={joinCodeInput}
               onChange={(e) => onJoinCodeChange(e.target.value)}
               placeholder={
                 relayUrl.trim()
                   ? t('sync.pairJoinPlaceholder')
-                  : '256-bit recovery secret or >=12-char passphrase'
+                  : t('sync.pairCodePlaceholder')
               }
               aria-label={t('sync.pairCodeLabel')}
-              className="aether-input sm:col-span-2 text-body font-mono tracking-wider"
+              className="aether-input sm:col-span-2 text-body font-mono tracking-wider [unicode-bidi:isolate]"
             />
             <button
               type="submit"
@@ -308,11 +398,12 @@ export const SyncTierCard: React.FC<{
               <form onSubmit={onSendTab} className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="url"
+                  dir="ltr"
                   value={sendTabUrl}
                   onChange={(e) => onSendTabUrlChange(e.target.value)}
-                  placeholder="https://example.com"
+                  placeholder={t('sync.sendTabUrlPlaceholder')}
                   aria-label={t('sync.sendTabUrlAria')}
-                  className="aether-input flex-1 text-caption font-mono"
+                  className="aether-input flex-1 text-caption font-mono [unicode-bidi:isolate]"
                 />
                 <input
                   type="text"
@@ -388,14 +479,15 @@ export const SyncTierCard: React.FC<{
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   type="url"
+                  dir="ltr"
                   value={webdavUrl || byocPath}
                   onChange={(e) => {
                     onWebdavUrlChange(e.target.value);
                     onByocPathChange(e.target.value);
                   }}
-                  placeholder="https://cloud.example.com/remote.php/dav/files/user/Aether"
+                  placeholder={t('sync.webdavUrlPlaceholder')}
                   aria-label={t('sync.webdavUrlAria')}
-                  className="aether-input sm:col-span-2 text-caption font-mono"
+                  className="aether-input sm:col-span-2 text-caption font-mono [unicode-bidi:isolate]"
                 />
                 <input
                   type="text"
@@ -460,11 +552,12 @@ export const SyncTierCard: React.FC<{
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
+                dir="ltr"
                 value={byocPath}
                 onChange={(e) => onByocPathChange(e.target.value)}
-                placeholder="C:\\Users\\...\\OneDrive\\Apps\\Aether"
+                placeholder={t('sync.byocPathPlaceholder')}
                 aria-label={t('sync.byocProviderLabel')}
-                className="aether-input flex-1 text-caption font-mono"
+                className="aether-input flex-1 text-caption font-mono [unicode-bidi:isolate]"
               />
               <button
                 type="button"

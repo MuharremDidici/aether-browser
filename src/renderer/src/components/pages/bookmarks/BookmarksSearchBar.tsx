@@ -40,7 +40,7 @@ export const BookmarksSearchBar: React.FC<BookmarksSearchBarProps> = ({
           aria-label={t('bookmarks.searchPlaceholder')}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder={t('bookmarks.searchPlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-body outline-none placeholder:text-chrome-muted"
+          className="flex-1 min-w-0 bg-transparent text-body focus-visible:outline-none placeholder:text-chrome-muted"
         />
         {search && (
           <button

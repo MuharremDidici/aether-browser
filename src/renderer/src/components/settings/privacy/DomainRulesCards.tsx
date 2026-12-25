@@ -4,11 +4,13 @@ import type { ShieldConfig } from '@shared/security-types';
 import { useApi, usePermissionPrompt, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { clearNeverSaveOrigins, removeNeverSaveOrigin } from '../../vault/vaultUtils';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { SettingCard } from '../SettingsPrimitives';
 import { normalizeDomainInput } from './types';
 
 interface DomainRulesCardsProps {
   forgetfulDomains: string[];
+  customWhitelist: string[];
   customBlocklist: string[];
   neverSaveOrigins: string[];
   onUpdateShield: (patch: Partial<ShieldConfig>) => Promise<void>;
@@ -17,6 +19,7 @@ interface DomainRulesCardsProps {
 
 export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
   forgetfulDomains,
+  customWhitelist,
   customBlocklist,
   neverSaveOrigins,
   onUpdateShield,
@@ -29,8 +32,34 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
 
   const [forgetfulInput, setForgetfulInput] = useState('');
   const [forgetfulError, setForgetfulError] = useState('');
+  const [whitelistInput, setWhitelistInput] = useState('');
+  const [whitelistError, setWhitelistError] = useState('');
   const [customRule, setCustomRule] = useState('');
   const [blockRuleError, setBlockRuleError] = useState('');
+
+  const handleAddWhitelistSite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeDomainInput(whitelistInput);
+    if (!normalized) {
+      setWhitelistError(t('settings.whitelistPlaceholder'));
+      return;
+    }
+    setWhitelistError('');
+    if (customWhitelist.some((d) => d.trim().replace(/\.+$/, '').toLowerCase() === normalized)) {
+      setWhitelistInput('');
+      return;
+    }
+    try {
+      await api.security.updateShieldConfig({
+        customWhitelist: [...customWhitelist, normalized],
+      });
+      setWhitelistInput('');
+      onSettingSaved?.();
+      showToast(`${t('settings.whitelistTitle')}: ${normalized}`, 'shield');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    }
+  };
 
   const handleAddForgetfulDomain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,11 +150,65 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
                   onClick={() => {
                     void toggleForgetfulDomain(domain)
                       .then(() => onSettingSaved?.())
-                      .catch(() => {
+                      .catch((err) => {
+                        logIgnoredError('DomainRulesCards.toggleForgetfulDomain', err);
                         showToast(t('common.actionFailed'), 'error');
                       });
                   }}
                   className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ms-0.5"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </SettingCard>
+
+      <SettingCard title={t('settings.whitelistTitle')} description={t('settings.whitelistDesc')}>
+        <form onSubmit={handleAddWhitelistSite} className="space-y-1.5">
+          <div className="flex gap-2">
+            <input
+              aria-label={t('settings.whitelistTitle')}
+              value={whitelistInput}
+              onChange={(e) => {
+                setWhitelistInput(e.target.value);
+                if (whitelistError) setWhitelistError('');
+              }}
+              placeholder={t('settings.whitelistPlaceholder')}
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {t('common.add')}
+            </button>
+          </div>
+          {whitelistError && (
+            <p className="text-micro text-[var(--aether-danger-fg)]">{whitelistError}</p>
+          )}
+        </form>
+        {customWhitelist.length === 0 ? (
+          <p className="text-micro text-chrome-muted pt-1">{t('settings.whitelistEmpty')}</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5 pt-2">
+            {customWhitelist.map((site) => (
+              <span
+                key={site}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro font-mono"
+              >
+                <span dir="ltr" className="[unicode-bidi:isolate]">{site}</span>
+                <button
+                  type="button"
+                  aria-label={`${t('common.delete')} ${site}`}
+                  onClick={() =>
+                    void onUpdateShield({
+                      customWhitelist: customWhitelist.filter((x) => x !== site),
+                    })
+                  }
+                  className="p-0.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
                 >
                   <X className="w-3 h-3" />
                 </button>

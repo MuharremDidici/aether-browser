@@ -16,6 +16,7 @@ import type { InstalledExtension } from '@shared/types';
 import { useApi, useExtensions, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isSafeChromeImageSrc } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { EmptyState } from '../ui/EmptyState';
 import { PageHeader } from '../ui/PageHeader';
@@ -141,14 +142,14 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
-                  aria-label={`${t('vault.confirmDelete')} ${ext.name}`}
+                  aria-label={t('extensions.removeConfirm', { name: ext.name })}
                   onClick={() => {
                     setConfirmingRemove(false);
                     onRemove(ext.id);
                   }}
                   className="aether-btn-danger px-2.5 py-1.5 text-micro"
                 >
-                  {t('vault.confirmDelete')}
+                  {t('extensions.removeConfirm', { name: ext.name })}
                 </button>
                 <button
                   type="button"
@@ -173,6 +174,12 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
             )}
           </div>
         </div>
+
+        {confirmingRemove && (
+          <p role="alert" className="text-micro text-status-danger-fg bg-status-danger-bg border border-status-danger-border rounded-ae-lg px-3 py-2">
+            {t('extensions.removeConfirmDesc')}
+          </p>
+        )}
 
         <div className="pt-2.5 border-t border-chrome flex items-center gap-1.5 flex-wrap">
           <span className="text-micro font-semibold text-chrome-muted me-1">
@@ -313,7 +320,7 @@ export const ExtensionsPage: React.FC = () => {
     try {
       if (typeof api.extensions?.pin === 'function') {
         await api.extensions.pin(id, pinned);
-        await refreshExtensions().catch(() => {});
+        await refreshExtensions().catch((err) => logIgnoredError('ExtensionsPage.refreshExtensions', err));
       }
     } catch {
       setPinOverrides((prev) => {
@@ -452,7 +459,7 @@ export const ExtensionsPage: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('common.search')}
-            className="flex-1 min-w-0 bg-transparent text-body text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
           />
         </div>
 
