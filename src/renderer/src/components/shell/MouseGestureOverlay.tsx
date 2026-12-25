@@ -230,7 +230,7 @@ export const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.me
           <svg
             data-testid="gesture-trail-svg"
             aria-hidden="true"
-            className="fixed inset-0 w-full h-full pointer-events-none z-popover"
+            className="fixed inset-0 w-full h-full pointer-events-none z-chromeOverlay"
           >
             <polyline
               fill="none"
@@ -246,7 +246,7 @@ export const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.me
         {gestureHud && (
           <div
             data-aether-cutout="true"
-            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-modal px-4 py-2 rounded-ae-2xl bg-chrome-surface border border-accent text-body font-semibold text-chrome pointer-events-none"
+            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-chromeOverlay px-4 py-2 rounded-ae-2xl bg-chrome-surface border border-accent text-body font-semibold text-chrome pointer-events-none"
           >
             {gestureHud}
           </div>
