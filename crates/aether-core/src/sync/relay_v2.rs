@@ -41,7 +41,9 @@ use super::crypto::{
     constant_time_eq, derive_sync_subkeys, hkdf_sha256_expand, hkdf_sha256_extract,
     validate_sync_kdf_meta,
 };
-use super::delta_v2::{validate_pairing_code, SendTabPayload, CROCKFORD_BASE32_ALPHABET};
+#[cfg(test)]
+use super::delta_v2::validate_pairing_code;
+use super::delta_v2::{SendTabPayload, CROCKFORD_BASE32_ALPHABET};
 use super::persistence::hex_encode_bytes;
 use super::sanitize::is_safe_synced_url;
 use super::types::{SyncKdfMeta, ValidatedSyncEndpoint};
@@ -59,6 +61,7 @@ const MAX_RELAY_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RELAY_PAIR_MSG_BYTES: usize = 64 * 1024;
 const MAX_RELAY_SEND_TAB_BYTES: usize = 128 * 1024;
 const PAIRING_BUNDLE_VERSION: u32 = 1;
+#[cfg(test)]
 const PAIRING_ENVELOPE_VERSION: u32 = 1;
 
 fn is_loopback_hostname(host: &str) -> bool {
@@ -256,6 +259,7 @@ pub struct PairingKeyBundle {
     pub created_at_ms: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SealedPairingEnvelope {
@@ -264,6 +268,7 @@ struct SealedPairingEnvelope {
     ciphertext_b64: String,
 }
 
+#[cfg(test)]
 fn derive_pairing_room_key(
     normalized_code: &str,
     room_id: &str,
@@ -282,11 +287,13 @@ fn derive_pairing_room_key(
     Ok(key)
 }
 
+#[cfg(test)]
 fn pairing_room_aad(room_id: &str, normalized_code: &str) -> Vec<u8> {
     format!("aether-sync:v2:pair-room-aad:{room_id}:{normalized_code}").into_bytes()
 }
 
 /// Encrypts a [`PairingKeyBundle`] for opaque transit through `/v2/pair/{room_id}/msg`.
+#[cfg(test)]
 pub fn seal_pairing_bundle(
     bundle: &PairingKeyBundle,
     pairing_code: &str,
@@ -343,6 +350,7 @@ pub fn seal_pairing_bundle(
 }
 
 /// Decrypts and validates an opaque pairing mailbox payload into a [`PairingKeyBundle`].
+#[cfg(test)]
 pub fn open_pairing_bundle(
     payload_b64: &str,
     pairing_code: &str,

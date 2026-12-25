@@ -422,7 +422,7 @@ impl ByocSyncTransport for ByocWebDavTransport {
     }
 }
 
-fn extract_webdav_hrefs(xml: &str) -> Vec<String> {
+pub fn extract_webdav_hrefs(xml: &str) -> Vec<String> {
     let mut hrefs = Vec::new();
     let lower = xml.to_ascii_lowercase();
     let mut cursor = 0usize;

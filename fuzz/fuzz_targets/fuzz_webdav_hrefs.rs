@@ -1,15 +1,11 @@
 #![no_main]
 
-//! Fuzz target for `aether-core::byoc_sync::webdav` and BYOC path validation APIs.
-//!
-//! Note: `extract_webdav_hrefs` is currently private (`fn`) inside
-//! `crates/aether-core/src/byoc_sync/webdav.rs`, so this target exercises the nearest
-//! public WebDAV/BYOC wrappers (`ByocWebDavTransport::validate_url_syntax`,
-//! `ByocWebDavTransport::new` with proxy mode to skip DNS, and canonical path formatters).
+//! Fuzz target for `aether-core::byoc_sync::webdav` (`extract_webdav_hrefs`, URL validation)
+//! and BYOC canonical path validation APIs.
 
 use aether_core::byoc_sync::{
-    format_byoc_checkpoint_rel_path, format_byoc_delta_rel_path, format_hlc_filename_part,
-    ByocWebDavAuth, ByocWebDavTransport,
+    extract_webdav_hrefs, format_byoc_checkpoint_rel_path, format_byoc_delta_rel_path,
+    format_hlc_filename_part, ByocWebDavAuth, ByocWebDavTransport,
 };
 use aether_core::sync::HlcTimestamp;
 use libfuzzer_sys::fuzz_target;
@@ -17,6 +13,16 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     let input = String::from_utf8_lossy(data);
     let trimmed = input.trim();
+
+    let hrefs = extract_webdav_hrefs(&input);
+    for href in &hrefs {
+        assert!(!href.is_empty(), "extracted WebDAV href must be non-empty");
+        assert_eq!(href, href.trim(), "extracted WebDAV href must be trimmed");
+        assert!(
+            href.len() <= input.len(),
+            "extracted WebDAV href cannot exceed XML input length"
+        );
+    }
 
     if let Ok(normalized) = ByocWebDavTransport::validate_url_syntax(trimmed) {
         let lower = normalized.to_ascii_lowercase();

@@ -47,6 +47,7 @@ const DEFAULT_MAX_DELTA_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_SEND_TAB_BYTES = 64 * 1024;
 const DEFAULT_MAX_SEND_TAB_INBOX = 100;
+const BROADCAST_SEND_TAB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_OPEN_NAMESPACES = 1000;
 const DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS = 30 * 24 * 60 * 60;
 const NAMESPACE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
@@ -1346,6 +1347,13 @@ async function handlePostSendTab(
     .bind(ns, seq, itemId, targetDeviceId, payloadJson, nowMs)
     .run();
 
+  const broadcastCutoffMs = nowMs - BROADCAST_SEND_TAB_TTL_MS;
+  await env.SYNC_DB.prepare(
+    "DELETE FROM send_tab_inbox WHERE namespace_id = ? AND target_device_id IS NULL AND created_at_ms < ?",
+  )
+    .bind(ns, broadcastCutoffMs)
+    .run();
+
   const maxInbox = parsePositiveInt(env.MAX_SEND_TAB_INBOX, DEFAULT_MAX_SEND_TAB_INBOX);
   await env.SYNC_DB.prepare(
     `DELETE FROM send_tab_inbox
@@ -1371,37 +1379,51 @@ async function querySendTabRows(
   sinceSeq: number,
   targetDevice: string | null,
   consume: boolean,
+  nowMs: number,
 ): Promise<SendTabRow[]> {
+  const broadcastCutoffMs = nowMs - BROADCAST_SEND_TAB_TTL_MS;
+  await env.SYNC_DB.prepare(
+    "DELETE FROM send_tab_inbox WHERE namespace_id = ? AND target_device_id IS NULL AND created_at_ms < ?",
+  )
+    .bind(ns, broadcastCutoffMs)
+    .run();
+
   if (!consume) {
     const { results } = targetDevice
       ? await env.SYNC_DB.prepare(
           `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
            FROM send_tab_inbox
-           WHERE namespace_id = ? AND seq > ? AND (target_device_id IS NULL OR target_device_id = ?)
+           WHERE namespace_id = ? AND seq > ? AND (
+             (target_device_id IS NULL AND created_at_ms >= ?)
+             OR target_device_id = ?
+           )
            ORDER BY seq ASC`,
         )
-          .bind(ns, sinceSeq, targetDevice)
+          .bind(ns, sinceSeq, broadcastCutoffMs, targetDevice)
           .all<SendTabRow>()
       : await env.SYNC_DB.prepare(
           `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
            FROM send_tab_inbox
-           WHERE namespace_id = ? AND seq > ?
+           WHERE namespace_id = ? AND seq > ? AND (
+             target_device_id IS NOT NULL
+             OR created_at_ms >= ?
+           )
            ORDER BY seq ASC`,
         )
-          .bind(ns, sinceSeq)
+          .bind(ns, sinceSeq, broadcastCutoffMs)
           .all<SendTabRow>();
     return results;
   }
 
-  // Never delete broadcast rows (target_device_id IS NULL) on per-device consume=true;
-  // rely on since_seq + maxInbox cap / TTL so every paired device receives broadcasts.
+  // Never delete fresh broadcast rows (target_device_id IS NULL) on per-device consume=true;
+  // rely on since_seq + maxInbox cap + 7-day TTL so every paired device receives broadcasts.
   const { results: broadcasts } = await env.SYNC_DB.prepare(
     `SELECT seq, item_id, target_device_id, payload_json, created_at_ms
      FROM send_tab_inbox
-     WHERE namespace_id = ? AND seq > ? AND target_device_id IS NULL
+     WHERE namespace_id = ? AND seq > ? AND target_device_id IS NULL AND created_at_ms >= ?
      ORDER BY seq ASC`,
   )
-    .bind(ns, sinceSeq)
+    .bind(ns, sinceSeq, broadcastCutoffMs)
     .all<SendTabRow>();
 
   // Atomic consume via SQLite/D1 DELETE ... RETURNING for targeted rows only.
@@ -1480,7 +1502,7 @@ async function handleGetSendTab(
   const targetDevice = url.searchParams.get("target_device_id")?.trim() ?? null;
   const consume = url.searchParams.get("consume") === "true";
 
-  const results = await querySendTabRows(env, ns, sinceSeq, targetDevice, consume);
+  const results = await querySendTabRows(env, ns, sinceSeq, targetDevice, consume, nowMs);
 
   const items: Array<{
     seq: number;

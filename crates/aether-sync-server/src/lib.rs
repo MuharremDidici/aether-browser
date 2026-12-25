@@ -31,6 +31,7 @@ use tokio::io::BufReader;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex, RwLock, Semaphore};
 
+pub use http_proto::parse_http_head_for_fuzz;
 use http_proto::{
     extract_bearer_token, json_error, json_resp, max_body_limit_for_route, read_http_body,
     read_http_request_head, write_http_response, HttpResponse, ParsedRequest, ParsedRequestHead,
@@ -149,7 +150,11 @@ impl SyncServerState {
         if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
             buckets.retain(|_, (ws, _)| now_ms.saturating_sub(*ws) < window_ms && now_ms >= *ws);
             if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
-                if let Some(oldest) = buckets.keys().next().copied() {
+                if let Some(oldest) = buckets
+                    .iter()
+                    .min_by_key(|(_, (ws, _))| *ws)
+                    .map(|(&ip, _)| ip)
+                {
                     buckets.remove(&oldest);
                 }
             }
@@ -281,11 +286,21 @@ impl SyncServerState {
         let presented_mac =
             self.hmac_hex(format!("aether-sync:v2:bearer:{ns}:{bearer}").as_bytes());
         let existing_lock = { self.ns_locks.read().await.get(ns).cloned() };
+        let meta_path = self.ns_meta_path(ns);
+        let load_meta_async = move || async move {
+            tokio::task::spawn_blocking(move || {
+                let raw = fs::read(meta_path).ok()?;
+                serde_json::from_slice::<NamespaceMeta>(&raw).ok()
+            })
+            .await
+            .ok()
+            .flatten()
+        };
         let meta = if let Some(lock) = existing_lock {
             let _guard = lock.lock().await;
-            self.load_ns_meta(ns)
+            load_meta_async().await
         } else {
-            self.load_ns_meta(ns)
+            load_meta_async().await
         };
 
         if let Some(meta) = meta {

@@ -211,23 +211,16 @@ fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid Content-Length header"))
 }
 
-pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<Option<ParsedRequestHead>, HttpResponse> {
-    // Enforce ONE total deadline across the entire request line + all headers to stop Slowloris.
-    let deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
-    let Some(raw_request_line) =
-        read_bounded_line_until(reader, MAX_HEADER_BYTES, deadline).await?
-    else {
-        return Ok(None);
-    };
+fn parse_request_line_bytes(
+    raw_request_line: &[u8],
+) -> Result<(Method, String, bool), HttpResponse> {
     if !raw_request_line.ends_with(b"\n") {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "incomplete HTTP request line",
         ));
     }
-    let request_line = std::str::from_utf8(&raw_request_line)
+    let request_line = std::str::from_utf8(raw_request_line)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in request line"))?;
 
     let trimmed_line = request_line.trim_end_matches(['\r', '\n']);
@@ -250,6 +243,149 @@ pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
 
     let method = Method::from_bytes(method_str.as_bytes())
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid HTTP method"))?;
+    Ok((method, target.to_string(), version == "HTTP/1.0"))
+}
+
+fn append_header_line(raw_line: &[u8], headers: &mut HeaderMap) -> Result<bool, HttpResponse> {
+    if !raw_line.ends_with(b"\n") {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "incomplete HTTP header line",
+        ));
+    }
+    let line = std::str::from_utf8(raw_line)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in headers"))?;
+    let clean = line.trim_end_matches(['\r', '\n']);
+    if clean.is_empty() {
+        return Ok(true);
+    }
+    let (k, v) = clean
+        .split_once(':')
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "malformed header line"))?;
+    let name = HeaderName::from_bytes(k.as_bytes())
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header name"))?;
+    let val = HeaderValue::from_str(v.trim())
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header value"))?;
+    headers.append(name, val);
+    Ok(false)
+}
+
+fn finalize_parsed_head(
+    method: Method,
+    target: &str,
+    is_http10: bool,
+    headers: HeaderMap,
+) -> Result<ParsedRequestHead, HttpResponse> {
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), parse_query_params(q)),
+        None => (target.to_string(), HashMap::new()),
+    };
+
+    let content_length = parse_content_length(&headers)?;
+
+    let conn_hdr = headers
+        .get(http::header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase());
+    let keep_alive = if is_http10 {
+        conn_hdr.as_deref() == Some("keep-alive")
+    } else {
+        conn_hdr.as_deref() != Some("close")
+    };
+
+    Ok(ParsedRequestHead {
+        method,
+        path,
+        query,
+        headers,
+        content_length,
+        keep_alive,
+    })
+}
+
+/// Pure in-memory HTTP/1.1 request-head parser entry point for fuzzing (`libfuzzer-sys`).
+/// Exercises the exact request-line, header, `Content-Length`, query-string, bearer-token,
+/// and path-segment validation logic without opening sockets or touching disk.
+pub fn parse_http_head_for_fuzz(raw: &[u8]) -> Result<Option<(String, String, usize)>, u16> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut cursor = 0usize;
+    let take_line = |pos: &mut usize, max_bytes: usize| -> Result<Option<&[u8]>, u16> {
+        if *pos >= raw.len() {
+            return Ok(None);
+        }
+        let slice = &raw[*pos..];
+        let take = match slice.iter().position(|&b| b == b'\n') {
+            Some(i) => i + 1,
+            None => {
+                if slice.len() > max_bytes {
+                    return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.as_u16());
+                }
+                slice.len()
+            }
+        };
+        if take > max_bytes {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.as_u16());
+        }
+        *pos += take;
+        Ok(Some(&slice[..take]))
+    };
+
+    let Some(req_line) = take_line(&mut cursor, MAX_HEADER_BYTES)? else {
+        return Ok(None);
+    };
+    let (method, target, is_http10) =
+        parse_request_line_bytes(req_line).map_err(|e| e.status.as_u16())?;
+    let mut headers = HeaderMap::new();
+    let mut header_bytes = req_line.len();
+    let mut header_count = 0usize;
+    loop {
+        let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
+        if remaining == 0 {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.as_u16());
+        }
+        let Some(raw_line) = take_line(&mut cursor, remaining)? else {
+            return Err(StatusCode::BAD_REQUEST.as_u16());
+        };
+        header_bytes = header_bytes.saturating_add(raw_line.len());
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.as_u16());
+        }
+        if append_header_line(raw_line, &mut headers).map_err(|e| e.status.as_u16())? {
+            break;
+        }
+    }
+    let head = finalize_parsed_head(method, &target, is_http10, headers)
+        .map_err(|e| e.status.as_u16())?;
+    let _ = extract_bearer_token(&head.headers);
+    if let Some(rest) = head.path.strip_prefix("/v2/pair/") {
+        let room = rest.strip_suffix("/msg").unwrap_or(rest);
+        let _ = crate::storage::validate_path_segment(room);
+    } else if let Some(rest) = head.path.strip_prefix("/v2/ns/") {
+        if let Some((ns, _)) = rest.split_once('/') {
+            let _ = crate::storage::validate_path_segment(ns);
+        }
+    }
+    Ok(Some((
+        head.method.as_str().to_string(),
+        head.path,
+        head.content_length,
+    )))
+}
+
+pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> Result<Option<ParsedRequestHead>, HttpResponse> {
+    // Enforce ONE total deadline across the entire request line + all headers to stop Slowloris.
+    let deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
+    let Some(raw_request_line) =
+        read_bounded_line_until(reader, MAX_HEADER_BYTES, deadline).await?
+    else {
+        return Ok(None);
+    };
+    let (method, target, is_http10) = parse_request_line_bytes(&raw_request_line)?;
 
     let mut headers = HeaderMap::new();
     let mut header_bytes = raw_request_line.len();
@@ -268,12 +404,6 @@ pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
                 "unexpected EOF in HTTP headers",
             ));
         };
-        if !raw_line.ends_with(b"\n") {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "incomplete HTTP header line",
-            ));
-        }
         header_bytes = header_bytes.saturating_add(raw_line.len());
         header_count += 1;
         if header_count > MAX_HEADER_COUNT {
@@ -282,47 +412,12 @@ pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
                 "headers too large",
             ));
         }
-        let line = std::str::from_utf8(&raw_line)
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in headers"))?;
-        let clean = line.trim_end_matches(['\r', '\n']);
-        if clean.is_empty() {
+        if append_header_line(&raw_line, &mut headers)? {
             break;
         }
-        let (k, v) = clean
-            .split_once(':')
-            .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "malformed header line"))?;
-        let name = HeaderName::from_bytes(k.as_bytes())
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header name"))?;
-        let val = HeaderValue::from_str(v.trim())
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header value"))?;
-        headers.append(name, val);
     }
 
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), parse_query_params(q)),
-        None => (target.to_string(), HashMap::new()),
-    };
-
-    let content_length = parse_content_length(&headers)?;
-
-    let conn_hdr = headers
-        .get(http::header::CONNECTION)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase());
-    let keep_alive = if version == "HTTP/1.0" {
-        conn_hdr.as_deref() == Some("keep-alive")
-    } else {
-        conn_hdr.as_deref() != Some("close")
-    };
-
-    Ok(Some(ParsedRequestHead {
-        method,
-        path,
-        query,
-        headers,
-        content_length,
-        keep_alive,
-    }))
+    finalize_parsed_head(method, &target, is_http10, headers).map(Some)
 }
 
 pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
@@ -531,5 +626,22 @@ mod tests {
         assert_eq!(head.method, Method::PUT);
         assert_eq!(head.path, "/v2/ns/test_ns/checkpoint");
         assert_eq!(head.content_length, 33_554_432);
+    }
+
+    #[test]
+    fn parse_http_head_for_fuzz_exercises_valid_and_invalid_inputs() {
+        assert_eq!(parse_http_head_for_fuzz(b""), Ok(None));
+        let ok = parse_http_head_for_fuzz(
+            b"POST /v2/ns/ns_valid_1/deltas?limit=5 HTTP/1.1\r\nAuthorization: Bearer tok\r\nContent-Length: 12\r\n\r\n",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.0, "POST");
+        assert_eq!(ok.1, "/v2/ns/ns_valid_1/deltas");
+        assert_eq!(ok.2, 12);
+        assert_eq!(
+            parse_http_head_for_fuzz(b"BAD\r\n\r\n"),
+            Err(StatusCode::BAD_REQUEST.as_u16())
+        );
     }
 }

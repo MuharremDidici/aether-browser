@@ -882,6 +882,7 @@ pub(crate) fn switch_mode_off_lock(
     let effective_require_hw = req.require_hardware_hello.unwrap_or(existing_require_hw);
 
     // Step 2: non-destructively re-key to target mode.
+    let mut verify_os_opt = Some(verify_os);
     let mut recovery_key: Option<String> = None;
     let switch_res: Result<(), String> = (|| -> Result<(), String> {
         match req.target_mode.as_str() {
@@ -905,7 +906,8 @@ pub(crate) fn switch_mode_off_lock(
                 Ok(())
             }
             crate::vault_hello::PROTECTION_MODE_DEVICE_HELLO => {
-                if verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+                let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                if verify() != crate::vault_hello::HelloVerificationOutcome::Verified {
                     return Err("Windows Hello verification failed or is unavailable.".to_string());
                 }
                 let (new_key, new_salt, new_kdf) =
@@ -935,6 +937,23 @@ pub(crate) fn switch_mode_off_lock(
                 Ok(())
             }
             crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD => {
+                let must_verify_leave = requires_verify_before_leaving_device_seamless(
+                    &profile_dir,
+                    &current_mode,
+                    &req.target_mode,
+                    existing_salt.as_deref(),
+                );
+                let mut verified_once = false;
+                if must_verify_leave {
+                    let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                    if verify() != crate::vault_hello::HelloVerificationOutcome::Verified {
+                        return Err(
+                            "Identity verification required to switch away from device-seamless mode."
+                                .to_string(),
+                        );
+                    }
+                    verified_once = true;
+                }
                 let (new_key, new_kdf) =
                     aether_vault::PasswordVault::derive_new_master_key(&req.new_password)?;
                 aether_vault::zeroize_string(&mut req.new_password);
@@ -942,9 +961,17 @@ pub(crate) fn switch_mode_off_lock(
                 let hello_path = crate::vault_hello::hello_file_path(&profile_dir);
                 let prev_hello_bytes = std::fs::read(&hello_path).ok();
                 let mut sealed_hello = false;
-                if req.enable_hello
-                    && verify_os() == crate::vault_hello::HelloVerificationOutcome::Verified
-                {
+                let hello_verified = if req.enable_hello {
+                    if verified_once {
+                        true
+                    } else {
+                        let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                        verify() == crate::vault_hello::HelloVerificationOutcome::Verified
+                    }
+                } else {
+                    false
+                };
+                if hello_verified {
                     if let Some(salt) = new_kdf.salt_bytes() {
                         match crate::vault_hello::seal_hello_key_with_policy(
                             &profile_dir,
@@ -1171,4 +1198,115 @@ pub(crate) fn export_passwords_with(
     });
     aether_vault::zeroize_string(&mut content);
     payload
+}
+
+pub(crate) fn requires_verify_before_leaving_device_seamless(
+    profile_dir: &Path,
+    current_mode: &str,
+    target_mode: &str,
+    existing_salt: Option<&[u8]>,
+) -> bool {
+    current_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
+        && target_mode == crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD
+        && crate::vault_hello::require_verify_on_reveal_for_vault(profile_dir, existing_salt)
+}
+
+#[cfg(test)]
+mod sec05_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn switching_device_seamless_with_verify_on_reveal_to_master_requires_os_verify_once() {
+        let dir = std::env::temp_dir().join(format!("aether-sec05-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("vault.json");
+        let vault = std::sync::Arc::new(std::sync::Mutex::new(aether_vault::PasswordVault::new(
+            vault_path,
+        )));
+        let kdf_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let write_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let setup = setup_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            15,
+            VaultSetupModeRequest {
+                mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                master_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: true,
+                require_hardware_hello: false,
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(setup.ok, "setup failed: {:?}", setup.error);
+
+        let salt = vault.lock().unwrap().kdf_salt();
+        assert!(requires_verify_before_leaving_device_seamless(
+            &dir,
+            crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS,
+            crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD,
+            salt.as_deref(),
+        ));
+
+        // Canceled OS verification must refuse switch to master-password.
+        let denied = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD.into(),
+                current_password: String::new(),
+                new_password: "StrongMasterPassword#2026".into(),
+                enable_hello: true,
+                require_verify_on_reveal: None,
+                require_hardware_hello: None,
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Canceled,
+        );
+        assert!(!denied.ok);
+        assert_eq!(
+            denied.status.protection_mode.as_deref(),
+            Some(crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS)
+        );
+        assert!(denied
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Identity verification required")));
+
+        // Verified outcome succeeds and is reused when enable_hello=true (only 1 prompt).
+        let calls = AtomicUsize::new(0);
+        let allowed = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD.into(),
+                current_password: String::new(),
+                new_password: "StrongMasterPassword#2026".into(),
+                enable_hello: true,
+                require_verify_on_reveal: None,
+                require_hardware_hello: None,
+            },
+            || {
+                calls.fetch_add(1, Ordering::AcqRel);
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            },
+        );
+        assert!(allowed.ok, "allowed switch failed: {:?}", allowed.error);
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(
+            allowed.status.protection_mode.as_deref(),
+            Some(crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

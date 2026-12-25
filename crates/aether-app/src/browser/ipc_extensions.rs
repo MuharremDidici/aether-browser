@@ -10,14 +10,16 @@ use aether_core::models::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tao::window::Window;
 use uuid::Uuid;
 
 const MAX_ARCHIVE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const PROVENANCE_FILE_NAME: &str = ".provenance.json";
+const PICKER_TOKEN_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,15 +29,28 @@ struct ExtensionProvenance {
     publisher_key_hash: Option<String>,
 }
 
-static PICKER_AUTHORIZED_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static PICKER_AUTHORIZED_PATHS: LazyLock<Mutex<HashMap<PathBuf, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn authorize_picker_path(path: &Path) {
+fn authorize_picker_path_at(path: &Path, now: Instant) {
     if let Ok(canon) = std::fs::canonicalize(path) {
-        if let Ok(mut set) = PICKER_AUTHORIZED_PATHS.lock() {
-            set.insert(canon);
+        if let Ok(mut map) = PICKER_AUTHORIZED_PATHS.lock() {
+            map.retain(|_, &mut expires_at| expires_at > now);
+            map.insert(canon, now + PICKER_TOKEN_TTL);
         }
     }
+}
+
+fn authorize_picker_path(path: &Path) {
+    authorize_picker_path_at(path, Instant::now());
+}
+
+fn consume_picker_authorization(canon: &Path, now: Instant) -> bool {
+    let Ok(mut map) = PICKER_AUTHORIZED_PATHS.lock() else {
+        return false;
+    };
+    map.retain(|_, &mut expires_at| expires_at > now);
+    map.remove(canon).is_some_and(|exp| exp > now)
 }
 
 fn is_unc_or_network_path(raw: &str) -> bool {
@@ -72,17 +87,11 @@ pub(crate) fn validate_extension_source_path(
     if is_unc_or_network_path(&canon_str) {
         return Err("Refusing to install extension resolving to a network/UNC path".to_string());
     }
-    if !from_picker {
-        let picker_ok = PICKER_AUTHORIZED_PATHS
-            .lock()
-            .ok()
-            .is_some_and(|set| set.contains(&canon));
-        let has_parent_traversal = path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir));
-        if !picker_ok && has_parent_traversal {
-            return Err("Refusing extension path containing '..' traversal".to_string());
-        }
+    if !from_picker && !consume_picker_authorization(&canon, Instant::now()) {
+        return Err(
+            "Extension source path was not authorized by a recent native file/folder picker"
+                .to_string(),
+        );
     }
     if is_archive {
         if !canon.is_file() {
@@ -424,6 +433,12 @@ pub(crate) fn install_archive_into_root(
                 final_dir.display()
             ));
         }
+        if existing_prov.is_none() && existing_chromium_id.is_some() && !incoming_crx_signed {
+            let _ = remove_dir_all_with_retry(&staging, "legacy unsigned overwrite blocked");
+            return Err(format!(
+                "Refusing to overwrite legacy Chromium-ID extension '{id}' lacking provenance with an unsigned archive"
+            ));
+        }
         if let Err(err) = remove_dir_all_with_retry(&final_dir, "replace existing extension") {
             let _ = remove_dir_all_with_retry(&staging, "rollback staging after replace failure");
             return Err(err);
@@ -443,7 +458,8 @@ pub(crate) fn install_archive_into_root(
             publisher_key_hash: incoming_publisher_key_hash,
         },
     ) {
-        eprintln!("[aether-extensions] warning: {err}");
+        let _ = remove_dir_all_with_retry(&final_dir, "rollback after provenance save failure");
+        return Err(err);
     }
 
     Ok(manifest_to_installed_extension(
@@ -1369,18 +1385,93 @@ mod tests {
         let prov_err = install_archive_into_root(&fake_zip_path, &root).unwrap_err();
         assert!(prov_err.contains("CRX-signed"));
 
-        // 4. Source path validator rejects UNC paths, traversal, and non-archive extensions.
+        // 4. Source path validator rejects UNC paths, raw IPC paths without picker token, and non-archive extensions.
         assert!(super::validate_extension_source_path(r"\\evil-server\share\ext.crx", true, false).is_err());
         assert!(super::validate_extension_source_path("bad\0path.zip", true, false).is_err());
         let txt_path = base.join("not-an-ext.txt");
         std::fs::write(&txt_path, b"hi").unwrap();
         assert!(
-            super::validate_extension_source_path(&txt_path.to_string_lossy(), true, false).is_err()
+            super::validate_extension_source_path(&txt_path.to_string_lossy(), true, true).is_err()
         );
+        // Raw IPC path without picker authorization MUST be rejected.
+        assert!(
+            super::validate_extension_source_path(&fake_zip_path.to_string_lossy(), true, false)
+                .is_err()
+        );
+        // Valid picker token authorizes exactly ONE non-picker call (consumed on use).
+        super::authorize_picker_path(&fake_zip_path);
         assert!(
             super::validate_extension_source_path(&fake_zip_path.to_string_lossy(), true, false)
                 .is_ok()
         );
+        assert!(
+            super::validate_extension_source_path(&fake_zip_path.to_string_lossy(), true, false)
+                .is_err()
+        );
+        // Expired picker token (> 5 min TTL) MUST be rejected.
+        super::authorize_picker_path_at(
+            &fake_zip_path,
+            std::time::Instant::now() - super::PICKER_TOKEN_TTL - std::time::Duration::from_secs(1),
+        );
+        assert!(
+            super::validate_extension_source_path(&fake_zip_path.to_string_lossy(), true, false)
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_archive_blocks_legacy_unsigned_overwrite_and_rolls_back_on_provenance_error() {
+        let base = std::env::temp_dir().join(format!("aether-ext-sec11-{}", Uuid::new_v4()));
+        let root = base.join("extensions");
+        let legacy_cid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let legacy_dir = root.join(legacy_cid);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Legacy CID","version":"1.0.0"}"#,
+        )
+        .unwrap();
+
+        // Unsigned .zip carrying a manifest key matching legacy_cid MUST still be blocked when provenance is missing.
+        use base64::Engine as _;
+        let pk = b"legacy-dir-match-test";
+        let real_cid = crate::webview2_hooks::extensions::chromium_id_from_public_key(pk).unwrap();
+        let real_legacy_dir = root.join(&real_cid);
+        std::fs::create_dir_all(&real_legacy_dir).unwrap();
+        std::fs::write(
+            real_legacy_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Legacy CID","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode(pk);
+        let unsigned_zip = make_zip_bytes(&[(
+            "manifest.json",
+            format!(
+                r#"{{"manifest_version":3,"name":"Legacy CID","version":"9.9.9","key":"{key_b64}"}}"#
+            )
+            .as_bytes(),
+        )]);
+        let zip_path = base.join("legacy-overwrite.zip");
+        std::fs::write(&zip_path, &unsigned_zip).unwrap();
+        let err = install_archive_into_root(&zip_path, &root).unwrap_err();
+        assert!(err.contains("legacy Chromium-ID"));
+        assert!(std::fs::read_to_string(real_legacy_dir.join("manifest.json"))
+            .unwrap()
+            .contains("1.0.0"));
+
+        // Provenance write failure MUST roll back final_dir and return Err.
+        let rollback_root = base.join("rollback-extensions");
+        std::fs::create_dir_all(rollback_root.join(super::PROVENANCE_FILE_NAME)).unwrap();
+        let fresh_zip = make_zip_bytes(&[(
+            "manifest.json",
+            br#"{"manifest_version":3,"name":"Rollback Ext","version":"1.0.0"}"#,
+        )]);
+        let fresh_path = base.join("rollback.zip");
+        std::fs::write(&fresh_path, &fresh_zip).unwrap();
+        assert!(install_archive_into_root(&fresh_path, &rollback_root).is_err());
+        assert!(!rollback_root.join("rollback-ext").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
