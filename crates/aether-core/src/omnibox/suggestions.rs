@@ -52,7 +52,7 @@ pub fn build_omnibox_suggestions(
     )
 }
 
-pub fn build_omnibox_suggestions_with_options(
+pub(crate) fn build_omnibox_suggestions_with_options(
     query: &str,
     default_search_engine_id: &str,
     custom_engines: &[CustomSearchEngine],
@@ -506,6 +506,8 @@ pub fn build_omnibox_suggestions_with_workspace(
     let resolved = resolve_omnibox_input_with_custom(q, default_search_engine_id, custom_engines);
     let is_url = starts_with_ascii_ci(q, "http://")
         || starts_with_ascii_ci(q, "https://")
+        || starts_with_ascii_ci(q, "aether://")
+        || q.eq_ignore_ascii_case("about:blank")
         || is_local_or_ip_input(q)
         || is_domain_like_input(q);
     if !q.starts_with('!') && !q.starts_with('@') {

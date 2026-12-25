@@ -540,15 +540,62 @@ fn path_separators_are_native_and_sqlite_temp_dir_is_cleaned_up() {
         );
     }
 
-    // TempDbCopy uses a dedicated temp directory and removes it on Drop
+    // TempDbCopy uses a dedicated temp directory, skips unused `-shm`, and cleans up on Drop
     let temp_copy = TempDbCopy::copy_from(&history_path).unwrap();
     let temp_dir = temp_copy.dir.clone();
     assert!(temp_dir.is_dir());
     assert!(temp_copy.path.is_file());
     assert!(temp_copy.wal_path.as_ref().is_some_and(|p| p.is_file()));
-    assert!(temp_copy.shm_path.as_ref().is_some_and(|p| p.is_file()));
+    assert!(!sidecar_path(&temp_copy.path, "-shm").exists());
     drop(temp_copy);
     assert!(!temp_dir.exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn detects_and_imports_zen_arc_and_bitwarden_json_via_unified_api() {
+    let root = std::env::temp_dir().join(format!("aether-universal-wire-{}", Uuid::new_v4()));
+    let local = root.join("Local");
+    let roaming = root.join("Roaming");
+
+    let zen_prof = roaming.join("zen/Profiles/default");
+    fs::create_dir_all(&zen_prof).unwrap();
+    fs::write(
+        zen_prof.join("bookmarks.html"),
+        r#"<DL><p><DT><A HREF="https://zen-browser.app/">Zen</A></DL>"#,
+    )
+    .unwrap();
+
+    let arc_dir = local.join("Arc/User Data");
+    fs::create_dir_all(&arc_dir).unwrap();
+    fs::write(
+        arc_dir.join("StorableSidebar.json"),
+        r#"{"sidebar":{"containers":[{"spaces":[{"id":"s1","title":"Work"}],"items":[{"id":"t1","data":{"tab":{"savedTitle":"Arc Doc","savedURL":"https://arc.net/"}}}]}]}}"#,
+    )
+    .unwrap();
+
+    let detected = detect_browsers_in_roots(Some(&local), Some(&roaming));
+    assert!(detected.iter().any(|b| b.id == "zen"));
+    assert!(detected.iter().any(|b| b.id == "arc"));
+
+    let opts = ImportOptions {
+        bookmarks: true,
+        history: false,
+        passwords: true,
+        passwords_csv: Some(
+            r#"{"encrypted":false,"items":[{"name":"GH","login":{"username":"u","password":"pw","uris":[{"uri":"https://github.com"}]}}]}"#.into(),
+        ),
+    };
+    let zen_res = import_from_browser_in_roots("zen", &opts, Some(&local), Some(&roaming));
+    assert_eq!(zen_res.bookmarks.len(), 1);
+    assert_eq!(zen_res.credentials.len(), 1);
+    assert!(zen_res.errors.is_empty());
+
+    let arc_res = import_from_browser_in_roots("arc", &opts, Some(&local), Some(&roaming));
+    assert_eq!(arc_res.bookmarks.len(), 1);
+    assert_eq!(arc_res.bookmarks[0].url, "https://arc.net/");
+    assert_eq!(arc_res.credentials.len(), 1);
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -1,10 +1,19 @@
 use super::super::StorageManager;
 use super::MAX_DOWNLOAD_ENTRIES;
 use crate::models::DownloadItem;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl StorageManager {
+    pub(crate) fn schedule_downloads_persist(&self) {
+        self.writer.schedule_arc(
+            self.data_dir.join("downloads.json"),
+            Arc::clone(&self.downloads),
+            false,
+        );
+    }
+
     // --- Downloads Persistence ---
     pub fn list_downloads(&self) -> Vec<DownloadItem> {
         (*self.downloads).clone()
@@ -30,14 +39,10 @@ impl StorageManager {
             .unwrap_or(true);
         if state_changed || is_terminal_or_paused || interval_elapsed {
             self.last_download_persist_at = Some(Instant::now());
-            self.downloads_dirty = false;
-            self.writer.schedule_arc(
-                self.data_dir.join("downloads.json"),
-                Arc::clone(&self.downloads),
-                false,
-            );
+            self.downloads_dirty.store(false, Ordering::Release);
+            self.schedule_downloads_persist();
         } else {
-            self.downloads_dirty = true;
+            self.downloads_dirty.store(true, Ordering::Release);
         }
     }
 
@@ -46,21 +51,15 @@ impl StorageManager {
             items.truncate(MAX_DOWNLOAD_ENTRIES);
         }
         self.downloads = Arc::new(items);
-        self.writer.schedule_arc(
-            self.data_dir.join("downloads.json"),
-            Arc::clone(&self.downloads),
-            false,
-        );
+        self.downloads_dirty.store(false, Ordering::Release);
+        self.schedule_downloads_persist();
     }
 
     pub fn clear_completed_downloads(&mut self) {
         Arc::make_mut(&mut self.downloads)
             .retain(|d| d.state == "progressing" || d.state == "paused");
-        self.writer.schedule_arc(
-            self.data_dir.join("downloads.json"),
-            Arc::clone(&self.downloads),
-            false,
-        );
+        self.downloads_dirty.store(false, Ordering::Release);
+        self.schedule_downloads_persist();
     }
 
     /// Removes a download item by ID and persists the updated list.
@@ -69,11 +68,8 @@ impl StorageManager {
         let before = downloads.len();
         downloads.retain(|d| d.id != id);
         if downloads.len() != before {
-            self.writer.schedule_arc(
-                self.data_dir.join("downloads.json"),
-                Arc::clone(&self.downloads),
-                false,
-            );
+            self.downloads_dirty.store(false, Ordering::Release);
+            self.schedule_downloads_persist();
             true
         } else {
             false

@@ -460,16 +460,21 @@ pub(super) fn parse_create_table_columns(sql: &str) -> Vec<String> {
     let mut in_single = false;
     let mut in_double = false;
     let mut in_backtick = false;
+    let mut in_bracket = false;
     let mut start = 0usize;
 
     for (idx, ch) in body.char_indices() {
         match ch {
-            '\'' if !in_double && !in_backtick => in_single = !in_single,
-            '"' if !in_single && !in_backtick => in_double = !in_double,
-            '`' if !in_single && !in_double => in_backtick = !in_backtick,
-            '(' if !in_single && !in_double && !in_backtick => depth += 1,
-            ')' if !in_single && !in_double && !in_backtick => depth = depth.saturating_sub(1),
-            ',' if depth == 0 && !in_single && !in_double && !in_backtick => {
+            '\'' if !in_double && !in_backtick && !in_bracket => in_single = !in_single,
+            '"' if !in_single && !in_backtick && !in_bracket => in_double = !in_double,
+            '`' if !in_single && !in_double && !in_bracket => in_backtick = !in_backtick,
+            '[' if !in_single && !in_double && !in_backtick => in_bracket = true,
+            ']' if in_bracket => in_bracket = false,
+            '(' if !in_single && !in_double && !in_backtick && !in_bracket => depth += 1,
+            ')' if !in_single && !in_double && !in_backtick && !in_bracket => {
+                depth = depth.saturating_sub(1)
+            }
+            ',' if depth == 0 && !in_single && !in_double && !in_backtick && !in_bracket => {
                 defs.push(body[start..idx].trim());
                 start = idx + 1;
             }

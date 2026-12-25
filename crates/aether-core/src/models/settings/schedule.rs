@@ -83,7 +83,31 @@ fn local_minutes_of_day() -> u16 {
     (st.hour % 24) * 60 + (st.minute % 60)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn local_minutes_of_day() -> u16 {
+    extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut i32) -> *mut i32;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0);
+    // All POSIX `struct tm` definitions begin with 9 `c_int` (`i32`) fields:
+    // `[tm_sec, tm_min, tm_hour, ...]`. Over-allocating 32 `i32` slots (128 bytes)
+    // leaves ample room for OS-specific trailing fields (`tm_gmtoff`, `tm_zone`, etc.).
+    let mut tm_buf = [0i32; 32];
+    // SAFETY: `secs` is a valid `time_t` pointer and `tm_buf` is aligned and strictly
+    // larger than POSIX `struct tm` on supported Unix targets.
+    let res = unsafe { localtime_r(&secs, tm_buf.as_mut_ptr()) };
+    if res.is_null() {
+        return ((secs.unsigned_abs() % 86_400) / 60) as u16;
+    }
+    let min = u16::try_from(tm_buf[1]).unwrap_or(0).min(59);
+    let hour = u16::try_from(tm_buf[2]).unwrap_or(0).min(23);
+    hour * 60 + min
+}
+
+#[cfg(not(any(windows, unix)))]
 fn local_minutes_of_day() -> u16 {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

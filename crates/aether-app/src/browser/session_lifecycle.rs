@@ -182,6 +182,7 @@ impl BrowserEngine {
             tabs: self.redacted_tabs_for_ipc(),
             active_tab_id: self.tab_state.active_tab_id.clone(),
             tab_groups: self.tab_state.tab_groups.clone(),
+            tab_folders: Vec::new(),
             workspaces: self.tab_state.workspaces.clone(),
             active_workspace_id: self.tab_state.active_workspace_id.clone(),
             split_view: self.tab_state.split_view.clone(),

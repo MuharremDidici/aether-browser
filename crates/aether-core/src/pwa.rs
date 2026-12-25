@@ -9,7 +9,7 @@ use url::Url;
 use crate::models::now_millis;
 use crate::net::is_ssrf_blocked_ip;
 
-pub const MAX_MANIFEST_JSON_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_MANIFEST_JSON_BYTES: usize = 1024 * 1024;
 const MAX_MANIFEST_ICONS: usize = 32;
 const MAX_MANIFEST_NAME_LEN: usize = 128;
 
@@ -76,7 +76,7 @@ pub struct InstalledWebApp {
 }
 
 /// Computes a deterministic, OS-safe PWA identifier (`pwa-<16 hex>`) from a canonical URL.
-pub fn deterministic_app_id(canonical_key: &str) -> String {
+pub(crate) fn deterministic_app_id(canonical_key: &str) -> String {
     let normalized = Url::parse(canonical_key.trim())
         .map(|u| u.as_str().to_string())
         .unwrap_or_else(|_| canonical_key.trim().to_ascii_lowercase());

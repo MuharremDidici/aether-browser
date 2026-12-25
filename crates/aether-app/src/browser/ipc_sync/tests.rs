@@ -220,6 +220,10 @@ fn merge_synced_open_tabs_adds_hibernated_safe_tabs_only() {
             zoom_factor: 1.0,
             scroll_y: None,
             island_id: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
         SavedTab {
             id: "priv-1".into(),
@@ -233,6 +237,10 @@ fn merge_synced_open_tabs_adds_hibernated_safe_tabs_only() {
             zoom_factor: 1.0,
             scroll_y: None,
             island_id: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
         SavedTab {
             id: "xss-1".into(),
@@ -246,6 +254,10 @@ fn merge_synced_open_tabs_adds_hibernated_safe_tabs_only() {
             zoom_factor: 1.0,
             scroll_y: None,
             island_id: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
         SavedTab {
             id: "remote-1".into(),
@@ -259,6 +271,10 @@ fn merge_synced_open_tabs_adds_hibernated_safe_tabs_only() {
             zoom_factor: 1.25,
             scroll_y: Some(120),
             island_id: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
     ];
     let added = merge_synced_open_tabs_into_tabs(

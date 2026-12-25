@@ -23,7 +23,7 @@ fn is_in_split_view(tab_id: &str, split_view: &SplitViewState) -> bool {
 }
 
 /// Pure predicate determining whether a tab is eligible for automatic hibernation.
-pub fn is_tab_eligible_for_hibernation(
+pub(crate) fn is_tab_eligible_for_hibernation(
     tab: &Tab,
     active_tab_id: Option<&str>,
     split_view: &SplitViewState,
@@ -52,7 +52,8 @@ pub fn is_tab_eligible_for_hibernation(
 
 /// Selects background tabs eligible for WebView2 `TrySuspend()`, respecting audio, pinned,
 /// active/split panes, already-suspended state, `about:blank`, and `policy.try_suspend_delay_secs`.
-pub fn select_tabs_to_suspend(
+#[cfg(test)]
+pub(crate) fn select_tabs_to_suspend(
     tabs: &[Tab],
     now_ms: u64,
     active_ids: &[&str],

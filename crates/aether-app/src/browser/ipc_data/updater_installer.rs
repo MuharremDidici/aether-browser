@@ -64,17 +64,17 @@ impl BrowserEngine {
                     let entries: Vec<VaultEntry> = result
                         .credentials
                         .drain(..)
-                        .map(|cred| VaultEntry {
+                        .map(|mut cred| VaultEntry {
                             id: String::new(),
-                            title: cred.title,
-                            origin: cred.origin,
-                            username: cred.username,
-                            password: cred.password,
-                            notes: cred.notes,
+                            title: std::mem::take(&mut cred.title),
+                            origin: std::mem::take(&mut cred.origin),
+                            username: std::mem::take(&mut cred.username),
+                            password: std::mem::take(&mut cred.password),
+                            notes: std::mem::take(&mut cred.notes),
                             created_at: now,
                             updated_at: now,
                             last_used_at: None,
-                            totp_secret: cred.totp_secret,
+                            totp_secret: std::mem::take(&mut cred.totp_secret),
                             password_updated_at: now,
                             favorite: false,
                             tags: Vec::new(),

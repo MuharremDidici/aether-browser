@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -12,7 +13,6 @@ pub(super) struct TempDbCopy {
     pub(super) dir: PathBuf,
     pub(super) path: PathBuf,
     pub(super) wal_path: Option<PathBuf>,
-    pub(super) shm_path: Option<PathBuf>,
 }
 
 pub(super) fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
@@ -21,9 +21,18 @@ pub(super) fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+#[cfg(test)]
 pub(super) fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    copy_file_shared_bounded(source, dest, MAX_SQLITE_DB_BYTES)
+}
+
+pub(super) fn copy_file_shared_bounded(
+    source: &Path,
+    dest: &Path,
+    max_bytes: u64,
+) -> std::io::Result<u64> {
     #[cfg(windows)]
-    let mut src = {
+    let src = {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE avoids ERROR_SHARING_VIOLATION
         // when Chromium or Firefox holds the SQLite database open.
@@ -34,7 +43,7 @@ pub(super) fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u6
             .open(source)?
     };
     #[cfg(not(windows))]
-    let mut src = fs::File::open(source)?;
+    let src = fs::File::open(source)?;
 
     let mut dst_opts = fs::OpenOptions::new();
     dst_opts.write(true).create_new(true);
@@ -44,7 +53,19 @@ pub(super) fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u6
         dst_opts.mode(0o600);
     }
     let mut dst = dst_opts.open(dest)?;
-    match std::io::copy(&mut src, &mut dst) {
+    let mut bounded = src.take(max_bytes.saturating_add(1));
+    match std::io::copy(&mut bounded, &mut dst) {
+        Ok(n) if n > max_bytes => {
+            drop(dst);
+            let _ = fs::remove_file(dest);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "SQLite file {} exceeds maximum allowed import size ({max_bytes} bytes)",
+                    source.display()
+                ),
+            ))
+        }
         Ok(n) => Ok(n),
         Err(err) => {
             drop(dst);
@@ -60,15 +81,6 @@ impl TempDbCopy {
     }
 
     pub(super) fn copy_from_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
-        let meta = fs::metadata(source)
-            .map_err(|e| format!("Could not stat SQLite database {}: {e}", source.display()))?;
-        if meta.len() > max_bytes {
-            return Err(format!(
-                "SQLite database {} exceeds maximum allowed import size ({max_bytes} bytes)",
-                source.display()
-            ));
-        }
-
         let temp_dir =
             std::env::temp_dir().join(format!("aether-sqlite-import-{}", Uuid::new_v4()));
         fs::create_dir_all(&temp_dir).map_err(|e| {
@@ -83,7 +95,7 @@ impl TempDbCopy {
             .filter(|s| !s.is_empty())
             .unwrap_or("db.sqlite");
         let temp_path = temp_dir.join(file_name);
-        if let Err(e) = copy_file_shared(source, &temp_path) {
+        if let Err(e) = copy_file_shared_bounded(source, &temp_path, max_bytes) {
             let _ = fs::remove_dir_all(&temp_dir);
             return Err(format!(
                 "Could not copy SQLite database {}: {e}",
@@ -93,41 +105,13 @@ impl TempDbCopy {
 
         let src_wal = sidecar_path(source, "-wal");
         let wal_path = if src_wal.is_file() {
-            let wal_ok = fs::metadata(&src_wal)
-                .map(|m| m.len() <= max_bytes)
-                .unwrap_or(false);
-            if wal_ok {
-                let dst_wal = sidecar_path(&temp_path, "-wal");
-                match copy_file_shared(&src_wal, &dst_wal) {
-                    Ok(_) => Some(dst_wal),
-                    Err(_) => {
-                        let _ = fs::remove_file(&dst_wal);
-                        None
-                    }
+            let dst_wal = sidecar_path(&temp_path, "-wal");
+            match copy_file_shared_bounded(&src_wal, &dst_wal, max_bytes) {
+                Ok(_) => Some(dst_wal),
+                Err(_) => {
+                    let _ = fs::remove_file(&dst_wal);
+                    None
                 }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let src_shm = sidecar_path(source, "-shm");
-        let shm_path = if src_shm.is_file() {
-            let shm_ok = fs::metadata(&src_shm)
-                .map(|m| m.len() <= max_bytes)
-                .unwrap_or(false);
-            if shm_ok {
-                let dst_shm = sidecar_path(&temp_path, "-shm");
-                match copy_file_shared(&src_shm, &dst_shm) {
-                    Ok(_) => Some(dst_shm),
-                    Err(_) => {
-                        let _ = fs::remove_file(&dst_shm);
-                        None
-                    }
-                }
-            } else {
-                None
             }
         } else {
             None
@@ -137,7 +121,6 @@ impl TempDbCopy {
             dir: temp_dir,
             path: temp_path,
             wal_path,
-            shm_path,
         })
     }
 }
@@ -147,9 +130,6 @@ impl Drop for TempDbCopy {
         let _ = fs::remove_file(&self.path);
         if let Some(ref wal) = self.wal_path {
             let _ = fs::remove_file(wal);
-        }
-        if let Some(ref shm) = self.shm_path {
-            let _ = fs::remove_file(shm);
         }
         let _ = fs::remove_dir_all(&self.dir);
     }

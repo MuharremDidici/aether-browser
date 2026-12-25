@@ -492,6 +492,10 @@ fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
                 zoom_factor: 1.0,
                 scroll_y: None,
                 island_id: None,
+                pin_tier: "none".into(),
+                essential_container_id: None,
+                folder_id: None,
+                last_touched_at: 0,
             },
             SavedTab {
                 id: "t-priv".into(),
@@ -505,6 +509,10 @@ fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
                 zoom_factor: 1.0,
                 scroll_y: None,
                 island_id: None,
+                pin_tier: "none".into(),
+                essential_container_id: None,
+                folder_id: None,
+                last_touched_at: 0,
             },
         ]),
         // Plaintext password inside vault_envelope_json must be stripped!

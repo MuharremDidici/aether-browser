@@ -184,39 +184,146 @@ pub struct GpuTelemetry {
 /// Note: `gpu_cpu_percent` (`gpuCpuPercent` / `gpuProcessCpuPercent`) reports Chromium's
 /// GPU-process CPU usage percentage, while `gpu_usage_pct` / `gpu_vram_mb` / `gpu_adapter_name`
 /// report OS-level Windows PDH GPU engine utilization and DXGI per-process dedicated VRAM.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
 pub struct SystemMetrics {
     pub timestamp: u64,
     pub total_cpu_percent: f32,
-    #[serde(rename = "totalMemoryMB", alias = "totalMemoryMb")]
     pub total_memory_mb: u64,
-    #[serde(rename = "gpuMemoryMB", alias = "gpuMemoryMb")]
     pub gpu_memory_mb: u64,
     /// Chromium GPU-process CPU usage percentage (not DXGI shader occupancy).
-    #[serde(alias = "gpuProcessCpuPercent")]
     pub gpu_cpu_percent: f32,
     /// Real DXGI per-process dedicated VRAM usage in MB.
-    #[serde(default, rename = "gpuVramMB", alias = "gpuVramMb")]
     pub gpu_vram_mb: f64,
     /// Real PDH GPU 3D/Video/Compute engine utilization % for tracked browser PIDs.
-    #[serde(default)]
     pub gpu_usage_pct: f32,
     /// Primary DXGI hardware adapter description when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_adapter_name: Option<String>,
     pub active_tab_count: usize,
     pub hibernated_tab_count: usize,
-    #[serde(
-        rename = "estimatedMemorySavedMB",
-        alias = "estimatedMemorySavedMb",
-        alias = "estimatedRamSavedMb",
-        alias = "ramSavedMb"
-    )]
     pub estimated_memory_saved_mb: u64,
     pub estimated_cpu_saved_percent: f32,
     pub eco_mode: EcoMode,
     pub processes: Vec<ProcessMetric>,
+}
+
+impl<'de> Deserialize<'de> for SystemMetrics {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SystemMetricsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SystemMetricsVisitor {
+            type Value = SystemMetrics;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a SystemMetrics JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut timestamp: Option<u64> = None;
+                let mut total_cpu_percent: Option<f32> = None;
+                let mut total_memory_mb_canon: Option<u64> = None;
+                let mut total_memory_mb_alias: Option<u64> = None;
+                let mut gpu_memory_mb_canon: Option<u64> = None;
+                let mut gpu_memory_mb_alias: Option<u64> = None;
+                let mut gpu_cpu_canon: Option<f32> = None;
+                let mut gpu_cpu_alias: Option<f32> = None;
+                let mut gpu_vram_canon: Option<f64> = None;
+                let mut gpu_vram_alias: Option<f64> = None;
+                let mut gpu_usage_pct: Option<f32> = None;
+                let mut gpu_adapter_name: Option<String> = None;
+                let mut active_tab_count: Option<usize> = None;
+                let mut hibernated_tab_count: Option<usize> = None;
+                let mut mem_saved_canon: Option<u64> = None;
+                let mut mem_saved_alias: Option<f64> = None;
+                let mut estimated_cpu_saved_percent: Option<f32> = None;
+                let mut eco_mode: Option<EcoMode> = None;
+                let mut processes: Option<Vec<ProcessMetric>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "timestamp" => timestamp = Some(map.next_value()?),
+                        "totalCpuPercent" => total_cpu_percent = Some(map.next_value()?),
+                        "totalMemoryMB" => total_memory_mb_canon = Some(map.next_value()?),
+                        "totalMemoryMb" => total_memory_mb_alias = Some(map.next_value()?),
+                        "gpuMemoryMB" => gpu_memory_mb_canon = Some(map.next_value()?),
+                        "gpuMemoryMb" => gpu_memory_mb_alias = Some(map.next_value()?),
+                        "gpuCpuPercent" => gpu_cpu_canon = Some(map.next_value()?),
+                        "gpuProcessCpuPercent" => gpu_cpu_alias = Some(map.next_value()?),
+                        "gpuVramMB" => gpu_vram_canon = Some(map.next_value()?),
+                        "gpuVramMb" => gpu_vram_alias = Some(map.next_value()?),
+                        "gpuUsagePct" => gpu_usage_pct = Some(map.next_value()?),
+                        "gpuAdapterName" => gpu_adapter_name = map.next_value()?,
+                        "activeTabCount" => active_tab_count = Some(map.next_value()?),
+                        "hibernatedTabCount" => hibernated_tab_count = Some(map.next_value()?),
+                        "estimatedMemorySavedMB" => mem_saved_canon = Some(map.next_value()?),
+                        "estimatedMemorySavedMb" | "estimatedRamSavedMb" | "ramSavedMb" => {
+                            let val: f64 = map.next_value()?;
+                            if mem_saved_alias.is_none() || key == "estimatedRamSavedMb" {
+                                mem_saved_alias = Some(val);
+                            }
+                        }
+                        "estimatedCpuSavedPercent" => {
+                            estimated_cpu_saved_percent = Some(map.next_value()?)
+                        }
+                        "ecoMode" => eco_mode = Some(map.next_value()?),
+                        "processes" => processes = Some(map.next_value()?),
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let estimated_memory_saved_mb = match mem_saved_canon {
+                    Some(v) => v,
+                    None => match mem_saved_alias {
+                        Some(f) if f.is_finite() && f >= 0.0 => f.round() as u64,
+                        Some(_) => {
+                            return Err(serde::de::Error::custom(
+                                "invalid estimatedMemorySavedMB alias value",
+                            ));
+                        }
+                        None => {
+                            return Err(serde::de::Error::missing_field("estimatedMemorySavedMB"));
+                        }
+                    },
+                };
+
+                Ok(SystemMetrics {
+                    timestamp: timestamp
+                        .ok_or_else(|| serde::de::Error::missing_field("timestamp"))?,
+                    total_cpu_percent: total_cpu_percent
+                        .ok_or_else(|| serde::de::Error::missing_field("totalCpuPercent"))?,
+                    total_memory_mb: total_memory_mb_canon
+                        .or(total_memory_mb_alias)
+                        .ok_or_else(|| serde::de::Error::missing_field("totalMemoryMB"))?,
+                    gpu_memory_mb: gpu_memory_mb_canon
+                        .or(gpu_memory_mb_alias)
+                        .ok_or_else(|| serde::de::Error::missing_field("gpuMemoryMB"))?,
+                    gpu_cpu_percent: gpu_cpu_canon
+                        .or(gpu_cpu_alias)
+                        .ok_or_else(|| serde::de::Error::missing_field("gpuCpuPercent"))?,
+                    gpu_vram_mb: gpu_vram_canon.or(gpu_vram_alias).unwrap_or(0.0),
+                    gpu_usage_pct: gpu_usage_pct.unwrap_or(0.0),
+                    gpu_adapter_name,
+                    active_tab_count: active_tab_count
+                        .ok_or_else(|| serde::de::Error::missing_field("activeTabCount"))?,
+                    hibernated_tab_count: hibernated_tab_count
+                        .ok_or_else(|| serde::de::Error::missing_field("hibernatedTabCount"))?,
+                    estimated_memory_saved_mb,
+                    estimated_cpu_saved_percent: estimated_cpu_saved_percent.ok_or_else(|| {
+                        serde::de::Error::missing_field("estimatedCpuSavedPercent")
+                    })?,
+                    eco_mode: eco_mode.ok_or_else(|| serde::de::Error::missing_field("ecoMode"))?,
+                    processes: processes
+                        .ok_or_else(|| serde::de::Error::missing_field("processes"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(SystemMetricsVisitor)
+    }
 }
 
 impl SystemMetrics {
@@ -317,5 +424,54 @@ mod tests {
         assert!(serialized.contains("\"memoryKB\":51200"));
         assert!(!serialized.contains("\"totalMemoryMb\""));
         assert!(!serialized.contains("\"memoryKb\""));
+    }
+
+    #[test]
+    fn telemetry_round_trips_dual_emitted_canonical_and_alias_fields() {
+        let original = SystemMetrics {
+            timestamp: 999,
+            total_cpu_percent: 18.4,
+            total_memory_mb: 2048,
+            gpu_memory_mb: 512,
+            gpu_cpu_percent: 4.2,
+            gpu_vram_mb: 384.5,
+            gpu_usage_pct: 12.7,
+            gpu_adapter_name: Some("Test GPU".into()),
+            active_tab_count: 6,
+            hibernated_tab_count: 2,
+            estimated_memory_saved_mb: 170,
+            estimated_cpu_saved_percent: 3.5,
+            eco_mode: EcoMode::UltraEco,
+            processes: vec![ProcessMetric {
+                pid: 7,
+                proc_type: "Browser".into(),
+                name: "aether".into(),
+                cpu_percent: 1.5,
+                memory_kb: 90000,
+                tab_id: None,
+                tab_title: None,
+            }],
+        };
+
+        let json = serde_json::to_string(&original).unwrap();
+        assert!(json.contains("\"gpuCpuPercent\":4.2"));
+        assert!(json.contains("\"gpuProcessCpuPercent\":4.2"));
+        assert!(json.contains("\"estimatedMemorySavedMB\":170"));
+        assert!(json.contains("\"estimatedRamSavedMb\":170.0"));
+
+        let decoded: SystemMetrics = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.timestamp, original.timestamp);
+        assert_eq!(decoded.total_memory_mb, original.total_memory_mb);
+        assert_eq!(decoded.gpu_memory_mb, original.gpu_memory_mb);
+        assert_eq!(decoded.gpu_cpu_percent, original.gpu_cpu_percent);
+        assert_eq!(decoded.gpu_vram_mb, original.gpu_vram_mb);
+        assert_eq!(decoded.gpu_usage_pct, original.gpu_usage_pct);
+        assert_eq!(decoded.gpu_adapter_name, original.gpu_adapter_name);
+        assert_eq!(
+            decoded.estimated_memory_saved_mb,
+            original.estimated_memory_saved_mb
+        );
+        assert_eq!(decoded.eco_mode, original.eco_mode);
+        assert_eq!(decoded.processes.len(), 1);
     }
 }

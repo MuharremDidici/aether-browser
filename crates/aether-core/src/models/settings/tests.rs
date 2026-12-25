@@ -1,8 +1,8 @@
 use super::{
-    detect_os_language, effective_global_theme, is_rtl_locale, map_win32_lang_id_to_locale,
+    detect_os_language, effective_global_theme, is_rtl_locale,
     map_win32_lang_id_to_supported_locale, normalize_locale, parse_time_minutes,
     resolve_scheduled_theme_at, AiPosture, BrowserSettings, FeatureCapabilities, PersonaPreset,
-    SiteBoostConfig, SUPPORTED_LOCALES,
+    SiteBoostConfig, StudioPaletteConfig, SUPPORTED_LOCALES,
 };
 use crate::models::EcoMode;
 
@@ -82,7 +82,7 @@ fn browser_settings_partial_and_legacy_json_preserves_existing_and_defaults() {
     assert_eq!(minimal.chrome_style, "island");
     assert!(minimal.framed_canvas);
     assert_eq!(minimal.theme, "dark");
-    assert_eq!(minimal.accent_id, "indigo");
+    assert_eq!(minimal.accent_id, "cobalt");
     assert_eq!(minimal.custom_accent_hex, "");
     assert!(!minimal.high_contrast);
     assert!(!minimal.theme_schedule_enabled);
@@ -241,19 +241,35 @@ fn redacted_for_ipc_strips_ai_key_and_embedded_proxy_credentials() {
 
 #[test]
 fn win32_lang_id_mapping_and_os_locale_detection_work() {
-    assert_eq!(map_win32_lang_id_to_locale(0x041F), "tr");
-    assert_eq!(map_win32_lang_id_to_locale(0x0407), "de");
-    assert_eq!(map_win32_lang_id_to_locale(0x040C), "fr");
-    assert_eq!(map_win32_lang_id_to_locale(0x0C0A), "es");
-    assert_eq!(map_win32_lang_id_to_locale(0x0409), "en");
-    assert_eq!(map_win32_lang_id_to_locale(0x0411), "en");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0401), "ar");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x040D), "he");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0429), "fa");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0411), "ja");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0804), "zh-CN");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0404), "zh-TW");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0412), "ko");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0419), "ru");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0422), "uk");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0415), "pl");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x041F), "tr");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0407), "de");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x040C), "fr");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0C0A), "es");
+    assert_eq!(map_win32_lang_id_to_supported_locale(0x0409), "en");
 
     let detected = detect_os_language();
-    assert!(matches!(
-        detected.as_str(),
-        "tr" | "de" | "fr" | "es" | "en"
-    ));
+    assert!(
+        SUPPORTED_LOCALES.contains(&detected.as_str()),
+        "detected locale '{detected}' must be in SUPPORTED_LOCALES"
+    );
     assert!(!BrowserSettings::default().onboarding_completed);
+    assert_eq!(StudioPaletteConfig::default().grain_intensity, 35);
+    let legacy_palette: StudioPaletteConfig =
+        serde_json::from_str(r#"{"customOklch":true}"#).unwrap();
+    assert_eq!(legacy_palette.grain_intensity, 35);
+    let clamped_palette: StudioPaletteConfig =
+        serde_json::from_str(r#"{"grainIntensity":250}"#).unwrap();
+    assert_eq!(clamped_palette.grain_intensity, 100);
 }
 
 #[test]

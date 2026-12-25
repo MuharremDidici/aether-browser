@@ -57,7 +57,7 @@ mod imp {
     struct VmCountersEx2 {
         _counters_ex: VmCountersEx,
         private_working_set_size: usize,
-        _shared_commit_usage: u64,
+        _shared_commit_usage: usize,
     }
 
     #[link(name = "kernel32")]

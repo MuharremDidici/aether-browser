@@ -164,6 +164,13 @@ impl zeroize::Zeroize for ImportedCredential {
     }
 }
 
+impl Drop for ImportedCredential {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScreenshotMode {

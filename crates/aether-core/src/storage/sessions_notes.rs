@@ -1,4 +1,5 @@
 use crate::models::{now_millis, ReadingListItem, SavedTab, SessionData, SessionSnapshot};
+use crate::net::is_safe_http_url;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -7,18 +8,6 @@ use super::StorageManager;
 const MAX_READING_LIST_ITEMS: usize = 2000;
 const MAX_SESSION_SNAPSHOTS: usize = 200;
 const MAX_QUICK_NOTES_BYTES: usize = 1024 * 1024;
-
-fn is_valid_reading_list_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    !trimmed.is_empty()
-        && !trimmed.chars().any(char::is_control)
-        && (trimmed
-            .get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-            || trimmed
-                .get(..8)
-                .is_some_and(|p| p.eq_ignore_ascii_case("https://")))
-}
 
 fn truncate_utf8_bytes(mut s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
@@ -51,22 +40,15 @@ impl StorageManager {
         (*self.reading_list).clone()
     }
 
-    pub fn add_reading_list_item(
+    pub fn try_add_reading_list_item(
         &mut self,
         url: String,
         title: String,
         favicon: Option<String>,
-    ) -> ReadingListItem {
+    ) -> Result<ReadingListItem, String> {
         let clean_url = url.trim().to_string();
-        if !is_valid_reading_list_url(&clean_url) {
-            return ReadingListItem {
-                id: String::new(),
-                title,
-                url: String::new(),
-                favicon: None,
-                added_at: 0,
-                is_read: false,
-            };
+        if !is_safe_http_url(&clean_url) {
+            return Err("Invalid reading list URL: only http:// and https:// are allowed".into());
         }
         let clean_title: String = title.chars().filter(|c| !c.is_control()).collect();
         let list = Arc::make_mut(&mut self.reading_list);
@@ -83,7 +65,7 @@ impl StorageManager {
                 Arc::clone(&self.reading_list),
                 true,
             );
-            return clone;
+            return Ok(clone);
         }
         let item = ReadingListItem {
             id: Uuid::new_v4().to_string(),
@@ -106,7 +88,24 @@ impl StorageManager {
             Arc::clone(&self.reading_list),
             true,
         );
-        item
+        Ok(item)
+    }
+
+    pub fn add_reading_list_item(
+        &mut self,
+        url: String,
+        title: String,
+        favicon: Option<String>,
+    ) -> ReadingListItem {
+        self.try_add_reading_list_item(url, title.clone(), favicon)
+            .unwrap_or(ReadingListItem {
+                id: String::new(),
+                title,
+                url: String::new(),
+                favicon: None,
+                added_at: 0,
+                is_read: false,
+            })
     }
 
     pub fn toggle_reading_list_item(&mut self, id: &str) -> Option<ReadingListItem> {
@@ -207,18 +206,23 @@ mod tests {
     #[test]
     fn notes_and_crash_sentinel_persist_across_reloads() {
         let dir = std::env::temp_dir().join(format!("aether-sentinel-{}", Uuid::new_v4()));
-        let mut store = StorageManager::new(dir.clone());
-        store.save_notes("Hello Aether Notes".into());
-        store.mark_session_active();
-        store.flush();
+        {
+            let mut store = StorageManager::new(dir.clone());
+            store.save_notes("Hello Aether Notes".into());
+            store.mark_session_active();
+            store.flush();
+        }
 
-        let mut reloaded = StorageManager::new(dir.clone());
-        assert!(reloaded.was_unclean_shutdown());
-        assert_eq!(reloaded.get_notes(), "Hello Aether Notes");
+        {
+            let mut reloaded = StorageManager::new(dir.clone());
+            assert!(reloaded.was_unclean_shutdown());
+            assert_eq!(reloaded.get_notes(), "Hello Aether Notes");
+            reloaded.mark_session_clean_exit();
+        }
 
-        reloaded.mark_session_clean_exit();
         let clean_reload = StorageManager::new(dir.clone());
         assert!(!clean_reload.was_unclean_shutdown());
+        drop(clean_reload);
 
         let _ = fs::remove_dir_all(&dir);
     }
