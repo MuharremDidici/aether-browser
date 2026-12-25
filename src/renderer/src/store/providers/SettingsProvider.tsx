@@ -344,12 +344,17 @@ export const SettingsProvider: React.FC<
     language: settingLanguage,
   } = settings;
   const settingEcoMode = settings.eco.mode;
+  const settingEcoReduceMotion = Boolean(settings.eco.reduceMotion);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !settingsHydrated) return;
     void scheduleTick;
     void themeRefreshTick;
-    const ecoReduced = shouldReduceMotionForEco(settingEcoMode);
+    const ecoReduced = shouldReduceMotionForEco(
+      settingEcoMode,
+      undefined,
+      settingEcoReduceMotion
+    );
     const highContrast = Boolean(settingHighContrast);
     const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
       resolveEffectiveThemeAndAccent(
@@ -422,7 +427,11 @@ export const SettingsProvider: React.FC<
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       const reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
       const onReducedMotionChange = (ev: MediaQueryListEvent) => {
-        const nextEcoReduced = shouldReduceMotionForEco(settingEcoMode, Boolean(ev.matches));
+        const nextEcoReduced = shouldReduceMotionForEco(
+          settingEcoMode,
+          Boolean(ev.matches),
+          settingEcoReduceMotion
+        );
         applyThemeToDocument({
           theme: effectiveTheme,
           accentId: effectiveAccentId,
@@ -451,7 +460,8 @@ export const SettingsProvider: React.FC<
             accentId: effectiveAccentId,
             ecoReducedMotion: shouldReduceMotionForEco(
               settingEcoMode,
-              Boolean(reducedMotionMql.matches)
+              Boolean(reducedMotionMql.matches),
+              settingEcoReduceMotion
             ),
             customAccentHex: effectiveCustomHex,
             highContrast,
@@ -485,6 +495,7 @@ export const SettingsProvider: React.FC<
     settingHighContrast,
     settingMicaBackdrop,
     settingEcoMode,
+    settingEcoReduceMotion,
     accentId,
     customAccentHex,
     workspaceThemeOverride,
