@@ -109,7 +109,16 @@ impl BrowserEngine {
         let raw_ctx_tab_ids = parse_context_tab_ids(&obj);
         let draft_config = parse_draft_ai_config(&obj);
         let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
-            self.resolve_ai_tab_context(&obj);
+            match self.resolve_ai_tab_context(&obj) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        ai_error_payload(false, &request_id, &err, false),
+                    );
+                }
+            };
         let (provider, endpoint, forgetful_domains) = {
             let storage = self.storage_lock();
             let s = storage.settings_ref();
@@ -269,7 +278,16 @@ impl BrowserEngine {
             .map(String::from);
         let draft_config = parse_draft_ai_config(&obj);
         let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
-            self.resolve_ai_tab_context(&obj);
+            match self.resolve_ai_tab_context(&obj) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        ai_error_payload(true, &request_id, &err, false),
+                    );
+                }
+            };
 
         let settings = self.storage_lock().settings();
         let using_explicit_multi = !raw_ctx_tab_ids.is_empty();
@@ -504,7 +522,16 @@ impl BrowserEngine {
             .active_ai_requests
             .retain(|_, (_, f)| Arc::strong_count(f) > 1);
         let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
-            self.resolve_ai_tab_context(&obj);
+            match self.resolve_ai_tab_context(&obj) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        ai_error_payload(false, &request_id, &err, false),
+                    );
+                }
+            };
         let lang = obj
             .get("language")
             .and_then(|v| v.as_str())
@@ -584,7 +611,17 @@ impl BrowserEngine {
         let custom_prompt = obj.get("customPrompt").and_then(|v| v.as_str());
         let lang = obj.get("lang").and_then(|v| v.as_str());
         let draft_config = parse_draft_ai_config(&obj);
-        let (_, _, page_url, tab_is_private, tab_is_strict) = self.resolve_ai_tab_context(&obj);
+        let (_, _, page_url, tab_is_private, tab_is_strict) =
+            match self.resolve_ai_tab_context(&obj) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        ai_error_payload(false, &request_id, &err, false),
+                    );
+                }
+            };
         let settings = self.storage_lock().settings();
         let (provider, endpoint, model, api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());

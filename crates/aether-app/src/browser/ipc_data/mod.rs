@@ -39,7 +39,7 @@ impl BrowserEngine {
         let (domain, _) = msg.channel.split_once(':')?;
         match domain {
             "importer" => self.handle_ipc_importer_deferred(msg),
-            "dialog" => self.handle_ipc_dialog_deferred(msg),
+            "dialog" => self.handle_ipc_dialog_deferred(msg, window),
             "perf" => self.handle_ipc_perf_deferred(msg, window),
             "settings" => self.handle_ipc_settings_deferred(msg, window),
             _ => None,

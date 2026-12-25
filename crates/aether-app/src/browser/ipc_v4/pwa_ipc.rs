@@ -176,13 +176,15 @@ impl BrowserEngine {
                 .installed_pwas
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = apps.iter().position(|a| a.app_id == app.app_id) {
-                apps[pos] = app.clone();
+            let mut next = apps.clone();
+            if let Some(pos) = next.iter().position(|a| a.app_id == app.app_id) {
+                next[pos] = app.clone();
             } else {
-                apps.push(app.clone());
+                next.push(app.clone());
             }
-            save_installed_pwas(&self.runtime.data_dir, &apps)?;
-            apps.clone()
+            save_installed_pwas(&self.runtime.data_dir, &next)?;
+            *apps = next.clone();
+            next
         };
         self.emit_and_broadcast_pwas_updated(&apps_snapshot);
         Ok(json!({
@@ -239,9 +241,11 @@ impl BrowserEngine {
             let Some(pos) = apps.iter().position(|a| a.app_id == app_id) else {
                 return Err(format!("Installed PWA not found: {app_id}"));
             };
-            let removed = apps.remove(pos);
-            save_installed_pwas(&self.runtime.data_dir, &apps)?;
-            (removed, apps.clone())
+            let mut next = apps.clone();
+            let removed = next.remove(pos);
+            save_installed_pwas(&self.runtime.data_dir, &next)?;
+            *apps = next.clone();
+            (removed, next)
         };
         if let Err(err) = super::super::pwa_launcher::remove_pwa_shortcut(&removed) {
             eprintln!("[aether-pwa] warning: failed to remove shortcut: {err}");

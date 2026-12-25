@@ -27,6 +27,28 @@ impl std::error::Error for BgPoolError {}
 
 type BgJob = Box<dyn FnOnce() + Send + 'static>;
 
+struct WorkerCountGuard(Arc<(Mutex<PoolInner>, Condvar)>);
+
+impl Drop for WorkerCountGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut inner = lock.lock().unwrap_or_else(|e| e.into_inner());
+        inner.active_workers = inner.active_workers.saturating_sub(1);
+        cvar.notify_all();
+    }
+}
+
+struct TimerRunningGuard(Arc<(Mutex<TimerState>, Condvar)>);
+
+impl Drop for TimerRunningGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.thread_running = false;
+        cvar.notify_all();
+    }
+}
+
 struct PoolInner {
     queue: VecDeque<BgJob>,
     active_workers: usize,
@@ -104,6 +126,7 @@ impl BoundedBgPool {
     }
 
     fn worker_loop(state: Arc<(Mutex<PoolInner>, Condvar)>, idle_timeout: Duration) {
+        let _guard = WorkerCountGuard(Arc::clone(&state));
         let (lock, cvar) = &*state;
         loop {
             let job = {
@@ -117,7 +140,6 @@ impl BoundedBgPool {
                         .unwrap_or_else(|e| e.into_inner());
                     inner = guard;
                     if timeout.timed_out() && inner.queue.is_empty() {
-                        inner.active_workers = inner.active_workers.saturating_sub(1);
                         break None;
                     }
                 }
@@ -220,6 +242,7 @@ impl BoundedTimerScheduler {
                 .spawn(move || Self::timer_loop(state))
             {
                 st.thread_running = false;
+                st.heap.retain(|Reverse(entry)| entry.seq != seq);
                 let msg = err.to_string();
                 eprintln!("[aether] failed to spawn timer thread '{name}': {msg}");
                 return Err(BgPoolError::SpawnFailed(msg));
@@ -230,6 +253,7 @@ impl BoundedTimerScheduler {
     }
 
     fn timer_loop(state: Arc<(Mutex<TimerState>, Condvar)>) {
+        let _guard = TimerRunningGuard(Arc::clone(&state));
         let (lock, cvar) = &*state;
         loop {
             let ready_job = {
@@ -241,7 +265,6 @@ impl BoundedTimerScheduler {
                             .unwrap_or_else(|e| e.into_inner());
                         st = guard;
                         if timeout.timed_out() && st.heap.is_empty() {
-                            st.thread_running = false;
                             return;
                         }
                         continue;

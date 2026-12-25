@@ -479,6 +479,62 @@ fn handle_window_and_chrome_event(
                     .on_work_expedition_finished(expedition_id, ok, canvas, summary, error);
             }
         }
+        UserEvent::PilotRejectRunCheckpoints { window_id, run_id } => {
+            if let Some(wid) = window_id.filter(|w| state.windows.contains_key(w)) {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    bw.engine.reject_checkpoints_for_run(run_id.as_deref());
+                }
+            } else {
+                for bw in state.windows.values_mut() {
+                    bw.engine.reject_checkpoints_for_run(run_id.as_deref());
+                }
+            }
+        }
+        UserEvent::ExtensionToggleCommitted {
+            source_window_id,
+            ipc_id,
+            extension,
+            manifest,
+            enabled,
+        } => {
+            if let Some(wid) = source_window_id.filter(|w| state.windows.contains_key(w)) {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    bw.engine
+                        .on_extension_toggle_committed(ipc_id, extension, manifest, enabled);
+                }
+            } else if let Some(bw) = state.windows.values_mut().next() {
+                bw.engine
+                    .on_extension_toggle_committed(ipc_id, extension, manifest, enabled);
+            } else {
+                let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: serde_json::json!(manifest),
+                });
+            }
+        }
+        UserEvent::ExtensionRemoveCommitted {
+            source_window_id,
+            ipc_id,
+            extension,
+            manifest,
+        } => {
+            if let Some(wid) = source_window_id.filter(|w| state.windows.contains_key(w)) {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    bw.engine
+                        .on_extension_remove_committed(ipc_id, extension, manifest);
+                }
+            } else if let Some(bw) = state.windows.values_mut().next() {
+                bw.engine
+                    .on_extension_remove_committed(ipc_id, extension, manifest);
+            } else {
+                let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: serde_json::json!(manifest),
+                });
+            }
+        }
         other => return Some(other),
     }
     None

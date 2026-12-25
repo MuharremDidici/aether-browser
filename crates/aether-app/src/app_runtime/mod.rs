@@ -92,7 +92,7 @@ pub struct AppRuntime {
     pub locale_strings: Arc<Mutex<LocaleStrings>>,
     pub origin_zooms: Arc<Mutex<HashMap<String, f64>>>,
     pub origin_zooms_save_lock: Arc<Mutex<()>>,
-    origin_zooms_dirty: Arc<AtomicBool>,
+    pub(crate) origin_zooms_dirty: Arc<AtomicBool>,
     origin_zooms_worker_active: Arc<AtomicBool>,
     pub telemetry_tx: Sender<TelemetryJob>,
     pub shared_coalesced_dirty: Arc<AtomicBool>,

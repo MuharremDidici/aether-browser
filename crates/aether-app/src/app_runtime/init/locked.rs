@@ -143,17 +143,30 @@ pub(super) fn init_vault_for_profile(
             .kdf_salt()
             .is_some_and(|s| crate::vault_hello::is_device_key_enrolled(data_dir, Some(&s)));
     if is_seamless {
-        // Bypass idle auto-lock while in device-seamless mode (manual vault:lock still works).
-        vault_inst.set_auto_lock_minutes(0);
+        let mut unlocked_seamlessly = false;
         if let Some(salt) = vault_inst.kdf_salt() {
             match crate::vault_hello::unseal_device_key(data_dir, &salt) {
-                Ok(key) => {
-                    let _ = vault_inst.unlock_with_derived_key(&key.0);
-                }
+                Ok(key) => match vault_inst.unlock_with_derived_key(&key.0) {
+                    Ok(true) => {
+                        unlocked_seamlessly = true;
+                    }
+                    Ok(false) => {
+                        eprintln!("[aether] device-seamless vault auto-unlock rejected key");
+                    }
+                    Err(err) => {
+                        eprintln!("[aether] device-seamless vault auto-unlock failed: {err}");
+                    }
+                },
                 Err(err) => {
                     eprintln!("[aether] device-seamless vault auto-unlock skipped: {err}");
                 }
             }
+        }
+        if unlocked_seamlessly {
+            // Bypass idle auto-lock only after device-seamless unlock succeeds (manual vault:lock still works).
+            vault_inst.set_auto_lock_minutes(0);
+        } else {
+            vault_inst.set_auto_lock_minutes(vault_auto_lock_minutes);
         }
     } else {
         vault_inst.set_auto_lock_minutes(vault_auto_lock_minutes);

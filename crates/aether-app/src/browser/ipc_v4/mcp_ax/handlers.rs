@@ -168,10 +168,13 @@ impl BrowserEngine {
         }
         if little {
             let glance_res = self
-                .handle_glance_open(&[json!({
-                    "url": clean_url,
-                    "workspaceId": ws_id,
-                })])
+                .handle_glance_open(
+                    &[json!({
+                        "url": clean_url,
+                        "workspaceId": ws_id,
+                    })],
+                    window,
+                )
                 .map_err(|e| (ERR_INTERNAL, e, None))?;
             return Ok(Some(glance_res));
         }
@@ -396,6 +399,14 @@ impl BrowserEngine {
                         .iter()
                         .map(|(h, b)| {
                             let (clean_name, _, _) = sanitize_hidden_unicode_and_beacons(&b.name);
+                            let safe_href = b.href.as_deref().and_then(|u| {
+                                let (clean, _, _) = sanitize_hidden_unicode_and_beacons(u);
+                                aether_core::net::is_http_or_https_url(&clean).then_some(clean)
+                            });
+                            let safe_form_action = b.form_action.as_deref().and_then(|u| {
+                                let (clean, _, _) = sanitize_hidden_unicode_and_beacons(u);
+                                aether_core::net::is_http_or_https_url(&clean).then_some(clean)
+                            });
                             (
                                 h.clone(),
                                 json!({
@@ -403,8 +414,8 @@ impl BrowserEngine {
                                     "role": b.role,
                                     "name": clean_name,
                                     "inputType": b.input_type,
-                                    "href": b.href,
-                                    "formAction": b.form_action,
+                                    "href": safe_href,
+                                    "formAction": safe_form_action,
                                 }),
                             )
                         })

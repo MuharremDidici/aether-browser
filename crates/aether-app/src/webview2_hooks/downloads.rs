@@ -258,6 +258,28 @@ mod imp {
         }
     }
 
+    pub fn cancel_pending_save_as_for_tab(tab_id: &str) {
+        PENDING_SAVE_AS.with(|map| {
+            let mut m = map.borrow_mut();
+            let keys: Vec<String> = m
+                .iter()
+                .filter(|(_, p)| p.tab_id == tab_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in keys {
+                if let Some(p) = m.remove(&k) {
+                    // SAFETY: Cancels and completes a deferred Save-As download COM object on the UI STA thread.
+                    unsafe {
+                        let _ = p.args.SetCancel(true);
+                        if let Some(def) = p.deferral {
+                            let _ = def.Complete();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     pub fn cancel_all_downloads() {
         DOWNLOAD_OPS.with(|map| {
             let ops: Vec<ICoreWebView2DownloadOperation> =
@@ -503,12 +525,18 @@ mod imp {
                         let cache = ENSURED_DIRS.get_or_init(|| {
                             std::sync::Mutex::new(std::collections::HashSet::new())
                         });
-                        let need_create = cache
-                            .lock()
-                            .map(|mut g| g.insert(live_dir.clone()))
-                            .unwrap_or(true);
+                        let need_create = !live_dir.is_dir()
+                            || cache
+                                .lock()
+                                .map(|mut g| g.insert(live_dir.clone()))
+                                .unwrap_or(true);
                         if need_create {
-                            let _ = std::fs::create_dir_all(&live_dir);
+                            if let Err(err) = std::fs::create_dir_all(&live_dir) {
+                                eprintln!(
+                                    "[aether-webview2] failed to create download directory {}: {err}",
+                                    live_dir.display()
+                                );
+                            }
                         }
                     }
                     if ask_where_to_save {
@@ -572,7 +600,12 @@ mod imp {
 
                     let target_path = resolve_unique_download_path(&live_dir, &filename);
                     let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
-                    let _ = args.SetResultFilePath(&target_h);
+                    if let Err(err) = args.SetResultFilePath(&target_h) {
+                        eprintln!(
+                            "[aether-webview2] SetResultFilePath failed for {}: {err}",
+                            target_path.display()
+                        );
+                    }
                     start_tracked_download(
                         &op,
                         dl_url,
@@ -609,7 +642,12 @@ mod imp {
                     .map(limiter::sanitize_filename)
                     .unwrap_or(pending.default_filename);
                 let target_h = HSTRING::from(chosen_path.to_string_lossy().as_ref());
-                let _ = pending.args.SetResultFilePath(&target_h);
+                if let Err(err) = pending.args.SetResultFilePath(&target_h) {
+                    eprintln!(
+                        "[aether-webview2] Save-As SetResultFilePath failed for {}: {err}",
+                        chosen_path.display()
+                    );
+                }
                 start_tracked_download(
                     &pending.op,
                     pending.dl_url,
@@ -830,6 +868,8 @@ mod imp {
     pub fn cancel_download(_id: &str) -> bool {
         false
     }
+    pub fn cancel_pending_save_as_for_tab(_tab_id: &str) {}
+
     pub fn cancel_all_downloads() {}
     pub fn pick_folder_dialog_with_owner(
         _initial_dir: Option<&str>,
@@ -843,7 +883,8 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_download_handler;
 pub use imp::{
-    cancel_all_downloads, cancel_download, complete_save_as_download, pause_download,
+    cancel_all_downloads, cancel_download, cancel_pending_save_as_for_tab,
+    complete_save_as_download, pause_download,
     pick_folder_dialog_with_owner, resume_download,
 };
 

@@ -320,3 +320,36 @@ fn stop_capture_clears_last_transcript_and_verify_only_rejects_tampered_model() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pure_mode_hides_model_path_and_stream_cancel_removes_tmp() {
+    let dir = std::env::temp_dir().join(format!("aether-voice-pure-{}", uuid::Uuid::new_v4()));
+    let models_dir = dir.join(VOICE_MODELS_DIR);
+    fs::create_dir_all(&models_dir).unwrap();
+    fs::write(models_dir.join("ggml-tiny.en.bin"), b"dummy-model").unwrap();
+
+    let status_pure = voice_status(&dir, true);
+    assert_eq!(status_pure["state"]["enabled"], false);
+    assert_eq!(status_pure["state"]["modelPath"], serde_json::Value::Null);
+
+    let dst = models_dir.join("cancel-test.bin");
+    let err = super::model_download::stream_and_verify_model_to_path_cancellable(
+        std::io::Cursor::new(b"partial-bytes"),
+        "ggml-tiny.en.bin",
+        "00",
+        &dst,
+        1024,
+        || true,
+    )
+    .unwrap_err();
+    assert!(err.to_lowercase().contains("cancel"));
+    assert!(!dst.exists());
+    let leftover_tmps = fs::read_dir(&models_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(leftover_tmps, 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}

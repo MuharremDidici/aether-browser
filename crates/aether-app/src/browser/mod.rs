@@ -130,6 +130,14 @@ pub use ipc_media_ai::AiPageContextRequest;
 use ipc_media_ai::TranslateJobState;
 pub use pilot_runner::{cancel_all_pilot_runs, PilotToolDispatchRequest};
 
+/// Wipes E2EE sync, Windows Hello, and vault device-key state files once for `data_dir`
+/// (called outside per-window loops during Panic Burn).
+pub fn wipe_sync_and_vault_hello_once(data_dir: &std::path::Path) {
+    ipc_sync::wipe_sync_state(data_dir);
+    ipc_vault::wipe_vault_hello_state(data_dir);
+    ipc_vault::wipe_vault_device_key_state(data_dir);
+}
+
 pub struct BrowserEngine {
     pub runtime: Arc<AppRuntime>,
     pub shield: Arc<crate::app_runtime::SharedShield>,
@@ -168,6 +176,10 @@ pub struct BrowserEngine {
     // v4 feature & extension-sync fields.
     pub(super) synced_extension_profiles: HashSet<String>,
     pub(super) glance: Option<ipc_v4::GlanceState>,
+    pub(super) glance_webview: Option<webview2_hooks::AetherWebView>,
+    pub(super) glance_proxy_port: u16,
+    pub(super) glance_workspace_id: Option<String>,
+    pub(super) glance_is_private: bool,
     pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
     pub(super) work_state: work_orchestrator::WorkOrchestratorState,
     pub(super) engine_kind: aether_engine_api::EngineKind,
@@ -245,6 +257,10 @@ impl BrowserEngine {
             last_selection_target_lang: None,
             synced_extension_profiles: HashSet::new(),
             glance: None,
+            glance_webview: None,
+            glance_proxy_port: 0,
+            glance_workspace_id: None,
+            glance_is_private: false,
             pending_checkpoints: HashMap::new(),
             work_state: work_orchestrator::WorkOrchestratorState::default(),
             engine_kind: if cfg!(target_os = "windows") {

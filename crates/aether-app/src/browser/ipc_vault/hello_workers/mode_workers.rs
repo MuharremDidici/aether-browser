@@ -95,7 +95,12 @@ pub(crate) fn setup_mode_off_lock(
                     req.require_verify_on_reveal,
                     req.require_hardware_hello,
                 ) {
-                    let _ = std::fs::remove_file(&vault_path);
+                    if let Err(rm_err) = std::fs::remove_file(&vault_path) {
+                        eprintln!(
+                            "[aether-vault] warning: failed to remove rolled-back vault {}: {rm_err}",
+                            vault_path.display()
+                        );
+                    }
                     return Err(err);
                 }
                 staged.set_auto_lock_minutes(0);
@@ -120,7 +125,12 @@ pub(crate) fn setup_mode_off_lock(
                     true,
                     req.require_hardware_hello,
                 ) {
-                    let _ = std::fs::remove_file(&vault_path);
+                    if let Err(rm_err) = std::fs::remove_file(&vault_path) {
+                        eprintln!(
+                            "[aether-vault] warning: failed to remove rolled-back vault {}: {rm_err}",
+                            vault_path.display()
+                        );
+                    }
                     return Err(err);
                 }
                 recovery_key = Some(aether_vault::PasswordVault::format_recovery_key(&raw_key));
@@ -149,7 +159,12 @@ pub(crate) fn setup_mode_off_lock(
                             req.require_hardware_hello,
                         ) {
                             if req.require_hardware_hello {
-                                let _ = std::fs::remove_file(&vault_path);
+                                if let Err(rm_err) = std::fs::remove_file(&vault_path) {
+                                    eprintln!(
+                                        "[aether-vault] warning: failed to remove rolled-back vault {}: {rm_err}",
+                                        vault_path.display()
+                                    );
+                                }
                                 return Err(err);
                             }
                             eprintln!(

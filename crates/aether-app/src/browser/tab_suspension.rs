@@ -72,6 +72,14 @@ pub(super) fn should_schedule_bg_trim(now_ms: u64, last_trim_ms: u64) -> bool {
     last_trim_ms == 0 || now_ms.saturating_sub(last_trim_ms) >= BG_TRIM_COOLDOWN_MS
 }
 
+struct BgTrimGuard;
+
+impl Drop for BgTrimGuard {
+    fn drop(&mut self) {
+        BG_TRIM_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
 fn schedule_background_trim(pids: Vec<u32>) {
     if pids.is_empty() {
         return;
@@ -88,10 +96,15 @@ fn schedule_background_trim(pids: Vec<u32>) {
         return;
     }
     LAST_BG_TRIM_MS.store(now, Ordering::Release);
-    std::thread::spawn(move || {
-        let _ = limiter::trim_process_memory_filtered(&pids, &[]);
+    let spawned = std::thread::Builder::new()
+        .name("aether-bg-trim".into())
+        .spawn(move || {
+            let _guard = BgTrimGuard;
+            let _ = limiter::trim_process_memory_filtered(&pids, &[]);
+        });
+    if spawned.is_err() {
         BG_TRIM_IN_FLIGHT.store(false, Ordering::Release);
-    });
+    }
 }
 
 impl BrowserEngine {
@@ -218,22 +231,35 @@ impl BrowserEngine {
     }
 
     pub(super) fn refresh_all_tab_shields(&self) {
-        if let Ok(guard) = self.runtime.shield.read() {
+        // Snapshot config and cosmetic scripts under the read lock, then drop the lock before COM calls.
+        let snapshot = self.runtime.shield.read().ok().map(|guard| {
             let cfg = guard.config();
             let block_3p = cfg.enabled && cfg.block_third_party_cookies;
             let strict_tp = cfg.enabled && cfg.strict_tracking_prevention;
-            for (tid, wv) in &self.tab_state.tab_webviews {
-                webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
-                    wv, block_3p, strict_tp,
-                );
-                let tab_url = self
-                    .tabs
-                    .iter()
-                    .find(|t| &t.id == tid)
-                    .map(|t| t.url.as_str())
-                    .unwrap_or("");
-                let cosmetic_js = guard.cosmetic_script(tab_url);
-                webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
+            let scripts: Vec<(String, String)> = self
+                .tab_state
+                .tab_webviews
+                .keys()
+                .map(|tid| {
+                    let tab_url = self
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == tid)
+                        .map(|t| t.url.as_str())
+                        .unwrap_or("");
+                    (tid.clone(), guard.cosmetic_script(tab_url))
+                })
+                .collect();
+            (block_3p, strict_tp, scripts)
+        });
+        if let Some((block_3p, strict_tp, scripts)) = snapshot {
+            for (tid, cosmetic_js) in scripts {
+                if let Some(wv) = self.tab_state.tab_webviews.get(&tid) {
+                    webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
+                        wv, block_3p, strict_tp,
+                    );
+                    webview2_hooks::refresh_tab_shield_script_with_js(wv, &tid, &cosmetic_js);
+                }
             }
         }
     }

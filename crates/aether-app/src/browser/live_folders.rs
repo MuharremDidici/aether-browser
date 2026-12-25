@@ -186,7 +186,8 @@ pub(super) fn fetch_https_ssrf_safe(
             "User-Agent",
             concat!("AetherBrowser/", env!("CARGO_PKG_VERSION")),
         )
-        .set("Accept", accept);
+        .set("Accept", accept)
+        .set("Accept-Encoding", "identity");
     if has_proxy {
         req = req.set("X-Aether-No-Lan", "1");
     }

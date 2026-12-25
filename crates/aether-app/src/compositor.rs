@@ -354,6 +354,7 @@ mod imp {
                 map.remove(&raw_hwnd);
             }
         } else {
+            super::set_hwnd_mica_active(raw_hwnd, false);
             super::set_window_bg_colorref(raw_hwnd, spec.colorref);
         }
         // SAFETY: `hwnd` is a live top-level window handle checked via `!is_invalid()`.
@@ -454,9 +455,10 @@ mod imp {
             },
         );
         let mut compositor = Win32DwmCompositor::new();
-        let _ = compositor.apply_policy_checked(raw_hwnd, policy);
-        if mica_active {
-            let _ = compositor.extend_sheet_of_glass(raw_hwnd);
+        let policy_applied = compositor.apply_policy_checked(raw_hwnd, policy).is_ok();
+        let glass_ok = mica_active && policy_applied && compositor.extend_sheet_of_glass(raw_hwnd).is_ok();
+        let effective_mica = mica_active && glass_ok;
+        if effective_mica {
             super::set_hwnd_mica_active(raw_hwnd, true);
             if let Ok(mut map) = super::WINDOW_BG_COLORREFS.lock() {
                 map.remove(&raw_hwnd);
@@ -472,7 +474,7 @@ mod imp {
                 let _ = InvalidateRect(Some(hwnd), None, true);
             }
         }
-        (mica_active, policy.bg_colorref)
+        (effective_mica, policy.bg_colorref)
     }
 
     pub fn apply_window_mica_policy_with_modifiers<

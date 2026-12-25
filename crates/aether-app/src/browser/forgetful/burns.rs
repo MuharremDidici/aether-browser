@@ -21,10 +21,22 @@ fn pending_burns_path(data_dir: &Path) -> PathBuf {
 
 pub fn load_pending_origin_burns(data_dir: &Path) -> Vec<PendingOriginBurn> {
     let path = pending_burns_path(data_dir);
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<PendingOriginBurn>>(&raw).ok())
-        .unwrap_or_default()
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<PendingOriginBurn>>(&raw) {
+        Ok(items) => items,
+        Err(err) => {
+            // Quarantine corrupt file instead of silently overwriting pending burn records.
+            let quarantine = path.with_extension("json.corrupt");
+            let _ = std::fs::rename(&path, &quarantine);
+            eprintln!(
+                "[aether-forgetful] quarantined corrupt {}: {err}",
+                path.display()
+            );
+            Vec::new()
+        }
+    }
 }
 
 fn save_pending_origin_burns(data_dir: &Path, items: &[PendingOriginBurn]) {
@@ -221,55 +233,68 @@ pub fn safely_remove_unmounted_partition_files(profile_dir: &Path) {
     }
 
     let eb_root = profile_dir.join("EBWebView");
-    let default_profile = eb_root.join("Default");
-    let targets = [
-        default_profile.join("Cache"),
-        default_profile.join("Code Cache"),
-        default_profile.join("GPUCache"),
-        default_profile.join("DawnCache"),
-        default_profile.join("Service Worker"),
-        default_profile.join("Local Storage"),
-        default_profile.join("Session Storage"),
-        default_profile.join("IndexedDB"),
-        default_profile.join("Storage"),
-        default_profile.join("Network"),
-        default_profile.join("Shared Dictionary"),
-        default_profile.join("WebStorage"),
-        default_profile.join("SharedStorage"),
-        default_profile.join("SharedStorage-wal"),
-        default_profile.join("SharedStorage-shm"),
-        default_profile.join("DIPS"),
-        default_profile.join("DIPS-journal"),
-        default_profile.join("DIPS-wal"),
-        default_profile.join("DIPS-shm"),
-        default_profile.join("Trust Tokens"),
-        default_profile.join("Trust Tokens-journal"),
-        default_profile.join("File System"),
-        default_profile.join("Databases"),
-        default_profile.join("blob_storage"),
-        default_profile.join("Sessions"),
-        default_profile.join("Login Data"),
-        default_profile.join("Login Data-journal"),
-        default_profile.join("Login Data For Account"),
-        default_profile.join("Login Data For Account-journal"),
-        default_profile.join("Top Sites"),
-        default_profile.join("Top Sites-journal"),
-        default_profile.join("Preferences"),
-        default_profile.join("Secure Preferences"),
-        default_profile.join("AutofillStrikeDatabase"),
-        default_profile.join("AutofillStrikeDatabase-journal"),
-        default_profile.join("TransportSecurity"),
-        default_profile.join("Cookies"),
-        default_profile.join("Cookies-journal"),
-        default_profile.join("History"),
-        default_profile.join("History-journal"),
-        default_profile.join("Visited Links"),
-        default_profile.join("Web Data"),
-        default_profile.join("Web Data-journal"),
+    let mut profile_dirs = vec![eb_root.join("Default")];
+    if let Ok(entries) = std::fs::read_dir(&eb_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with("WV2Profile_ws-") && entry.path().is_dir() {
+                profile_dirs.push(entry.path());
+            }
+        }
+    }
+    let mut targets = Vec::new();
+    for pdir in &profile_dirs {
+        targets.extend([
+            pdir.join("Cache"),
+            pdir.join("Code Cache"),
+            pdir.join("GPUCache"),
+            pdir.join("DawnCache"),
+            pdir.join("Service Worker"),
+            pdir.join("Local Storage"),
+            pdir.join("Session Storage"),
+            pdir.join("IndexedDB"),
+            pdir.join("Storage"),
+            pdir.join("Network"),
+            pdir.join("Shared Dictionary"),
+            pdir.join("WebStorage"),
+            pdir.join("SharedStorage"),
+            pdir.join("SharedStorage-wal"),
+            pdir.join("SharedStorage-shm"),
+            pdir.join("DIPS"),
+            pdir.join("DIPS-journal"),
+            pdir.join("DIPS-wal"),
+            pdir.join("DIPS-shm"),
+            pdir.join("Trust Tokens"),
+            pdir.join("Trust Tokens-journal"),
+            pdir.join("File System"),
+            pdir.join("Databases"),
+            pdir.join("blob_storage"),
+            pdir.join("Sessions"),
+            pdir.join("Login Data"),
+            pdir.join("Login Data-journal"),
+            pdir.join("Login Data For Account"),
+            pdir.join("Login Data For Account-journal"),
+            pdir.join("Top Sites"),
+            pdir.join("Top Sites-journal"),
+            pdir.join("Preferences"),
+            pdir.join("Secure Preferences"),
+            pdir.join("AutofillStrikeDatabase"),
+            pdir.join("AutofillStrikeDatabase-journal"),
+            pdir.join("TransportSecurity"),
+            pdir.join("Cookies"),
+            pdir.join("Cookies-journal"),
+            pdir.join("History"),
+            pdir.join("History-journal"),
+            pdir.join("Visited Links"),
+            pdir.join("Web Data"),
+            pdir.join("Web Data-journal"),
+        ]);
+    }
+    targets.extend([
         eb_root.join("GrShaderCache"),
         eb_root.join("ShaderCache"),
         eb_root.join("GraphiteDawnCache"),
-    ];
+    ]);
     for path in &targets {
         remove_entry_if_exists(path);
     }

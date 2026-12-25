@@ -74,6 +74,29 @@ const SENSITIVE_CREDENTIAL_FIELDS: &[&str] = &[
     "webdavToken",
     "masterPassword",
     "apiKey",
+    "currentPassword",
+    "newPassword",
+    "password",
+    "pairingSecret",
+    "code",
+    "roomToken",
+    "passphrase",
+    "recoveryKey",
+    "privateKey",
+    "totpSecret",
+    "value",
+    "audioWavBase64",
+];
+
+const POSITIONAL_SECRET_CHANNELS: &[&str] = &[
+    "vault:unlock",
+    "vault:setup",
+    "vault:change-master-password",
+    "vault:setup-mode",
+    "vault:switch-mode",
+    "vault:hello-enable",
+    "vault:unlock-hello",
+    "vault:export-passwords",
 ];
 
 fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize) {
@@ -103,12 +126,25 @@ fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize) {
     }
 }
 
-/// Zeroizes sensitive credential string fields (`webdavPassword`, `webdavToken`, `masterPassword`,
-/// `apiKey`) inside an owned IPC argument list after dispatch completes.
+/// Zeroizes sensitive credential string fields inside an owned IPC argument list after dispatch
+/// completes.
 pub(crate) fn zeroize_sensitive_ipc_args(args: &mut [Value]) {
     for arg in args.iter_mut() {
         zeroize_sensitive_value_recursive(arg, 0);
     }
+}
+
+/// Zeroizes both named credential fields and positional secret string arguments on secret vault
+/// channels (such as `vault:unlock`, `vault:setup`, `vault:change-master-password`).
+pub(crate) fn zeroize_sensitive_ipc_args_for_channel(channel: &str, args: &mut [Value]) {
+    if POSITIONAL_SECRET_CHANNELS.contains(&channel) {
+        for arg in args.iter_mut() {
+            if let Value::String(secret) = arg {
+                zeroize::Zeroize::zeroize(secret);
+            }
+        }
+    }
+    zeroize_sensitive_ipc_args(args);
 }
 
 fn merge_json_values_recursive(cur: &mut Value, patch: &Value, depth: usize) -> Result<(), String> {
@@ -160,7 +196,7 @@ impl BrowserEngine {
     fn handle_ipc_voice_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
         let data_dir = self.runtime.data_dir.clone();
         let is_pure = self.pilot_is_dormant();
-        let args = msg.args.clone();
+        let mut args = msg.args.clone();
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
         match msg.channel.as_str() {
@@ -170,6 +206,7 @@ impl BrowserEngine {
                     .spawn(move || {
                         let (reply, evt) =
                             crate::voice_local::voice_start(&data_dir, is_pure, &args);
+                        zeroize_sensitive_ipc_args(&mut args);
                         if let Some(payload) = evt {
                             let _ = proxy.send_event(UserEvent::VoiceEvent {
                                 channel: "event:voice-transcript".to_string(),
@@ -197,6 +234,7 @@ impl BrowserEngine {
                     .spawn(move || {
                         let reply =
                             crate::voice_local::voice_model_download(&data_dir, is_pure, &args);
+                        zeroize_sensitive_ipc_args(&mut args);
                         let _ = proxy.send_event(UserEvent::ResolveIpc {
                             id: ipc_id,
                             ok: true,
@@ -230,7 +268,7 @@ impl BrowserEngine {
         self.refresh_from_sync_if_dirty();
 
         let reply = self.dispatch_ipc_message(msg, window);
-        zeroize_sensitive_ipc_args(&mut msg.args);
+        zeroize_sensitive_ipc_args_for_channel(&msg.channel, &mut msg.args);
         reply
     }
 
@@ -285,7 +323,7 @@ impl BrowserEngine {
             "workspace" => self.handle_ipc_workspaces(channel, args, window),
             "tab" => match action {
                 "set-group" => self.handle_ipc_tab_groups(channel, args),
-                "move-to-workspace" | "reopen-in-workspace" => {
+                "move-to-workspace" => {
                     self.handle_ipc_workspaces(channel, args, window)
                 }
                 "apply-boost" | "copy-clean-url" => self.handle_ipc_data(channel, args, window),
@@ -467,5 +505,41 @@ mod tests {
         assert_eq!(args[0]["username"], json!("alice"));
         assert_eq!(args[0]["nested"][0]["url"], json!("https://example.com"));
         assert_eq!(args[1], json!("non-object"));
+
+        let mut ext_args = vec![
+            json!({
+                "currentPassword": "old-pw",
+                "newPassword": "new-pw",
+                "password": "pw",
+                "pairingSecret": "pair",
+                "code": "123456",
+                "roomToken": "rt",
+                "passphrase": "pp",
+                "recoveryKey": "rk",
+                "privateKey": "pk",
+                "totpSecret": "ts",
+                "value": "val",
+                "audioWavBase64": "UklGRg==",
+            }),
+            json!("positional-secret"),
+        ];
+        super::zeroize_sensitive_ipc_args_for_channel("vault:unlock", &mut ext_args);
+        for key in [
+            "currentPassword",
+            "newPassword",
+            "password",
+            "pairingSecret",
+            "code",
+            "roomToken",
+            "passphrase",
+            "recoveryKey",
+            "privateKey",
+            "totpSecret",
+            "value",
+            "audioWavBase64",
+        ] {
+            assert_eq!(ext_args[0][key], json!(""), "expected {key} zeroized");
+        }
+        assert_eq!(ext_args[1], json!(""));
     }
 }

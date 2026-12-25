@@ -239,6 +239,7 @@ mod imp {
         navigation_gate::clear_allowed_local_file_for_tab(tab_id);
         navigation_gate::clear_recent_background_link_click(tab_id);
         navigation_gate::cancel_pending_oauth_popups_for_tab(tab_id);
+        downloads::cancel_pending_save_as_for_tab(tab_id);
         resource_filter::cleanup_tab_generic_script(tab_id);
         theme_eco::cleanup_tab_eco_script(tab_id);
         permissions::unregister_tab_context(tab_id);

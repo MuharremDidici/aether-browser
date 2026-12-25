@@ -37,6 +37,17 @@ pub(crate) fn take_nav_history(tab_id: &str) -> Option<TabNavStack> {
         .and_then(|mut map| map.remove(tab_id))
 }
 
+pub(crate) fn validate_redock_isolation(parity_mismatch: bool) -> Result<(), String> {
+    if parity_mismatch {
+        Err(
+            "Cannot redock tab across mismatched private/public workspace isolation boundaries"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn resolve_redock_workspace_and_parity(
     workspaces: &[Workspace],
     active_workspace_id: &str,
@@ -139,6 +150,9 @@ impl BrowserEngine {
         self.tab_state.tab_env_proxy_ports.remove(tab_id);
         self.tab_state.pending_env_migration_tabs.remove(tab_id);
         self.tab_state.last_thumbnail_capture.remove(tab_id);
+        self.tab_state.tab_activation_history.retain(|id| id != tab_id);
+        crate::assets::remove_tab_thumbnail(tab_id);
+        super::layout_chrome::remove_tab_logical_bounds(tab_id);
         if let Some(stack) = self.tab_state.tab_nav_history.remove(tab_id) {
             stash_nav_history(tab_id, stack);
         }
@@ -156,6 +170,10 @@ impl BrowserEngine {
             cancel_flag.store(true, std::sync::atomic::Ordering::Release);
             if let Some(job) = self.session.pending_ai_jobs.remove(&req_id) {
                 super::ipc_media_ai::clear_ai_attachments(&job.ipc_id);
+                let _ = super::ipc_media_ai::discard_multi_tab_collector(&job.ipc_id);
+                let _ = super::ipc_media_ai::take_streaming_ipc_id(&job.ipc_id);
+                let _ = super::ipc_media_ai::take_strict_isolation_ipc_id(&job.ipc_id);
+                self.session.active_ai_requests.remove(&job.request_id);
                 let _ = self.proxy.send_event(crate::events::UserEvent::ResolveIpc {
                     id: job.ipc_id,
                     ok: false,
@@ -244,9 +262,15 @@ impl BrowserEngine {
         );
 
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
+        let src_proxy_port = self
+            .tab_state
+            .tab_env_proxy_ports
+            .remove(&tab_id)
+            .unwrap_or(0);
         let mut adopted_wv = detached.webview;
         if adopted_wv.as_ref().is_some_and(|wv| {
             wv.is_tunneled() != want_tunneled
+                || (want_tunneled && src_proxy_port != 0 && src_proxy_port != target_port)
                 || wv.is_private() != (tab.is_private || tor_ephemeral)
         }) {
             drop(adopted_wv.take());
@@ -303,7 +327,7 @@ impl BrowserEngine {
         detached: DetachedLiveTab,
         insert_ratio: f64,
         window: &Window,
-    ) {
+    ) -> Result<(), (String, Box<DetachedLiveTab>)> {
         let mut tab = detached.tab;
         let tab_id = tab.id.clone();
         let url = tab.url.clone();
@@ -314,6 +338,21 @@ impl BrowserEngine {
             &tab.workspace_id,
             tab.is_private,
         );
+        if let Err(err) = validate_redock_isolation(parity_mismatch) {
+            // Never downgrade a private tab into a public workspace (or vice versa).
+            return Err((
+                err,
+                Box::new(DetachedLiveTab {
+                    tab,
+                    webview: detached.webview,
+                    certificate: detached.certificate,
+                    media_state: detached.media_state,
+                    has_password_form: detached.has_password_form,
+                    workspaces: detached.workspaces,
+                    insets: detached.insets,
+                }),
+            ));
+        }
         tab.workspace_id = chosen_ws;
         tab.is_private = effective_private;
         if self.tab_state.active_workspace_id != tab.workspace_id {
@@ -330,12 +369,16 @@ impl BrowserEngine {
 
         let mut webview = detached.webview;
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
-        if parity_mismatch
-            || webview.as_ref().is_some_and(|wv| {
-                wv.is_tunneled() != want_tunneled
-                    || wv.is_private() != (tab.is_private || tor_ephemeral)
-            })
-        {
+        let src_proxy_port = self
+            .tab_state
+            .tab_env_proxy_ports
+            .remove(&tab_id)
+            .unwrap_or(0);
+        if webview.as_ref().is_some_and(|wv| {
+            wv.is_tunneled() != want_tunneled
+                || (want_tunneled && src_proxy_port != 0 && src_proxy_port != target_port)
+                || wv.is_private() != (tab.is_private || tor_ephemeral)
+        }) {
             // Drop mismatched-container WebView so ensure_tab_webview creates a fresh WebView
             // in the target workspace/private/tunnel profile.
             drop(webview.take());
@@ -400,6 +443,7 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
+        Ok(())
     }
 
     fn reattach_adopted_webview(
@@ -413,7 +457,17 @@ impl BrowserEngine {
         if let Some(wv) = webview {
             self.tab_state.tab_visual_state.remove(tab_id);
             let _ = wv.set_visible(false);
-            let _ = webview2_hooks::reparent_tab_webview(&wv, window);
+            if let Err(err) = webview2_hooks::reparent_tab_webview(&wv, window) {
+                eprintln!(
+                    "[aether-tab-transfer] reparent_tab_webview failed for {tab_id}: {err}; recreating WebView"
+                );
+                webview2_hooks::invalidate_webview_region_cache(&wv);
+                webview2_hooks::security_cert::clear_tab_cert_scope(tab_id);
+                webview2_hooks::cleanup_tab_hooks(tab_id);
+                webview2_hooks::close_webview(&wv);
+                drop(wv);
+                return;
+            }
             crate::window_subclass::subclass_tab_webview_child(&wv, window);
             webview2_hooks::register_tab_window_id(tab_id, window.id());
             if was_suspended {
@@ -473,11 +527,13 @@ mod tests {
             ("ws-priv".to_string(), true, false)
         );
         // If no matching-privacy workspace exists, parity_mismatch is flagged accurately
+        // and redock isolation strictly rejects downgrading the private tab to public.
         let public_only = vec![test_ws("ws-default", false)];
-        assert_eq!(
-            resolve_redock_workspace_and_parity(&public_only, "ws-default", "ws-missing", true),
-            ("ws-default".to_string(), false, true)
-        );
+        let (_, _, mismatch) =
+            resolve_redock_workspace_and_parity(&public_only, "ws-default", "ws-missing", true);
+        assert!(mismatch);
+        assert!(super::validate_redock_isolation(mismatch).is_err());
+        assert!(super::validate_redock_isolation(false).is_ok());
     }
 
     #[test]

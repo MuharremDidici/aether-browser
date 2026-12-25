@@ -100,10 +100,13 @@ impl BrowserEngine {
                 }
                 if little {
                     let glance_res = self
-                        .handle_glance_open(&[json!({
-                            "url": url,
-                            "workspaceId": ws_id,
-                        })])
+                        .handle_glance_open(
+                            &[json!({
+                                "url": url,
+                                "workspaceId": ws_id,
+                            })],
+                            window,
+                        )
                         .map_err(|e| (ERR_INTERNAL, e, None))?;
                     return Ok(glance_res);
                 }

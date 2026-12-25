@@ -286,9 +286,15 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
+fn site_delta_process_salt() -> &'static str {
+    static SALT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SALT.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+        .as_str()
+}
+
 /// Wraps per-site Shield cosmetic/scriptlet delta JS with host verification and a
-/// closure-private `WeakMap` + `Symbol` guard so zero `window.__aether*` page-visible globals
-/// are ever created (preserving the anti-fingerprinting guarantee).
+/// process-salted CSPRNG non-enumerable guard key so neither `Symbol.for(...)` nor any
+/// `window.__aether*` page-visible global is ever created (preserving anti-fingerprinting).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
     if site_js.trim().is_empty() {
@@ -300,11 +306,12 @@ pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
     let Some(host) = host else {
         return site_js.to_string();
     };
-    let key = format!("{host}:{:016x}", fnv1a_64(site_js.as_bytes()));
+    let salted = format!("{}:{host}:{}", site_delta_process_salt(), site_js);
+    let key = format!("_d{:016x}", fnv1a_64(salted.as_bytes()));
     let host_json = serde_json::to_string(&host).unwrap_or_else(|_| "\"\"".into());
     let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
     format!(
-        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const doc = document; if (!doc) return; const guardKey = Symbol.for({key_json}); if (doc[guardKey]) return; Object.defineProperty(doc, guardKey, {{ value: 1, configurable: false, enumerable: false }}); {site_js} }} catch (_) {{}} }})();"
+        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const doc = document; if (!doc) return; const guardKey = {key_json}; if (Object.prototype.hasOwnProperty.call(doc, guardKey)) return; Object.defineProperty(doc, guardKey, {{ value: 1, configurable: false, enumerable: false }}); {site_js} }} catch (_) {{}} }})();"
     )
 }
 

@@ -15,21 +15,31 @@ use std::time::Instant;
 use uuid::Uuid;
 
 thread_local! {
-    static DELETED_DOWNLOAD_IDS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static DELETED_DOWNLOAD_IDS: RefCell<(HashSet<String>, std::collections::VecDeque<String>)> =
+        RefCell::new((HashSet::new(), std::collections::VecDeque::new()));
 }
+
+const MAX_DELETED_DOWNLOAD_IDS: usize = 2048;
 
 pub(in crate::browser) fn mark_downloads_deleted(ids: impl IntoIterator<Item = String>) {
     DELETED_DOWNLOAD_IDS.with(|cell| {
-        let mut set = cell.borrow_mut();
-        if set.len() > 2048 {
-            set.clear();
+        let mut guard = cell.borrow_mut();
+        let (ref mut set, ref mut order) = *guard;
+        for id in ids {
+            if set.insert(id.clone()) {
+                order.push_back(id);
+                while order.len() > MAX_DELETED_DOWNLOAD_IDS {
+                    if let Some(evicted) = order.pop_front() {
+                        set.remove(&evicted);
+                    }
+                }
+            }
         }
-        set.extend(ids);
     });
 }
 
 pub(super) fn is_download_deleted(id: &str) -> bool {
-    DELETED_DOWNLOAD_IDS.with(|cell| cell.borrow().contains(id))
+    DELETED_DOWNLOAD_IDS.with(|cell| cell.borrow().0.contains(id))
 }
 
 /// Validates bookmark URLs strictly (`http://`, `https://`, `aether://` only; rejects `javascript:`, `data:`, `file:`, etc.).
@@ -458,10 +468,17 @@ impl BrowserEngine {
                     )))
             }
             "history:delete-batch" => {
-                let ids: Vec<String> = args
-                    .first()
-                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-                    .unwrap_or_default();
+                let ids: Vec<String> = match args.first() {
+                    Some(v) => match serde_json::from_value::<Vec<String>>(v.clone()) {
+                        Ok(list) => list,
+                        Err(e) => {
+                            return Some(Err(format!(
+                                "Invalid history:delete-batch ids array: {e}"
+                            )));
+                        }
+                    },
+                    None => return Some(Err("Missing history:delete-batch ids array".to_string())),
+                };
                 Ok(json!(self.storage_lock().delete_history_batch(&ids)))
             }
             "history:clear" => {

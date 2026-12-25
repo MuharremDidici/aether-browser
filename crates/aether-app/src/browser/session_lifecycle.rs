@@ -69,6 +69,7 @@ impl BrowserEngine {
         self.storage_lock().flush();
 
         self.drain_all_tab_webviews(&all_tab_ids);
+        self.close_glance_webview();
         self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
         self.tab_state.tab_webviews.clear();
@@ -116,6 +117,7 @@ impl BrowserEngine {
         }
 
         self.drain_all_tab_webviews(&all_tab_ids);
+        self.close_glance_webview();
         self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
         self.tab_state.tab_webviews.clear();

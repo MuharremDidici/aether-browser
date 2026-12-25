@@ -33,6 +33,7 @@ thread_local! {
 
 pub(super) fn reset_chrome_layout_cache(window_id: Option<WindowId>) {
     CHROME_LAYOUT_CACHE.with(|map| map.borrow_mut().remove(&window_id));
+    LAST_TOP_TAB.with(|map| map.borrow_mut().remove(&window_id));
 }
 
 pub(super) fn set_tab_logical_bounds(tab_id: &str, rect: aether_core::layout::Rect) {
@@ -303,11 +304,13 @@ impl BrowserEngine {
                 self.hide_tab_webview(id, false);
             }
             self.hide_sidebar_webview();
+            self.hide_glance_webview();
             return;
         }
 
         if is_fullscreen {
             self.hide_sidebar_webview();
+            self.hide_glance_webview();
             for id in &all_tab_ids {
                 if Some(id) != self.tab_state.active_tab_id.as_ref() {
                     self.hide_tab_webview(id, false);
@@ -384,6 +387,7 @@ impl BrowserEngine {
         } else {
             self.hide_sidebar_webview();
         }
+        self.layout_glance_webview(logical_w, logical_h, eff_scale);
     }
 
     fn hide_tab_webview(&mut self, id: &str, low_mem_bg: bool) {
@@ -704,6 +708,7 @@ pub(crate) fn clamp_chrome_insets(insets: ChromeLayoutInsets) -> ChromeLayoutIns
         right: insets.right.clamp(0, 900),
         bottom: insets.bottom.clamp(0, 400),
         sidebar_stage_rect: insets.sidebar_stage_rect.and_then(clamp_sidebar_stage_rect),
+        glance_stage_rect: insets.glance_stage_rect.and_then(clamp_sidebar_stage_rect),
     }
 }
 
@@ -767,10 +772,17 @@ mod tests {
                 width: 635,
                 height: 700,
             }),
+            glance_stage_rect: Some(SidebarStageRect {
+                x: 120,
+                y: 60,
+                width: 960,
+                height: 640,
+            }),
         };
         let clamped = clamp_chrome_insets(valid);
         assert_eq!(clamped.right, 708);
         assert_eq!(clamped.sidebar_stage_rect, valid.sidebar_stage_rect);
+        assert_eq!(clamped.glance_stage_rect, valid.glance_stage_rect);
 
         let invalid = ChromeLayoutInsets {
             top: 40,
@@ -783,10 +795,36 @@ mod tests {
                 width: 0,
                 height: 200,
             }),
+            glance_stage_rect: Some(SidebarStageRect {
+                x: -20,
+                y: -15,
+                width: 25_000,
+                height: 0,
+            }),
         };
         let clamped_invalid = clamp_chrome_insets(invalid);
         assert_eq!(clamped_invalid.right, 900);
         assert_eq!(clamped_invalid.sidebar_stage_rect, None);
+        assert_eq!(clamped_invalid.glance_stage_rect, None);
+
+        let oversized = ChromeLayoutInsets {
+            glance_stage_rect: Some(SidebarStageRect {
+                x: -10,
+                y: 50_000,
+                width: 20_000,
+                height: 25_000,
+            }),
+            ..ChromeLayoutInsets::default()
+        };
+        assert_eq!(
+            clamp_chrome_insets(oversized).glance_stage_rect,
+            Some(SidebarStageRect {
+                x: 0,
+                y: 16_384,
+                width: 16_384,
+                height: 16_384,
+            })
+        );
     }
 
     #[test]
@@ -924,6 +962,7 @@ mod tests {
             right: 0,
             bottom: 0,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         };
         let bounds = compute_split_bounds_n(
             1240,

@@ -130,10 +130,24 @@ pub fn uninstall_app() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         if let Some(start_lnk) = start_menu_shortcut_path() {
-            let _ = std::fs::remove_file(start_lnk);
+            if start_lnk.exists() {
+                if let Err(err) = std::fs::remove_file(&start_lnk) {
+                    eprintln!(
+                        "[aether-installer] warning: failed removing start menu shortcut {}: {err}",
+                        start_lnk.display()
+                    );
+                }
+            }
         }
         if let Some(desk_lnk) = desktop_shortcut_path() {
-            let _ = std::fs::remove_file(desk_lnk);
+            if desk_lnk.exists() {
+                if let Err(err) = std::fs::remove_file(&desk_lnk) {
+                    eprintln!(
+                        "[aether-installer] warning: failed removing desktop shortcut {}: {err}",
+                        desk_lnk.display()
+                    );
+                }
+            }
         }
         unregister_windows_integration();
 
@@ -145,8 +159,11 @@ pub fn uninstall_app() -> Result<(), String> {
                 .unwrap_or(false);
             if running_installed {
                 schedule_self_dir_cleanup(&install_dir);
-            } else {
-                let _ = std::fs::remove_dir_all(&install_dir);
+            } else if let Err(err) = std::fs::remove_dir_all(&install_dir) {
+                eprintln!(
+                    "[aether-installer] warning: failed removing install dir {}: {err}",
+                    install_dir.display()
+                );
             }
         }
         Ok(())

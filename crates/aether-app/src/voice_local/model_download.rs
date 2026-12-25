@@ -137,15 +137,19 @@ fn replace_file_atomic(tmp_path: &Path, dst_path: &Path) -> Result<(), String> {
 /// Streams a model response directly to a same-directory `.tmp` file in 64 KiB chunks while
 /// incrementally computing SHA-256, enforcing `max_bytes`, and atomically renaming to
 /// `model_path` ONLY after the pinned SHA-256 digest matches.
-pub(super) fn stream_and_verify_model_to_path<R: Read>(
+pub(super) fn stream_and_verify_model_to_path_cancellable<R: Read, F: Fn() -> bool>(
     mut reader: R,
     model_id: &str,
     expected_sha256_hex: &str,
     model_path: &Path,
     max_bytes: u64,
+    is_cancelled: F,
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
 
+    if is_cancelled() {
+        return Err("Model download cancelled".to_string());
+    }
     let parent = model_path
         .parent()
         .ok_or_else(|| "Model path has no parent directory".to_string())?;
@@ -170,6 +174,9 @@ pub(super) fn stream_and_verify_model_to_path<R: Read>(
     let mut total_bytes: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
+        if is_cancelled() {
+            return Err("Model download cancelled".to_string());
+        }
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("Failed reading model stream: {e}"))?;
@@ -188,6 +195,9 @@ pub(super) fn stream_and_verify_model_to_path<R: Read>(
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("Failed writing temporary model file: {e}"))?;
+    }
+    if is_cancelled() {
+        return Err("Model download cancelled".to_string());
     }
     if total_bytes == 0 {
         return Err("Downloaded model file was empty".to_string());
@@ -208,10 +218,31 @@ pub(super) fn stream_and_verify_model_to_path<R: Read>(
             "SHA-256 verification failed for '{model_id}': expected {expected_lower}, got {actual_hex}"
         ));
     }
+    if is_cancelled() {
+        return Err("Model download cancelled".to_string());
+    }
 
     replace_file_atomic(&tmp_path, model_path)?;
     tmp_guard.disarm();
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn stream_and_verify_model_to_path<R: Read>(
+    reader: R,
+    model_id: &str,
+    expected_sha256_hex: &str,
+    model_path: &Path,
+    max_bytes: u64,
+) -> Result<(), String> {
+    stream_and_verify_model_to_path_cancellable(
+        reader,
+        model_id,
+        expected_sha256_hex,
+        model_path,
+        max_bytes,
+        || false,
+    )
 }
 
 
@@ -264,7 +295,14 @@ fn build_model_download_agent() -> Result<ureq::Agent, String> {
     build_model_download_agent_with_proxy(proxy_url.as_deref())
 }
 
-pub(super) fn download_pinned_model_to_path(model_id: &'static str, model_path: &Path) -> Result<(), String> {
+pub(super) fn download_pinned_model_to_path_cancellable<F: Fn() -> bool>(
+    model_id: &'static str,
+    model_path: &Path,
+    is_cancelled: F,
+) -> Result<(), String> {
+    if is_cancelled() {
+        return Err("Model download cancelled".to_string());
+    }
     let Some(expected_sha256) = pinned_model_sha256(model_id) else {
         return Err(format!(
             "No pinned SHA-256 digest registered for Whisper model '{model_id}'"
@@ -280,6 +318,9 @@ pub(super) fn download_pinned_model_to_path(model_id: &'static str, model_path: 
 
     let resp = (|| -> Result<ureq::Response, String> {
         for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+            if is_cancelled() {
+                return Err("Model download cancelled".to_string());
+            }
             let resp = agent
                 .get(current_url.as_str())
                 .set(
@@ -327,12 +368,13 @@ pub(super) fn download_pinned_model_to_path(model_id: &'static str, model_path: 
         }
     }
 
-    stream_and_verify_model_to_path(
+    stream_and_verify_model_to_path_cancellable(
         resp.into_reader(),
         model_id,
         expected_sha256,
         model_path,
         MAX_VOICE_MODEL_BYTES,
+        is_cancelled,
     )
 }
 

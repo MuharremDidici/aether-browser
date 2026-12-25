@@ -182,7 +182,11 @@ impl BrowserEngine {
                 Ok(json!(self.tab_state.split_view))
             }
             "split:set-ratio" => {
-                let r = args.first().and_then(|v| v.as_f64()).unwrap_or(0.5);
+                let r = args
+                    .first()
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5);
                 self.tab_state.split_view.ratio = r.clamp(0.2, 0.8);
                 self.layout_webviews(window);
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
