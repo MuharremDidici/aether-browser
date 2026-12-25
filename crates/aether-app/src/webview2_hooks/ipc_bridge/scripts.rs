@@ -216,6 +216,7 @@ pub(super) fn build_credentials_fill_script(
     walk(root || document);
     return res;
   }};
+  const autofillMarks = new WeakMap();
   const setNativeValue = (el, val) => {{
     if (!el || val == null) return false;
     const strVal = String(val);
@@ -232,7 +233,7 @@ pub(super) fn build_credentials_fill_script(
         el._valueTracker.setValue(prevVal === strVal ? '' : prevVal);
       }}
     }} catch (_) {{}}
-    try {{ el.__aetherAutofilledAt = Date.now(); }} catch (_) {{}}
+    try {{ autofillMarks.set(el, Date.now()); }} catch (_) {{}}
     try {{
       el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: strVal, inputType: 'insertText' }}));
     }} catch (_) {{
@@ -345,6 +346,7 @@ pub(super) fn build_generated_password_fill_script(
     walk(root || document);
     return res;
   }};
+  const autofillMarks = new WeakMap();
   const setNativeValue = (el, val) => {{
     if (!el || val == null) return false;
     const strVal = String(val);
@@ -360,7 +362,7 @@ pub(super) fn build_generated_password_fill_script(
         el._valueTracker.setValue(prevVal === strVal ? '' : prevVal);
       }}
     }} catch (_) {{}}
-    try {{ el.__aetherAutofilledAt = Date.now(); }} catch (_) {{}}
+    try {{ autofillMarks.set(el, Date.now()); }} catch (_) {{}}
     try {{
       el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: strVal, inputType: 'insertText' }}));
     }} catch (_) {{

@@ -78,7 +78,12 @@ impl SharedTabEnvManager {
     pub fn has_spare(&self) -> bool {
         false
     }
-    pub fn invalidate_spare(&mut self) {}
+    pub(crate) fn take_spare_webview(&mut self) -> Option<AetherWebView> {
+        None
+    }
+    pub(crate) fn take_spare_for_env(&mut self, _use_tunneled: bool) -> Option<AetherWebView> {
+        None
+    }
     pub fn invalidate_chrome_env(&mut self) {}
     pub fn invalidate_chrome_env_if_exited(&mut self) -> bool {
         false
@@ -101,6 +106,23 @@ impl SharedTabEnvManager {
         _spec: TabWebViewSpec,
     ) -> Result<AetherWebView, String> {
         Err("WebView2 unsupported on non-Windows".to_string())
+    }
+    pub fn take_or_create_tab_webview(
+        &mut self,
+        _parent_hwnd: isize,
+        _spec: TabWebViewSpec,
+    ) -> Result<AetherWebView, String> {
+        Err("WebView2 unsupported on non-Windows".to_string())
+    }
+    pub fn warm_spare_if_idle(
+        &mut self,
+        _parent_hwnd: isize,
+        _workspace_id: &str,
+        _is_private: bool,
+        _use_tunneled_env: bool,
+        _proxy_port: u16,
+    ) -> bool {
+        false
     }
     pub fn create_chrome_webview(
         &mut self,

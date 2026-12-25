@@ -276,14 +276,36 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
         ws.accent_override.hash(&mut hasher);
     }
 
+    fn canonicalize_json(val: serde_json::Value) -> serde_json::Value {
+        match val {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<String> = map.keys().cloned().collect();
+                keys.sort_unstable();
+                let mut sorted = serde_json::Map::with_capacity(keys.len());
+                for k in keys {
+                    if let Some(v) = map.get(&k) {
+                        sorted.insert(k, canonicalize_json(v.clone()));
+                    }
+                }
+                serde_json::Value::Object(sorted)
+            }
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(canonicalize_json).collect())
+            }
+            other => other,
+        }
+    }
     let mut hw = HashWriter(&mut hasher);
-    let _ = serde_json::to_writer(&mut hw, &storage.settings_ref().redacted_for_ipc());
+    if let Ok(val) = serde_json::to_value(storage.settings_ref().redacted_for_ipc()) {
+        let canonical = canonicalize_json(val);
+        let _ = serde_json::to_writer(&mut hw, &canonical);
+    }
 
     let opt_mask = AUTO_SYNC_OPTIONAL_MASK.load(Ordering::Acquire);
     if (opt_mask & OPT_MASK_HISTORY) != 0 {
         let hist = storage.all_history();
         hist.len().hash(&mut hasher);
-        for h in hist.iter().take(8) {
+        for h in hist.iter().take(64) {
             h.id.hash(&mut hasher);
             h.visit_count.hash(&mut hasher);
             h.last_visited_at.hash(&mut hasher);

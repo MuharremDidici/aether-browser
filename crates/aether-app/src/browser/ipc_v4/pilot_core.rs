@@ -293,7 +293,7 @@ impl BrowserEngine {
         self.emit("event:pilot-status-updated", self.pilot_status_json());
     }
 
-    pub(in crate::browser) fn reject_checkpoints_for_run(&mut self, run_id: Option<&str>) {
+    pub(crate) fn reject_checkpoints_for_run(&mut self, run_id: Option<&str>) {
         let remove_ids: Vec<String> = self
             .pending_checkpoints
             .iter()

@@ -226,13 +226,15 @@ impl BrowserEngine {
                 .tab_folders
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = folders.iter().position(|f| f.id == folder.id) {
-                folders[pos] = folder;
+            let mut next = folders.clone();
+            if let Some(pos) = next.iter().position(|f| f.id == folder.id) {
+                next[pos] = folder;
             } else {
-                folders.push(folder);
+                next.push(folder);
             }
-            save_tab_folders(&self.runtime.data_dir, &folders)?;
-            folders.clone()
+            save_tab_folders(&self.runtime.data_dir, &next)?;
+            *folders = next.clone();
+            next
         };
         let payload = self.emit_and_broadcast_folders_updated();
         if is_live {
@@ -266,12 +268,14 @@ impl BrowserEngine {
                 .tab_folders
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let before = folders.len();
-            folders.retain(|f| f.id != id);
-            if folders.len() == before {
+            let mut next = folders.clone();
+            let before = next.len();
+            next.retain(|f| f.id != id);
+            if next.len() == before {
                 return Err(format!("Folder not found: {id}"));
             }
-            save_tab_folders(&self.runtime.data_dir, &folders)?;
+            save_tab_folders(&self.runtime.data_dir, &next)?;
+            *folders = next;
         }
         if let Ok(mut items) = self.runtime.live_folder_items.lock() {
             items.remove(&id);

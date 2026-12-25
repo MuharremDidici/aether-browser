@@ -79,23 +79,33 @@ pub fn validate_image_attachments(
         }
 
         let trimmed = att.base64_data.trim();
-        let raw_b64 = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
-            let Some(comma_idx) = trimmed.find(',') else {
+        let trimmed_bytes = trimmed.as_bytes();
+        let raw_b64 = if trimmed_bytes
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"data:"))
+        {
+            let Some(comma_idx) = trimmed_bytes.iter().position(|&b| b == b',') else {
                 return Err(format!(
                     "{label} has an invalid data URL (missing comma separator)"
                 ));
             };
-            let header = &trimmed[5..comma_idx];
-            if header.len() < 7 || !header[header.len() - 7..].eq_ignore_ascii_case(";base64") {
+            let header_bytes = &trimmed_bytes[5..comma_idx];
+            if header_bytes.len() < 7
+                || !header_bytes[header_bytes.len() - 7..].eq_ignore_ascii_case(b";base64")
+            {
                 return Err(format!("{label} data URL must declare ';base64' encoding"));
             }
-            let prefix_mime = header[..header.len() - 7].trim().to_ascii_lowercase();
+            let prefix_mime = std::str::from_utf8(&header_bytes[..header_bytes.len() - 7])
+                .map_err(|_| format!("{label} data URL MIME header contains invalid UTF-8"))?
+                .trim()
+                .to_ascii_lowercase();
             if !prefix_mime.is_empty() && prefix_mime != declared_mime {
                 return Err(format!(
                     "{label} data URL MIME '{prefix_mime}' does not match declared MIME '{declared_mime}'"
                 ));
             }
-            &trimmed[comma_idx + 1..]
+            std::str::from_utf8(&trimmed_bytes[comma_idx + 1..])
+                .map_err(|_| format!("{label} base64 payload contains invalid UTF-8"))?
         } else {
             trimmed
         };
@@ -829,4 +839,29 @@ fn ai_chat_sync_cancellable_inner(
         serde_json::from_str(&raw).map_err(|e| format!("Invalid AI response JSON: {e}"))?;
 
     extract_ai_reply_text(&parsed)
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::{validate_image_attachments, AiImageAttachment};
+
+    #[test]
+    fn validate_ai_image_attachments_handles_multibyte_utf8_without_panicking() {
+        for bad in [
+            "İğüşöç;base64,AAAA",
+            "data:İğüşöç,AAAA",
+            "data:日本語;base64,AAAA",
+            "data:🚀;base64,AAAA",
+            "data:image/png;base64,İğ",
+        ] {
+            let att = AiImageAttachment {
+                mime_type: "image/png".to_string(),
+                base64_data: bad.to_string(),
+                width: Some(1),
+                height: Some(1),
+                source_tab_id: None,
+            };
+            let _ = validate_image_attachments(&[att]);
+        }
+    }
 }

@@ -93,6 +93,7 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                 .map(|s| std::time::Duration::from_secs(s.max(1)).min(PILOT_RUN_DEADLINE))
                 .unwrap_or(PILOT_RUN_DEADLINE);
             let deadline = Instant::now() + max_dur;
+            let max_secs = max_dur.as_secs();
             let tools = filter_allowed_pilot_tools(cfg.allowed_tools.as_ref());
 
             let (system_prompt, initial_spot_ok) = {
@@ -162,9 +163,18 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                     return;
                 }
                 if Instant::now() >= deadline {
+                    cfg.cancel_flag.store(true, Ordering::Release);
+                    let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
+                        window_id: cfg.window_id,
+                        run_id: Some(cfg.run_id.clone()),
+                    });
                     if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                        s.status = PilotRunStatus::Failed;
-                        s.error = Some("Pilot run exceeded 180s wall-clock deadline".to_string());
+                        if !s.status.is_terminal() {
+                            s.status = PilotRunStatus::Failed;
+                            s.error = Some(format!(
+                                "Pilot run exceeded {max_secs}s wall-clock deadline"
+                            ));
+                        }
                     }) {
                         emit_run_state(&cfg.proxy, cfg.window_id, &st);
                     }
@@ -199,7 +209,21 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
 
                 match outcome {
                     LlmTurnOutcome::FinalText(answer) => {
+                        if cfg.cancel_flag.load(Ordering::Acquire) {
+                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
+                                if !s.status.is_terminal() {
+                                    s.status = PilotRunStatus::Cancelled;
+                                    s.error = Some("Cancelled by user".to_string());
+                                }
+                            }) {
+                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
+                            }
+                            return;
+                        }
                         if let Some(st) = update_run_state(&cfg.run_id, |s| {
+                            if s.status.is_terminal() {
+                                return;
+                            }
                             s.record_step(
                                 None,
                                 RiskTier::Tier0ReadOnly,
@@ -337,6 +361,11 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                             {
                                 Ok(r) => r,
                                 Err(exit_status) => {
+                                    cfg.cancel_flag.store(true, Ordering::Release);
+                                    let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
+                                        window_id: cfg.window_id,
+                                        run_id: Some(cfg.run_id.clone()),
+                                    });
                                     let err_msg = match exit_status {
                                         PilotRunStatus::Cancelled => {
                                             "Cancelled while awaiting tool response"
@@ -344,8 +373,10 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                                         _ => "Timed out waiting for tool dispatch / checkpoint approval",
                                     };
                                     if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                        s.status = exit_status;
-                                        s.error = Some(err_msg.to_string());
+                                        if !s.status.is_terminal() {
+                                            s.status = exit_status;
+                                            s.error = Some(err_msg.to_string());
+                                        }
                                     }) {
                                         emit_run_state(&cfg.proxy, cfg.window_id, &st);
                                     }

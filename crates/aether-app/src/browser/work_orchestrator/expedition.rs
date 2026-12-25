@@ -203,6 +203,7 @@ impl BrowserEngine {
     fn resolve_work_candidate_tabs(
         &self,
         requested_ids: Option<&[String]>,
+        workspace_filter: Option<&str>,
     ) -> Result<Vec<Tab>, String> {
         let locked: HashSet<String> = self
             .locked_workspace_ids()
@@ -215,6 +216,10 @@ impl BrowserEngine {
                 && !locked.contains(tab.workspace_id.as_str())
         };
 
+        let target_ws = workspace_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.tab_state.active_workspace_id.as_str());
         let mut tabs = if let Some(ids) = requested_ids.filter(|list| !list.is_empty()) {
             let mut selected = Vec::new();
             let mut seen = HashSet::new();
@@ -229,6 +234,9 @@ impl BrowserEngine {
                 if locked.contains(tab.workspace_id.as_str()) {
                     return Err(format!("Workspace '{}' is locked", tab.workspace_id));
                 }
+                if workspace_filter.is_some_and(|ws| tab.workspace_id != ws) {
+                    continue;
+                }
                 if tab.url.starts_with(INTERNAL_PROTOCOL) || tab.url.trim().is_empty() {
                     continue;
                 }
@@ -238,7 +246,7 @@ impl BrowserEngine {
         } else {
             self.tabs
                 .iter()
-                .filter(|t| t.workspace_id == self.tab_state.active_workspace_id && is_eligible(t))
+                .filter(|t| t.workspace_id == target_ws && is_eligible(t))
                 .cloned()
                 .collect()
         };
@@ -302,10 +310,17 @@ impl BrowserEngine {
                     .collect()
             });
 
-        let candidate_tabs = match self.resolve_work_candidate_tabs(requested_tab_ids.as_deref()) {
-            Ok(tabs) => tabs,
-            Err(err) => return json!({ "ok": false, "error": err }),
-        };
+        let workspace_filter = obj
+            .get("workspaceId")
+            .or_else(|| obj.get("workspace_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let candidate_tabs =
+            match self.resolve_work_candidate_tabs(requested_tab_ids.as_deref(), workspace_filter) {
+                Ok(tabs) => tabs,
+                Err(err) => return json!({ "ok": false, "error": err }),
+            };
         if candidate_tabs.is_empty() {
             return json!({ "ok": false, "error": "No eligible web tabs available for expedition" });
         }

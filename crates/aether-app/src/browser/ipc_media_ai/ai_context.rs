@@ -206,7 +206,17 @@ impl BrowserEngine {
             resolve_effective_ai_config(&settings, draft_config.as_ref());
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
         let (_, _, active_url, active_private, active_strict) =
-            self.resolve_ai_tab_context(&json!({}));
+            match self.resolve_ai_tab_context(&json!({})) {
+                Ok(ctx) => ctx,
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: ai_error_payload(is_stream, &request_id, &err, false),
+                    });
+                    return;
+                }
+            };
         let (img_privacy, img_taint_urls, img_unresolved) = self
             .resolve_attachment_privacy_and_taints(
                 &attachments,
@@ -695,34 +705,39 @@ impl BrowserEngine {
         Ok(())
     }
 
-    pub(super) fn resolve_ai_tab_context(&self, obj: &Value) -> (String, String, String, bool, bool) {
+    /// Resolves AI context for the target tab (`tabId` or active tab).
+    /// Returns `Err(...)` (fail-closed) when the target tab belongs to a locked workspace.
+    pub(super) fn resolve_ai_tab_context(
+        &self,
+        obj: &Value,
+    ) -> Result<(String, String, String, bool, bool), String> {
         let tab_id = obj
             .get("tabId")
             .and_then(|v| v.as_str())
             .map(String::from)
             .or_else(|| self.tab_state.active_tab_id.clone())
             .unwrap_or_default();
-        let (page_title, page_url, tab_is_private, tab_is_strict) = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| {
-                let (ws_private, strict) = self
-                    .tab_state
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == t.workspace_id)
-                    .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
-                    .unwrap_or((t.workspace_id == "ws-private", false));
-                (
-                    t.title.clone(),
-                    t.url.clone(),
-                    t.is_private || ws_private,
-                    strict,
-                )
-            })
-            .unwrap_or_default();
-        (tab_id, page_title, page_url, tab_is_private, tab_is_strict)
+        let locked = self.locked_workspace_ids();
+        if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+            if locked.contains(t.workspace_id.as_str()) {
+                return Err("Cannot access AI context for a tab in a locked workspace".to_string());
+            }
+            let (ws_private, strict) = self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == t.workspace_id)
+                .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
+                .unwrap_or((t.workspace_id == "ws-private", false));
+            return Ok((
+                t.id.clone(),
+                t.title.clone(),
+                t.url.clone(),
+                t.is_private || ws_private,
+                strict,
+            ));
+        }
+        Ok((tab_id, String::new(), String::new(), false, false))
     }
 
 }

@@ -4,6 +4,7 @@
 
 mod boost_css_gen;
 mod folders_archive;
+mod glance_webview;
 mod mcp_ax;
 mod mcp_classify;
 mod mods_ipc;
@@ -135,7 +136,7 @@ impl BrowserEngine {
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             // --- Glance ---
-            "glance:open" => self.handle_glance_open(args),
+            "glance:open" => self.handle_glance_open(args, window),
             "glance:close" => self.handle_glance_close(),
             "glance:promote-to-tab" => self.handle_glance_promote_to_tab(args, window),
             "glance:promote-to-split" => self.handle_glance_promote_to_split(args, window),
@@ -198,7 +199,7 @@ impl BrowserEngine {
         Some(res)
     }
 
-    fn handle_glance_open(&mut self, args: &[Value]) -> Result<Value, String> {
+    fn handle_glance_open(&mut self, args: &[Value], window: &Window) -> Result<Value, String> {
         let obj = args.first().and_then(|v| v.as_object());
         let raw_url = obj
             .and_then(|o| o.get("url").and_then(|v| v.as_str()))
@@ -225,6 +226,17 @@ impl BrowserEngine {
                     .map(|t| t.workspace_id.clone())
             })
             .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let parent_is_private = parent_tab_id
+            .as_deref()
+            .and_then(|pid| self.tabs.iter().find(|t| t.id == pid))
+            .is_some_and(|t| t.is_private)
+            || self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == workspace_id)
+                .is_some_and(|w| w.is_private || w.id == "ws-private")
+            || workspace_id == "ws-private";
         let title = obj
             .and_then(|o| o.get("title").and_then(|v| v.as_str()))
             .filter(|s| !s.trim().is_empty())
@@ -236,20 +248,29 @@ impl BrowserEngine {
 
         let state = GlanceState {
             is_open: true,
-            url: clean_url,
+            url: clean_url.clone(),
             title,
             parent_tab_id,
-            workspace_id,
+            workspace_id: workspace_id.clone(),
             favicon_url,
             opened_at: now_millis(),
         };
         let ipc_state = state.to_ipc_json();
         self.glance = Some(state);
+        if let Err(err) =
+            self.ensure_glance_webview(&clean_url, &workspace_id, parent_is_private, window)
+        {
+            eprintln!("[aether-glance] falling back to metadata preview: {err}");
+            self.hide_glance_webview();
+        } else {
+            self.layout_webviews(window);
+        }
         self.emit("event:glance-updated", ipc_state.clone());
         Ok(json!({ "ok": true, "glance": ipc_state }))
     }
 
     fn handle_glance_close(&mut self) -> Result<Value, String> {
+        self.close_glance_webview();
         self.glance = None;
         let closed = GlanceState::closed_ipc_json();
         self.emit("event:glance-updated", closed.clone());
@@ -287,6 +308,7 @@ impl BrowserEngine {
             None,
             window,
         );
+        self.close_glance_webview();
         self.glance = None;
         self.emit("event:glance-updated", GlanceState::closed_ipc_json());
         Ok(json!({ "ok": true, "tab": tab }))
@@ -335,6 +357,7 @@ impl BrowserEngine {
             None,
             window,
         );
+        self.close_glance_webview();
         self.glance = None;
         self.emit("event:glance-updated", GlanceState::closed_ipc_json());
         let split_res = self

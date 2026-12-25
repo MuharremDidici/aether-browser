@@ -217,16 +217,19 @@ unsafe fn prepare_custom_request(
     if let Ok(content) = wv_req.Content() {
         let stream: IStream = content.cast().map_err(|e| format!("Stream cast: {e}"))?;
         let mut stat = STATSTG::default();
-        let cap = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
-            (stat.cbSize as usize).min(16 * 1024 * 1024)
-        } else {
-            16 * 1024 * 1024
-        };
+        let exact_stat_len = stream
+            .Stat(&mut stat, STATFLAG_NONAME)
+            .ok()
+            .map(|()| (stat.cbSize as usize).min(16 * 1024 * 1024));
+        let cap = exact_stat_len.unwrap_or(16 * 1024 * 1024);
         if let Ok(hg) = GetHGlobalFromStream(&stream) {
-            let len = GlobalSize(hg).min(cap);
+            let alloc_len = GlobalSize(hg);
+            let len = exact_stat_len.map_or(alloc_len, |n| n.min(alloc_len)).min(cap);
             let ptr = GlobalLock(hg) as *const u8;
-            if !ptr.is_null() && len > 0 {
-                body.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+            if !ptr.is_null() {
+                if len > 0 {
+                    body.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+                }
                 let _ = GlobalUnlock(hg);
             }
         } else {

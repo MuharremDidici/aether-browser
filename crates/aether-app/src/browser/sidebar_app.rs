@@ -119,14 +119,39 @@ fn sidebar_hook_tab_id(window: &Window) -> String {
 }
 
 impl BrowserEngine {
+    fn is_sidebar_isolated_for_active_workspace(&self) -> bool {
+        let locked = self.locked_workspace_ids();
+        let active_id = self.tab_state.active_workspace_id.as_str();
+        if locked.contains(&active_id) {
+            return true;
+        }
+        if self
+            .tab_state
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .is_some_and(|t| t.is_private)
+        {
+            return true;
+        }
+        self.tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == active_id)
+            .is_some_and(|w| {
+                w.is_private || w.strict_isolation || w.locked_by_biometric || w.id == "ws-private"
+            })
+    }
+
     pub(super) fn effective_insets_and_sidebar_bounds(
         &self,
         logical_w: i32,
         logical_h: i32,
     ) -> (ChromeLayoutInsets, Option<Rect>) {
+        let isolated = self.is_sidebar_isolated_for_active_workspace();
         compute_effective_insets_and_sidebar_bounds(
             self.insets,
-            self.sidebar.open,
+            self.sidebar.open && !isolated,
             self.sidebar.panel_width,
             logical_w,
             logical_h,
@@ -217,6 +242,13 @@ impl BrowserEngine {
     }
 
     fn ensure_sidebar_webview(&mut self, url: &str, window: &Window) -> Result<(), String> {
+        if self.is_sidebar_isolated_for_active_workspace() {
+            self.hide_sidebar_webview();
+            return Err(
+                "Persistent sidebar web apps are disabled in private, strict, or locked workspaces"
+                    .to_string(),
+            );
+        }
         let (tunnel_mode, proxy_port) = self.current_tunnel_mode_and_port();
         let use_tunneled_env = match resolve_tunnel_env_target(tunnel_mode, proxy_port) {
             TunnelEnvTarget::DirectQuic => false,
@@ -476,6 +508,7 @@ mod tests {
             right: 48,
             bottom: 24,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         };
         let (eff_closed, rect_closed) =
             compute_effective_insets_and_sidebar_bounds(base, false, 360, 1280, 800);
@@ -507,6 +540,7 @@ mod tests {
             right: 404, // 360px docked panel + 44px right rail
             bottom: 0,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         };
         let (eff_open, rect_open) =
             compute_effective_insets_and_sidebar_bounds(base, true, 360, 1280, 800);
@@ -542,6 +576,7 @@ mod tests {
             right: 420, // 360px panel + 8px gap + 44px rail + 8px outer pad
             bottom: 8,
             sidebar_stage_rect: Some(stage),
+            glance_stage_rect: None,
         };
         let (eff_open, rect_open) =
             compute_effective_insets_and_sidebar_bounds(base, true, 360, 1280, 800);

@@ -39,7 +39,14 @@ pub(super) fn save_provenance_entry(
     map.insert(id.to_string(), entry);
     let path = install_root.join(PROVENANCE_FILE_NAME);
     aether_core::storage::write_json_atomic(&path, &map)
-        .map_err(|e| format!("Failed persisting extension provenance: {e}"))
+        .map_err(|e| format!("Failed persisting extension provenance: {e}"))?;
+    if let Err(err) = aether_core::storage::harden_sensitive_file(&path) {
+        eprintln!(
+            "[aether-extensions] warning: could not harden ACL on {}: {err}",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn manifest_to_installed_extension(

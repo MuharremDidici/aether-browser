@@ -105,16 +105,27 @@ impl StreamingThinkFilter {
             }
 
             if self.tag_tail.len() < target_tag.len() {
-                if target_tag[..self.tag_tail.len()].eq_ignore_ascii_case(&self.tag_tail) {
+                if target_tag
+                    .as_bytes()
+                    .get(..self.tag_tail.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.tag_tail.as_bytes()))
+                {
                     break;
                 }
-                self.tag_tail.drain(..1);
+                let ch = self.tag_tail.remove(0);
                 if self.in_think {
-                    self.push_thinking("<");
+                    let mut buf = [0u8; 4];
+                    self.push_thinking(ch.encode_utf8(&mut buf));
                 } else {
-                    self.emit_visible(&mut out, "<");
+                    let mut buf = [0u8; 4];
+                    self.emit_visible(&mut out, ch.encode_utf8(&mut buf));
                 }
-            } else if self.tag_tail[..target_tag.len()].eq_ignore_ascii_case(target_tag) {
+            } else if self
+                .tag_tail
+                .as_bytes()
+                .get(..target_tag.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(target_tag.as_bytes()))
+            {
                 self.tag_tail.drain(..target_tag.len());
                 if self.in_think {
                     self.in_think = false;
@@ -123,11 +134,13 @@ impl StreamingThinkFilter {
                     self.in_think = true;
                 }
             } else {
-                self.tag_tail.drain(..1);
+                let ch = self.tag_tail.remove(0);
                 if self.in_think {
-                    self.push_thinking("<");
+                    let mut buf = [0u8; 4];
+                    self.push_thinking(ch.encode_utf8(&mut buf));
                 } else {
-                    self.emit_visible(&mut out, "<");
+                    let mut buf = [0u8; 4];
+                    self.emit_visible(&mut out, ch.encode_utf8(&mut buf));
                 }
             }
         }
@@ -565,5 +578,25 @@ where
         "ollama" => parse_ollama_ndjson_stream(reader, cancel_flag, on_chunk),
         "anthropic" => parse_anthropic_sse_stream(reader, cancel_flag, on_chunk),
         _ => parse_openai_sse_stream(reader, cancel_flag, on_chunk),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamingThinkFilter;
+
+    #[test]
+    fn think_filter_handles_turkish_cjk_and_emoji_without_panicking() {
+        let mut filter = StreamingThinkFilter::new();
+        let mut visible = String::new();
+        for chunk in ["<", "İ", "ğüşöç", "<t", "日本語", "<th", "🚀", "<think>gizliüşö", "</think>", "Merhaba 🚀 日本語"] {
+            visible.push_str(&filter.push(chunk));
+        }
+        let (trailing, cleaned) = filter.finish().expect("finish should succeed");
+        visible.push_str(&trailing);
+        assert!(cleaned.contains("Merhaba 🚀 日本語"));
+        assert!(cleaned.contains("İğüşöç"));
+        assert!(!cleaned.contains("gizliüşö"));
+        assert!(visible.contains("Merhaba"));
     }
 }

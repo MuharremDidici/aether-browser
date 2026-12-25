@@ -413,5 +413,22 @@ pub enum UserEvent {
         summary: String,
         error: Option<String>,
     },
+    PilotRejectRunCheckpoints {
+        window_id: Option<WindowId>,
+        run_id: Option<String>,
+    },
+    ExtensionToggleCommitted {
+        source_window_id: Option<WindowId>,
+        ipc_id: String,
+        extension: aether_core::models::InstalledExtension,
+        manifest: aether_core::models::ExtensionsManifest,
+        enabled: bool,
+    },
+    ExtensionRemoveCommitted {
+        source_window_id: Option<WindowId>,
+        ipc_id: String,
+        extension: aether_core::models::InstalledExtension,
+        manifest: aether_core::models::ExtensionsManifest,
+    },
     QuitApp,
 }

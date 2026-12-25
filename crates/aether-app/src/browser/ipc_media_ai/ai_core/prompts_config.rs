@@ -604,15 +604,9 @@ pub(crate) fn effective_ai_origin(provider: &str, endpoint: &str) -> Option<Stri
 }
 
 fn is_loopback_host(parsed: &url::Url) -> bool {
-    match parsed.host() {
-        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
-        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
-        Some(url::Host::Domain(dom)) => {
-            let d = dom.trim_end_matches('.').to_ascii_lowercase();
-            d == "localhost" || d.ends_with(".localhost")
-        }
-        None => false,
-    }
+    parsed
+        .host_str()
+        .is_some_and(aether_core::net::is_loopback_host)
 }
 
 pub(crate) fn resolve_effective_ai_config(

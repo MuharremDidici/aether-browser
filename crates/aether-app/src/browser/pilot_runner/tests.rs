@@ -308,3 +308,30 @@ fn extract_origin_from_tool_result_is_case_insensitive() {
     )
     .is_none());
 }
+
+#[test]
+fn cancel_all_pilot_runs_sets_cancel_flag_and_terminal_status() {
+    use super::{cancel_all_pilot_runs, insert_active_run, ACTIVE_PILOT_RUNS};
+    use aether_pilot::agent_loop::{PilotRunState, PilotRunStatus};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let run_id = format!("test-cancel-{}", uuid::Uuid::new_v4());
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut state = PilotRunState::new(run_id.clone(), "tab-1", "Test", 4);
+    state.status = PilotRunStatus::Running;
+    insert_active_run(state, Arc::clone(&flag), None, None);
+
+    cancel_all_pilot_runs();
+
+    assert!(flag.load(Ordering::Acquire));
+    let status = ACTIVE_PILOT_RUNS
+        .lock()
+        .unwrap()
+        .get(&run_id)
+        .map(|e| e.state.status);
+    assert_eq!(status, Some(PilotRunStatus::Cancelled));
+    if let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() {
+        map.remove(&run_id);
+    }
+}

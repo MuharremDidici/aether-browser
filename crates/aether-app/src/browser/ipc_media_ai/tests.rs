@@ -1813,3 +1813,44 @@ fn ai_list_models_is_blocked_in_pure_mode() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn resolve_ai_tab_context_blocks_locked_workspace_tabs() {
+    use serde_json::json;
+
+    let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
+    let mut locked_ws = aether_core::models::default_workspaces()[0].clone();
+    locked_ws.id = "ws-locked".into();
+    locked_ws.name = "Locked".into();
+    locked_ws.partition = "persist:ws-locked".into();
+    locked_ws.is_private = false;
+    locked_ws.locked_by_biometric = true;
+    engine.tab_state.workspaces.push(locked_ws);
+    engine.tabs.push(make_ai_test_tab(
+        "t-locked",
+        "ws-locked",
+        "https://secret-corp.example/doc",
+        false,
+    ));
+    engine.tabs.push(make_ai_test_tab(
+        "t-open",
+        "ws-default",
+        "https://public.example/article",
+        false,
+    ));
+
+    let err = engine
+        .resolve_ai_tab_context(&json!({ "tabId": "t-locked" }))
+        .unwrap_err();
+    assert!(err.to_lowercase().contains("locked workspace"));
+
+    engine.tab_state.active_tab_id = Some("t-locked".into());
+    assert!(engine.resolve_ai_tab_context(&json!({})).is_err());
+
+    let ok = engine
+        .resolve_ai_tab_context(&json!({ "tabId": "t-open" }))
+        .expect("unlocked workspace tab allowed");
+    assert_eq!(ok.0, "t-open");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

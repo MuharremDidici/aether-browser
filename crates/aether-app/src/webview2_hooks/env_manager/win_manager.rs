@@ -134,6 +134,12 @@ pub struct SharedTabEnvManager {
     chrome_env: Option<ManagedEnv>,
     direct_env: Option<ManagedEnv>,
     tunneled_env: Option<(u16, ManagedEnv)>,
+    chrome_env_gen: u64,
+    direct_env_gen: u64,
+    tunneled_env_gen: u64,
+    chrome_in_flight: Arc<AtomicUsize>,
+    direct_in_flight: Arc<AtomicUsize>,
+    tunneled_in_flight: Arc<AtomicUsize>,
     live_chrome_controllers: Arc<AtomicUsize>,
     live_direct_controllers: Arc<AtomicUsize>,
     live_tunneled_controllers: Arc<AtomicUsize>,
@@ -149,10 +155,50 @@ impl SharedTabEnvManager {
             chrome_env: None,
             direct_env: None,
             tunneled_env: None,
+            chrome_env_gen: 0,
+            direct_env_gen: 0,
+            tunneled_env_gen: 0,
+            chrome_in_flight: Arc::new(AtomicUsize::new(0)),
+            direct_in_flight: Arc::new(AtomicUsize::new(0)),
+            tunneled_in_flight: Arc::new(AtomicUsize::new(0)),
             live_chrome_controllers: Arc::new(AtomicUsize::new(0)),
             live_direct_controllers: Arc::new(AtomicUsize::new(0)),
             live_tunneled_controllers: Arc::new(AtomicUsize::new(0)),
             spare: None,
+        }
+    }
+
+    fn env_gen_for(&self, use_tunneled: bool) -> u64 {
+        if use_tunneled {
+            self.tunneled_env_gen
+        } else {
+            self.direct_env_gen
+        }
+    }
+
+    fn in_flight_for(&self, use_tunneled: bool) -> Arc<AtomicUsize> {
+        if use_tunneled {
+            Arc::clone(&self.tunneled_in_flight)
+        } else {
+            Arc::clone(&self.direct_in_flight)
+        }
+    }
+
+    fn spare_matches_env(&self, use_tunneled: bool) -> bool {
+        self.spare
+            .as_ref()
+            .is_some_and(|s| s.use_tunneled_env == use_tunneled)
+    }
+
+    pub(crate) fn take_spare_webview(&mut self) -> Option<AetherWebView> {
+        self.spare.take().map(|entry| entry.webview)
+    }
+
+    pub(crate) fn take_spare_for_env(&mut self, use_tunneled: bool) -> Option<AetherWebView> {
+        if self.spare_matches_env(use_tunneled) {
+            self.spare.take().map(|entry| entry.webview)
+        } else {
+            None
         }
     }
 
@@ -202,20 +248,19 @@ impl SharedTabEnvManager {
         self.live_tunneled_controllers.load(Ordering::Acquire)
     }
 
-    pub fn invalidate_spare(&mut self) {
-        self.spare = None;
-    }
-
     pub fn invalidate_chrome_env(&mut self) {
+        self.chrome_env_gen = self.chrome_env_gen.wrapping_add(1);
         self.chrome_env = None;
     }
 
     pub fn invalidate_chrome_env_if_exited(&mut self) -> bool {
         let live = self.live_chrome_controllers.load(Ordering::Acquire);
-        let exited = self
-            .chrome_env
-            .as_ref()
-            .is_some_and(|m| managed_env_has_exited(m, live));
+        let in_flight = self.chrome_in_flight.load(Ordering::Acquire);
+        let exited = in_flight == 0
+            && self
+                .chrome_env
+                .as_ref()
+                .is_some_and(|m| managed_env_has_exited(m, live));
         if exited {
             self.invalidate_chrome_env();
         }
@@ -223,6 +268,7 @@ impl SharedTabEnvManager {
     }
 
     pub fn invalidate_direct_env(&mut self) {
+        self.direct_env_gen = self.direct_env_gen.wrapping_add(1);
         if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
             self.spare = None;
         }
@@ -231,10 +277,12 @@ impl SharedTabEnvManager {
 
     pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
         let live = self.live_direct_controllers.load(Ordering::Acquire);
-        let exited = self
-            .direct_env
-            .as_ref()
-            .is_some_and(|m| managed_env_has_exited(m, live));
+        let in_flight = self.direct_in_flight.load(Ordering::Acquire);
+        let exited = in_flight == 0
+            && self
+                .direct_env
+                .as_ref()
+                .is_some_and(|m| managed_env_has_exited(m, live));
         if exited {
             self.invalidate_direct_env();
         }
@@ -242,6 +290,7 @@ impl SharedTabEnvManager {
     }
 
     pub fn invalidate_tunneled_env(&mut self) {
+        self.tunneled_env_gen = self.tunneled_env_gen.wrapping_add(1);
         if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
             self.spare = None;
         }
@@ -250,10 +299,12 @@ impl SharedTabEnvManager {
 
     pub fn invalidate_tunneled_env_if_exited(&mut self) -> bool {
         let live = self.live_tunneled_controllers.load(Ordering::Acquire);
-        let exited = self
-            .tunneled_env
-            .as_ref()
-            .is_some_and(|(_, m)| managed_env_has_exited(m, live));
+        let in_flight = self.tunneled_in_flight.load(Ordering::Acquire);
+        let exited = in_flight == 0
+            && self
+                .tunneled_env
+                .as_ref()
+                .is_some_and(|(_, m)| managed_env_has_exited(m, live));
         if exited {
             self.invalidate_tunneled_env();
         }
@@ -261,47 +312,58 @@ impl SharedTabEnvManager {
     }
 
     /// Extracts the isolated Chrome UI environment for lock-free Win32 shutdown pumping
-    /// when no Chrome controllers remain live.
+    /// when no Chrome controllers remain live or in flight.
     pub fn take_chrome_env_for_shutdown(&mut self) -> Option<EnvShutdownHandle> {
         let live = self.live_chrome_controllers.load(Ordering::Acquire);
-        if !should_release_managed_env(self.chrome_env.is_some(), live) {
+        let in_flight = self.chrome_in_flight.load(Ordering::Acquire);
+        if in_flight > 0 || !should_release_managed_env(self.chrome_env.is_some(), live) {
             return None;
         }
+        self.chrome_env_gen = self.chrome_env_gen.wrapping_add(1);
         self.chrome_env.take().map(EnvShutdownHandle)
     }
 
     /// Extracts the Direct environment for lock-free Win32 shutdown pumping when no Direct
-    /// controllers remain live (invalidating any parked Direct spare tab first).
+    /// controllers remain live or in flight. Callers should call `take_spare_for_env(false)`
+    /// and drop the returned spare WebView strictly outside the manager lock first.
     pub fn take_direct_env_for_shutdown(&mut self) -> Option<EnvShutdownHandle> {
         if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
-            self.spare = None;
-        }
-        let live = self.live_direct_controllers.load(Ordering::Acquire);
-        if !should_release_managed_env(self.direct_env.is_some(), live) {
             return None;
         }
+        let live = self.live_direct_controllers.load(Ordering::Acquire);
+        let in_flight = self.direct_in_flight.load(Ordering::Acquire);
+        if in_flight > 0 || !should_release_managed_env(self.direct_env.is_some(), live) {
+            return None;
+        }
+        self.direct_env_gen = self.direct_env_gen.wrapping_add(1);
         self.direct_env.take().map(EnvShutdownHandle)
     }
 
     /// Extracts the Tunneled environment for lock-free Win32 shutdown pumping when no Tunneled
-    /// controllers remain live (invalidating any parked Tunneled spare tab first).
+    /// controllers remain live or in flight. Callers should call `take_spare_for_env(true)`
+    /// and drop the returned spare WebView strictly outside the manager lock first.
     pub fn take_tunneled_env_for_shutdown(&mut self) -> Option<EnvShutdownHandle> {
         if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
-            self.spare = None;
-        }
-        let live = self.live_tunneled_controllers.load(Ordering::Acquire);
-        if !should_release_managed_env(self.tunneled_env.is_some(), live) {
             return None;
         }
+        let live = self.live_tunneled_controllers.load(Ordering::Acquire);
+        let in_flight = self.tunneled_in_flight.load(Ordering::Acquire);
+        if in_flight > 0 || !should_release_managed_env(self.tunneled_env.is_some(), live) {
+            return None;
+        }
+        self.tunneled_env_gen = self.tunneled_env_gen.wrapping_add(1);
         self.tunneled_env
             .take()
             .map(|(_, managed)| EnvShutdownHandle(managed))
     }
 
-    /// Invalidates any parked spare tab and extracts all idle managed environments
-    /// (Direct, Tunneled, Chrome) so callers can drop the manager lock BEFORE pumping Win32 messages.
-    pub fn take_all_for_shutdown(&mut self) -> Vec<EnvShutdownHandle> {
-        self.invalidate_spare();
+    /// Extracts any parked spare tab plus all idle managed environments (Direct, Tunneled,
+    /// Chrome) so callers can drop both the spare controller and environments strictly outside
+    /// `Mutex<SharedTabEnvManager>`.
+    pub fn take_all_for_shutdown_with_spare(
+        &mut self,
+    ) -> (Option<AetherWebView>, Vec<EnvShutdownHandle>) {
+        let spare = self.take_spare_webview();
         let mut handles = Vec::with_capacity(3);
         if let Some(h) = self.take_direct_env_for_shutdown() {
             handles.push(h);
@@ -312,6 +374,13 @@ impl SharedTabEnvManager {
         if let Some(h) = self.take_chrome_env_for_shutdown() {
             handles.push(h);
         }
+        (spare, handles)
+    }
+
+    /// Test/non-Windows helper extracting all idle managed environments.
+    #[cfg(any(not(target_os = "windows"), test))]
+    pub fn take_all_for_shutdown(&mut self) -> Vec<EnvShutdownHandle> {
+        let (_spare, handles) = self.take_all_for_shutdown_with_spare();
         handles
     }
 
@@ -719,23 +788,43 @@ impl SharedTabEnvManager {
     }
 }
 
+struct InFlightEnvGuard(Arc<AtomicUsize>);
+
+impl InFlightEnvGuard {
+    fn acquire(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for InFlightEnvGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn ensure_chrome_env_unlocked(
     env_mgr: &Mutex<SharedTabEnvManager>,
-) -> Result<(ICoreWebView2Environment, bool), String> {
-    let plan = {
+) -> Result<(ICoreWebView2Environment, bool, u64, InFlightEnvGuard), String> {
+    let (plan, start_gen, in_flight) = {
         let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = InFlightEnvGuard::acquire(Arc::clone(&mgr.chrome_in_flight));
+        let start_gen = mgr.chrome_env_gen;
         match mgr.prepare_chrome_env_plan() {
-            Ok(env) => return Ok((env, true)),
-            Err(plan) => plan,
+            Ok(env) => return Ok((env, true, start_gen, guard)),
+            Err(plan) => (plan, start_gen, guard),
         }
     };
     let (chosen_dir, created_env) = create_env_from_plan(*plan)?;
     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+    if mgr.chrome_env_gen != start_gen {
+        return Err("Chrome WebView2 environment invalidated during creation".to_string());
+    }
     if let Some(ref existing) = mgr.chrome_env {
-        return Ok((existing.env.clone(), true));
+        return Ok((existing.env.clone(), true, mgr.chrome_env_gen, in_flight));
     }
     mgr.chrome_env = Some(ManagedEnv::new(created_env.clone(), chosen_dir));
-    Ok((created_env, false))
+    Ok((created_env, false, mgr.chrome_env_gen, in_flight))
 }
 
 fn live_chrome_controller_count(env_mgr: &Mutex<SharedTabEnvManager>) -> usize {
@@ -745,7 +834,9 @@ fn live_chrome_controller_count(env_mgr: &Mutex<SharedTabEnvManager>) -> usize {
 
 fn invalidate_chrome_env_if_idle(env_mgr: &Mutex<SharedTabEnvManager>) {
     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-    if mgr.live_chrome_controllers.load(Ordering::Acquire) == 0 {
+    if mgr.live_chrome_controllers.load(Ordering::Acquire) == 0
+        && mgr.chrome_in_flight.load(Ordering::Acquire) == 0
+    {
         mgr.invalidate_chrome_env();
     }
 }
@@ -758,7 +849,9 @@ pub fn create_chrome_webview_unlocked(
     parent_hwnd: HWND,
     spec: ChromeWebViewSpec,
 ) -> Result<AetherWebView, String> {
-    let (mut env, reused_cached_env) = ensure_chrome_env_unlocked(env_mgr)?;
+    let (mut env, reused_cached_env, mut env_gen, _in_flight) =
+        ensure_chrome_env_unlocked(env_mgr)?;
+    let mut _in_flight_guard = Some(_in_flight);
     let hwnd =
         create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible, spec.z_order_bottom)?;
     let controller =
@@ -767,15 +860,24 @@ pub fn create_chrome_webview_unlocked(
             Err(first_err) => {
                 let live = live_chrome_controller_count(env_mgr);
                 if should_retry_stale_cached_env(reused_cached_env, live) {
-                    // Cached chrome_env had zero live controllers and likely exited right
-                    // before controller creation; recreate once on a fresh environment.
+                    _in_flight_guard = None;
                     invalidate_chrome_env_if_idle(env_mgr);
-                    match ensure_chrome_env_unlocked(env_mgr).and_then(|(fresh_env, _)| {
-                        env = fresh_env;
-                        create_controller_for_profile_strict(hwnd, &env, CHROME_PROFILE_NAME, false)
-                    }) {
+                    match ensure_chrome_env_unlocked(env_mgr).and_then(
+                        |(fresh_env, _, fresh_gen, fresh_guard)| {
+                            env = fresh_env;
+                            env_gen = fresh_gen;
+                            _in_flight_guard = Some(fresh_guard);
+                            create_controller_for_profile_strict(
+                                hwnd,
+                                &env,
+                                CHROME_PROFILE_NAME,
+                                false,
+                            )
+                        },
+                    ) {
                         Ok(c) => c,
                         Err(retry_err) => {
+                            _in_flight_guard = None;
                             // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
                             unsafe {
                                 let _ = DestroyWindow(hwnd);
@@ -785,6 +887,7 @@ pub fn create_chrome_webview_unlocked(
                         }
                     }
                 } else {
+                    _in_flight_guard = None;
                     // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
                     unsafe {
                         let _ = DestroyWindow(hwnd);
@@ -798,6 +901,7 @@ pub fn create_chrome_webview_unlocked(
     let webview = match unsafe { controller.CoreWebView2() } {
         Ok(core) => core,
         Err(e) => {
+            _in_flight_guard = None;
             // SAFETY: Closes failed Chrome controller and destroys its container HWND.
             unsafe {
                 let _ = controller.Close();
@@ -810,11 +914,22 @@ pub fn create_chrome_webview_unlocked(
 
     let controller_guard = {
         let mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        if mgr.chrome_env_gen != env_gen {
+            drop(mgr);
+            _in_flight_guard = None;
+            // SAFETY: Closes stale controller created before environment invalidation.
+            unsafe {
+                let _ = controller.Close();
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err("Chrome WebView2 environment invalidated during controller setup".to_string());
+        }
         if let Some(ref managed) = mgr.chrome_env {
             managed.note_controller_created(&webview);
         }
         ControllerCounterGuard::acquire(&mgr.live_chrome_controllers)
     };
+    drop(_in_flight_guard);
 
     let awv = AetherWebView {
         id: "aether-chrome".to_string(),
@@ -838,35 +953,41 @@ fn ensure_tab_env_unlocked(
     env_mgr: &Mutex<SharedTabEnvManager>,
     use_tunneled: bool,
     proxy_port: u16,
-) -> Result<(ICoreWebView2Environment, bool), String> {
-    let plan = {
+) -> Result<(ICoreWebView2Environment, bool, u64, InFlightEnvGuard), String> {
+    let (plan, start_gen, in_flight) = {
         let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = InFlightEnvGuard::acquire(mgr.in_flight_for(use_tunneled));
+        let start_gen = mgr.env_gen_for(use_tunneled);
         let prepared = if use_tunneled {
             mgr.prepare_tunneled_env_plan(proxy_port)?
         } else {
             mgr.prepare_direct_env_plan()?
         };
         match prepared {
-            Ok(env) => return Ok((env, true)),
-            Err(plan) => plan,
+            Ok(env) => return Ok((env, true, start_gen, guard)),
+            Err(plan) => (plan, start_gen, guard),
         }
     };
     let (chosen_dir, created_env) = create_env_from_plan(plan)?;
     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+    if mgr.env_gen_for(use_tunneled) != start_gen {
+        return Err("Tab WebView2 environment invalidated during creation".to_string());
+    }
     if use_tunneled {
         if let Some((cached_port, ref existing)) = mgr.tunneled_env {
             if cached_port == proxy_port && proxy_port > 0 {
-                return Ok((existing.env.clone(), true));
+                return Ok((existing.env.clone(), true, mgr.tunneled_env_gen, in_flight));
             }
+            return Err("Tunneled WebView2 proxy port changed during creation".to_string());
         }
         mgr.tunneled_env = Some((proxy_port, ManagedEnv::new(created_env.clone(), chosen_dir)));
     } else {
         if let Some(ref existing) = mgr.direct_env {
-            return Ok((existing.env.clone(), true));
+            return Ok((existing.env.clone(), true, mgr.direct_env_gen, in_flight));
         }
         mgr.direct_env = Some(ManagedEnv::new(created_env.clone(), chosen_dir));
     }
-    Ok((created_env, false))
+    Ok((created_env, false, mgr.env_gen_for(use_tunneled), in_flight))
 }
 
 fn live_tab_controller_count(env_mgr: &Mutex<SharedTabEnvManager>, use_tunneled: bool) -> usize {
@@ -879,19 +1000,31 @@ fn live_tab_controller_count(env_mgr: &Mutex<SharedTabEnvManager>, use_tunneled:
 }
 
 fn invalidate_tab_env_if_idle(env_mgr: &Mutex<SharedTabEnvManager>, use_tunneled: bool) {
-    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-    let live = if use_tunneled {
-        mgr.live_tunneled_controllers.load(Ordering::Acquire)
-    } else {
-        mgr.live_direct_controllers.load(Ordering::Acquire)
-    };
-    if live == 0 {
-        if use_tunneled {
-            mgr.invalidate_tunneled_env();
+    let stale_spare = {
+        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        let live = if use_tunneled {
+            mgr.live_tunneled_controllers.load(Ordering::Acquire)
         } else {
-            mgr.invalidate_direct_env();
+            mgr.live_direct_controllers.load(Ordering::Acquire)
+        };
+        let in_flight = if use_tunneled {
+            mgr.tunneled_in_flight.load(Ordering::Acquire)
+        } else {
+            mgr.direct_in_flight.load(Ordering::Acquire)
+        };
+        if live == 0 && in_flight == 0 {
+            let spare = mgr.take_spare_for_env(use_tunneled);
+            if use_tunneled {
+                mgr.invalidate_tunneled_env();
+            } else {
+                mgr.invalidate_direct_env();
+            }
+            spare
+        } else {
+            None
         }
-    }
+    };
+    drop(stale_spare);
 }
 
 /// Takes a matching spare tab or creates a fresh [`AetherWebView`] without ever holding the
@@ -927,8 +1060,9 @@ pub fn take_or_create_tab_webview_unlocked(
     )
     .map(str::to_string);
 
-    let (mut env, reused_cached_env) =
+    let (mut env, reused_cached_env, mut env_gen, _in_flight) =
         ensure_tab_env_unlocked(env_mgr, spec.use_tunneled_env, spec.proxy_port)?;
+    let mut _in_flight_guard = Some(_in_flight);
     let hwnd = create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible, false)?;
     let controller = match create_controller_for_profile(
         hwnd,
@@ -940,10 +1074,13 @@ pub fn take_or_create_tab_webview_unlocked(
         Err(first_err) => {
             let live = live_tab_controller_count(env_mgr, spec.use_tunneled_env);
             if should_retry_stale_cached_env(reused_cached_env, live) {
+                _in_flight_guard = None;
                 invalidate_tab_env_if_idle(env_mgr, spec.use_tunneled_env);
                 match ensure_tab_env_unlocked(env_mgr, spec.use_tunneled_env, spec.proxy_port)
-                    .and_then(|(fresh_env, _)| {
+                    .and_then(|(fresh_env, _, fresh_gen, fresh_guard)| {
                         env = fresh_env;
+                        env_gen = fresh_gen;
+                        _in_flight_guard = Some(fresh_guard);
                         create_controller_for_profile(
                             hwnd,
                             &env,
@@ -953,6 +1090,7 @@ pub fn take_or_create_tab_webview_unlocked(
                     }) {
                     Ok(c) => c,
                     Err(retry_err) => {
+                        _in_flight_guard = None;
                         // SAFETY: Cleans up the unattached container HWND on the UI thread.
                         unsafe {
                             let _ = DestroyWindow(hwnd);
@@ -962,6 +1100,7 @@ pub fn take_or_create_tab_webview_unlocked(
                     }
                 }
             } else {
+                _in_flight_guard = None;
                 // SAFETY: Cleans up the unattached container HWND on the UI thread.
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -975,6 +1114,7 @@ pub fn take_or_create_tab_webview_unlocked(
     let webview = match unsafe { controller.CoreWebView2() } {
         Ok(core) => core,
         Err(e) => {
+            _in_flight_guard = None;
             // SAFETY: Closes failed controller and destroys container HWND on the UI STA thread.
             unsafe {
                 let _ = controller.Close();
@@ -987,9 +1127,21 @@ pub fn take_or_create_tab_webview_unlocked(
 
     let controller_guard = {
         let mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        let port_ok = !spec.use_tunneled_env || mgr.tunneled_proxy_port() == Some(spec.proxy_port);
+        if mgr.env_gen_for(spec.use_tunneled_env) != env_gen || !port_ok {
+            drop(mgr);
+            _in_flight_guard = None;
+            // SAFETY: Closes stale controller created before environment/proxy rotation.
+            unsafe {
+                let _ = controller.Close();
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err("WebView2 environment changed while creating tab controller".to_string());
+        }
         mgr.note_controller_created_on_env(spec.use_tunneled_env, &webview);
         mgr.acquire_controller_guard(spec.use_tunneled_env)
     };
+    drop(_in_flight_guard);
 
     let awv = AetherWebView {
         id: spec.tab_id.clone(),
@@ -1035,7 +1187,9 @@ pub fn warm_spare_if_idle_unlocked(
         )
         .map(str::to_string)
     };
-    let Ok((env, _)) = ensure_tab_env_unlocked(env_mgr, use_tunneled_env, proxy_port) else {
+    let Ok((env, _, env_gen, _in_flight)) =
+        ensure_tab_env_unlocked(env_mgr, use_tunneled_env, proxy_port)
+    else {
         return false;
     };
     let Ok(hwnd) = create_tab_container_hwnd(parent_hwnd, (0, 0, 1, 1), false, false) else {
@@ -1066,6 +1220,8 @@ pub fn warm_spare_if_idle_unlocked(
     }
     let (installed, maybe_discard) = {
         let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        let port_ok = !use_tunneled_env || mgr.tunneled_proxy_port() == Some(proxy_port);
+        let gen_ok = mgr.env_gen_for(use_tunneled_env) == env_gen;
         mgr.note_controller_created_on_env(use_tunneled_env, &webview);
         let controller_guard = mgr.acquire_controller_guard(use_tunneled_env);
         let wv = AetherWebView {
@@ -1081,7 +1237,7 @@ pub fn warm_spare_if_idle_unlocked(
             closed: Cell::new(false),
             controller_guard,
         };
-        if mgr.spare.is_none() {
+        if gen_ok && port_ok && mgr.spare.is_none() {
             mgr.spare = Some(SpareTabEntry {
                 webview: wv,
                 profile_name,
@@ -1094,6 +1250,7 @@ pub fn warm_spare_if_idle_unlocked(
             (false, Some(wv))
         }
     };
+    drop(_in_flight);
     if let Some(discard) = maybe_discard {
         discard.close();
     }

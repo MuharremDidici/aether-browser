@@ -130,7 +130,11 @@ impl BrowserEngine {
                             is_pip: false,
                             can_go_back: false,
                             can_go_forward: false,
-                            zoom_factor: st.zoom_factor.clamp(0.25, 3.0),
+                            zoom_factor: if st.zoom_factor.is_finite() {
+                                st.zoom_factor.clamp(0.25, 3.0)
+                            } else {
+                                1.0
+                            },
                             scroll_y: st.scroll_y,
                             last_active_at: now_millis(),
                             memory_kb: 0,

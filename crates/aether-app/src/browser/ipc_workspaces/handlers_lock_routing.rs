@@ -8,7 +8,7 @@ use aether_tunnel::{validate_supported_route_mode, WorkspaceRouteMode, Workspace
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tao::window::{Window, WindowId};
@@ -21,20 +21,20 @@ type BiometricUnlockKey = (Option<WindowId>, String);
 static BIOMETRIC_UNLOCK_TIMESTAMPS: LazyLock<Mutex<HashMap<BiometricUnlockKey, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-static BIOMETRIC_PROMPT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BIOMETRIC_PROMPT_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 struct BiometricPromptGuard;
 
 impl BiometricPromptGuard {
     fn enter() -> Self {
-        BIOMETRIC_PROMPT_ACTIVE.store(true, Ordering::Release);
+        BIOMETRIC_PROMPT_ACTIVE.fetch_add(1, Ordering::AcqRel);
         Self
     }
 }
 
 impl Drop for BiometricPromptGuard {
     fn drop(&mut self) {
-        BIOMETRIC_PROMPT_ACTIVE.store(false, Ordering::Release);
+        BIOMETRIC_PROMPT_ACTIVE.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -529,7 +529,7 @@ impl BrowserEngine {
 
     pub fn on_window_blur_biometric_lock(&mut self, window: &tao::window::Window) {
         if should_skip_blur_biometric_lock(
-            BIOMETRIC_PROMPT_ACTIVE.load(Ordering::Acquire),
+            BIOMETRIC_PROMPT_ACTIVE.load(Ordering::Acquire) > 0,
             is_foreground_window_same_process(),
         ) {
             return;

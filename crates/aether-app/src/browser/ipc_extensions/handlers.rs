@@ -19,6 +19,55 @@ use std::collections::HashSet;
 use std::path::Path;
 
 impl BrowserEngine {
+    pub(crate) fn on_extension_toggle_committed(
+        &mut self,
+        ipc_id: String,
+        extension: InstalledExtension,
+        manifest: ExtensionsManifest,
+        enabled: bool,
+    ) {
+        self.toggle_extension_with_live_webviews(&extension, enabled);
+        self.emit("event:extensions-updated", json!(manifest));
+        let _ = self
+            .proxy
+            .send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                source_window_id: self.window_id,
+                manifest: manifest.clone(),
+                action: "toggle".to_string(),
+                ext_id: Some(extension.id.clone()),
+                enabled: Some(enabled),
+            });
+        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: json!(manifest),
+        });
+    }
+
+    pub(crate) fn on_extension_remove_committed(
+        &mut self,
+        ipc_id: String,
+        extension: InstalledExtension,
+        manifest: ExtensionsManifest,
+    ) {
+        self.remove_extension_with_live_webviews(&extension);
+        self.emit("event:extensions-updated", json!(manifest));
+        let _ = self
+            .proxy
+            .send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                source_window_id: self.window_id,
+                manifest: manifest.clone(),
+                action: "remove".to_string(),
+                ext_id: Some(extension.id.clone()),
+                enabled: None,
+            });
+        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: json!(manifest),
+        });
+    }
+
     pub(crate) fn on_extension_installed(
         &mut self,
         ipc_id: String,
@@ -135,10 +184,8 @@ impl BrowserEngine {
             self.synced_extension_profiles.clear();
             if self.runtime.has_tab_env_manager() {
                 let mgr_arc = self.runtime.get_or_init_tab_env_manager(0, None);
-                let locked = mgr_arc.lock();
-                if let Ok(mut mgr) = locked {
-                    mgr.invalidate_spare();
-                }
+                let stale_spare = mgr_arc.lock().ok().and_then(|mut mgr| mgr.take_spare_webview());
+                drop(stale_spare);
             }
         } else {
             self.synced_extension_profiles
@@ -351,34 +398,20 @@ impl BrowserEngine {
                 json!(format!("Extension not found: {id}")),
             );
         };
-        // WebView2 COM calls must run on the UI thread; persist manifest off-thread.
-        self.toggle_extension_with_live_webviews(&ext, enabled);
+        // Persist manifest FIRST off-thread; only mutate live WebView2 profiles on Ok(manifest).
         let ext_store = self.runtime.extensions_store_handle();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
-        let ext_id_for_bcast = id.clone();
         std::thread::spawn(
             move || match ext_store.set_extension_enabled(&id, enabled) {
                 Ok(manifest) => {
-                    if let Some(wid) = window_id {
-                        let _ = proxy.send_event(UserEvent::EmitEvent {
-                            window_id: wid,
-                            channel: "event:extensions-updated".to_string(),
-                            payload: json!(manifest),
-                        });
-                    }
-                    let _ = proxy.send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                    let _ = proxy.send_event(UserEvent::ExtensionToggleCommitted {
                         source_window_id: window_id,
-                        manifest: manifest.clone(),
-                        action: "toggle".to_string(),
-                        ext_id: Some(ext_id_for_bcast),
-                        enabled: Some(enabled),
-                    });
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload: json!(manifest),
+                        ipc_id,
+                        extension: ext,
+                        manifest,
+                        enabled,
                     });
                 }
                 Err(err) => {
@@ -412,54 +445,37 @@ impl BrowserEngine {
                 json!(format!("Extension not found: {id}")),
             );
         };
-        // Unregister from live WebView2 profiles on UI thread; perform directory deletion + manifest write off-thread.
-        self.remove_extension_with_live_webviews(&ext);
+        // Persist manifest removal FIRST off-thread; only remove directory and live WebView2 registration on Ok.
         let ext_store = self.runtime.extensions_store_handle();
         let install_root = extensions_install_root(&ext_store.data_dir);
-        let install_path = ext.install_path;
+        let install_path = ext.install_path.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
-        let ext_id_for_bcast = id.clone();
-        std::thread::spawn(move || {
-            if !install_path.is_empty() {
-                let path = Path::new(&install_path);
-                if is_path_strictly_inside_root(path, &install_root) {
-                    if let Err(err) = remove_dir_all_with_retry(path, "uninstall extension") {
-                        eprintln!("[aether-extensions] cleanup error for '{id}': {err}");
+        std::thread::spawn(move || match ext_store.remove_extension(&id) {
+            Ok(manifest) => {
+                if !install_path.is_empty() {
+                    let path = Path::new(&install_path);
+                    if is_path_strictly_inside_root(path, &install_root) {
+                        if let Err(err) = remove_dir_all_with_retry(path, "uninstall extension") {
+                            eprintln!("[aether-extensions] cleanup error for '{id}': {err}");
+                        }
                     }
                 }
+                prune_warmed_extension_id(&id);
+                let _ = proxy.send_event(UserEvent::ExtensionRemoveCommitted {
+                    source_window_id: window_id,
+                    ipc_id,
+                    extension: ext,
+                    manifest,
+                });
             }
-            match ext_store.remove_extension(&id) {
-                Ok(manifest) => {
-                    prune_warmed_extension_id(&id);
-                    if let Some(wid) = window_id {
-                        let _ = proxy.send_event(UserEvent::EmitEvent {
-                            window_id: wid,
-                            channel: "event:extensions-updated".to_string(),
-                            payload: json!(manifest),
-                        });
-                    }
-                    let _ = proxy.send_event(UserEvent::ExtensionsUpdatedBroadcast {
-                        source_window_id: window_id,
-                        manifest: manifest.clone(),
-                        action: "remove".to_string(),
-                        ext_id: Some(ext_id_for_bcast),
-                        enabled: None,
-                    });
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload: json!(manifest),
-                    });
-                }
-                Err(err) => {
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: false,
-                        payload: json!(err),
-                    });
-                }
+            Err(err) => {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: false,
+                    payload: json!(err),
+                });
             }
         });
         IpcReply::Deferred

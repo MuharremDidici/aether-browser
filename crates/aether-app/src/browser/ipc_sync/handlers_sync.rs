@@ -194,7 +194,7 @@ impl BrowserEngine {
                     state.namespace_id = None;
                     state.remote_etag = None;
                     state.last_remote_revision = 0;
-                    state.auto_sync_enabled = true;
+                    state.auto_sync_enabled = false;
                     state.last_sync_at = None;
                     state.last_error = None;
                     state.revision = 0;

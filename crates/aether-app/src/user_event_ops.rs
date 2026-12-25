@@ -27,6 +27,9 @@ fn is_exempt_from_ipc_timeout(channel: &str) -> bool {
             | "voice:model-download"
             | "pilot:run-start"
             | "folders:refresh-live"
+            | "sync:byoc-pick-folder"
+            | "sync:export-bundle"
+            | "sync:import-bundle"
     ) || channel.starts_with("dialog:")
         || channel.starts_with("importer:")
         || channel.starts_with("ai:")
@@ -662,9 +665,19 @@ fn handle_detach_tab_to_window(
             .and_then(|bw| bw.engine.extract_tab_for_reparent(&tab_id, &bw.window))
         {
             if let Some(tbw) = state.windows.get_mut(&target_wid) {
-                tbw.engine.adopt_redocked_live_tab(live, ratio, &tbw.window);
-                tbw.window.set_focus();
-                tbw.engine.on_window_focused();
+                match tbw.engine.adopt_redocked_live_tab(live, ratio, &tbw.window) {
+                    Ok(()) => {
+                        tbw.window.set_focus();
+                        tbw.engine.on_window_focused();
+                    }
+                    Err((err, returned_live)) => {
+                        eprintln!("[aether-tab-transfer] redock rejected: {err}");
+                        if let Some(sbw) = state.windows.get_mut(&source_window_id) {
+                            sbw.engine
+                                .adopt_detached_live_tab(*returned_live, &sbw.window);
+                        }
+                    }
+                }
             } else if let Some(sbw) = state.windows.get_mut(&source_window_id) {
                 sbw.engine.adopt_detached_live_tab(live, &sbw.window);
             }

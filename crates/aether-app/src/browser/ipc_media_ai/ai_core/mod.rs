@@ -264,15 +264,7 @@ pub(super) fn check_visual_attachment_policy(
     Ok(())
 }
 
-pub(super) fn is_http_or_https_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-}
+pub(super) use aether_core::net::is_http_or_https_url;
 
 /// Enforces Layer-2 privacy for image attachments, taints resolved `source_tab_id` origins in the
 /// prompt-injection firewall, and prepends a system-level visual untrusted-data guard.

@@ -131,9 +131,13 @@ impl BrowserEngine {
         }
     }
 
-    pub(super) fn handle_ipc_dialog_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+    pub(super) fn handle_ipc_dialog_deferred(
+        &self,
+        msg: &IpcMessage,
+        window: &tao::window::Window,
+    ) -> Option<IpcReply> {
         match msg.channel.as_str() {
-            "dialog:pick-folder" => Some(self.handle_dialog_pick_folder_deferred(msg)),
+            "dialog:pick-folder" => Some(self.handle_dialog_pick_folder_deferred(msg, window)),
             _ => None,
         }
     }
@@ -167,7 +171,11 @@ impl BrowserEngine {
         IpcReply::Deferred
     }
 
-    fn handle_dialog_pick_folder_deferred(&self, msg: &IpcMessage) -> IpcReply {
+    fn handle_dialog_pick_folder_deferred(
+        &self,
+        msg: &IpcMessage,
+        window: &tao::window::Window,
+    ) -> IpcReply {
         let initial_dir = msg
             .args
             .first()
@@ -179,14 +187,26 @@ impl BrowserEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
+        #[cfg(target_os = "windows")]
+        let owner_hwnd = {
+            use tao::platform::windows::WindowExtWindows;
+            Some(window.hwnd())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let owner_hwnd: Option<isize> = {
+            let _ = window;
+            None
+        };
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         std::thread::spawn(move || {
-            let payload =
-                match webview2_hooks::pick_folder_dialog_with_owner(initial_dir.as_deref(), None) {
-                    Some(path) if !path.is_empty() => json!({ "canceled": false, "path": path }),
-                    _ => json!({ "canceled": true }),
-                };
+            let payload = match webview2_hooks::pick_folder_dialog_with_owner(
+                initial_dir.as_deref(),
+                owner_hwnd,
+            ) {
+                Some(path) if !path.is_empty() => json!({ "canceled": false, "path": path }),
+                _ => json!({ "canceled": true }),
+            };
             let _ = proxy.send_event(UserEvent::ResolveIpc {
                 id: ipc_id,
                 ok: true,

@@ -76,9 +76,10 @@ fn wrap_site_delta_script_guards_host_with_zero_page_visible_globals() {
     assert!(wrap_site_delta_script("https://example.com", "   ").is_empty());
     let wrapped = wrap_site_delta_script("https://WWW.Example.com/watch?v=1", "console.log(1);");
     assert!(wrapped.contains("if (h !== \"www.example.com\") return;"));
-    assert!(wrapped.contains("Symbol.for("));
-    assert!(wrapped.contains("if (doc[guardKey]) return;"));
+    assert!(!wrapped.contains("Symbol.for("));
+    assert!(wrapped.contains("Object.prototype.hasOwnProperty.call(doc, guardKey)"));
     assert!(wrapped.contains("Object.defineProperty(doc, guardKey"));
+    assert!(wrapped.contains("enumerable: false"));
     assert!(!wrapped.contains("new WeakMap()"));
     assert!(wrapped.contains("console.log(1);"));
     assert!(!wrapped.contains("window.__aether"));

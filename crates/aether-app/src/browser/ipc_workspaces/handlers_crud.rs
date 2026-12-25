@@ -127,13 +127,12 @@ impl BrowserEngine {
                     },
                     routing_rules: Vec::new(),
                 };
-                self.tab_state.workspaces.push(ws.clone());
-                let _ = self
-                    .storage_lock()
-                    .save_workspaces(self.tab_state.workspaces.clone())
-                    .map_err(|err| {
-                        eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
-                    });
+                let mut next_ws = self.tab_state.workspaces.clone();
+                next_ws.push(ws.clone());
+                if let Err(err) = self.storage_lock().save_workspaces(next_ws.clone()) {
+                    return Some(Err(format!("Failed to persist workspace: {err}")));
+                }
+                self.tab_state.workspaces = next_ws;
                 self.emit_and_broadcast_workspaces_updated(None);
                 Ok(json!(ws))
             }
@@ -410,7 +409,11 @@ impl BrowserEngine {
             self.runtime.unmount_partition(&part);
         }
         if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {
-            safely_delete_workspace_profile_dir(&data_dir, &part);
+            let _ = std::thread::Builder::new()
+                .name("aether-ws-dir-cleanup".into())
+                .spawn(move || {
+                    safely_delete_workspace_profile_dir(&data_dir, &part);
+                });
         }
         self.wipe_private_context_if_empty();
         self.purge_private_downloads_if_empty();

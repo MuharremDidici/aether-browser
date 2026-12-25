@@ -33,6 +33,16 @@ pub(crate) fn apply_browser_settings_patch(
         .and_then(|o| o.get("featureCapabilitiesOverride"))
         .is_some_and(Value::is_null);
 
+    let explicit_tunnel_mode = patch_obj
+        .and_then(|o| o.get("tunnel"))
+        .and_then(Value::as_object)
+        .and_then(|t| t.get("mode"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(ref raw_mode) = explicit_tunnel_mode {
+        super::super::ipc_tunnel::parse_allowed_tunnel_mode(raw_mode)?;
+    }
+
     let mut current = serde_json::to_value(prev).unwrap_or(json!({}));
     merge_json_object_patch(&mut current, patch, "BrowserSettings")?;
     if explicit_clear_feature_override {
@@ -137,13 +147,13 @@ impl BrowserEngine {
     }
 
     fn parse_and_validate_settings_patch(
-        &self,
+        &mut self,
         patch: Option<&Value>,
     ) -> Result<(BrowserSettings, BrowserSettings, Option<String>), String> {
         let prev = self.storage_lock().settings();
         let (next, explicit_key_patch) = apply_browser_settings_patch(&prev, patch)?;
 
-        // Validate and apply DoH changes atomically before mutating other subsystems.
+        // Validate and apply DoH & tunnel mode changes atomically before persisting settings.
         if prev.shield != next.shield
             && (prev.shield.doh_provider != next.shield.doh_provider
                 || prev.shield.doh_custom_url != next.shield.doh_custom_url
@@ -163,6 +173,15 @@ impl BrowserEngine {
                     )?;
                 }
                 tunnel.set_doh_enabled(next.shield.doh_enabled);
+            }
+        }
+        if prev.tunnel.mode != next.tunnel.mode {
+            let mode = super::super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)?;
+            if let Some(ref tunnel) = self.tunnel {
+                let runtime_cfg = super::super::ipc_tunnel::to_runtime_config(&next.tunnel);
+                tunnel.update_config(runtime_cfg);
+                let st = tunnel.set_mode(mode)?;
+                self.set_effective_proxy_port(st.proxy_port);
             }
         }
         Ok((prev, next, explicit_key_patch))
@@ -204,15 +223,6 @@ impl BrowserEngine {
             if let Some(ref tunnel) = self.tunnel {
                 let runtime_cfg = super::super::ipc_tunnel::to_runtime_config(&next.tunnel);
                 tunnel.update_config(runtime_cfg);
-                if prev.tunnel.mode != next.tunnel.mode {
-                    if let Ok(mode) =
-                        super::super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)
-                    {
-                        if let Ok(st) = tunnel.set_mode(mode) {
-                            self.set_effective_proxy_port(st.proxy_port);
-                        }
-                    }
-                }
             }
         }
         if prev.resource_limiter != next.resource_limiter {
@@ -760,5 +770,19 @@ mod tests {
         .unwrap();
         assert_eq!(patch_key.as_deref(), Some("sk-new-secret"));
         assert_eq!(explicit.ai_api_key, "sk-new-secret");
+    }
+
+    #[test]
+    fn parse_and_validate_settings_patch_rejects_invalid_tunnel_mode() {
+        let mut prev = BrowserSettings::default();
+        prev.tunnel.mode = "off".into();
+        let err =
+            apply_browser_settings_patch(&prev, Some(&json!({ "tunnel": { "mode": "bogus" } })))
+                .unwrap_err();
+        assert!(!err.is_empty());
+        assert!(
+            apply_browser_settings_patch(&prev, Some(&json!({ "tunnel": { "mode": "proxy" } })))
+                .is_ok()
+        );
     }
 }

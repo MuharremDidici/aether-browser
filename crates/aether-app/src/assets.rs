@@ -494,7 +494,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
                     .header(header::CONTENT_TYPE, "image/png")
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Content-Security-Policy", CHROME_CSP)
+                    .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
                     .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
@@ -504,7 +504,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", CHROME_CSP)
+            .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
             .body(std::borrow::Cow::Borrowed(b"Thumbnail not found" as &[u8]))
             .unwrap_or_else(|_| internal_error_response());
     }

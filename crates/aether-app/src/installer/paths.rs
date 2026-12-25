@@ -138,7 +138,12 @@ pub(crate) fn copy_sibling_webview2_loader_if_present(source_exe: &Path, target_
     if src_dll.is_file() {
         let dst_dll = target_dir.join("WebView2Loader.dll");
         if !paths_equal_ci(&src_dll, &dst_dll) {
-            let _ = std::fs::copy(&src_dll, &dst_dll);
+            if let Err(err) = std::fs::copy(&src_dll, &dst_dll) {
+                eprintln!(
+                    "[aether-installer] warning: failed copying WebView2Loader.dll to {}: {err}",
+                    dst_dll.display()
+                );
+            }
         }
     }
 }
@@ -188,7 +193,14 @@ pub(super) fn replace_installed_exe(source_exe: &Path, target_exe: &Path) -> Res
     std::fs::copy(source_exe, &temp_exe)
         .map_err(|e| format!("Failed to copy executable to install folder: {e}"))?;
 
-    let _ = std::fs::remove_file(&old_exe);
+    if old_exe.exists() {
+        if let Err(err) = std::fs::remove_file(&old_exe) {
+            eprintln!(
+                "[aether-installer] warning: failed removing stale {}: {err}",
+                old_exe.display()
+            );
+        }
+    }
     let moved_existing = if target_exe.exists() {
         std::fs::rename(target_exe, &old_exe).is_ok()
     } else {
@@ -197,15 +209,32 @@ pub(super) fn replace_installed_exe(source_exe: &Path, target_exe: &Path) -> Res
 
     if let Err(rename_err) = std::fs::rename(&temp_exe, target_exe) {
         if moved_existing {
-            let _ = std::fs::rename(&old_exe, target_exe);
+            if let Err(restore_err) = std::fs::rename(&old_exe, target_exe) {
+                eprintln!(
+                    "[aether-installer] warning: failed restoring {}: {restore_err}",
+                    target_exe.display()
+                );
+            }
         }
-        let _ = std::fs::remove_file(&temp_exe);
+        if let Err(rm_err) = std::fs::remove_file(&temp_exe) {
+            eprintln!(
+                "[aether-installer] warning: failed removing temp {}: {rm_err}",
+                temp_exe.display()
+            );
+        }
         std::fs::copy(source_exe, target_exe).map_err(|copy_err| {
             format!(
                 "Failed to stage executable ({rename_err}; retry failed: {copy_err}). Close running Aether Browser instances and retry."
             )
         })?;
     }
-    let _ = std::fs::remove_file(&old_exe);
+    if old_exe.exists() {
+        if let Err(err) = std::fs::remove_file(&old_exe) {
+            eprintln!(
+                "[aether-installer] warning: failed removing backup {}: {err}",
+                old_exe.display()
+            );
+        }
+    }
     Ok(())
 }

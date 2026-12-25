@@ -15,7 +15,7 @@ mod model_download;
 mod tests;
 
 use model_download::{
-    download_pinned_model_to_path, optional_pinned_whisper_binary_sha256,
+    download_pinned_model_to_path_cancellable, optional_pinned_whisper_binary_sha256,
     pinned_model_sha256, verify_regular_file_sha256,
 };
 #[cfg(test)]
@@ -137,7 +137,7 @@ impl ZeroedBytes {
     }
 
     fn zero_and_clear(&mut self) {
-        self.0.iter_mut().for_each(|b| *b = 0);
+        zeroize::Zeroize::zeroize(&mut self.0);
         self.0.clear();
         compiler_fence(Ordering::SeqCst);
     }
@@ -191,13 +191,7 @@ impl Drop for TempWavGuard {
 }
 
 pub(super) fn zero_string(s: &mut String) {
-    // SAFETY: Replacing valid UTF-8 bytes with ASCII `0x00` keeps the buffer valid UTF-8.
-    unsafe {
-        for b in s.as_bytes_mut() {
-            *b = 0;
-        }
-    }
-    s.clear();
+    zeroize::Zeroize::zeroize(s);
     compiler_fence(Ordering::SeqCst);
 }
 
@@ -206,6 +200,8 @@ pub(super) struct VoiceController {
     model_id: &'static str,
     capturing: bool,
     posture_gen: u64,
+    next_run_id: u64,
+    active_run_id: Option<u64>,
     last_transcript: Option<String>,
     error: Option<String>,
     active_child: Option<Child>,
@@ -219,6 +215,8 @@ impl VoiceController {
             model_id: DEFAULT_VOICE_MODEL_ID,
             capturing: false,
             posture_gen: 0,
+            next_run_id: 1,
+            active_run_id: None,
             last_transcript: None,
             error: None,
             active_child: None,
@@ -247,6 +245,7 @@ impl VoiceController {
 
     fn shutdown_for_pure(&mut self) {
         self.posture_gen = self.posture_gen.wrapping_add(1);
+        self.active_run_id = None;
         self.kill_active_child();
         self.zero_audio_buffer();
         self.clear_transcript();
@@ -257,6 +256,7 @@ impl VoiceController {
 
     fn stop_capture(&mut self) {
         self.posture_gen = self.posture_gen.wrapping_add(1);
+        self.active_run_id = None;
         self.kill_active_child();
         self.zero_audio_buffer();
         self.clear_transcript();
@@ -279,7 +279,7 @@ impl VoiceController {
                 local_only: true,
                 model_installed,
                 binary_available,
-                model_path,
+                model_path: None,
                 last_transcript: None,
                 error: None,
             };
@@ -455,7 +455,7 @@ pub(super) fn run_local_whisper(
 
     // Hold VOICE_CONTROLLER lock across the posture_gen check and child spawn so a concurrent
     // `shutdown_voice_on_pure()` or `voice_stop()` can never miss the spawned process.
-    let (stdout, stderr) = with_controller(|ctrl| -> Result<_, String> {
+    let (run_id, stdout, stderr) = with_controller(|ctrl| -> Result<_, String> {
         if ctrl.posture_gen != expected_gen {
             return Err("Local Whisper transcription cancelled before spawn".to_string());
         }
@@ -471,12 +471,15 @@ pub(super) fn run_local_whisper(
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         ctrl.kill_active_child();
+        let run_id = ctrl.next_run_id;
+        ctrl.next_run_id = ctrl.next_run_id.wrapping_add(1).max(1);
+        ctrl.active_run_id = Some(run_id);
         ctrl.model_id = model_id;
         ctrl.enabled = true;
         ctrl.capturing = true;
         ctrl.error = None;
         ctrl.active_child = Some(child);
-        Ok((stdout, stderr))
+        Ok((run_id, stdout, stderr))
     })?;
     let stdout_handle =
         stdout.map(|s| std::thread::spawn(move || read_capped(s, MAX_WHISPER_STDOUT_BYTES)));
@@ -486,17 +489,23 @@ pub(super) fn run_local_whisper(
     let deadline = Instant::now() + WHISPER_TIMEOUT;
     let exit_status = loop {
         let state = with_controller(|ctrl| {
+            if ctrl.active_run_id != Some(run_id) || ctrl.posture_gen != expected_gen {
+                return Err("Local Whisper transcription cancelled".to_string());
+            }
             let Some(proc) = ctrl.active_child.as_mut() else {
                 return Err("Local Whisper transcription cancelled".to_string());
             };
             match proc.try_wait() {
                 Ok(Some(status)) => {
                     ctrl.active_child = None;
+                    ctrl.active_run_id = None;
                     Ok(Some(status))
                 }
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         ctrl.kill_active_child();
+                        ctrl.active_run_id = None;
+                        ctrl.enabled = false;
                         ctrl.capturing = false;
                         return Err("Local Whisper transcription timed out".to_string());
                     }
@@ -504,6 +513,8 @@ pub(super) fn run_local_whisper(
                 }
                 Err(err) => {
                     ctrl.kill_active_child();
+                    ctrl.active_run_id = None;
+                    ctrl.enabled = false;
                     ctrl.capturing = false;
                     Err(format!("Failed while waiting on local Whisper: {err}"))
                 }
@@ -531,8 +542,8 @@ pub(super) fn run_local_whisper(
 
     if !exit_status.success() {
         let err_snippet = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-        stdout_bytes.iter_mut().for_each(|b| *b = 0);
-        stderr_bytes.iter_mut().for_each(|b| *b = 0);
+        zeroize::Zeroize::zeroize(&mut stdout_bytes);
+        zeroize::Zeroize::zeroize(&mut stderr_bytes);
         compiler_fence(Ordering::SeqCst);
         return Err(if err_snippet.is_empty() {
             format!("Local Whisper exited with status {exit_status}")
@@ -543,8 +554,8 @@ pub(super) fn run_local_whisper(
 
     let raw_text = String::from_utf8_lossy(&stdout_bytes);
     let cleaned: String = raw_text.trim().chars().take(MAX_TRANSCRIPT_CHARS).collect();
-    stdout_bytes.iter_mut().for_each(|b| *b = 0);
-    stderr_bytes.iter_mut().for_each(|b| *b = 0);
+    zeroize::Zeroize::zeroize(&mut stdout_bytes);
+    zeroize::Zeroize::zeroize(&mut stderr_bytes);
     compiler_fence(Ordering::SeqCst);
     Ok(cleaned)
 }
@@ -835,7 +846,10 @@ pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value
         });
     }
 
-    if let Err(err) = download_pinned_model_to_path(model_id, &model_path) {
+    let expected_gen = with_controller(|ctrl| ctrl.posture_gen);
+    if let Err(err) = download_pinned_model_to_path_cancellable(model_id, &model_path, || {
+        with_controller(|ctrl| ctrl.posture_gen != expected_gen)
+    }) {
         let message =
             format!("Offline or unable to download local Whisper model '{model_id}': {err}");
         let state = with_controller(|ctrl| {

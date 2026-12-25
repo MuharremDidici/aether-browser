@@ -173,6 +173,19 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
     if (el.tagName === 'INPUT') {{
       const t = (el.type || 'text').toLowerCase();
       if (t === 'password') return null;
+      const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+      if (/(?:^|\s)(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|one-time-code|new-password|current-password)(?:\s|$)/.test(ac)) {{
+        return null;
+      }}
+      const hint = [
+        el.getAttribute && el.getAttribute('name'),
+        el.id,
+        el.getAttribute && el.getAttribute('aria-label'),
+        el.getAttribute && el.getAttribute('placeholder'),
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (/\b(ssn|social[\s_-]*security|tc[\s_-]*kimlik|otp|totp|2fa|verification[\s_-]*code|auth(?:entication)?[\s_-]*code|cvv|cvc|card[\s_-]*number|security[\s_-]*code|iban|routing[\s_-]*number|pin[\s_-]*code|passphrase|recovery[\s_-]*key)\b/.test(hint)) {{
+        return null;
+      }}
       return typeof el.value === 'string' && el.value.length > 0 ? el.value.slice(0, 200) : null;
     }}
     if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {{

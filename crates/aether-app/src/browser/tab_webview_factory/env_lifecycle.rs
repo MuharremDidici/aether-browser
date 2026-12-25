@@ -130,8 +130,11 @@ impl BrowserEngine {
     pub(in crate::browser) fn invalidate_spare_tab_if_needed(&self) {
         if self.runtime.has_tab_env_manager() {
             let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
-            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.invalidate_spare();
+            let stale_spare = {
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.take_spare_webview()
+            };
+            drop(stale_spare);
         }
     }
 
@@ -230,11 +233,15 @@ impl BrowserEngine {
                 let env_mgr = self
                     .runtime
                     .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
-                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                mgr.invalidate_spare();
-                if (mode == TunnelMode::Off && !has_lanes) || effective_port == 0 {
-                    mgr.invalidate_tunneled_env();
-                }
+                let stale_spare = {
+                    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                    let spare = mgr.take_spare_webview();
+                    if (mode == TunnelMode::Off && !has_lanes) || effective_port == 0 {
+                        mgr.invalidate_tunneled_env();
+                    }
+                    spare
+                };
+                drop(stale_spare);
             }
             self.reconcile_sidebar_tunnel_env(sidebar_mode, effective_port, window);
             return;
@@ -330,11 +337,11 @@ impl BrowserEngine {
             let timeout = webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
             #[cfg(target_os = "windows")]
             {
-                // Extract detached environment handles under lock, drop the MutexGuard, and
-                // pump Win32 shutdown messages strictly OUTSIDE the lock to prevent re-entrant deadlocks.
-                let shutdown_handles = {
+                // Extract parked spare and detached environment handles under lock, drop the
+                // MutexGuard, and close/pump Win32 shutdown messages strictly OUTSIDE the lock.
+                let (stale_spare, shutdown_handles) = {
                     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                    mgr.invalidate_spare();
+                    let spare = mgr.take_spare_webview();
                     let mut handles = Vec::new();
                     match target {
                         TunnelEnvTarget::DirectQuic => {
@@ -354,8 +361,9 @@ impl BrowserEngine {
                         }
                         TunnelEnvTarget::FailClosedWaiting => {}
                     }
-                    handles
+                    (spare, handles)
                 };
+                drop(stale_spare);
                 webview2_hooks::env_manager::wait_for_envs_shutdown(shutdown_handles, timeout);
             }
             #[cfg(not(target_os = "windows"))]
@@ -538,15 +546,15 @@ impl BrowserEngine {
             let timeout = webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
             #[cfg(target_os = "windows")]
             {
-                let handles = {
+                let (stale_spare, handles) = {
                     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
                     if sync_remove {
-                        mgr.take_all_for_shutdown()
+                        mgr.take_all_for_shutdown_with_spare()
                     } else {
-                        mgr.invalidate_spare();
-                        Vec::new()
+                        (mgr.take_spare_webview(), Vec::new())
                     }
                 };
+                drop(stale_spare);
                 webview2_hooks::env_manager::wait_for_envs_shutdown(handles, timeout);
             }
             #[cfg(not(target_os = "windows"))]
@@ -584,8 +592,11 @@ impl BrowserEngine {
         }
         if self.runtime.has_tab_env_manager() {
             let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
-            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.invalidate_spare();
+            let stale_spare = {
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.take_spare_webview()
+            };
+            drop(stale_spare);
         }
         self.purge_private_downloads_if_empty();
         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");

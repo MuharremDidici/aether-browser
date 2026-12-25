@@ -257,12 +257,29 @@ impl BrowserEngine {
         vault_status_json: &Value,
     ) -> HashSet<String> {
         self.exit_html_fullscreen_if_active(window);
+        self.close_glance_webview();
+        self.glance = None;
         self.emit("event:vault-status", vault_status_json.clone());
-        let sync_data_dir = self.storage_lock().data_dir().to_path_buf();
-        super::super::ipc_sync::wipe_sync_state(&sync_data_dir);
-        super::super::ipc_vault::wipe_vault_hello_state(&sync_data_dir);
-        super::super::ipc_vault::wipe_vault_device_key_state(&sync_data_dir);
-        crate::translator::clear_translation_cache();
+        crate::browser::cancel_all_pilot_runs();
+        self.cancel_all_work_expeditions();
+        self.stop_all_scheduled_tasks();
+        self.reject_all_pending_checkpoints("Cancelled by Panic Burn");
+        let cancelled_ai_ids = super::super::ipc_media_ai::cancel_active_ai_requests(
+            &mut self.session.active_ai_requests,
+            &mut self.session.pending_ai_jobs,
+            None,
+        );
+        for ipc_id in cancelled_ai_ids {
+            super::super::ipc_media_ai::clear_ai_attachments(&ipc_id);
+        }
+        let translate_tab_ids: Vec<String> = self.translate_jobs.keys().cloned().collect();
+        for tid in translate_tab_ids {
+            self.on_tab_closed_cancel_translate(&tid);
+        }
+        self.clear_in_memory_rag_on_pure();
+        if let Ok(mut live_items) = self.runtime.live_folder_items.lock() {
+            live_items.clear();
+        }
         self.emit(
             "event:sync-status-updated",
             json!(aether_core::sync::SyncLocalState::default().to_status(false)),

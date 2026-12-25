@@ -41,16 +41,33 @@ impl WindowManagerState {
         if let Ok(mut map) = self.runtime.permissions_map.lock() {
             map.clear();
         }
-        if let Ok(mut zooms) = self.runtime.origin_zooms.lock() {
-            zooms.clear();
+        {
+            let _zoom_save_guard = self
+                .runtime
+                .origin_zooms_save_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Ok(mut zooms) = self.runtime.origin_zooms.lock() {
+                zooms.clear();
+            }
+            self.runtime
+                .origin_zooms_dirty
+                .store(false, std::sync::atomic::Ordering::Release);
+            let _ = aether_core::storage::write_json_atomic(
+                &self.runtime.data_dir.join("zoom-levels.json"),
+                &HashMap::<String, f64>::new(),
+            );
         }
-        let _ = aether_core::storage::write_json_atomic(
-            &self.runtime.data_dir.join("zoom-levels.json"),
-            &HashMap::<String, f64>::new(),
-        );
         if let Ok(mut boosts) = self.runtime.boost_css_map.lock() {
             boosts.clear();
         }
+        if let Ok(mut live_items) = self.runtime.live_folder_items.lock() {
+            live_items.clear();
+        }
+        let sync_data_dir = self.runtime.data_dir.clone();
+        browser::wipe_sync_and_vault_hello_once(&sync_data_dir);
+        crate::translator::clear_translation_cache();
+        browser::cancel_all_pilot_runs();
 
         let mut all_cleared: HashSet<String> = HashSet::new();
         let mut all_mounted: HashSet<String> = HashSet::new();
@@ -201,11 +218,24 @@ impl WindowManagerState {
             return;
         };
         if let Some(target_bw) = self.windows.get_mut(&target_wid) {
-            target_bw
+            match target_bw
                 .engine
-                .adopt_redocked_live_tab(live, ratio, &target_bw.window);
-            target_bw.window.set_focus();
-            target_bw.engine.on_window_focused();
+                .adopt_redocked_live_tab(live, ratio, &target_bw.window)
+            {
+                Ok(()) => {
+                    target_bw.window.set_focus();
+                    target_bw.engine.on_window_focused();
+                }
+                Err((err, returned_live)) => {
+                    eprintln!("[aether-tab-transfer] redock rejected: {err}");
+                    if let Some(source_bw) = self.windows.get_mut(&source_wid) {
+                        source_bw
+                            .engine
+                            .adopt_detached_live_tab(*returned_live, &source_bw.window);
+                    }
+                    return;
+                }
+            }
         } else {
             if let Some(source_bw) = self.windows.get_mut(&source_wid) {
                 source_bw
