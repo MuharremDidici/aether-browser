@@ -538,11 +538,19 @@ export function applyThemeToDocument(
     root.classList.remove('high-contrast');
   }
 
+  const rawGrainIntensity = resolvedStudioPalette?.grainIntensity;
+  const grainOpacity =
+    typeof rawGrainIntensity === 'number' && Number.isFinite(rawGrainIntensity)
+      ? Math.max(0, Math.min(100, rawGrainIntensity)) / 1000
+      : 0.035;
   const grainActive = Boolean(
-    resolvedStudioPalette?.microGrain && !resolvedHighContrast && !resolvedEcoReducedMotion
+    resolvedStudioPalette?.microGrain &&
+      grainOpacity > 0 &&
+      !resolvedHighContrast &&
+      !resolvedEcoReducedMotion
   );
   root.classList.toggle('aether-grain-surface', grainActive);
-  root.style.setProperty('--aether-grain-opacity', grainActive ? '0.035' : '0');
+  root.style.setProperty('--aether-grain-opacity', grainActive ? grainOpacity.toFixed(3) : '0');
 
   const surfaceHex = effectivePrivate
     ? resolvedHighContrast
@@ -611,19 +619,35 @@ export function applyThemeToDocument(
   // so ToggleSwitch, Checkbox, CTAs, and badges harmonize with every preset/custom accent
   // while guaranteeing WCAG AA (>= 4.5:1) or AAA (>= 7.0:1 in High-Contrast) across both
   // base and elevated surfaces.
-  const tonalPrimary = computeAccessibleAccentText(
-    resolvedAccentHex,
-    darkPolarity,
-    surfaceHex,
-    minContrast,
-    elevatedHex
-  );
-  const tonalPrimaryHover = computeAccentHover(tonalPrimary, darkPolarity);
-  const tonalPrimaryFg = resolvedHighContrast
-    ? darkPolarity
-      ? '#000000'
-      : '#ffffff'
-    : getContrastTextColor(tonalPrimary);
+  // Preserve theme-authored tonalIndigo on signature themes (rose-pine, forest)
+  // when the default cobalt accent is active and no Studio/custom/HC/private override applies.
+  const preserveThemeTonalPrimary =
+    !effectivePrivate &&
+    !resolvedHighContrast &&
+    !studioTokens &&
+    !activeAccent.isCustom &&
+    activeAccent.id === 'cobalt' &&
+    (effective === 'rose-pine' || effective === 'forest');
+  const authoredThemeTokens = preserveThemeTonalPrimary ? DESIGN_TOKENS.themes[effective] : null;
+  const tonalPrimary = authoredThemeTokens
+    ? authoredThemeTokens.tonalIndigo
+    : computeAccessibleAccentText(
+        resolvedAccentHex,
+        darkPolarity,
+        surfaceHex,
+        minContrast,
+        elevatedHex
+      );
+  const tonalPrimaryHover = authoredThemeTokens
+    ? authoredThemeTokens.tonalIndigoHover
+    : computeAccentHover(tonalPrimary, darkPolarity);
+  const tonalPrimaryFg = authoredThemeTokens
+    ? authoredThemeTokens.tonalOnIndigo
+    : resolvedHighContrast
+      ? darkPolarity
+        ? '#000000'
+        : '#ffffff'
+      : getContrastTextColor(tonalPrimary);
   // Keep semantic `--aether-tonal-teal` cool teal/slate-teal across light/paper/dark
   // (avoid shifting warm accents -24° into rust-brown); preserve private-mode plum.
   let semanticTealSeed = resolvedHighContrast ? '#00574e' : '#0f766e';
@@ -633,6 +657,11 @@ export function applyThemeToDocument(
   else if (darkPolarity) semanticTealSeed = resolvedHighContrast ? '#5eead4' : '#4fd1c5';
   else if (effective === 'paper') semanticTealSeed = resolvedHighContrast ? '#00574e' : '#0b655e';
   const tonalSecondary = computeAccessibleAccentText(semanticTealSeed, darkPolarity, surfaceHex, minContrast, elevatedHex);
+  const tonalOnSecondary = resolvedHighContrast
+    ? darkPolarity
+      ? '#000000'
+      : '#ffffff'
+    : getContrastTextColor(tonalSecondary);
   const softMix = darkPolarity ? (resolvedHighContrast ? 0.78 : 0.80) : resolvedHighContrast ? 0.88 : 0.86;
   const tonalSecondarySoft = effectivePrivate ? (resolvedHighContrast ? '#241b45' : '#312548') : mixHex(tonalSecondary, surfaceHex, softMix);
   const tonalOnSecondarySoft = effectivePrivate ? '#ede9fe' : computeAccessibleAccentText(tonalSecondary, darkPolarity, tonalSecondarySoft, minContrast);
@@ -666,6 +695,7 @@ export function applyThemeToDocument(
   root.style.setProperty('--aether-tonal-indigo-hover', tonalPrimaryHover);
   root.style.setProperty('--aether-tonal-on-indigo', tonalPrimaryFg);
   root.style.setProperty('--aether-tonal-teal', tonalSecondary);
+  root.style.setProperty('--aether-tonal-on-teal', tonalOnSecondary);
   root.style.setProperty('--aether-tonal-teal-soft', tonalSecondarySoft);
   root.style.setProperty('--aether-tonal-on-teal-soft', tonalOnSecondarySoft);
   root.style.setProperty(

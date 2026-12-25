@@ -49,6 +49,10 @@ export const TabContextMenu: React.FC = () => {
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
   const [showContainers, setShowContainers] = useState(false);
+  const [pendingBulkClose, setPendingBulkClose] = useState<{
+    count: number;
+    run: () => Promise<void>;
+  } | null>(null);
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -66,6 +70,7 @@ export const TabContextMenu: React.FC = () => {
       setCreatingGroup(false);
       setGroupName('');
       setShowContainers(false);
+      setPendingBulkClose(null);
       setClampedPos(null);
     }
   }, [tabContextMenu]);
@@ -150,6 +155,14 @@ export const TabContextMenu: React.FC = () => {
   const menuX = clampedPos?.left ?? Math.max(8, Math.min(tabContextMenu.x, window.innerWidth - 248));
   const menuY = clampedPos?.top ?? Math.max(8, Math.min(tabContextMenu.y, window.innerHeight - 400));
 
+  const requestBulkClose = (count: number, run: () => Promise<void>) => {
+    if (count >= 3) {
+      setPendingBulkClose({ count, run });
+      return;
+    }
+    void run();
+  };
+
   const handleCloseOthers = async () => {
     const others = workspaceTabs
       .filter((x) => !targetTabs.some((sel) => sel.id === x.id) && !x.isPinned)
@@ -158,51 +171,63 @@ export const TabContextMenu: React.FC = () => {
       close();
       return;
     }
-    try {
-      const closed = await api.tabs.closeMany(others);
-      clearTabSelection();
-      showToast(t('tabs.closedCountToast', { count: closed || others.length }), 'info');
-      close();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
+    requestBulkClose(others.length, async () => {
+      try {
+        const closed = await api.tabs.closeMany(others);
+        clearTabSelection();
+        showToast(t('tabs.closedCountToast', { count: closed || others.length }), 'info');
+        close();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    });
   };
 
   const handleCloseToLeft = async () => {
     if (leftClosableIds.length === 0) return;
-    try {
-      const closed = await api.tabs.closeMany(leftClosableIds);
-      clearTabSelection();
-      showToast(t('tabs.closedCountToast', { count: closed || leftClosableIds.length }), 'info');
-      close();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
+    requestBulkClose(leftClosableIds.length, async () => {
+      try {
+        const closed = await api.tabs.closeMany(leftClosableIds);
+        clearTabSelection();
+        showToast(t('tabs.closedCountToast', { count: closed || leftClosableIds.length }), 'info');
+        close();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    });
   };
 
   const handleCloseToRight = async () => {
-    try {
-      const closed = await closeTabsToRight(tab.id);
-      clearTabSelection();
-      if (closed > 0) {
-        showToast(t('tabs.closedCountToast', { count: closed }), 'info');
+    const rightCount =
+      tabIndex !== -1
+        ? workspaceTabs.slice(tabIndex + 1).filter((x) => !x.isPinned).length
+        : 0;
+    requestBulkClose(rightCount, async () => {
+      try {
+        const closed = await closeTabsToRight(tab.id);
+        clearTabSelection();
+        if (closed > 0) {
+          showToast(t('tabs.closedCountToast', { count: closed }), 'info');
+        }
+        close();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
       }
-      close();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
+    });
   };
 
   const handleCloseDuplicates = async () => {
     if (duplicateTabIds.length === 0) return;
-    try {
-      const closed = await api.tabs.closeMany(duplicateTabIds);
-      clearTabSelection();
-      showToast(t('tabs.closedCountToast', { count: closed || duplicateTabIds.length }), 'info');
-      close();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
+    requestBulkClose(duplicateTabIds.length, async () => {
+      try {
+        const closed = await api.tabs.closeMany(duplicateTabIds);
+        clearTabSelection();
+        showToast(t('tabs.closedCountToast', { count: closed || duplicateTabIds.length }), 'info');
+        close();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    });
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
@@ -668,20 +693,52 @@ export const TabContextMenu: React.FC = () => {
                 : t('tabs.closeTab')
             }
             role={itemRole}
-            onClick={async () => {
-              try {
-                if (closableSelectedIds.length === 1) {
-                  await api.tabs.close(closableSelectedIds[0]!);
-                } else {
-                  await api.tabs.closeMany(closableSelectedIds);
+            onClick={() => {
+              requestBulkClose(closableSelectedIds.length, async () => {
+                try {
+                  if (closableSelectedIds.length === 1) {
+                    await api.tabs.close(closableSelectedIds[0]!);
+                  } else {
+                    await api.tabs.closeMany(closableSelectedIds);
+                  }
+                  clearTabSelection();
+                  close();
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
                 }
-                clearTabSelection();
-                close();
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
+              });
             }}
           />
+        )}
+        {pendingBulkClose && (
+          <div
+            role="alert"
+            className="mt-1.5 p-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2"
+          >
+            <p className="text-micro font-semibold text-[var(--aether-danger-fg)] text-center">
+              {t('tabGroup.closeGroupConfirm', { count: pendingBulkClose.count })}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingBulkClose.run;
+                  setPendingBulkClose(null);
+                  void action();
+                }}
+                className="aether-btn-danger flex-1 py-1 px-2 text-micro rounded-ae-md"
+              >
+                {t('tabs.closeTab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingBulkClose(null)}
+                className="aether-btn-secondary flex-1 py-1 px-2 text-micro rounded-ae-md"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

@@ -350,8 +350,12 @@ export const BrowserMenuPopover: React.FC = () => {
             <span className="h-4 w-px bg-[var(--aether-border)] mx-1" aria-hidden="true" />
             <button
               type="button"
-              aria-label={t('titlebar.maximize')}
-              title={`${t('titlebar.maximize')} (F11)`}
+              aria-label={t('settings.scFullscreen')}
+              title={
+                shortcuts['window.fullscreen']
+                  ? `${t('settings.scFullscreen')} (${shortcuts['window.fullscreen']})`
+                  : t('settings.scFullscreen')
+              }
               onClick={() => {
                 close();
                 void api.window.toggleFullScreen().catch(() => {

@@ -41,9 +41,11 @@ export function useVerticalTabResize({
     let pendingWidth = startWidth;
     let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
+      const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+      const delta = isRtl ? startX - ev.clientX : ev.clientX - startX;
       const next = Math.max(
         MIN_VERTICAL_WIDTH,
-        Math.min(MAX_VERTICAL_WIDTH, Math.round(startWidth + (ev.clientX - startX)))
+        Math.min(MAX_VERTICAL_WIDTH, Math.round(startWidth + delta))
       );
       latestWidth = next;
       pendingWidth = next;

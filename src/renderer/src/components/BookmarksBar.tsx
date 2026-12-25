@@ -433,7 +433,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   return (
     <div
       ref={barRef}
-      className="relative flex items-center h-8 px-2.5 gap-1 bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
+      className="aether-bookmarks-bar relative flex items-center h-8 px-2.5 gap-1 bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
     >
       {/* Hidden measurement strip so dynamic ResizeObserver overflow never flickers */}
       {(allBarBookmarks.length > 0 || folderNames.length > 0) && (

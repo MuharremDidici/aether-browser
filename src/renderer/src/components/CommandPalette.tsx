@@ -567,7 +567,10 @@ export const CommandPalette: React.FC = () => {
                 const order: PaletteFilterKind[] = aiEnabled
                   ? ['all', 'ai', 'tabs', 'actions']
                   : ['all', 'tabs', 'actions'];
-                const next = order[(order.indexOf(effectiveFilter) + 1) % order.length] ?? 'all';
+                const step = e.shiftKey ? -1 : 1;
+                const next =
+                  order[(order.indexOf(effectiveFilter) + step + order.length) % order.length] ??
+                  'all';
                 setActiveFilter(next);
               } else if (e.key === 'Enter') {
                 const selectedAction = actions[selectedIdx];

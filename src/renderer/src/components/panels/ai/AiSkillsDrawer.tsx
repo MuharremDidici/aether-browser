@@ -551,7 +551,10 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             : tl('skills.postureAssist', 'Assist')}
                         </span>
                         <span className="font-mono tabular-nums text-micro text-chrome-muted">
-                          {skill.maxSteps} max
+                          {tl('skills.maxStepsCount', '{count} max').replace(
+                            '{count}',
+                            String(skill.maxSteps)
+                          )}
                         </span>
                       </div>
                       {skill.description && (

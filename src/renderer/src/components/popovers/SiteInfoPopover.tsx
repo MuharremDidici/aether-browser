@@ -62,6 +62,7 @@ export const SiteInfoPopover: React.FC = () => {
   const [showMorePerms, setShowMorePerms] = useState(false);
   const [togglingForgetful, setTogglingForgetful] = useState(false);
   const [clearingSiteData, setClearingSiteData] = useState(false);
+  const [confirmClearSiteData, setConfirmClearSiteData] = useState(false);
   const [clearingPerms, setClearingPerms] = useState(false);
 
   const isOpen = activePopover === 'site-info' && Boolean(activeTab);
@@ -93,6 +94,7 @@ export const SiteInfoPopover: React.FC = () => {
     if (!isOpen) {
       setShowMorePerms(false);
       setSitePerms(null);
+      setConfirmClearSiteData(false);
       return;
     }
     if (isInternal || !origin) return;
@@ -186,6 +188,7 @@ export const SiteInfoPopover: React.FC = () => {
       return;
     }
     setClearingSiteData(true);
+    setConfirmClearSiteData(false);
     try {
       await api.security.clearSiteData(origin, activeWorkspace?.partition);
       await refreshSiteSecurity();
@@ -282,19 +285,50 @@ export const SiteInfoPopover: React.FC = () => {
       subtitle={<span className="font-mono">{displayOrigin}</span>}
       footer={
         !isInternal ? (
-          <button
-            type="button"
-            disabled={clearingSiteData}
-            onClick={() => void handleClearSiteCookiesAndData()}
-            className="aether-btn-danger w-full py-1.5 text-micro"
-          >
-            {clearingSiteData ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span className="truncate">{t('history.clearCookies')}</span>
-          </button>
+          confirmClearSiteData ? (
+            <div className="w-full space-y-2">
+              <p className="text-micro font-medium text-[var(--aether-danger-fg)] text-center">
+                {t('siteInfo.clearSiteDataConfirm', { site: domain || displayOrigin })}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={clearingSiteData}
+                  onClick={() => void handleClearSiteCookiesAndData()}
+                  className="aether-btn-danger flex-1 py-1.5 text-micro"
+                >
+                  {clearingSiteData ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{t('common.delete')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingSiteData}
+                  onClick={() => setConfirmClearSiteData(false)}
+                  className="aether-btn-secondary flex-1 py-1.5 text-micro"
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={clearingSiteData}
+              onClick={() => setConfirmClearSiteData(true)}
+              className="aether-btn-danger w-full py-1.5 text-micro"
+            >
+              {clearingSiteData ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">{t('history.clearCookies')}</span>
+            </button>
+          )
         ) : undefined
       }
     >

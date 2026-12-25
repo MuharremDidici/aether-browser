@@ -4,6 +4,7 @@ import type { SplitViewState, Tab, TabGroup } from '@shared/types';
 import type { AetherAPI } from '@shared/ipc';
 import { getIslandColor, getTabIslandKey } from '../../../store/tabIslands';
 import { getTabDragTransformStyle, type ActiveTabDragState } from '../../../hooks/useTabDrag';
+import { getSplitPaneTabIds } from '../../../utils/splitView';
 import { getGroupColorHex } from '../../../utils/theme';
 import { TabItem } from '../../TabItem';
 import type { GroupContextMenuState } from '../../TabGroupContextMenu';
@@ -83,6 +84,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
     t,
   } = args;
 
+  const splitTabIds = new Set(splitView.enabled ? getSplitPaneTabIds(splitView) : []);
   const seenGroups = new Set<string>();
   const nodes: React.ReactNode[] = [];
   const ungroupedSet = new Set(ungroupedDomains);
@@ -240,10 +242,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             isActive={segTab.id === activeTabId}
             isSelected={selectedSet.has(segTab.id)}
             tabIndex={segTab.id === focusableTabId ? 0 : -1}
-            isInSplit={
-              splitView.enabled &&
-              (splitView.leftTabId === segTab.id || splitView.rightTabId === segTab.id)
-            }
+            isInSplit={splitTabIds.has(segTab.id)}
             variant="horizontal"
             capsule={capsule}
             reducedMotion={ecoReducedMotion}
@@ -387,10 +386,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                   isActive={it.id === activeTabId}
                   isSelected={selectedSet.has(it.id)}
                   tabIndex={it.id === focusableTabId ? 0 : -1}
-                  isInSplit={
-                    splitView.enabled &&
-                    (splitView.leftTabId === it.id || splitView.rightTabId === it.id)
-                  }
+                  isInSplit={splitTabIds.has(it.id)}
                   variant="horizontal"
                   capsule={capsule}
                   reducedMotion={ecoReducedMotion}
@@ -431,9 +427,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
         isActive={tab.id === activeTabId}
         isSelected={selectedSet.has(tab.id)}
         tabIndex={tab.id === focusableTabId ? 0 : -1}
-        isInSplit={
-          splitView.enabled && (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-        }
+        isInSplit={splitTabIds.has(tab.id)}
         variant="horizontal"
         capsule={capsule}
         reducedMotion={ecoReducedMotion}
@@ -509,6 +503,7 @@ export function buildHorizontalPinnedTabs(args: BuildHorizontalPinnedArgs): Reac
     onHoverEnd,
   } = args;
 
+  const splitTabIds = new Set(splitView.enabled ? getSplitPaneTabIds(splitView) : []);
   return pinnedTabs.map((tab, pIdx) => {
     const nextPinned = pinnedTabs[pIdx + 1];
     const showPinnedSep =
@@ -525,10 +520,7 @@ export function buildHorizontalPinnedTabs(args: BuildHorizontalPinnedArgs): Reac
           isActive={tab.id === activeTabId}
           isSelected={selectedSet.has(tab.id)}
           tabIndex={tab.id === focusableTabId ? 0 : -1}
-          isInSplit={
-            splitView.enabled &&
-            (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-          }
+          isInSplit={splitTabIds.has(tab.id)}
           variant="horizontal"
           capsule={capsule}
           reducedMotion={ecoReducedMotion}

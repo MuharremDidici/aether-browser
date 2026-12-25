@@ -233,6 +233,8 @@ function findTextMatchSpans(value: string, query: string, matchCase: boolean): T
 function findActiveInternalRoot(splitView?: {
   enabled: boolean;
   activePane: 'left' | 'right';
+  activePaneIndex?: number;
+  activeTabId?: string | null;
 }): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const roots = Array.from(
@@ -241,6 +243,14 @@ function findActiveInternalRoot(splitView?: {
   if (roots.length === 0) return null;
   if (!splitView?.enabled || roots.length === 1) {
     return roots[0] ?? null;
+  }
+  if (splitView.activeTabId) {
+    const byTabId = roots.find((r) => r.dataset.paneTabId === splitView.activeTabId);
+    if (byTabId) return byTabId;
+  }
+  if (typeof splitView.activePaneIndex === 'number') {
+    const byIndex = roots.find((r) => r.dataset.splitPane === String(splitView.activePaneIndex));
+    if (byIndex) return byIndex;
   }
   const explicit = roots.find((r) => r.dataset.splitPane === splitView.activePane);
   if (explicit) return explicit;
@@ -261,7 +271,12 @@ function findActiveInternalRoot(splitView?: {
 function highlightInternalMatches(
   query: string,
   matchCase: boolean,
-  splitView?: { enabled: boolean; activePane: 'left' | 'right' }
+  splitView?: {
+    enabled: boolean;
+    activePane: 'left' | 'right';
+    activePaneIndex?: number;
+    activeTabId?: string | null;
+  }
 ): InternalMatch[] {
   clearInternalHighlights();
   if (!query || typeof document === 'undefined') return [];
@@ -459,6 +474,8 @@ export const FindBar: React.FC = () => {
         const matches = highlightInternalMatches(query, matchCase, {
           enabled: isSplitShowing,
           activePane: splitView.activePane,
+          activePaneIndex: splitView.activePaneIndex,
+          activeTabId,
         });
         internalMatchesRef.current = matches;
         internalIdxRef.current = 0;
@@ -510,6 +527,7 @@ export const FindBar: React.FC = () => {
     isInternal,
     isSplitShowing,
     splitView.activePane,
+    splitView.activePaneIndex,
   ]);
 
   if (!findBarOpen) return null;

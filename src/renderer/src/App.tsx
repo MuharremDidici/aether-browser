@@ -525,6 +525,29 @@ const BrowserShell: React.FC = () => {
                       setAutoHideRevealed(false);
                     }
                   }}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === 'Escape' &&
+                      autoHideRevealed &&
+                      !e.defaultPrevented &&
+                      activePopover === 'none' &&
+                      tabContextMenu === null
+                    ) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setAutoHideRevealed(false);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    if (
+                      autoHideRevealed &&
+                      activePopover === 'none' &&
+                      tabContextMenu === null &&
+                      !e.currentTarget.contains(e.relatedTarget as Node | null)
+                    ) {
+                      setAutoHideRevealed(false);
+                    }
+                  }}
                   className={`fixed start-0 z-popover flex rounded-ae-xl transition-opacity duration-ae-state ease-ae-out ${
                     useFramedCanvas ? 'top-2 bottom-2 ps-2' : 'top-1 bottom-1 ps-1'
                   } ${

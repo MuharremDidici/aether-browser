@@ -146,6 +146,7 @@ export interface StudioPaletteConfig {
   chroma: number;
   luminance: number;
   microGrain: boolean;
+  grainIntensity?: number;
   wcagLevel: 'AA' | 'AAA';
 }
 

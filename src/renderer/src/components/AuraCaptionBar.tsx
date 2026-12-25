@@ -50,7 +50,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(max-content,1fr)_minmax(160px,560px)_minmax(max-content,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
+      className="app-drag aether-aura-caption aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(0,1fr)_minmax(160px,560px)_minmax(0,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
     >
       <div className="flex items-center gap-1.5 min-w-0 justify-self-start">
         {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed to avoid duplication */}

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, KeyRound } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../store/useBrowserStore';
 import { clipboardAutoClear } from '../../utils/clipboard';
+import { Checkbox } from '../Checkbox';
 import { ModalShell } from '../ModalShell';
 import { loadClipboardTimeoutSecs } from './vaultUtils';
 
@@ -20,21 +21,37 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
   const { t } = useI18n();
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
+  const [hasCopied, setHasCopied] = useState(false);
+  const [hasDownloaded, setHasDownloaded] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+    setHasCopied(false);
+    setHasDownloaded(false);
+    setAcknowledged(false);
+  }, [open, recoveryKey]);
+
+  const canConfirm = hasCopied || hasDownloaded || acknowledged;
 
   const handleCopy = async () => {
     const secs = loadClipboardTimeoutSecs();
     const ok = await clipboardAutoClear(recoveryKey, secs * 1000);
     if (ok) {
       setCopied(true);
+      setHasCopied(true);
       showToast(t('vault.clipboardCopiedAutoClear', { secs }), 'success');
       window.setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast(t('vault.clipboardCopyFailed'), 'error');
     }
   };
 
   const handleDownload = () => {
+    const header = t('vault.recoveryKeyFileHeader');
     const body = [
-      'Aether Browser — Password Vault Recovery Key',
-      '===========================================',
+      header,
+      '='.repeat(Math.max(12, header.length)),
       '',
       recoveryKey,
       '',
@@ -50,6 +67,7 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    setHasDownloaded(true);
   };
 
   return (
@@ -105,8 +123,15 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
           </button>
         </div>
 
+        <Checkbox
+          checked={acknowledged}
+          onChange={setAcknowledged}
+          label={t('vault.recoveryKeyAckLabel')}
+        />
+
         <button
           type="button"
+          disabled={!canConfirm}
           onClick={onConfirm}
           className="aether-btn-primary w-full h-10 text-caption"
         >

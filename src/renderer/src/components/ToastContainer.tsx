@@ -9,8 +9,6 @@ export const ToastContainer: React.FC = React.memo(() => {
   const { sidebarPanel } = useOverlayCore();
   const { t } = useI18n();
 
-  if (toasts.length === 0) return null;
-
   const renderIcon = (tone: ToastTone) => {
     if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />;
     if (tone === 'shield') return <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />;
@@ -51,27 +49,24 @@ export const ToastContainer: React.FC = React.memo(() => {
     </div>
   );
 
+  // Keep polite & assertive live regions permanently mounted so assistive tech announces dynamic insertions.
   return (
     <div
       data-sidebar-open={sidebarPanel !== 'none' ? 'true' : 'false'}
       style={{ insetInlineEnd: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
       className="fixed bottom-4 z-toast flex flex-col gap-1.5 pointer-events-none max-w-xs"
     >
-      {politeToasts.length > 0 && (
-        <div role="status" aria-live="polite" className="flex flex-col gap-1.5">
-          {politeToasts.map(renderToast)}
-        </div>
-      )}
-      {errorToasts.length > 0 && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          aria-label={t('toast.errorRegion')}
-          className="flex flex-col gap-1.5"
-        >
-          {errorToasts.map(renderToast)}
-        </div>
-      )}
+      <div role="status" aria-live="polite" className="flex flex-col gap-1.5 empty:hidden">
+        {politeToasts.map(renderToast)}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-label={t('toast.errorRegion')}
+        className="flex flex-col gap-1.5 empty:hidden"
+      >
+        {errorToasts.map(renderToast)}
+      </div>
     </div>
   );
 });

@@ -15,6 +15,7 @@ import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useTabDrag, type TabDropTarget } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { getSplitPaneTabIds } from '../utils/splitView';
 import { shouldReduceMotionForEco } from '../utils/theme';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
@@ -582,10 +583,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           aria-valuemin={MIN_VERTICAL_WIDTH}
           aria-valuemax={MAX_VERTICAL_WIDTH}
           onKeyDown={(e) => {
+            const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+            const delta = isRtl ? -12 : 12;
             let nextWidth: number | null = null;
-            if (e.key === 'ArrowLeft') nextWidth = Math.max(MIN_VERTICAL_WIDTH, widthPx - 12);
-            else if (e.key === 'ArrowRight') nextWidth = Math.min(MAX_VERTICAL_WIDTH, widthPx + 12);
-            else if (e.key === 'Home') nextWidth = MIN_VERTICAL_WIDTH;
+            if (e.key === 'ArrowLeft') {
+              nextWidth = Math.max(MIN_VERTICAL_WIDTH, Math.min(MAX_VERTICAL_WIDTH, widthPx - delta));
+            } else if (e.key === 'ArrowRight') {
+              nextWidth = Math.max(MIN_VERTICAL_WIDTH, Math.min(MAX_VERTICAL_WIDTH, widthPx + delta));
+            } else if (e.key === 'Home') nextWidth = MIN_VERTICAL_WIDTH;
             else if (e.key === 'End') nextWidth = MAX_VERTICAL_WIDTH;
             if (nextWidth === null) return;
             e.preventDefault();
@@ -611,8 +616,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           orientation="vertical"
           workspace={workspaces.find((w) => w.id === hoveredTab.workspaceId) ?? null}
           isInSplit={
-            splitView.enabled &&
-            (splitView.leftTabId === hoveredTab.id || splitView.rightTabId === hoveredTab.id)
+            splitView.enabled && getSplitPaneTabIds(splitView).includes(hoveredTab.id)
           }
         />
       )}

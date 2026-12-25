@@ -207,6 +207,9 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
     hasBlockingOverlay,
     glanceOpen = false,
   }) => {
+    const allowChromeOverlays = !isFullScreen || fullscreenChromeRevealed;
+    const keepFullscreenChromePinned = activePopover !== 'none' || tabContextMenu !== null;
+
     return (
       <div ref={overlayRegionRef} className="contents">
         <div id="aether-floating-layer" className="contents" />
@@ -216,7 +219,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
           {activePopover === 'tab-search' && <TabSearchPopover />}
           {activePopover === 'translate' && <TranslatePopover />}
 
-          {!isFullScreen && (
+          {allowChromeOverlays && (
             <>
               {activePopover === 'site-info' && <SiteInfoPopover />}
               {activePopover === 'shield' && <ShieldPopover />}
@@ -243,8 +246,8 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
               )}
               <CheckpointModalRegion />
               {showOnboarding && <OnboardingModal />}
-              <PermissionPromptRegion isFullScreen={isFullScreen} />
-              <UpdateBannerRegion isFullScreen={isFullScreen} />
+              <PermissionPromptRegion isFullScreen={false} />
+              <UpdateBannerRegion isFullScreen={false} />
             </>
           )}
         </Suspense>
@@ -256,6 +259,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
           setChromeRevealed={setFullscreenChromeRevealed}
           useVerticalAura={useVerticalAura}
           useIslandHeader={useIslandHeader}
+          pinned={keepFullscreenChromePinned}
         />
 
         {/* Zen Mode Floating FindBar when Ctrl+F is triggered while top chrome is hidden */}
@@ -296,7 +300,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
         <SpaceRoutePromptRegion isFullScreen={isFullScreen} />
 
         {/* Lightweight Bottom-Right Toast Stack */}
-        {!isFullScreen && <ToastContainer />}
+        {allowChromeOverlays && <ToastContainer />}
       </div>
     );
   }

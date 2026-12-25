@@ -216,7 +216,10 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
         maxAllowedWidth,
         Math.max(rect.width, Math.min(460, maxAllowedWidth))
       );
-      const clampedLeft = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12));
+      const isRtl =
+        typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+      const rawLeft = isRtl ? rect.right - desiredWidth : rect.left;
+      const clampedLeft = Math.max(12, Math.min(rawLeft, vw - desiredWidth - 12));
       const next = {
         top: Math.round(rect.bottom + 6),
         left: Math.round(clampedLeft),
