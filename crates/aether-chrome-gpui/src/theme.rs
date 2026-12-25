@@ -1,7 +1,7 @@
 //! Declarative GPUI theme engine (`GpuiThemeEngine`).
 //!
 //! Maps [`aether_shell_native::ShellThemeTokens`] (all 8 theme presets including Private
-//! Obsidian-Violet), Aether Studio OKLCH palette customization with WCAG AA/AAA contrast
+//! Graphite-Plum), Aether Studio OKLCH palette customization with WCAG AA/AAA contrast
 //! protection, and declarative `mod.json` ([`AetherModManifest`]) overrides directly to
 //! [`gpui::Rgba`] and layout metrics — with zero CSS parser, zero `backdrop-filter`, and
 //! zero Win32 `SetWindowRgn` GDI cutouts.
@@ -14,7 +14,7 @@ use aether_shell_native::theme::{
 use gpui::Rgba;
 use serde::{Deserialize, Serialize};
 
-/// All 8 canonical Aether themes (7 base presets + Obsidian-Violet Private mode).
+/// All 8 canonical Aether themes (7 base presets + Graphite-Plum Private mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GpuiThemeId {
@@ -51,7 +51,7 @@ impl GpuiThemeId {
             "nord" => Self::Nord,
             "rose-pine" | "rosepine" | "rose_pine" => Self::RosePine,
             "forest" => Self::Forest,
-            "private" | "incognito" | "obsidian-violet" => Self::Private,
+            "private" | "incognito" => Self::Private,
             _ => Self::Dark,
         }
     }

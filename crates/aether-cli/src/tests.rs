@@ -292,8 +292,27 @@ fn policy_blocks_private_and_strict_isolation_and_gates_tier3_on_checkpoint_gran
     ));
 
     let url = "http://localhost:3000/checkout";
-    let grant = rt.checkpoint_authority.issue_grant(
+    let wrong_origin_grant = rt.checkpoint_authority.issue_grant_for_origin(
         "open:ws-work",
+        "https://evil.example",
+        ActionKind::PaymentCheckout,
+        compute_action_target_hash(url),
+        1_700_000_000,
+        60,
+    );
+    assert!(matches!(
+        rt.open_url(
+            url,
+            Some("ws-work"),
+            false,
+            Some(ActionKind::PaymentCheckout),
+            Some(&wrong_origin_grant),
+        ),
+        Err(CliError::CheckpointInvalid(CheckpointError::OriginMismatch))
+    ));
+    let grant = rt.checkpoint_authority.issue_grant_for_origin(
+        "open:ws-work",
+        url,
         ActionKind::PaymentCheckout,
         compute_action_target_hash(url),
         1_700_000_000,
@@ -329,8 +348,9 @@ fn policy_blocks_private_and_strict_isolation_and_gates_tier3_on_checkpoint_gran
 #[test]
 fn jsonrpc_stdio_server_handles_initialize_list_and_all_five_tools() {
     let mut rt = sample_runtime();
-    let grant = rt.checkpoint_authority.issue_grant(
+    let grant = rt.checkpoint_authority.issue_grant_for_origin(
         "open:ws-research",
+        "https://docs.rs/serde",
         ActionKind::NavigateCrossOrigin,
         compute_action_target_hash("https://docs.rs/serde"),
         1_700_000_000,
@@ -491,8 +511,9 @@ fn offline_tidy_tabs_apply_updates_tab_groups_and_assignments() {
     ));
 
     let scope_id = "tidy:ws-work";
-    let grant = rt.checkpoint_authority.issue_grant(
+    let grant = rt.checkpoint_authority.issue_grant_for_origin(
         scope_id,
+        "https://aether.local/tidy",
         ActionKind::DeleteResource,
         compute_action_target_hash(scope_id),
         1_700_000_000,
@@ -568,4 +589,29 @@ fn tidy_tabs_all_workspaces_blocks_readonly_and_type_blocks_password() {
         rt.type_handle("tab-work-1", "e2", "hunter2", None),
         Err(CliError::PolicyDenied(_))
     ));
+    assert!(matches!(
+        rt.click_handle("tab-work-1", "e2", None, None),
+        Err(CliError::PolicyDenied(ref msg)) if msg.contains("clicking password inputs")
+    ));
+    assert!(matches!(
+        rt.screenshot("tab-work-1"),
+        Err(CliError::MethodNotFound(ref msg)) if msg.contains("--bridge")
+    ));
+    assert!(matches!(
+        rt.click_handle("tab-work-1", "e1", None, None),
+        Err(CliError::MethodNotFound(ref msg)) if msg.contains("--bridge")
+    ));
+    assert!(matches!(
+        rt.type_handle("tab-work-1", "e1", "hello", None),
+        Err(CliError::MethodNotFound(ref msg)) if msg.contains("--bridge")
+    ));
+}
+
+#[test]
+fn serve_stdio_rejects_oversized_request_lines() {
+    let mut rt = sample_runtime();
+    let oversized = vec![b'a'; mcp::MAX_MCP_REQUEST_BYTES + 16];
+    let mut out = Vec::new();
+    let res = serve_stdio(&mut rt, Cursor::new(oversized), &mut out);
+    assert!(matches!(res, Err(CliError::Io(ref msg)) if msg.contains("maximum line size")));
 }

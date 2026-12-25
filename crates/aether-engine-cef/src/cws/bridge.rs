@@ -1,12 +1,53 @@
 //! Extension UI/API bridges (`chrome.action`, `chrome.sidePanel`, `chrome.tabs`,
 //! `contextMenus`, `commands`, `omnibox`) with container isolation enforcement.
 
-use super::{CwsError, ACTION_POPUP_LATENCY_BUDGET_MS};
+use super::{validate_zip_entry_path, CwsError, ACTION_POPUP_LATENCY_BUDGET_MS};
 use aether_engine_api::{
     ContainerId, ContainerSpec, ExtensionSurfaceSpec, InstalledEngineExtension,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Validates an extension-relative HTML surface path (popup or side panel), rejecting
+/// traversal segments (`..`), backslashes, NUL bytes, absolute paths, and unsafe URL schemes.
+pub fn validate_extension_surface_path(raw: &str) -> Result<String, CwsError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CwsError::InvalidUrl(
+            "extension surface path cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.contains('\0') || trimmed.contains('\\') || trimmed.contains(':') {
+        return Err(CwsError::InvalidUrl(format!(
+            "extension surface path contains unsafe characters or scheme: '{raw}'"
+        )));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with("//") {
+        // Allow single leading `/` inside `chrome-extension://<id>/...`, reject protocol-relative `//`.
+        if trimmed.starts_with("//") {
+            return Err(CwsError::InvalidUrl(format!(
+                "extension surface path cannot be protocol-relative: '{raw}'"
+            )));
+        }
+    }
+    let normalized = trimmed.trim_start_matches('/');
+    let path_only = normalized
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(normalized);
+    if path_only.is_empty() {
+        return Err(CwsError::InvalidUrl(format!(
+            "extension surface path missing file component: '{raw}'"
+        )));
+    }
+    let (_, is_dir) = validate_zip_entry_path(path_only)?;
+    if is_dir {
+        return Err(CwsError::InvalidUrl(format!(
+            "extension surface path must refer to a file, not directory: '{raw}'"
+        )));
+    }
+    Ok(normalized.to_string())
+}
 
 /// Host descriptor for `chrome.action` popups with `extension-views-excluded` 2s stall mitigation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +83,7 @@ impl ExtensionActionPopupHost {
                 ext.chromium_id
             ))
         })?;
-        let trimmed = popup.trim_start_matches('/');
+        let trimmed = validate_extension_surface_path(popup)?;
         Ok(Self {
             chromium_id: ext.chromium_id.clone(),
             container_id: container_id.clone(),
@@ -95,7 +136,8 @@ impl SidePanelRouter {
         Self::default()
     }
 
-    /// Applies `chrome.sidePanel.setOptions(...)` either globally for the container or for `tab_id`.
+    /// Applies `chrome.sidePanel.setOptions(...)` either globally for the container or for `tab_id`,
+    /// rejecting unsafe or traversing extension surface paths.
     pub fn set_options(
         &mut self,
         container_id: &ContainerId,
@@ -103,8 +145,11 @@ impl SidePanelRouter {
         tab_id: Option<&str>,
         path: Option<String>,
         enabled: bool,
-    ) {
-        let normalized_path = path.map(|p| p.trim_start_matches('/').to_string());
+    ) -> Result<(), CwsError> {
+        let normalized_path = match path {
+            Some(p) => Some(validate_extension_surface_path(&p)?),
+            None => None,
+        };
         let entry = SidePanelOverride {
             path: normalized_path,
             enabled,
@@ -122,6 +167,23 @@ impl SidePanelRouter {
             self.global_overrides
                 .insert((container_id.clone(), chromium_id.to_string()), entry);
         }
+        Ok(())
+    }
+
+    /// Removes all global and per-tab side-panel overrides for an unloaded extension.
+    pub fn remove_extension(&mut self, container_id: &ContainerId, chromium_id: &str) {
+        self.global_overrides
+            .remove(&(container_id.clone(), chromium_id.to_string()));
+        self.tab_overrides
+            .retain(|(cid, eid, _), _| !(cid == container_id && eid == chromium_id));
+    }
+
+    /// Removes all side-panel overrides belonging to a destroyed container.
+    pub fn remove_container(&mut self, container_id: &ContainerId) {
+        self.global_overrides
+            .retain(|(cid, _), _| cid != container_id);
+        self.tab_overrides
+            .retain(|(cid, _, _), _| cid != container_id);
     }
 
     /// Resolves the side panel surface for `(container_id, ext, tab_id)`.
@@ -162,7 +224,7 @@ impl SidePanelRouter {
                 ))
             })?;
 
-        let trimmed = path.trim_start_matches('/');
+        let trimmed = validate_extension_surface_path(path)?;
         Ok(SidePanelRoute {
             container_id: container_id.clone(),
             chromium_id: ext.chromium_id.clone(),
@@ -285,6 +347,10 @@ impl AetherExtensionBridge {
         command_name: impl Into<String>,
         shortcut: impl Into<String>,
     ) {
+        let sc = shortcut.into().trim().to_string();
+        if sc.is_empty() {
+            return;
+        }
         let ext = extension_id.into();
         let cmd = command_name.into();
         self.commands
@@ -292,15 +358,19 @@ impl AetherExtensionBridge {
         self.commands.push(BridgeCommandBinding {
             extension_id: ext,
             command_name: cmd,
-            shortcut: shortcut.into(),
+            shortcut: sc,
         });
     }
 
     /// Resolves which extension owns a registered `chrome.commands` shortcut.
     pub fn resolve_command_by_shortcut(&self, shortcut: &str) -> Option<&BridgeCommandBinding> {
+        let norm = shortcut.trim();
+        if norm.is_empty() {
+            return None;
+        }
         self.commands
             .iter()
-            .find(|c| c.shortcut.eq_ignore_ascii_case(shortcut.trim()))
+            .find(|c| c.shortcut.eq_ignore_ascii_case(norm))
     }
 
     /// Registers a `chrome.omnibox` keyword trigger for `extension_id`.
@@ -310,6 +380,9 @@ impl AetherExtensionBridge {
         keyword: impl Into<String>,
     ) {
         let kw = keyword.into().trim().to_ascii_lowercase();
+        if kw.is_empty() {
+            return;
+        }
         self.omnibox_handlers.insert(
             kw.clone(),
             BridgeOmniboxHandler {
@@ -325,6 +398,9 @@ impl AetherExtensionBridge {
         input: &'a str,
     ) -> Option<(&BridgeOmniboxHandler, &'a str)> {
         let trimmed = input.trim_start();
+        if trimmed.is_empty() {
+            return None;
+        }
         let (kw, rest) = match trimmed.split_once(char::is_whitespace) {
             Some((k, r)) => (k, r.trim_start()),
             None => (trimmed, ""),

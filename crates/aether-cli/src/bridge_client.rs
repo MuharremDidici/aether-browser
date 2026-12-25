@@ -275,12 +275,52 @@ fn send_line_over_local_ipc(pipe_path: &str, req_line: &str) -> Result<String, C
         .map_err(|e| CliError::Io(format!("failed writing to MCP bridge: {e}")))?;
     pipe.flush()
         .map_err(|e| CliError::Io(format!("failed flushing MCP bridge: {e}")))?;
+
+    use core::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CancelIoEx(file: *mut c_void, overlapped: *mut c_void) -> i32;
+    }
+
+    let pipe = Arc::new(pipe);
+    let reader_pipe = Arc::clone(&pipe);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let reader_cancelled = Arc::clone(&cancelled);
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(read_bounded_line(pipe));
+    let join_handle = std::thread::spawn(move || {
+        if reader_cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = tx.send(read_bounded_line(&*reader_pipe));
     });
-    rx.recv_timeout(BRIDGE_IO_TIMEOUT)
-        .map_err(|_| CliError::Io("timed out waiting for MCP bridge response".to_string()))?
+
+    match rx.recv_timeout(BRIDGE_IO_TIMEOUT) {
+        Ok(result) => {
+            let _ = join_handle.join();
+            result
+        }
+        Err(_) => {
+            cancelled.store(true, Ordering::SeqCst);
+            // Retry `CancelIoEx` briefly in case the worker thread had not yet entered `ReadFile`.
+            while !join_handle.is_finished() {
+                // SAFETY: `pipe` stays alive via `Arc` on this thread until `join_handle.join()` completes.
+                unsafe {
+                    let _ = CancelIoEx(pipe.as_raw_handle().cast::<c_void>(), core::ptr::null_mut());
+                }
+                if rx.recv_timeout(Duration::from_millis(25)).is_ok() {
+                    break;
+                }
+            }
+            let _ = join_handle.join();
+            Err(CliError::Io(
+                "timed out waiting for MCP bridge response".to_string(),
+            ))
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

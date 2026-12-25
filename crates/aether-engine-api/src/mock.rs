@@ -80,19 +80,19 @@ impl MockEngineBackend {
         *self
             .low_memory_mode
             .lock()
-            .expect("low_memory mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Returns the number of tabs currently open on this backend.
     pub fn tab_count(&self) -> usize {
-        self.tabs.lock().expect("tabs mutex poisoned").len()
+        self.tabs.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// Returns the active URL for `tab_id` if present.
     pub fn tab_url(&self, tab_id: &str) -> Option<String> {
         self.tabs
             .lock()
-            .expect("tabs mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(tab_id)
             .map(|entry| entry.spec.initial_url.clone())
     }
@@ -101,7 +101,7 @@ impl MockEngineBackend {
     pub fn interceptor(&self) -> Option<Arc<dyn NetworkInterceptor>> {
         self.interceptor
             .lock()
-            .expect("interceptor mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }

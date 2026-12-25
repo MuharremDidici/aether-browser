@@ -8,9 +8,9 @@ mod manifest;
 mod zip;
 
 pub use self::bridge::{
-    can_extension_observe_container, AetherExtensionBridge, BridgeCommandBinding,
-    BridgeContextMenuItem, BridgeOmniboxHandler, BridgeTabSnapshot, ExtensionActionPopupHost,
-    SidePanelRoute, SidePanelRouter,
+    can_extension_observe_container, validate_extension_surface_path, AetherExtensionBridge,
+    BridgeCommandBinding, BridgeContextMenuItem, BridgeOmniboxHandler, BridgeTabSnapshot,
+    ExtensionActionPopupHost, SidePanelRoute, SidePanelRouter,
 };
 pub use self::crx::{
     parse_crx_header, verify_crx_publisher_signature, CrxFormat, CrxHeaderInfo, CrxKeyProof,

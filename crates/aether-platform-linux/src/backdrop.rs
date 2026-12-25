@@ -211,6 +211,8 @@ impl PlatformBackdrop for LinuxBackdrop {
         }
     }
 
+    /// Validates target handle and reports unsupported until a live Wayland/X11 compositor
+    /// binding is wired. Use [`Self::plan_backdrop`] for pure protocol negotiation.
     fn apply_backdrop(
         &self,
         window: NativeWindowHandle,
@@ -238,21 +240,29 @@ impl PlatformBackdrop for LinuxBackdrop {
             }
         }
 
-        let plan = self.plan_backdrop(material, appearance)?;
-        let mut guard = self
-            .applied
-            .lock()
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        guard.insert(window, plan);
-        Ok(())
+        let _plan = self.plan_backdrop(material, appearance)?;
+        let _ = (&self.applied, &self.corners);
+        Err(PlatformError::Unsupported(
+            "live Linux Wayland/X11 backdrop compositor binding is not implemented; use plan_backdrop() for protocol negotiation".to_string(),
+        ))
     }
 
     fn set_corner_policy(
         &self,
         window: NativeWindowHandle,
-        policy: WindowCornerPolicy,
+        _policy: WindowCornerPolicy,
     ) -> Result<(), PlatformError> {
         match window {
+            NativeWindowHandle::WaylandSurface(0) => {
+                return Err(PlatformError::InvalidInput(
+                    "WaylandSurface pointer cannot be 0".to_string(),
+                ));
+            }
+            NativeWindowHandle::X11Window(0) => {
+                return Err(PlatformError::InvalidInput(
+                    "X11Window XID cannot be 0".to_string(),
+                ));
+            }
             NativeWindowHandle::WaylandSurface(_)
             | NativeWindowHandle::X11Window(_)
             | NativeWindowHandle::Headless(_) => {}
@@ -262,11 +272,8 @@ impl PlatformBackdrop for LinuxBackdrop {
                 )));
             }
         }
-        let mut guard = self
-            .corners
-            .lock()
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        guard.insert(window, policy);
-        Ok(())
+        Err(PlatformError::Unsupported(
+            "live Linux window corner policy compositor binding is not implemented".to_string(),
+        ))
     }
 }

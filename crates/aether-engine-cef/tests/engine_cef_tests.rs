@@ -380,6 +380,13 @@ fn tab_lifecycle_and_shield_network_interceptor_and_anti_fp() {
         .unwrap()
         .is_some());
     assert!(build_anti_fingerprint_payload(seed, &[], "aether://settings", true).is_none());
+    assert!(build_anti_fingerprint_payload(seed, &[], "aether-chrome://newtab", true).is_none());
+    assert!(build_anti_fingerprint_payload(seed, &[], "chrome://settings", true).is_none());
+    assert!(build_anti_fingerprint_payload(seed, &[], "edge://settings", true).is_none());
+    assert!(
+        build_anti_fingerprint_payload(seed, &[], "view-source:https://example.com", true)
+            .is_none()
+    );
     assert!(build_anti_fingerprint_payload(
         seed,
         &[],
@@ -428,10 +435,10 @@ fn tab_lifecycle_and_shield_network_interceptor_and_anti_fp() {
         backend.resume_tab("tab-1").unwrap(),
         TabLifecycleState::Active
     );
-    assert!(backend
-        .capture_preview_png("tab-1", 320, 180)
-        .unwrap()
-        .starts_with(b"\x89PNG"));
+    assert!(matches!(
+        backend.capture_preview_png("tab-1", 320, 180),
+        Err(EngineError::Unsupported(_))
+    ));
     backend.set_memory_target_low(true).unwrap();
     assert!(backend.is_low_memory_mode());
     backend.destroy_tab("tab-1").unwrap();
@@ -803,17 +810,37 @@ fn cws_update_planner_action_popup_side_panel_bridge_and_mv2_opt_in() {
         Err(CwsError::IsolationViolation(_))
     ));
 
-    // SidePanelRouter disable check
+    // SidePanelRouter disable check & traversal rejection
     let mut sp_router = SidePanelRouter::new();
-    sp_router.set_options(
-        &ws_work.id,
-        &installed.chromium_id,
-        Some("tab-off"),
-        None,
-        false,
-    );
+    sp_router
+        .set_options(
+            &ws_work.id,
+            &installed.chromium_id,
+            Some("tab-off"),
+            None,
+            false,
+        )
+        .unwrap();
     assert!(sp_router
         .resolve(&ws_work.id, &installed, "tab-off")
+        .is_err());
+    assert!(sp_router
+        .set_options(
+            &ws_work.id,
+            &installed.chromium_id,
+            Some("tab-bad"),
+            Some("../secret.html".to_string()),
+            true,
+        )
+        .is_err());
+    assert!(sp_router
+        .set_options(
+            &ws_work.id,
+            &installed.chromium_id,
+            Some("tab-bad"),
+            Some("javascript:alert(1)".to_string()),
+            true,
+        )
         .is_err());
 
     // ExtensionActionPopupHost direct helper
@@ -835,10 +862,25 @@ fn bootstrap_discovery_archive_json_sha256_and_thin_installer_orchestration() {
         chromium_version: "158.0.7390.0".to_string(),
         os_arch: "windows64".to_string(),
         download_url: "https://releases.aetherbrowser.org/cef/158.0.7/windows64.zip".to_string(),
-        expected_sha256: String::new(), // populated below
+        expected_sha256: "a".repeat(64),
         archive_file_name: "aether-cef-158.0.7-windows64.zip".to_string(),
         required_files: vec!["libcef.dll".to_string()],
     };
+
+    // Invalid SHA-256 and non-HTTPS download URL are rejected before planning.
+    let mut bad_sha_artifact = artifact.clone();
+    bad_sha_artifact.expected_sha256 = String::new();
+    assert!(
+        RuntimeBootstrapOrchestrator::plan(Some(&cef_env_dir), Some(&local_app), &bad_sha_artifact)
+            .is_err()
+    );
+    let mut http_artifact = artifact.clone();
+    http_artifact.download_url =
+        "http://releases.aetherbrowser.org/cef/158.0.7/windows64.zip".to_string();
+    assert!(
+        RuntimeBootstrapOrchestrator::plan(Some(&cef_env_dir), Some(&local_app), &http_artifact)
+            .is_err()
+    );
 
     // Initially missing -> Thin Installer plans InstallRequired
     let initial_plan =
@@ -929,6 +971,16 @@ fn bootstrap_discovery_archive_json_sha256_and_thin_installer_orchestration() {
 
     // Version mismatch fails cleanly
     assert!(validate_archive_json(&cef_env_dir, "159.0.0").is_err());
+
+    // os_arch mismatch fails cleanly
+    let wrong_arch_dir = tmp.path().join("wrong-arch-cef");
+    fs::create_dir_all(&wrong_arch_dir).unwrap();
+    fs::write(
+        wrong_arch_dir.join("archive.json"),
+        br#"{"type":"minimal","cef_version":"158.0.7","os_arch":"linux64","required_files":[]}"#,
+    )
+    .unwrap();
+    assert!(discover_cef_runtime(Some(&wrong_arch_dir), None, "158.0.7", "windows64").is_err());
 
     let mut artifact_with_sha = artifact;
     artifact_with_sha.expected_sha256 = zip_sha256;

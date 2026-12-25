@@ -346,9 +346,10 @@ mod tests {
         assert!(!shell.checkpoint_modal.is_open);
         assert!(
             authority
-                .verify_and_consume(
+                .verify_and_consume_for_origin(
                     &grant,
                     "tab-today-1",
+                    "https://pay.example.com",
                     ActionKind::PaymentCheckout,
                     &dom_hash,
                     1_020,

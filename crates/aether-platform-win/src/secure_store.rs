@@ -10,7 +10,7 @@ static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Hardens `path` with a protected NTFS DACL granting `FILE_ALL_ACCESS` strictly to the current
 /// process token `TokenUser` SID and `LOCAL SYSTEM`.
 pub fn harden_path_user_only_acl(path: &Path) -> Result<(), PlatformError> {
-    if !path.exists() {
+    if std::fs::symlink_metadata(path).is_err() {
         return Err(PlatformError::NotFound(format!(
             "path does not exist: {}",
             path.display()
@@ -482,10 +482,42 @@ mod win_acl {
         SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const READ_CONTROL_ACCESS: u32 = 0x0002_0000;
+
+    #[inline]
+    pub(super) fn is_reparse_point_attr(file_attributes: u32) -> bool {
+        (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+    }
+
+    /// Reads the `PSID` field from a `GetTokenInformation(TokenUser)` buffer using
+    /// `ptr::read_unaligned` so misaligned buffers never trigger UB.
+    pub(super) fn extract_token_user_sid(buf: &[u8]) -> Result<PSID, PlatformError> {
+        if buf.len() < std::mem::size_of::<TOKEN_USER>() {
+            return Err(PlatformError::Internal(
+                "truncated TOKEN_USER buffer".to_string(),
+            ));
+        }
+        // SAFETY: `buf.len() >= size_of::<TOKEN_USER>()` was verified above and
+        // `read_unaligned` imposes no alignment requirement on `buf`.
+        let token_user: TOKEN_USER = unsafe { ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+        let user_sid = token_user.User.Sid;
+        let sid_addr = user_sid.0 as usize;
+        let buf_start = buf.as_ptr() as usize;
+        let buf_end = buf_start.saturating_add(buf.len());
+        if user_sid.0.is_null() || sid_addr < buf_start || sid_addr >= buf_end {
+            return Err(PlatformError::Internal(
+                "invalid TOKEN_USER SID pointer".to_string(),
+            ));
+        }
+        Ok(user_sid)
+    }
 
     struct WinHandleGuard(HANDLE);
     impl Drop for WinHandleGuard {
@@ -510,6 +542,52 @@ mod win_acl {
     }
 
     pub fn harden_path_user_only_acl(path: &Path) -> Result<(), PlatformError> {
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // Open the path itself without following symlinks/junctions (`FILE_FLAG_OPEN_REPARSE_POINT`)
+        // so reparse points can be rejected via `GetFileInformationByHandle` before calling
+        // `SetKernelObjectSecurity`.
+        // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
+        let obj_handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide_path.as_ptr()),
+                WRITE_DAC.0 | READ_CONTROL_ACCESS,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            .map_err(|e| {
+                PlatformError::PermissionDenied(format!(
+                    "CreateFileW(WRITE_DAC) failed on '{}': {e}",
+                    path.display()
+                ))
+            })?
+        };
+        let _obj_guard = WinHandleGuard(obj_handle);
+
+        let mut file_info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `obj_handle` is a valid open file/directory handle and `file_info` is writable stack storage.
+        unsafe {
+            GetFileInformationByHandle(obj_handle, &mut file_info).map_err(|e| {
+                PlatformError::PermissionDenied(format!(
+                    "GetFileInformationByHandle failed on '{}': {e}",
+                    path.display()
+                ))
+            })?;
+        }
+        if is_reparse_point_attr(file_info.dwFileAttributes) {
+            return Err(PlatformError::PermissionDenied(format!(
+                "refusing to modify ACL on reparse point/symlink '{}'",
+                path.display()
+            )));
+        }
+        let is_dir = (file_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+
         let mut token = HANDLE::default();
         // SAFETY: `GetCurrentProcess()` returns the current process pseudo-handle.
         unsafe {
@@ -532,41 +610,46 @@ mod win_acl {
             }
         }
 
-        let mut token_user_buf = vec![0u8; needed as usize];
-        // SAFETY: `token_user_buf` is allocated to `needed` bytes.
+        // Allocate 8-byte-aligned backing storage (`Vec<u64>`) for `TOKEN_USER`.
+        let word_count = (needed as usize).div_ceil(std::mem::size_of::<u64>()).max(1);
+        let mut token_user_words = vec![0u64; word_count];
+        let buf_len = u32::try_from(word_count * std::mem::size_of::<u64>()).map_err(|_| {
+            PlatformError::Internal("TOKEN_USER buffer length overflow".to_string())
+        })?;
+        let mut returned: u32 = 0;
+        // SAFETY: `token_user_words` provides `buf_len >= needed` bytes of 8-byte-aligned writable memory.
         unsafe {
             GetTokenInformation(
                 token,
                 TokenUser,
-                Some(token_user_buf.as_mut_ptr().cast()),
-                needed,
-                &mut needed,
+                Some(token_user_words.as_mut_ptr().cast()),
+                buf_len,
+                &mut returned,
             )
             .map_err(|e| PlatformError::Internal(format!("GetTokenInformation: {e}")))?;
         }
-        if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
-            return Err(PlatformError::Internal(
-                "truncated TOKEN_USER buffer".to_string(),
-            ));
-        }
-        // SAFETY: `needed >= size_of::<TOKEN_USER>()` was verified above and `token_user_buf` was populated by `GetTokenInformation`.
-        let user_sid: PSID = unsafe { (*token_user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let valid_len = (returned as usize).min(buf_len as usize);
+        // SAFETY: `token_user_words` is initialized for its entire allocation and `valid_len <= buf_len`.
+        let token_user_bytes =
+            unsafe { std::slice::from_raw_parts(token_user_words.as_ptr().cast::<u8>(), valid_len) };
+        let user_sid: PSID = extract_token_user_sid(token_user_bytes)?;
 
-        let mut system_sid_buf = [0u8; SECURITY_MAX_SID_SIZE as usize];
-        let mut system_sid_len = system_sid_buf.len() as u32;
-        // SAFETY: `system_sid_buf` is sized to `SECURITY_MAX_SID_SIZE` and matches `system_sid_len`.
+        // 8-byte-aligned stack buffer for `WinLocalSystemSid`.
+        let mut system_sid_words = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+        let mut system_sid_len = SECURITY_MAX_SID_SIZE;
+        // SAFETY: `system_sid_words` provides at least `SECURITY_MAX_SID_SIZE` bytes of aligned storage.
         unsafe {
             CreateWellKnownSid(
                 WinLocalSystemSid,
                 None,
-                Some(PSID(system_sid_buf.as_mut_ptr().cast())),
+                Some(PSID(system_sid_words.as_mut_ptr().cast())),
                 &mut system_sid_len,
             )
             .map_err(|e| PlatformError::Internal(format!("CreateWellKnownSid: {e}")))?;
         }
-        let system_sid = PSID(system_sid_buf.as_mut_ptr().cast());
+        let system_sid = PSID(system_sid_words.as_mut_ptr().cast());
 
-        let inheritance = if path.is_dir() {
+        let inheritance = if is_dir {
             SUB_CONTAINERS_AND_OBJECTS_INHERIT
         } else {
             NO_INHERITANCE
@@ -600,7 +683,7 @@ mod win_acl {
         ];
 
         let mut new_dacl: *mut ACL = ptr::null_mut();
-        // SAFETY: `entries` references live stack SIDs for the call; any returned `ACL` is freed by `AclGuard`.
+        // SAFETY: `entries` references live aligned SIDs for the call; any returned `ACL` is freed by `AclGuard`.
         let acl_err = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
         if acl_err != ERROR_SUCCESS {
             return Err(PlatformError::Internal(format!(
@@ -623,34 +706,8 @@ mod win_acl {
                 .map_err(|e| PlatformError::Internal(format!("SetSecurityDescriptorControl: {e}")))?;
         }
 
-        let wide_path: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // Apply O(1) non-recursively on the single file/directory handle via `SetKernelObjectSecurity`.
-        // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
-        let obj_handle = unsafe {
-            CreateFileW(
-                PCWSTR(wide_path.as_ptr()),
-                WRITE_DAC.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-            .map_err(|e| {
-                PlatformError::PermissionDenied(format!(
-                    "CreateFileW(WRITE_DAC) failed on '{}': {e}",
-                    path.display()
-                ))
-            })?
-        };
-        let _obj_guard = WinHandleGuard(obj_handle);
-
-        // SAFETY: `obj_handle` has `WRITE_DAC` access and `sd_ptr` points to a valid
-        // `SECURITY_DESCRIPTOR` referencing `new_dacl`.
+        // SAFETY: `obj_handle` has `WRITE_DAC` access, is verified non-reparse, and `sd_ptr`
+        // points to a valid `SECURITY_DESCRIPTOR` referencing `new_dacl`.
         unsafe {
             SetKernelObjectSecurity(obj_handle, DACL_SECURITY_INFORMATION, sd_ptr).map_err(
                 |e| {
@@ -662,6 +719,80 @@ mod win_acl {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_acl_tests {
+    use super::*;
+    use aether_platform::PlatformError;
+    use windows::Win32::Security::TOKEN_USER;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    #[test]
+    fn reparse_attr_detection_and_unaligned_token_user_sid_extraction() {
+        assert!(win_acl::is_reparse_point_attr(FILE_ATTRIBUTE_REPARSE_POINT.0));
+        assert!(!win_acl::is_reparse_point_attr(0x10));
+
+        // Build an intentionally misaligned buffer (offset +1 from u64 boundary).
+        let sz = std::mem::size_of::<TOKEN_USER>();
+        let mut backing = vec![0u64; (sz + 16).div_ceil(8)];
+        let base_ptr = backing.as_mut_ptr().cast::<u8>();
+        let unaligned_slice = unsafe { std::slice::from_raw_parts_mut(base_ptr.add(1), sz + 4) };
+        let expected_sid_ptr = unsafe { unaligned_slice.as_ptr().add(sz) as usize };
+        let mut fake_tu = TOKEN_USER::default();
+        fake_tu.User.Sid = windows::Win32::Security::PSID(expected_sid_ptr as *mut _);
+        unsafe {
+            std::ptr::write_unaligned(unaligned_slice.as_mut_ptr().cast::<TOKEN_USER>(), fake_tu);
+        }
+        let extracted = win_acl::extract_token_user_sid(unaligned_slice).unwrap();
+        assert_eq!(extracted.0 as usize, expected_sid_ptr);
+
+        // Truncated buffer rejected.
+        assert!(matches!(
+            win_acl::extract_token_user_sid(&unaligned_slice[..4]),
+            Err(PlatformError::Internal(_))
+        ));
+
+        // Out-of-bounds SID pointer rejected.
+        let mut bad_tu = TOKEN_USER::default();
+        bad_tu.User.Sid = windows::Win32::Security::PSID(0x10 as *mut _);
+        unsafe {
+            std::ptr::write_unaligned(unaligned_slice.as_mut_ptr().cast::<TOKEN_USER>(), bad_tu);
+        }
+        assert!(matches!(
+            win_acl::extract_token_user_sid(unaligned_slice),
+            Err(PlatformError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn harden_path_user_only_acl_rejects_ntfs_junction() {
+        let root = std::env::temp_dir().join(format!("aether-acl-reparse-{}", uuid::Uuid::new_v4()));
+        let target = root.join("target");
+        let junction = root.join("junction");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed for junction test");
+
+        let res = harden_path_user_only_acl(&junction);
+        assert!(
+            matches!(res, Err(PlatformError::PermissionDenied(ref m)) if m.contains("reparse")),
+            "expected reparse-point rejection, got: {res:?}"
+        );
+
+        let _ = std::fs::remove_dir(&junction);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

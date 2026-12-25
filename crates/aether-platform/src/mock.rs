@@ -46,7 +46,7 @@ impl MockPlatformWindow {
 
     /// Overrides the simulated DPI scale factor.
     pub fn set_mock_scale_factor(&self, scale_factor: f32) {
-        let mut guard = self.inner.lock().expect("mock window mutex poisoned");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.scale_factor = scale_factor;
     }
 
@@ -54,7 +54,7 @@ impl MockPlatformWindow {
     pub fn title(&self) -> String {
         self.inner
             .lock()
-            .expect("mock window mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .title
             .clone()
     }
@@ -63,7 +63,7 @@ impl MockPlatformWindow {
     pub fn is_always_on_top(&self) -> bool {
         self.inner
             .lock()
-            .expect("mock window mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .always_on_top
     }
 }
@@ -227,7 +227,7 @@ impl MockPlatformBackdrop {
     pub fn applied_for(&self, window: NativeWindowHandle) -> Option<AppliedBackdropRecord> {
         self.applied
             .lock()
-            .expect("mock backdrop mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&window)
             .cloned()
     }
@@ -236,7 +236,7 @@ impl MockPlatformBackdrop {
     pub fn corner_policy_for(&self, window: NativeWindowHandle) -> Option<WindowCornerPolicy> {
         self.corners
             .lock()
-            .expect("mock backdrop mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&window)
             .copied()
     }
@@ -316,11 +316,11 @@ impl MockPlatformSecureStore {
         *self
             .biometric_available
             .lock()
-            .expect("biometric mutex poisoned") = available;
+            .unwrap_or_else(|e| e.into_inner()) = available;
         *self
             .next_biometric_outcome
             .lock()
-            .expect("biometric mutex poisoned") = outcome;
+            .unwrap_or_else(|e| e.into_inner()) = outcome;
     }
 }
 
@@ -376,7 +376,7 @@ impl PlatformSecureStore for MockPlatformSecureStore {
         *self
             .biometric_available
             .lock()
-            .expect("biometric mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn authenticate_biometric(&self, reason: &str) -> Result<BiometricOutcome, PlatformError> {
@@ -424,14 +424,14 @@ impl MockPlatformResourceGovernor {
 
     /// Sets the simulated system memory pressure level.
     pub fn set_mock_pressure(&self, pressure: MemoryPressure) {
-        *self.pressure.lock().expect("pressure mutex poisoned") = pressure;
+        *self.pressure.lock().unwrap_or_else(|e| e.into_inner()) = pressure;
     }
 
     /// Returns the recorded QoS tier for `pid`.
     pub fn qos_for(&self, pid: u32) -> Option<ProcessQosTier> {
         self.qos_by_pid
             .lock()
-            .expect("qos mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&pid)
             .copied()
     }
@@ -440,7 +440,7 @@ impl MockPlatformResourceGovernor {
     pub fn memory_limit_for(&self, pid: u32) -> Option<u64> {
         self.memory_limits_mb
             .lock()
-            .expect("limit mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&pid)
             .copied()
     }
@@ -449,7 +449,7 @@ impl MockPlatformResourceGovernor {
     pub fn trimmed_pids(&self) -> Vec<u32> {
         self.trimmed_pids
             .lock()
-            .expect("trim mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }

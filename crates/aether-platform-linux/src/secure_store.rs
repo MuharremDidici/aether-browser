@@ -84,6 +84,11 @@ pub trait SecretServiceBackend: Send + Sync {
     /// Returns the backend identifier (e.g. `"oo7-dbus"`, `"in-memory-secret-service"`).
     fn backend_name(&self) -> &str;
 
+    /// Returns `false` when no real SecretService/`oo7` backend is wired.
+    fn is_available(&self) -> bool {
+        true
+    }
+
     /// Stores a secret under `(service, account)`.
     fn store_secret(
         &self,
@@ -165,6 +170,48 @@ impl SecretServiceBackend for InMemorySecretServiceBackend {
     }
 }
 
+/// Fail-closed default backend used when no D-Bus SecretService/`oo7` implementation is wired.
+#[derive(Debug, Default)]
+pub struct UnsupportedSecretServiceBackend;
+
+impl SecretServiceBackend for UnsupportedSecretServiceBackend {
+    fn backend_name(&self) -> &str {
+        "unsupported-unwired-secret-service"
+    }
+
+    fn is_available(&self) -> bool {
+        false
+    }
+
+    fn store_secret(
+        &self,
+        _service: &str,
+        _account: &str,
+        _secret: &[u8],
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported(
+            "Linux SecretService/oo7 D-Bus backend is not wired; refusing in-memory secret storage"
+                .to_string(),
+        ))
+    }
+
+    fn lookup_secret(
+        &self,
+        _service: &str,
+        _account: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> {
+        Err(PlatformError::Unsupported(
+            "Linux SecretService/oo7 D-Bus backend is not wired".to_string(),
+        ))
+    }
+
+    fn delete_secret(&self, _service: &str, _account: &str) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unsupported(
+            "Linux SecretService/oo7 D-Bus backend is not wired".to_string(),
+        ))
+    }
+}
+
 /// Linux [`PlatformSecureStore`] pairing a SecretService/`oo7` adapter contract with
 /// `0o700`/`0o600` POSIX permission enforcement on local keyring metadata/fallback paths.
 pub struct LinuxSecureStore {
@@ -188,7 +235,8 @@ impl Default for LinuxSecureStore {
         } else {
             base.join("aether-browser").join("keyring")
         };
-        Self::new(Arc::new(InMemorySecretServiceBackend::new()), keyring_dir)
+        // Default fails closed rather than silently storing secrets in RAM.
+        Self::new(Arc::new(UnsupportedSecretServiceBackend), keyring_dir)
     }
 }
 
@@ -244,6 +292,12 @@ fn validate_key_parts(service: &str, account: &str) -> Result<(), PlatformError>
 impl PlatformSecureStore for LinuxSecureStore {
     fn set_secret(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), PlatformError> {
         validate_key_parts(service, account)?;
+        if !self.backend.is_available() {
+            return Err(PlatformError::Unsupported(
+                "Linux SecretService/oo7 D-Bus backend is not wired; refusing in-memory secret storage"
+                    .to_string(),
+            ));
+        }
         if self.keyring_dir.as_os_str().is_empty() {
             return Err(PlatformError::NotFound(
                 "XDG_DATA_HOME and HOME are unset; refusing temp_dir fallback for keyring"

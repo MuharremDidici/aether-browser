@@ -186,10 +186,21 @@ fn cef_versions_compatible(expected: &str, actual: &str) -> bool {
     exp_core == act_core
 }
 
-/// Validates `<dir>/archive.json` against `expected_cef_version` and verifies any listed `required_files`.
+/// Validates `<dir>/archive.json` against `expected_cef_version`, current `os_arch` (when present
+/// in the manifest), and verifies any listed `required_files`.
 pub fn validate_archive_json(
     dir: &Path,
     expected_cef_version: &str,
+) -> Result<ArchiveMetadata, BootstrapError> {
+    validate_archive_json_for_arch(dir, expected_cef_version, current_cef_os_arch())
+}
+
+/// Validates `<dir>/archive.json` against `expected_cef_version`, `expected_os_arch` (when
+/// `meta.os_arch` is specified), and verifies any listed `required_files`.
+pub fn validate_archive_json_for_arch(
+    dir: &Path,
+    expected_cef_version: &str,
+    expected_os_arch: &str,
 ) -> Result<ArchiveMetadata, BootstrapError> {
     let manifest_path = dir.join("archive.json");
     let raw = fs::read_to_string(&manifest_path).map_err(|e| {
@@ -204,6 +215,15 @@ pub fn validate_archive_json(
             manifest_path.display()
         ))
     })?;
+    if let Some(ref actual_arch) = meta.os_arch {
+        let norm_actual = actual_arch.trim().to_ascii_lowercase();
+        let norm_expected = expected_os_arch.trim().to_ascii_lowercase();
+        if norm_actual.is_empty() || norm_actual != norm_expected {
+            return Err(BootstrapError::InvalidArchiveManifest(format!(
+                "CEF archive.json os_arch mismatch: expected '{expected_os_arch}', found '{actual_arch}'"
+            )));
+        }
+    }
     let actual_ver = meta.resolved_cef_version().ok_or_else(|| {
         BootstrapError::InvalidArchiveManifest(
             "archive.json missing cef_version and parseable cef_binary_<ver> name".to_string(),
@@ -267,7 +287,7 @@ pub fn discover_cef_runtime(
     for (dir, source) in candidates {
         searched.push(dir.clone());
         if dir.join("archive.json").is_file() {
-            match validate_archive_json(&dir, expected_cef_version) {
+            match validate_archive_json_for_arch(&dir, expected_cef_version, os_arch) {
                 Ok(archive) => {
                     let resolved_cef_version = archive
                         .resolved_cef_version()
@@ -378,6 +398,20 @@ impl RuntimeBootstrapOrchestrator {
         local_app_data_override: Option<&Path>,
         artifact: &CefRuntimeArtifactSpec,
     ) -> Result<BootstrapAction, BootstrapError> {
+        let _ = normalize_sha256_hex(&artifact.expected_sha256)?;
+        let parsed_url = url::Url::parse(artifact.download_url.trim()).map_err(|e| {
+            BootstrapError::InvalidSpec(format!(
+                "invalid CEF artifact download_url '{}': {e}",
+                artifact.download_url
+            ))
+        })?;
+        if parsed_url.scheme() != "https" || parsed_url.host_str().is_none() {
+            return Err(BootstrapError::InvalidSpec(format!(
+                "CEF artifact download_url must use https:// with a host: '{}'",
+                artifact.download_url
+            )));
+        }
+
         if let Ok(found) = discover_cef_runtime(
             cef_path_override,
             local_app_data_override,
@@ -385,9 +419,15 @@ impl RuntimeBootstrapOrchestrator {
             &artifact.os_arch,
         ) {
             for req in &artifact.required_files {
-                let (clean, _) = validate_zip_entry_path(req)
+                let (clean, is_dir) = validate_zip_entry_path(req)
                     .map_err(|e| BootstrapError::InvalidSpec(e.to_string()))?;
-                if !found.root_dir.join(clean).exists() {
+                let candidate = found.root_dir.join(clean);
+                let present = if is_dir {
+                    candidate.is_dir()
+                } else {
+                    candidate.is_file()
+                };
+                if !present {
                     return Ok(BootstrapAction::InstallRequired {
                         target_dir: found.root_dir,
                         artifact: artifact.clone(),
@@ -467,14 +507,20 @@ pub fn stage_and_extract_runtime_zip(
     };
 
     for req in required_files {
-        let (clean_rel, _) = match validate_zip_entry_path(req) {
+        let (clean_rel, is_dir) = match validate_zip_entry_path(req) {
             Ok(v) => v,
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging);
                 return Err(BootstrapError::InvalidSpec(err.to_string()));
             }
         };
-        if !staging.join(clean_rel).exists() {
+        let candidate = staging.join(clean_rel);
+        let present = if is_dir {
+            candidate.is_dir()
+        } else {
+            candidate.is_file()
+        };
+        if !present {
             let _ = fs::remove_dir_all(&staging);
             return Err(BootstrapError::MissingRuntimeArtifact((*req).to_string()));
         }

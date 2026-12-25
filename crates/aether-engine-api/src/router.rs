@@ -4,8 +4,8 @@ use crate::types::{
     TabCreateSpec, TabLifecycleState,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use url::Url;
 
 /// Rule matching a Widevine Verified Media Path (VMP) protected streaming domain.
@@ -181,6 +181,40 @@ struct RoutedTabRecord {
     spec: TabCreateSpec,
 }
 
+#[derive(Default)]
+struct InFlightOps {
+    tabs: HashSet<String>,
+    containers: HashSet<ContainerId>,
+}
+
+struct TabOpGuard<'a> {
+    state: &'a Mutex<InFlightOps>,
+    cv: &'a Condvar,
+    tab_id: String,
+}
+
+impl Drop for TabOpGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.tabs.remove(&self.tab_id);
+        self.cv.notify_all();
+    }
+}
+
+struct ContainerOpGuard<'a> {
+    state: &'a Mutex<InFlightOps>,
+    cv: &'a Condvar,
+    container_id: ContainerId,
+}
+
+impl Drop for ContainerOpGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.containers.remove(&self.container_id);
+        self.cv.notify_all();
+    }
+}
+
 /// Dual-engine router pairing a primary engine (e.g. `CefChromeRuntime`) with an optional
 /// OS-WebView Widevine VMP fallback engine (`WebView2` on Windows, `WebKit` on macOS).
 pub struct CompositeEngineRouter {
@@ -189,7 +223,8 @@ pub struct CompositeEngineRouter {
     vmp_rules: Vec<VmpDomainRule>,
     containers: RwLock<HashMap<ContainerId, ContainerSpec>>,
     tab_records: RwLock<HashMap<String, RoutedTabRecord>>,
-    lifecycle_lock: Mutex<()>,
+    in_flight: Mutex<InFlightOps>,
+    in_flight_cv: Condvar,
 }
 
 impl CompositeEngineRouter {
@@ -213,8 +248,52 @@ impl CompositeEngineRouter {
             vmp_rules,
             containers: RwLock::new(HashMap::new()),
             tab_records: RwLock::new(HashMap::new()),
-            lifecycle_lock: Mutex::new(()),
+            in_flight: Mutex::new(InFlightOps::default()),
+            in_flight_cv: Condvar::new(),
         }
+    }
+
+    /// Serializes operations targeting the same `tab_id` without holding any lock across backend IO.
+    fn acquire_tab_op<'a>(&'a self, tab_id: &str) -> Result<TabOpGuard<'a>, EngineError> {
+        let mut guard = self
+            .in_flight
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        while guard.tabs.contains(tab_id) {
+            guard = self
+                .in_flight_cv
+                .wait(guard)
+                .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        }
+        guard.tabs.insert(tab_id.to_string());
+        Ok(TabOpGuard {
+            state: &self.in_flight,
+            cv: &self.in_flight_cv,
+            tab_id: tab_id.to_string(),
+        })
+    }
+
+    /// Serializes operations targeting the same `container_id` without holding any lock across backend IO.
+    fn acquire_container_op<'a>(
+        &'a self,
+        container_id: &ContainerId,
+    ) -> Result<ContainerOpGuard<'a>, EngineError> {
+        let mut guard = self
+            .in_flight
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        while guard.containers.contains(container_id) {
+            guard = self
+                .in_flight_cv
+                .wait(guard)
+                .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        }
+        guard.containers.insert(container_id.clone());
+        Ok(ContainerOpGuard {
+            state: &self.in_flight,
+            cv: &self.in_flight_cv,
+            container_id: container_id.clone(),
+        })
     }
 
     /// Evaluates which engine should handle `raw_url` and produces clear UX metadata.
@@ -290,25 +369,75 @@ impl CompositeEngineRouter {
         }
     }
 
-    /// Registers a container across both the primary engine and any VMP fallback engine.
+    /// Registers a container across both the primary engine and any VMP fallback engine,
+    /// rolling back newly created primary state if fallback registration fails.
     pub fn ensure_container(&self, spec: &ContainerSpec) -> Result<(), EngineError> {
         spec.proxy_policy.validate()?;
+        let _op = self.acquire_container_op(&spec.id)?;
+        let prev_spec = self
+            .containers
+            .read()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
+            .get(&spec.id)
+            .cloned();
+
         self.primary.ensure_container(spec)?;
         if let Some(fallback) = &self.vmp_fallback {
-            fallback.ensure_container(spec)?;
+            if let Err(err) = fallback.ensure_container(spec) {
+                match &prev_spec {
+                    Some(prev) => {
+                        let _ = self.primary.ensure_container(prev);
+                    }
+                    None => {
+                        let _ = self.primary.destroy_container(&spec.id);
+                    }
+                }
+                return Err(err);
+            }
         }
-        self.containers
-            .write()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .insert(spec.id.clone(), spec.clone());
+        let mut write = match self.containers.write() {
+            Ok(w) => w,
+            Err(e) => {
+                match &prev_spec {
+                    Some(prev) => {
+                        let _ = self.primary.ensure_container(prev);
+                        if let Some(fallback) = &self.vmp_fallback {
+                            let _ = fallback.ensure_container(prev);
+                        }
+                    }
+                    None => {
+                        let _ = self.primary.destroy_container(&spec.id);
+                        if let Some(fallback) = &self.vmp_fallback {
+                            let _ = fallback.destroy_container(&spec.id);
+                        }
+                    }
+                }
+                return Err(EngineError::BackendFailure(e.to_string()));
+            }
+        };
+        write.insert(spec.id.clone(), spec.clone());
         Ok(())
     }
 
-    /// Destroys a container across both primary and fallback engines.
+    /// Destroys a container across both primary and fallback engines, rolling back primary
+    /// if fallback destruction fails.
     pub fn destroy_container(&self, container_id: &ContainerId) -> Result<(), EngineError> {
+        let _op = self.acquire_container_op(container_id)?;
+        let prev_spec = self
+            .containers
+            .read()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
+            .get(container_id)
+            .cloned();
+
         self.primary.destroy_container(container_id)?;
         if let Some(fallback) = &self.vmp_fallback {
-            fallback.destroy_container(container_id)?;
+            if let Err(err) = fallback.destroy_container(container_id) {
+                if let Some(prev) = &prev_spec {
+                    let _ = self.primary.ensure_container(prev);
+                }
+                return Err(err);
+            }
         }
         self.containers
             .write()
@@ -319,10 +448,7 @@ impl CompositeEngineRouter {
 
     /// Creates a tab on the appropriate engine (routing VMP domains to the fallback engine).
     pub fn create_tab(&self, spec: TabCreateSpec) -> Result<EngineRouteDecision, EngineError> {
-        let _guard = self
-            .lifecycle_lock
-            .lock()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        let _op = self.acquire_tab_op(&spec.tab_id)?;
 
         if self
             .tab_records
@@ -377,10 +503,7 @@ impl CompositeEngineRouter {
 
     /// Navigates a tab, seamlessly handing off between primary and VMP fallback engines if needed.
     pub fn navigate(&self, tab_id: &str, url: &str) -> Result<EngineRouteDecision, EngineError> {
-        let _guard = self
-            .lifecycle_lock
-            .lock()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        let _op = self.acquire_tab_op(tab_id)?;
 
         let existing = self
             .tab_records
@@ -419,10 +542,14 @@ impl CompositeEngineRouter {
             return Ok(decision);
         }
 
-        // Cross-engine VMP handoff serialized under `lifecycle_lock`:
-        // create on target engine first, destroy old tab, and roll back target tab on destroy failure.
+        // Cross-engine VMP handoff serialized per tab without holding locks across backend IO:
+        // query live lifecycle state (avoiding stale `is_background`), create on target engine,
+        // destroy old tab, and roll back target tab on destroy failure.
+        let old_backend = self.backend_for_engine(existing.engine)?;
+        let live_state = old_backend.tab_state(tab_id)?;
         let mut migrated_spec = existing.spec.clone();
         migrated_spec.initial_url = url.to_string();
+        migrated_spec.is_background = matches!(live_state, TabLifecycleState::Background);
 
         let target_backend = self.backend_for_engine(decision.selected_engine)?;
         if let Some(container_spec) = self
@@ -436,32 +563,32 @@ impl CompositeEngineRouter {
         }
         target_backend.create_tab(migrated_spec.clone())?;
 
-        let old_backend = self.backend_for_engine(existing.engine)?;
         if let Err(err) = old_backend.destroy_tab(tab_id) {
             let _ = target_backend.destroy_tab(tab_id);
             return Err(err);
         }
 
-        self.tab_records
-            .write()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .insert(
-                tab_id.to_string(),
-                RoutedTabRecord {
-                    engine: decision.selected_engine,
-                    spec: migrated_spec,
-                },
-            );
+        let mut records = match self.tab_records.write() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = target_backend.destroy_tab(tab_id);
+                return Err(EngineError::BackendFailure(e.to_string()));
+            }
+        };
+        records.insert(
+            tab_id.to_string(),
+            RoutedTabRecord {
+                engine: decision.selected_engine,
+                spec: migrated_spec,
+            },
+        );
 
         Ok(decision)
     }
 
     /// Destroys a tab on its owning engine.
     pub fn destroy_tab(&self, tab_id: &str) -> Result<(), EngineError> {
-        let _guard = self
-            .lifecycle_lock
-            .lock()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+        let _op = self.acquire_tab_op(tab_id)?;
         let engine = self.owning_engine(tab_id)?;
         self.backend_for_engine(engine)?.destroy_tab(tab_id)?;
         self.tab_records
@@ -473,38 +600,54 @@ impl CompositeEngineRouter {
 
     /// Suspends a tab on its owning engine.
     pub fn suspend_tab(&self, tab_id: &str) -> Result<TabLifecycleState, EngineError> {
+        let _op = self.acquire_tab_op(tab_id)?;
         let engine = self.owning_engine(tab_id)?;
         self.backend_for_engine(engine)?.suspend_tab(tab_id)
     }
 
     /// Hibernates a tab on its owning engine.
     pub fn hibernate_tab(&self, tab_id: &str) -> Result<TabLifecycleState, EngineError> {
+        let _op = self.acquire_tab_op(tab_id)?;
         let engine = self.owning_engine(tab_id)?;
         self.backend_for_engine(engine)?.hibernate_tab(tab_id)
     }
 
     /// Resumes a tab on its owning engine.
     pub fn resume_tab(&self, tab_id: &str) -> Result<TabLifecycleState, EngineError> {
+        let _op = self.acquire_tab_op(tab_id)?;
         let engine = self.owning_engine(tab_id)?;
         self.backend_for_engine(engine)?.resume_tab(tab_id)
     }
 
-    /// Reparents a tab on its owning engine and updates tracked bounds/container.
+    /// Reparents a tab on its owning engine and updates tracked bounds/container with rollback on metadata failure.
     pub fn reparent_tab(
         &self,
         tab_id: &str,
         new_container: Option<&ContainerId>,
         new_bounds: PhysicalRect,
     ) -> Result<(), EngineError> {
-        let engine = self.owning_engine(tab_id)?;
-        self.backend_for_engine(engine)?
-            .reparent_tab(tab_id, new_container, new_bounds)?;
-        if let Some(record) = self
+        let _op = self.acquire_tab_op(tab_id)?;
+        let existing = self
             .tab_records
-            .write()
+            .read()
             .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .get_mut(tab_id)
-        {
+            .get(tab_id)
+            .cloned()
+            .ok_or_else(|| EngineError::TabNotFound(tab_id.to_string()))?;
+        let backend = self.backend_for_engine(existing.engine)?;
+        backend.reparent_tab(tab_id, new_container, new_bounds)?;
+        let mut records = match self.tab_records.write() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = backend.reparent_tab(
+                    tab_id,
+                    Some(&existing.spec.container_id),
+                    existing.spec.bounds,
+                );
+                return Err(EngineError::BackendFailure(e.to_string()));
+            }
+        };
+        if let Some(record) = records.get_mut(tab_id) {
             record.spec.bounds = new_bounds;
             if let Some(cid) = new_container {
                 record.spec.container_id = cid.clone();
@@ -513,17 +656,26 @@ impl CompositeEngineRouter {
         Ok(())
     }
 
-    /// Updates tab bounds on its owning engine.
+    /// Updates tab bounds on its owning engine with rollback on metadata failure.
     pub fn set_bounds(&self, tab_id: &str, bounds: PhysicalRect) -> Result<(), EngineError> {
-        let engine = self.owning_engine(tab_id)?;
-        self.backend_for_engine(engine)?
-            .set_bounds(tab_id, bounds)?;
-        if let Some(record) = self
+        let _op = self.acquire_tab_op(tab_id)?;
+        let existing = self
             .tab_records
-            .write()
+            .read()
             .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .get_mut(tab_id)
-        {
+            .get(tab_id)
+            .cloned()
+            .ok_or_else(|| EngineError::TabNotFound(tab_id.to_string()))?;
+        let backend = self.backend_for_engine(existing.engine)?;
+        backend.set_bounds(tab_id, bounds)?;
+        let mut records = match self.tab_records.write() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = backend.set_bounds(tab_id, existing.spec.bounds);
+                return Err(EngineError::BackendFailure(e.to_string()));
+            }
+        };
+        if let Some(record) = records.get_mut(tab_id) {
             record.spec.bounds = bounds;
         }
         Ok(())

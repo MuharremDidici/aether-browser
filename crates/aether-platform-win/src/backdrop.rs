@@ -495,18 +495,8 @@ mod win_dwm {
         apply_dark_mode(raw_hwnd, policy.immersive_dark_mode)?;
         let m = if policy.extend_glass_frame { -1 } else { 0 };
         extend_frame(raw_hwnd, m, m, m, m)?;
-        let hwnd = validate_hwnd(raw_hwnd)?;
-        let backdrop = policy.dwm_backdrop_type;
-        // SAFETY: `hwnd` is validated via `IsWindow`; `backdrop` is a 4-byte `i32`.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                std::ptr::from_ref(&backdrop).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            )
-            .map_err(|e| aether_platform::PlatformError::Internal(format!("DWM backdrop failed: {e}")))?;
-        }
+        // Delegate to `apply_backdrop_type` so Windows 10 `E_INVALIDARG` is handled gracefully.
+        apply_backdrop_type(raw_hwnd, policy.dwm_backdrop_type)?;
         Ok(())
     }
 
