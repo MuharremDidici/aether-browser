@@ -17,6 +17,19 @@ pub fn render_command_palette(
     let palette = &state.command_palette;
     let filters = CommandPaletteState::available_filters(state.ai_posture);
     let items = palette.matching_items(state);
+    let total_items = items.len();
+    let selected_clamped = if total_items == 0 {
+        0
+    } else {
+        palette.selected_index.min(total_items - 1)
+    };
+    let window_start = selected_clamped.saturating_sub(7);
+    let visible_items: Vec<_> = items
+        .into_iter()
+        .enumerate()
+        .skip(window_start)
+        .take(8)
+        .collect();
 
     div()
         .id("aether-command-palette-backdrop")
@@ -114,9 +127,9 @@ pub fn render_command_palette(
                         .gap_1()
                         .max_h(px(300.0))
                         .overflow_hidden()
-                        .children(items.into_iter().take(8).enumerate().map(|(idx, item)| {
+                        .children(visible_items.into_iter().map(|(idx, item)| {
                             let item_id = item.id.clone();
-                            let selected = idx == palette.selected_index;
+                            let selected = idx == selected_clamped;
                             div()
                                 .id(format!("palette-item-{idx}"))
                                 .flex()

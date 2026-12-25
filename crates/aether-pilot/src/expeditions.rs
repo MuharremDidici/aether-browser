@@ -188,36 +188,6 @@ impl ExpeditionManager {
         Ok(exp.status)
     }
 
-    /// Pauses a running expedition awaiting HITL checkpoint confirmation.
-    pub fn pause_for_checkpoint(&mut self, id: &str) -> Result<(), ExpeditionError> {
-        let exp = self
-            .expeditions
-            .get_mut(id)
-            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
-        if exp.status != ExpeditionStatus::Running {
-            return Err(ExpeditionError::InvalidState(exp.status));
-        }
-        exp.status = ExpeditionStatus::PausedForCheckpoint;
-        Ok(())
-    }
-
-    /// Resumes an expedition after HITL approval if budget remains.
-    pub fn resume(&mut self, id: &str) -> Result<ExpeditionStatus, ExpeditionError> {
-        let exp = self
-            .expeditions
-            .get_mut(id)
-            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
-        if exp.status != ExpeditionStatus::PausedForCheckpoint {
-            return Err(ExpeditionError::InvalidState(exp.status));
-        }
-        if exp.steps_used >= exp.max_steps {
-            exp.status = ExpeditionStatus::BudgetExhausted;
-        } else {
-            exp.status = ExpeditionStatus::Running;
-        }
-        Ok(exp.status)
-    }
-
     /// Marks an expedition completed.
     pub fn complete(&mut self, id: &str) -> Result<(), ExpeditionError> {
         let exp = self
@@ -234,12 +204,20 @@ impl ExpeditionManager {
         Ok(())
     }
 
-    /// Cancels an expedition.
+    /// Cancels an active expedition; refuses to overwrite terminal states.
     pub fn cancel(&mut self, id: &str) -> Result<(), ExpeditionError> {
         let exp = self
             .expeditions
             .get_mut(id)
             .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+        if matches!(
+            exp.status,
+            ExpeditionStatus::Completed
+                | ExpeditionStatus::BudgetExhausted
+                | ExpeditionStatus::Cancelled
+        ) {
+            return Err(ExpeditionError::InvalidState(exp.status));
+        }
         exp.status = ExpeditionStatus::Cancelled;
         Ok(())
     }
@@ -331,14 +309,24 @@ pub struct WorkCanvas {
     pub rows: Vec<ComparisonRow>,
 }
 
+fn escape_md_table_cell(raw: &str) -> String {
+    raw.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+}
+
 fn escape_md_link_text(raw: &str) -> String {
-    raw.replace(']', "\\]")
+    escape_md_table_cell(raw)
+        .replace(']', "\\]")
         .replace('(', "\\(")
         .replace(')', "\\)")
 }
 
 fn escape_md_link_url(raw: &str) -> String {
-    raw.replace(']', "%5D")
+    raw.replace("\r\n", "")
+        .replace(['\r', '\n'], "")
+        .replace('|', "%7C")
+        .replace(']', "%5D")
         .replace('(', "%28")
         .replace(')', "%29")
 }
@@ -346,11 +334,12 @@ fn escape_md_link_url(raw: &str) -> String {
 impl WorkCanvas {
     /// Renders the comparison matrix as GitHub-Flavored Markdown with clickable citation chips.
     pub fn to_markdown(&self) -> String {
-        let mut out = format!("# {}\n\n", self.title);
+        let clean_title = self.title.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        let mut out = format!("# {clean_title}\n\n");
         out.push_str("| Criterion |");
         for col in &self.columns {
             out.push(' ');
-            out.push_str(col);
+            out.push_str(&escape_md_table_cell(col));
             out.push_str(" |");
         }
         out.push('\n');
@@ -370,12 +359,12 @@ impl WorkCanvas {
                     escape_md_link_url(url)
                 ));
             } else {
-                out.push_str(&row.criterion);
+                out.push_str(&escape_md_table_cell(&row.criterion));
             }
             out.push_str(" |");
             for cell in &row.cells {
                 out.push(' ');
-                out.push_str(&cell.value);
+                out.push_str(&escape_md_table_cell(&cell.value));
                 for citation in &cell.citations {
                     if row.url.as_deref() == Some(citation.url.as_str()) {
                         continue;
@@ -574,5 +563,41 @@ mod tests {
             1
         );
         assert!(md.contains("[Listing](https://shop.example/list)"));
+    }
+
+    #[test]
+    fn cancel_rejects_terminal_states_and_markdown_escapes_pipes_and_newlines() {
+        let mut mgr = ExpeditionManager::new();
+        let e1 = mgr.start_expedition("Finish me", 2).unwrap();
+        mgr.complete(&e1.id).unwrap();
+        assert_eq!(
+            mgr.cancel(&e1.id),
+            Err(ExpeditionError::InvalidState(ExpeditionStatus::Completed))
+        );
+        let e2 = mgr.start_expedition("Exhaust me", 1).unwrap();
+        mgr.record_step(&e2.id, ActionKind::ReadDom, "https://example.com", "step", 1)
+            .unwrap();
+        assert_eq!(
+            mgr.cancel(&e2.id),
+            Err(ExpeditionError::InvalidState(
+                ExpeditionStatus::BudgetExhausted
+            ))
+        );
+
+        let mut builder = WorkCanvasBuilder::new("Line1\nLine2").unwrap();
+        builder.add_column("A | B\nC").unwrap();
+        builder
+            .add_row(
+                "Row | 1\r\nNext",
+                vec![ComparisonCell {
+                    value: "v1 | v2\nv3".into(),
+                    citations: vec![],
+                }],
+            )
+            .unwrap();
+        let md = builder.build().unwrap().to_markdown();
+        assert!(md.starts_with("# Line1 Line2\n\n"));
+        assert!(md.contains("| Criterion | A \\| B C |"));
+        assert!(md.contains("| Row \\| 1 Next | v1 \\| v2 v3 |"));
     }
 }

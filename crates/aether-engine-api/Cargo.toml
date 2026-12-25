@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Canonical BrowserEngineBackend abstraction, extension host traits, and Widevine VMP CompositeEngineRouter."
 
+[features]
+test-utils = []
+
 [dependencies]
 serde.workspace = true
 url.workspace = true

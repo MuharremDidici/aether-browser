@@ -69,6 +69,7 @@ mod tests {
             chroma: 0.16,
             luminance: 0.62,
             micro_grain: true,
+            grain_intensity: 35,
             wcag_level: "AAA".into(),
         };
 
@@ -118,7 +119,7 @@ mod tests {
         assert!(resolved.layout.hide_extensions_strip);
         assert!(resolved.layout.micro_grain);
 
-        // Safe mode skips all mods and keeps studio OKLCH intact
+        // Safe mode skips mods with safe_mode_disabled=true and keeps non-disabled mods intact.
         let safe_engine = GpuiThemeEngine::new(true);
         let safe_resolved =
             safe_engine.resolve(GpuiThemeId::Dark, true, true, Some(&studio), &[healthy_mod]);
@@ -126,6 +127,29 @@ mod tests {
         assert_eq!(safe_resolved.skipped_mod_ids, vec!["mod-zen-craft"]);
         assert!(!safe_resolved.layout.hide_extensions_strip);
         assert_eq!(safe_resolved.shell.transition_ms, 0);
+
+        let mut css_prefixed = HashMap::new();
+        css_prefixed.insert("--mod-accent".into(), "#22C55E".into());
+        css_prefixed.insert("--mod-sidebar-width".into(), "380px".into());
+        css_prefixed.insert("--mod-radius".into(), "10px".into());
+        let prefixed_mod = AetherModManifest {
+            id: "mod-css-prefixed".into(),
+            name: "CSS Prefixed".into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            safe_mode_disabled: false,
+            tokens: css_prefixed,
+            crash_count: 0,
+            ..Default::default()
+        };
+        let safe_prefixed =
+            safe_engine.resolve(GpuiThemeId::Dark, false, false, None, &[prefixed_mod]);
+        assert_eq!(safe_prefixed.applied_mod_ids, vec!["mod-css-prefixed"]);
+        assert_eq!(safe_prefixed.shell.accent.r, 0x22);
+        assert_eq!(safe_prefixed.shell.accent.g, 0xC5);
+        assert_eq!(safe_prefixed.shell.accent.b, 0x5E);
+        assert_eq!(safe_prefixed.layout.sidebar_width, 380.0);
+        assert_eq!(safe_prefixed.layout.radius_md, 10.0);
     }
 
     #[test]

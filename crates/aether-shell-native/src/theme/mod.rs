@@ -37,12 +37,6 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    /// Returns `true` when `raw` requests OS-driven system theme resolution (`"auto"` or `"system"`).
-    #[inline]
-    pub fn is_system_name(raw: &str) -> bool {
-        matches!(raw.trim().to_ascii_lowercase().as_str(), "auto" | "system")
-    }
-
     /// Parses a theme preset name (case-insensitive), falling back to [`Self::Dark`].
     pub fn from_name(raw: &str) -> Self {
         Self::from_name_with_system(raw, true)

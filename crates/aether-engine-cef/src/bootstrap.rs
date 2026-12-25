@@ -9,8 +9,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Default expected CEF runtime version used for external runtime discovery.
-pub const DEFAULT_CEF_VERSION: &str = "158.0.7";
+/// Default expected CEF runtime version aligned with `Cargo.toml` (`cef = "158.1.1"`).
+pub const DEFAULT_CEF_VERSION: &str = "158.1.1";
 
 /// Maximum runtime archive file count and uncompressed byte budget (512 MB).
 pub const MAX_RUNTIME_FILES: usize = 8_192;
@@ -263,21 +263,31 @@ pub fn discover_cef_runtime(
     }
 
     let mut searched = Vec::with_capacity(candidates.len());
+    let mut last_manifest_err: Option<BootstrapError> = None;
     for (dir, source) in candidates {
         searched.push(dir.clone());
         if dir.join("archive.json").is_file() {
-            if let Ok(archive) = validate_archive_json(&dir, expected_cef_version) {
-                let resolved_cef_version = archive
-                    .resolved_cef_version()
-                    .unwrap_or_else(|| expected_cef_version.to_string());
-                return Ok(CefRuntimeDiscovery {
-                    root_dir: dir,
-                    source,
-                    archive,
-                    resolved_cef_version,
-                });
+            match validate_archive_json(&dir, expected_cef_version) {
+                Ok(archive) => {
+                    let resolved_cef_version = archive
+                        .resolved_cef_version()
+                        .unwrap_or_else(|| expected_cef_version.to_string());
+                    return Ok(CefRuntimeDiscovery {
+                        root_dir: dir,
+                        source,
+                        archive,
+                        resolved_cef_version,
+                    });
+                }
+                Err(err) => {
+                    last_manifest_err = Some(err);
+                }
             }
         }
+    }
+
+    if let Some(err) = last_manifest_err {
+        return Err(err);
     }
 
     Err(BootstrapError::RuntimeNotFound {
@@ -421,8 +431,19 @@ pub fn stage_and_extract_runtime_zip(
     fs::create_dir_all(parent)
         .map_err(|e| BootstrapError::Io(format!("failed to create {}: {e}", parent.display())))?;
 
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let pid = std::process::id();
-    let staging = parent.join(format!(".cef-staging-{pid}-{}", archive_bytes.len()));
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let unique_tag = format!("{pid}-{seq}-{nanos}");
+    let staging = parent.join(format!(".cef-staging-{unique_tag}"));
+    let backup = parent.join(format!(".cef-backup-{unique_tag}"));
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -459,23 +480,31 @@ pub fn stage_and_extract_runtime_zip(
         }
     }
 
-    if dest_dir.exists() {
-        fs::remove_dir_all(dest_dir).map_err(|e| {
+    // Atomic backup-and-rollback swap so a failed rename never leaves `dest_dir` deleted.
+    let had_existing = dest_dir.exists();
+    if had_existing {
+        fs::rename(dest_dir, &backup).map_err(|e| {
             let _ = fs::remove_dir_all(&staging);
             BootstrapError::Io(format!(
-                "failed to replace existing runtime dir {}: {e}",
+                "failed to back up existing runtime dir {}: {e}",
                 dest_dir.display()
             ))
         })?;
     }
 
-    fs::rename(&staging, dest_dir).map_err(|e| {
+    if let Err(e) = fs::rename(&staging, dest_dir) {
+        if had_existing {
+            let _ = fs::rename(&backup, dest_dir);
+        }
         let _ = fs::remove_dir_all(&staging);
-        BootstrapError::Io(format!(
+        return Err(BootstrapError::Io(format!(
             "failed to promote staging runtime to {}: {e}",
             dest_dir.display()
-        ))
-    })?;
+        )));
+    }
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup);
+    }
 
     let resolved_cef_version = archive
         .resolved_cef_version()

@@ -20,11 +20,6 @@ fn theme_preset_parses_all_names_aliases_and_system_polarity() {
     assert_eq!(ThemePreset::from_name("forest"), ThemePreset::Forest);
     assert_eq!(ThemePreset::from_name("unknown"), ThemePreset::Dark);
 
-    assert!(ThemePreset::is_system_name("auto"));
-    assert!(ThemePreset::is_system_name(" SYSTEM "));
-    assert!(!ThemePreset::is_system_name("dark"));
-    assert!(!ThemePreset::is_system_name("light"));
-
     assert_eq!(
         ThemePreset::from_name_with_system("auto", true),
         ThemePreset::Dark
@@ -61,13 +56,8 @@ fn theme_preset_parses_all_names_aliases_and_system_polarity() {
 }
 
 #[test]
-fn chrome_style_parses_settings_and_defaults_to_island() {
+fn chrome_style_defaults_to_island() {
     assert_eq!(ChromeStyle::default(), ChromeStyle::Island);
-    assert_eq!(ChromeStyle::from_setting("island"), ChromeStyle::Island);
-    assert_eq!(ChromeStyle::from_setting(" SPATIAL "), ChromeStyle::Spatial);
-    assert_eq!(ChromeStyle::from_setting("Classic"), ChromeStyle::Classic);
-    assert_eq!(ChromeStyle::from_setting(""), ChromeStyle::Island);
-    assert_eq!(ChromeStyle::from_setting("unknown"), ChromeStyle::Island);
 }
 
 #[test]

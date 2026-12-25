@@ -3,13 +3,15 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
+
+const MAX_CONSUMED_GRANTS: usize = 4096;
 
 /// Browser action category classified into Risk Tiers 0–3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,7 +132,7 @@ pub struct CheckpointGrant {
 /// Privileged shell authority issuing and verifying single-use [`CheckpointGrant`]s.
 pub struct CheckpointAuthority {
     signing_key: Zeroizing<[u8; 32]>,
-    consumed_grants: HashSet<String>,
+    consumed_grants: HashMap<String, u64>,
 }
 
 impl Default for CheckpointAuthority {
@@ -146,7 +148,7 @@ impl CheckpointAuthority {
         OsRng.fill_bytes(&mut *key);
         Self {
             signing_key: key,
-            consumed_grants: HashSet::new(),
+            consumed_grants: HashMap::new(),
         }
     }
 
@@ -154,7 +156,7 @@ impl CheckpointAuthority {
     pub fn from_key(key: [u8; 32]) -> Self {
         Self {
             signing_key: Zeroizing::new(key),
-            consumed_grants: HashSet::new(),
+            consumed_grants: HashMap::new(),
         }
     }
 
@@ -197,7 +199,8 @@ impl CheckpointAuthority {
         live_dom_node_hash: &[u8; 32],
         now_unix: u64,
     ) -> Result<(), CheckpointError> {
-        if self.consumed_grants.contains(&grant.grant_id) {
+        self.prune_consumed(now_unix);
+        if self.consumed_grants.contains_key(&grant.grant_id) {
             return Err(CheckpointError::AlreadyConsumed);
         }
         if now_unix > grant.expires_at_unix {
@@ -225,13 +228,31 @@ impl CheckpointAuthority {
             return Err(CheckpointError::ToctouDomNodeChanged);
         }
 
-        self.consumed_grants.insert(grant.grant_id.clone());
+        if self.consumed_grants.len() >= MAX_CONSUMED_GRANTS {
+            if let Some(evict_id) = self
+                .consumed_grants
+                .iter()
+                .min_by_key(|(_, exp)| *exp)
+                .map(|(id, _)| id.clone())
+            {
+                self.consumed_grants.remove(&evict_id);
+            }
+        }
+        self.consumed_grants
+            .insert(grant.grant_id.clone(), grant.expires_at_unix);
         Ok(())
     }
 
-    /// Explicitly clears consumed grant history and zeroizes key material on drop.
+    fn prune_consumed(&mut self, now_unix: u64) {
+        self.consumed_grants.retain(|_, exp| *exp >= now_unix);
+    }
+
+    /// Clears consumed grant history and rotates the ephemeral signing key so previously issued
+    /// grants cannot be replayed after a reset.
     pub fn reset(&mut self) {
         self.consumed_grants.clear();
+        self.signing_key.zeroize();
+        OsRng.fill_bytes(&mut *self.signing_key);
     }
 
     fn compute_mac(
@@ -243,8 +264,9 @@ impl CheckpointAuthority {
         issued_at_unix: u64,
         expires_at_unix: u64,
     ) -> [u8; 32] {
-        let mut mac =
-            HmacSha256::new_from_slice(&*self.signing_key).expect("HMAC accepts 32-byte key");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&*self.signing_key) else {
+            return [0u8; 32];
+        };
         mac.update(b"aether-pilot:checkpoint-grant:v1:");
         mac.update(grant_id.as_bytes());
         mac.update(&[0]);
@@ -258,5 +280,36 @@ impl CheckpointAuthority {
         mac.update(&issued_at_unix.to_le_bytes());
         mac.update(&expires_at_unix.to_le_bytes());
         mac.finalize().into_bytes().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_rotates_signing_key_and_prevents_replay_and_prunes_expired() {
+        let mut auth = CheckpointAuthority::from_key([0x11; 32]);
+        let dom_hash = [0x22; 32];
+        let g1 = auth.issue_grant("tab-1", ActionKind::FormSubmit, dom_hash, 100, 10);
+        auth.verify_and_consume(&g1, "tab-1", ActionKind::FormSubmit, &dom_hash, 105)
+            .unwrap();
+        assert_eq!(auth.consumed_grants.len(), 1);
+
+        // Once expired, verifying another grant prunes the old entry.
+        let g2 = auth.issue_grant("tab-1", ActionKind::FormSubmit, dom_hash, 200, 30);
+        auth.verify_and_consume(&g2, "tab-1", ActionKind::FormSubmit, &dom_hash, 210)
+            .unwrap();
+        assert_eq!(auth.consumed_grants.len(), 1);
+        assert!(!auth.consumed_grants.contains_key(&g1.grant_id));
+
+        // Reset rotates signing key so previously issued unconsumed grant fails verification.
+        let g3 = auth.issue_grant("tab-1", ActionKind::FormSubmit, dom_hash, 210, 60);
+        auth.reset();
+        assert!(auth.consumed_grants.is_empty());
+        assert_eq!(
+            auth.verify_and_consume(&g3, "tab-1", ActionKind::FormSubmit, &dom_hash, 220),
+            Err(CheckpointError::InvalidSignature)
+        );
     }
 }

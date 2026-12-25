@@ -22,6 +22,7 @@ use gpui::{
     ClickEvent, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
     MouseButton, Window, div, prelude::*, px,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Root GPUI shell entity implementing [`gpui::Render`] and [`gpui::Focusable`].
 pub struct AetherGpuiShell {
@@ -173,11 +174,15 @@ impl AetherGpuiShell {
         );
     }
 
-    /// Approves the active checkpoint modal, producing a signed [`CheckpointGrant`].
+    /// Approves the active checkpoint modal, producing a signed [`CheckpointGrant`] stamped with wall-clock time.
     pub fn approve_active_checkpoint(&mut self) -> CheckpointGrant {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         self.state
             .checkpoint_modal
-            .approve(&self.checkpoint_authority, 1_734_500_000, 120)
+            .approve(&self.checkpoint_authority, now_unix, 120)
     }
 
     /// Toggles Aether Shield tracker/ad blocking in the GPUI shell state.
@@ -319,19 +324,24 @@ impl AetherGpuiShell {
         } else if ks.key == "down" {
             let count = self.state.command_palette.matching_items(&self.state).len();
             if count > 0 {
-                self.state.command_palette.selected_index =
-                    (self.state.command_palette.selected_index + 1) % count;
+                let current = self.state.command_palette.selected_index.min(count - 1);
+                self.state.command_palette.selected_index = (current + 1) % count;
             }
         } else if ks.key == "up" {
             let count = self.state.command_palette.matching_items(&self.state).len();
             if count > 0 {
-                self.state.command_palette.selected_index =
-                    (self.state.command_palette.selected_index + count - 1) % count;
+                let current = self.state.command_palette.selected_index.min(count - 1);
+                self.state.command_palette.selected_index = (current + count - 1) % count;
             }
         } else if ks.key == "enter" {
             let items = self.state.command_palette.matching_items(&self.state);
-            if let Some(item) = items.get(self.state.command_palette.selected_index) {
-                let id = item.id.clone();
+            if !items.is_empty() {
+                let idx = self
+                    .state
+                    .command_palette
+                    .selected_index
+                    .min(items.len() - 1);
+                let id = items[idx].id.clone();
                 self.execute_palette_item(&id);
             }
         } else if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {

@@ -249,6 +249,94 @@ fn render_split_panes_grid(
     shell: &AetherGpuiShell,
     cx: &mut Context<AetherGpuiShell>,
 ) -> impl IntoElement {
+    if matches!(layout, SplitLayoutPreset::MainLeft3) && panes.len() == 3 {
+        return div()
+            .flex_1()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .child(render_single_pane_card(&panes[0], shell, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(render_single_pane_card(&panes[1], shell, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(render_single_pane_card(&panes[2], shell, cx)),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    if matches!(layout, SplitLayoutPreset::MainTop3) && panes.len() == 3 {
+        return div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .child(render_single_pane_card(&panes[0], shell, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(render_single_pane_card(&panes[1], shell, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(render_single_pane_card(&panes[2], shell, cx)),
+                    ),
+            )
+            .into_any_element();
+    }
+
     let cols = match layout {
         SplitLayoutPreset::Cols2 | SplitLayoutPreset::MainLeft3 | SplitLayoutPreset::Grid4 => 2,
         SplitLayoutPreset::Cols3 => 3,
@@ -259,7 +347,7 @@ fn render_split_panes_grid(
     for pane in panes {
         grid = grid.child(render_single_pane_card(pane, shell, cx));
     }
-    grid
+    grid.into_any_element()
 }
 
 fn render_single_pane_card(
@@ -290,6 +378,9 @@ fn render_single_pane_card(
 
     div()
         .id(format!("split-pane-{}", pane.pane_index))
+        .size_full()
+        .min_w_0()
+        .min_h_0()
         .flex()
         .flex_col()
         .justify_between()

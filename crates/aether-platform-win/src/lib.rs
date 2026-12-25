@@ -12,8 +12,9 @@ pub mod secure_store;
 pub mod telemetry;
 
 pub use backdrop::{
-    corner_policy_to_dwm_value, derive_win_backdrop_policy, is_windows_11_build_or_newer,
-    query_windows_version, win_backdrop_capabilities, WinBackdrop, WinBackdropPolicy,
+    corner_policy_to_dwm_value, derive_win_backdrop_policy, is_windows_11_22h2_or_newer,
+    is_windows_11_build_or_newer, query_windows_apps_dark_mode, query_windows_version,
+    win_backdrop_capabilities, WinBackdrop, WinBackdropPolicy, WINDOWS_11_22H2_MIN_BUILD,
     WINDOWS_11_MIN_BUILD,
 };
 pub use governor::{classify_win_memory_pressure, WinResourceGovernor};
@@ -33,13 +34,18 @@ mod tests {
     fn win11_backdrop_capabilities_and_policy_enforce_build_gate() {
         assert!(!is_windows_11_build_or_newer(10, 19045));
         assert!(is_windows_11_build_or_newer(10, 22000));
-        assert!(is_windows_11_build_or_newer(10, 26100));
+        assert!(!is_windows_11_22h2_or_newer(10, 22000));
+        assert!(is_windows_11_22h2_or_newer(10, 22621));
+        assert!(is_windows_11_22h2_or_newer(10, 26100));
 
         let win11 = WinBackdrop::with_win11_override(true);
         let caps11 = win11.capabilities();
         assert_eq!(caps11.os_kind, OsKind::Windows);
         assert_eq!(caps11.preferred_material, BackdropMaterial::Mica);
         assert!(caps11.supported_materials.contains(&BackdropMaterial::Mica));
+        assert!(caps11
+            .supported_materials
+            .contains(&BackdropMaterial::Acrylic));
         assert!(caps11.supports_corner_policy);
 
         let policy =
@@ -52,8 +58,16 @@ mod tests {
         let caps10 = win10.capabilities();
         assert_eq!(caps10.preferred_material, BackdropMaterial::Tonal);
         assert!(!caps10.supported_materials.contains(&BackdropMaterial::Mica));
+        assert!(!caps10
+            .supported_materials
+            .contains(&BackdropMaterial::Acrylic));
+        assert!(!caps10.supports_translucent_backdrop);
         assert!(matches!(
             derive_win_backdrop_policy(false, BackdropMaterial::Mica, AppearanceMode::Dark),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            derive_win_backdrop_policy(false, BackdropMaterial::Acrylic, AppearanceMode::Dark),
             Err(PlatformError::Unsupported(_))
         ));
         assert!(matches!(

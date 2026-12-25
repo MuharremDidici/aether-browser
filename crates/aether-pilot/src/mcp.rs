@@ -1,6 +1,106 @@
 use crate::checkpoints::{classify_action, ActionKind, RiskTier};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use url::Url;
+
+/// Canonical filename for the live MCP IPC discovery file inside `<data_dir>`.
+pub const MCP_BRIDGE_FILE_NAME: &str = "mcp-bridge.json";
+
+/// Session discovery metadata written atomically to `<data_dir>/mcp-bridge.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpBridgeConfig {
+    /// Discovery schema version (currently `1`).
+    pub version: u32,
+    /// Named Pipe path (Windows) or Unix domain socket path.
+    pub pipe_path: String,
+    /// Ephemeral per-session CSPRNG bearer token.
+    pub token: String,
+    /// Owning `aether-browser` process ID.
+    pub pid: u32,
+    /// Owning browser data directory.
+    #[serde(default)]
+    pub data_dir: String,
+    /// Unix timestamp (milliseconds) when the bridge file was created.
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+/// Wire error payload returned inside [`McpBridgeResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpBridgeError {
+    /// JSON-RPC / Aether bridge error code.
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured error details (e.g. required risk tier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// Wire response envelope serialized as a single JSON line across the local MCP bridge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpBridgeResponse {
+    /// Request correlation identifier.
+    pub id: Value,
+    /// `true` when the call succeeded.
+    pub ok: bool,
+    /// Structured result payload when `ok` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Error object when `ok` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<McpBridgeError>,
+}
+
+impl McpBridgeResponse {
+    /// Constructs a successful bridge response correlated to `id`.
+    pub fn ok(id: Value, result: Value) -> Self {
+        Self {
+            id,
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    /// Constructs a failed bridge response correlated to `id`.
+    pub fn err(id: Value, code: i64, message: impl Into<String>, data: Option<Value>) -> Self {
+        Self {
+            id,
+            ok: false,
+            result: None,
+            error: Some(McpBridgeError {
+                code,
+                message: message.into(),
+                data,
+            }),
+        }
+    }
+}
+
+/// Parses a workspace's configured `external_agent_policy` string into [`ExternalAgentPolicy`].
+pub fn parse_external_agent_policy(raw: &str) -> ExternalAgentPolicy {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blocked" => ExternalAgentPolicy::Blocked,
+        "interactive" | "interactive-with-checkpoints" | "interactive_with_checkpoints" => {
+            ExternalAgentPolicy::InteractiveWithCheckpoints
+        }
+        "autonomous-localhost" | "autonomous_localhost" | "localhost" => {
+            ExternalAgentPolicy::AutonomousLocalhost
+        }
+        _ => ExternalAgentPolicy::ReadOnly,
+    }
+}
+
+/// Computes the canonical 32-byte target hash binding [`crate::CheckpointGrant`]s for CLI/MCP actions.
+pub fn compute_action_target_hash(target: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aether-cli:target:v1:");
+    hasher.update(target.as_bytes());
+    hasher.finalize().into()
+}
 
 /// Workspace permission policy governing external coding agents (`aether` CLI & `aether-mcp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

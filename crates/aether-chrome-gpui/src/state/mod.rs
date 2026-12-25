@@ -22,11 +22,16 @@ pub use overlays::{
 
 use aether_core::models::{AiPosture, PersonaPreset, SplitLayoutPreset, SplitPaneSlot};
 use aether_engine_api::{ContainerId, PhysicalRect};
-use aether_shell_native::layout::{SPLIT_DIVIDER_WIDTH, VERTICAL_RAIL_COLLAPSED_WIDTH};
+use aether_shell_native::layout::{
+    SPLIT_DIVIDER_WIDTH, VERTICAL_RAIL_COLLAPSED_WIDTH, VERTICAL_RAIL_MAX_WIDTH,
+};
 use aether_shell_native::{ChromeStyle, ShellLayout, ShellLayoutConfig};
 use models::derive_badge_char;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TAB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Complete GPUI outer shell state model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,7 +224,8 @@ impl GpuiShellState {
             let rail_w = if self.vertical_collapsed {
                 VERTICAL_RAIL_COLLAPSED_WIDTH
             } else {
-                self.vertical_rail_width.clamp(180.0, 360.0)
+                self.vertical_rail_width
+                    .clamp(180.0, VERTICAL_RAIL_MAX_WIDTH)
             }
             .min(self.viewport_width.max(0.0));
             if self.is_rtl {
@@ -302,7 +308,11 @@ impl GpuiShellState {
         }
     }
 
-    /// Switches active workspace and updates `active_tab_id` + omnibox URL & route mode.
+    fn sync_omnibox_security(&mut self, url: &str) {
+        self.omnibox.is_https = url.trim().to_ascii_lowercase().starts_with("https://");
+    }
+
+    /// Switches active workspace and updates `active_tab_id` + omnibox URL, HTTPS flag & route mode.
     pub fn select_workspace(&mut self, workspace_id: &str) {
         let Some(ws) = self
             .workspaces
@@ -322,22 +332,34 @@ impl GpuiShellState {
         {
             self.active_tab_id = Some(first_tab.id);
             if !self.locked_spaces.is_locked(workspace_id) {
+                self.sync_omnibox_security(&first_tab.url);
                 self.omnibox.input = first_tab.url;
+            } else {
+                self.omnibox.is_https = false;
             }
         }
     }
 
-    /// Activates a tab by ID and synchronizes omnibox URL (redacted if locked).
+    /// Activates a tab by ID and synchronizes omnibox URL, HTTPS flag & route mode (redacted if locked).
     pub fn select_tab(&mut self, tab_id: &str) {
         if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() {
             self.active_tab_id = Some(tab.id.clone());
             self.active_workspace_id = tab.workspace_id.clone();
+            if let Some(ws) = self
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace_id)
+                .cloned()
+            {
+                self.omnibox.route_mode = ws.route_mode;
+            }
             let redacted = self.locked_spaces.redact_tab(&tab);
+            self.sync_omnibox_security(&redacted.url);
             self.omnibox.input = redacted.url;
         }
     }
 
-    /// Opens a new tab in the active workspace and focuses it.
+    /// Opens a new tab in the active workspace and focuses it using a monotonic tab ID.
     pub fn open_new_tab(&mut self, raw_url: &str) -> String {
         let classification = self.omnibox.classify(raw_url);
         let ws = self.active_workspace().cloned();
@@ -345,7 +367,8 @@ impl GpuiShellState {
             .map(|w| (w.color, w.is_private, w.strict_isolation))
             .unwrap_or_else(|| ("indigo".into(), false, false));
 
-        let id = format!("tab-{}", self.tabs.len() + 1);
+        let seq = NEXT_TAB_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("tab-gpui-{seq}");
         let title = if classification.resolved_url == "aether://newtab" {
             "New Tab".to_string()
         } else {
@@ -373,6 +396,7 @@ impl GpuiShellState {
             last_touched_at: 200,
         });
         self.active_tab_id = Some(id.clone());
+        self.sync_omnibox_security(&classification.resolved_url);
         self.omnibox.input = classification.resolved_url;
         id
     }

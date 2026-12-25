@@ -10,6 +10,8 @@ use std::fmt;
 pub enum NativeShellError {
     /// A null or invalid `HWND` (`0`) was passed to a window-bound API.
     InvalidHwnd,
+    /// DWM compositor operations are only supported on Windows.
+    UnsupportedPlatform,
     /// Underlying Win32/COM HRESULT failure with context.
     Win32CallFailed {
         operation: &'static str,
@@ -21,6 +23,7 @@ impl fmt::Display for NativeShellError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidHwnd => write!(f, "invalid or null HWND"),
+            Self::UnsupportedPlatform => write!(f, "DWM compositor is only supported on Windows"),
             Self::Win32CallFailed { operation, hresult } => {
                 write!(f, "{operation} failed with HRESULT 0x{hresult:08X}")
             }
@@ -336,7 +339,7 @@ mod win32_dwm {
         if hwnd_raw == 0 {
             return Err(NativeShellError::InvalidHwnd);
         }
-        Ok(())
+        Err(NativeShellError::UnsupportedPlatform)
     }
 
     pub fn apply_corner_style(
@@ -346,7 +349,7 @@ mod win32_dwm {
         if hwnd_raw == 0 {
             return Err(NativeShellError::InvalidHwnd);
         }
-        Ok(())
+        Err(NativeShellError::UnsupportedPlatform)
     }
 
     pub fn apply_backdrop(
@@ -356,7 +359,7 @@ mod win32_dwm {
         if hwnd_raw == 0 {
             return Err(NativeShellError::InvalidHwnd);
         }
-        Ok(())
+        Err(NativeShellError::UnsupportedPlatform)
     }
 
     pub fn extend_frame(
@@ -369,14 +372,14 @@ mod win32_dwm {
         if hwnd_raw == 0 {
             return Err(NativeShellError::InvalidHwnd);
         }
-        Ok(())
+        Err(NativeShellError::UnsupportedPlatform)
     }
 
     pub fn apply_policy(hwnd_raw: isize, _policy: DwmWindowPolicy) -> Result<(), NativeShellError> {
         if hwnd_raw == 0 {
             return Err(NativeShellError::InvalidHwnd);
         }
-        Ok(())
+        Err(NativeShellError::UnsupportedPlatform)
     }
 }
 

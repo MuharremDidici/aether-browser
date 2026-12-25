@@ -76,17 +76,6 @@ impl Rgba8 {
         ((self.b as u32) << 16) | ((self.g as u32) << 8) | (self.r as u32)
     }
 
-    /// Converts RGBA channels to normalized Direct2D `D2D1_COLOR_F` (`[r, g, b, a]` in `0.0..=1.0`).
-    #[inline]
-    pub fn to_d2d_color_f(self) -> [f32; 4] {
-        [
-            f32::from(self.r) / 255.0,
-            f32::from(self.g) / 255.0,
-            f32::from(self.b) / 255.0,
-            f32::from(self.a) / 255.0,
-        ]
-    }
-
     /// Computes WCAG 2.1 relative luminance (`0.0..=1.0`) from sRGB channels.
     #[inline]
     pub fn relative_luminance(self) -> f64 {

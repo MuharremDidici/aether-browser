@@ -5,7 +5,7 @@ use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use url::Url;
 
 /// Rule matching a Widevine Verified Media Path (VMP) protected streaming domain.
@@ -22,53 +22,6 @@ pub struct VmpDomainRule {
 }
 
 impl VmpDomainRule {
-    /// Canonical v4.0 VMP fallback rules avoiding upfront CWIP licensing fees on Win/macOS.
-    pub fn default_vmp_rules() -> Vec<Self> {
-        vec![
-            Self {
-                service_name: "Netflix".to_string(),
-                host_patterns: vec!["netflix.com".to_string(), "*.netflix.com".to_string()],
-                path_prefixes: Vec::new(),
-                requires_widevine_vmp: true,
-            },
-            Self {
-                service_name: "Spotify".to_string(),
-                host_patterns: vec!["open.spotify.com".to_string(), "*.spotify.com".to_string()],
-                path_prefixes: Vec::new(),
-                requires_widevine_vmp: true,
-            },
-            Self {
-                service_name: "Prime Video".to_string(),
-                host_patterns: vec![
-                    "primevideo.com".to_string(),
-                    "*.primevideo.com".to_string(),
-                    "amazon.com".to_string(),
-                    "*.amazon.com".to_string(),
-                ],
-                path_prefixes: vec!["/gp/video".to_string(), "/detail".to_string()],
-                requires_widevine_vmp: false, // handled carefully per rule below
-            },
-            Self {
-                service_name: "Disney+".to_string(),
-                host_patterns: vec!["disneyplus.com".to_string(), "*.disneyplus.com".to_string()],
-                path_prefixes: Vec::new(),
-                requires_widevine_vmp: true,
-            },
-            Self {
-                service_name: "Max".to_string(),
-                host_patterns: vec!["max.com".to_string(), "*.max.com".to_string()],
-                path_prefixes: Vec::new(),
-                requires_widevine_vmp: true,
-            },
-            Self {
-                service_name: "Apple TV+".to_string(),
-                host_patterns: vec!["tv.apple.com".to_string()],
-                path_prefixes: Vec::new(),
-                requires_widevine_vmp: true,
-            },
-        ]
-    }
-
     /// Canonical default rules with Prime Video correctly split into dedicated domain vs Amazon video path.
     pub fn canonical_rules() -> Vec<Self> {
         vec![
@@ -92,7 +45,51 @@ impl VmpDomainRule {
             },
             Self {
                 service_name: "Prime Video".to_string(),
-                host_patterns: vec!["amazon.com".to_string(), "www.amazon.com".to_string()],
+                host_patterns: vec![
+                    "amazon.com",
+                    "www.amazon.com",
+                    "amazon.co.uk",
+                    "www.amazon.co.uk",
+                    "amazon.de",
+                    "www.amazon.de",
+                    "amazon.fr",
+                    "www.amazon.fr",
+                    "amazon.it",
+                    "www.amazon.it",
+                    "amazon.es",
+                    "www.amazon.es",
+                    "amazon.ca",
+                    "www.amazon.ca",
+                    "amazon.co.jp",
+                    "www.amazon.co.jp",
+                    "amazon.com.au",
+                    "www.amazon.com.au",
+                    "amazon.com.tr",
+                    "www.amazon.com.tr",
+                    "amazon.in",
+                    "www.amazon.in",
+                    "amazon.com.br",
+                    "www.amazon.com.br",
+                    "amazon.com.mx",
+                    "www.amazon.com.mx",
+                    "amazon.nl",
+                    "www.amazon.nl",
+                    "amazon.se",
+                    "www.amazon.se",
+                    "amazon.pl",
+                    "www.amazon.pl",
+                    "amazon.sg",
+                    "www.amazon.sg",
+                    "amazon.ae",
+                    "www.amazon.ae",
+                    "amazon.sa",
+                    "www.amazon.sa",
+                    "amazon.eg",
+                    "www.amazon.eg",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
                 path_prefixes: vec!["/gp/video".to_string()],
                 requires_widevine_vmp: true,
             },
@@ -137,16 +134,21 @@ impl VmpDomainRule {
             return true;
         }
         let path = parsed_url.path();
-        self.path_prefixes
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+        self.path_prefixes.iter().any(|prefix| {
+            let trimmed = prefix.trim_end_matches('/');
+            path == trimmed
+                || path
+                    .strip_prefix(trimmed)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
     }
 }
 
 fn host_matches(host_lower: &str, pattern: &str) -> bool {
     let pat = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
     if let Some(suffix) = pat.strip_prefix("*.") {
-        host_lower == suffix || host_lower.ends_with(&format!(".{suffix}"))
+        // Strict subdomain match so `*.spotify.com` does not match apex `spotify.com`.
+        host_lower.ends_with(&format!(".{suffix}"))
     } else {
         host_lower == pat
     }
@@ -187,6 +189,7 @@ pub struct CompositeEngineRouter {
     vmp_rules: Vec<VmpDomainRule>,
     containers: RwLock<HashMap<ContainerId, ContainerSpec>>,
     tab_records: RwLock<HashMap<String, RoutedTabRecord>>,
+    lifecycle_lock: Mutex<()>,
 }
 
 impl CompositeEngineRouter {
@@ -210,6 +213,7 @@ impl CompositeEngineRouter {
             vmp_rules,
             containers: RwLock::new(HashMap::new()),
             tab_records: RwLock::new(HashMap::new()),
+            lifecycle_lock: Mutex::new(()),
         }
     }
 
@@ -315,6 +319,23 @@ impl CompositeEngineRouter {
 
     /// Creates a tab on the appropriate engine (routing VMP domains to the fallback engine).
     pub fn create_tab(&self, spec: TabCreateSpec) -> Result<EngineRouteDecision, EngineError> {
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+
+        if self
+            .tab_records
+            .read()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
+            .contains_key(&spec.tab_id)
+        {
+            return Err(EngineError::InvalidSpec(format!(
+                "tab '{}' already exists",
+                spec.tab_id
+            )));
+        }
+
         let decision = if spec.is_webui {
             EngineRouteDecision {
                 selected_engine: self.primary.engine_kind(),
@@ -337,21 +358,30 @@ impl CompositeEngineRouter {
             backend.create_tab(spec.clone())?;
         }
 
-        self.tab_records
-            .write()
-            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .insert(
-                spec.tab_id.clone(),
-                RoutedTabRecord {
-                    engine: decision.selected_engine,
-                    spec,
-                },
-            );
+        let mut records = match self.tab_records.write() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = backend.destroy_tab(&spec.tab_id);
+                return Err(EngineError::BackendFailure(e.to_string()));
+            }
+        };
+        records.insert(
+            spec.tab_id.clone(),
+            RoutedTabRecord {
+                engine: decision.selected_engine,
+                spec,
+            },
+        );
         Ok(decision)
     }
 
     /// Navigates a tab, seamlessly handing off between primary and VMP fallback engines if needed.
     pub fn navigate(&self, tab_id: &str, url: &str) -> Result<EngineRouteDecision, EngineError> {
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+
         let existing = self
             .tab_records
             .read()
@@ -389,7 +419,8 @@ impl CompositeEngineRouter {
             return Ok(decision);
         }
 
-        // Cross-engine VMP handoff: create on target engine first, then destroy on old engine.
+        // Cross-engine VMP handoff serialized under `lifecycle_lock`:
+        // create on target engine first, destroy old tab, and roll back target tab on destroy failure.
         let mut migrated_spec = existing.spec.clone();
         migrated_spec.initial_url = url.to_string();
 
@@ -406,7 +437,10 @@ impl CompositeEngineRouter {
         target_backend.create_tab(migrated_spec.clone())?;
 
         let old_backend = self.backend_for_engine(existing.engine)?;
-        old_backend.destroy_tab(tab_id)?;
+        if let Err(err) = old_backend.destroy_tab(tab_id) {
+            let _ = target_backend.destroy_tab(tab_id);
+            return Err(err);
+        }
 
         self.tab_records
             .write()
@@ -424,6 +458,10 @@ impl CompositeEngineRouter {
 
     /// Destroys a tab on its owning engine.
     pub fn destroy_tab(&self, tab_id: &str) -> Result<(), EngineError> {
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
         let engine = self.owning_engine(tab_id)?;
         self.backend_for_engine(engine)?.destroy_tab(tab_id)?;
         self.tab_records

@@ -71,7 +71,10 @@ impl PosixPermissionPlan {
         }
         #[cfg(not(unix))]
         {
-            Ok(())
+            Err(PlatformError::Unsupported(format!(
+                "POSIX permission hardening is only available on Unix (path: '{}')",
+                self.path.display()
+            )))
         }
     }
 }
@@ -172,12 +175,20 @@ pub struct LinuxSecureStore {
 impl Default for LinuxSecureStore {
     fn default() -> Self {
         let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Self::new(
-            Arc::new(InMemorySecretServiceBackend::new()),
-            base.join("aether-browser").join("keyring"),
-        )
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+            .unwrap_or_default();
+        let keyring_dir = if base.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            base.join("aether-browser").join("keyring")
+        };
+        Self::new(Arc::new(InMemorySecretServiceBackend::new()), keyring_dir)
     }
 }
 
@@ -233,13 +244,22 @@ fn validate_key_parts(service: &str, account: &str) -> Result<(), PlatformError>
 impl PlatformSecureStore for LinuxSecureStore {
     fn set_secret(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), PlatformError> {
         validate_key_parts(service, account)?;
+        if self.keyring_dir.as_os_str().is_empty() {
+            return Err(PlatformError::NotFound(
+                "XDG_DATA_HOME and HOME are unset; refusing temp_dir fallback for keyring"
+                    .to_string(),
+            ));
+        }
         let dir_plan = PosixPermissionPlan::for_path(&self.keyring_dir, true);
         if !self.keyring_dir.exists() {
-            let _ = std::fs::create_dir_all(&self.keyring_dir);
+            std::fs::create_dir_all(&self.keyring_dir).map_err(|e| {
+                PlatformError::PermissionDenied(format!(
+                    "create_dir_all '{}' failed: {e}",
+                    self.keyring_dir.display()
+                ))
+            })?;
         }
-        if self.keyring_dir.exists() {
-            dir_plan.apply()?;
-        }
+        dir_plan.apply()?;
         self.backend.store_secret(service, account, secret)
     }
 

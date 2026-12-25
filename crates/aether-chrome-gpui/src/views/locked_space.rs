@@ -17,6 +17,8 @@ pub fn render_locked_space(
     let ws_id = ws.map_or("ws-default", |w| w.id.as_str()).to_string();
     let ws_name = ws.map_or("Space", |w| w.name.as_str()).to_string();
     let lock_on_blur = ws.is_some_and(|w| w.biometric_lock_on_blur);
+    let awaiting_biometric =
+        state.locked_spaces.prompt_active_workspace_id.as_deref() == Some(ws_id.as_str());
 
     div()
         .id("aether-locked-space-view")
@@ -51,7 +53,11 @@ pub fn render_locked_space(
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child("Titles, URLs, and previews are redacted at the shell boundary."),
+                        .child(if awaiting_biometric {
+                            "Awaiting OS biometric verification from the host shell."
+                        } else {
+                            "Titles, URLs, and previews are redacted at the shell boundary."
+                        }),
                 )
                 .child(
                     div()
@@ -61,13 +67,18 @@ pub fn render_locked_space(
                         .gap_2()
                         .child(pill_button(
                             "unlock-space-btn",
-                            "Unlock Space",
+                            if awaiting_biometric {
+                                "Verification Pending"
+                            } else {
+                                "Request Biometric Unlock"
+                            },
                             true,
                             theme,
                             cx.listener(move |this, _, _, cx| {
-                                this.state
-                                    .locked_spaces
-                                    .unlock(&ws_id, &mut this.state.workspaces);
+                                // Never bypass biometric authentication on click; only flag a
+                                // verification request for the privileged OS host shell.
+                                this.state.locked_spaces.prompt_active_workspace_id =
+                                    Some(ws_id.clone());
                                 cx.notify();
                             }),
                         ))

@@ -233,7 +233,7 @@ fn runtime_settings_command_line_and_per_container_context_paths() {
         .contains(&"--runtime-style=chrome".to_string()));
     assert!(settings
         .command_line_switches
-        .contains(&"--allow-legacy-mv2-extensions".to_string()));
+        .contains(&"--disable-features=ExtensionsManifestV2Unsupported".to_string()));
 
     // Register 3 simultaneous containers: Personal=Direct, Research=DPI+ECH, Private=Tor
     let personal = make_container("ws-personal", false, false, ContainerProxyPolicy::Direct);

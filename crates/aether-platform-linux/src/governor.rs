@@ -249,7 +249,7 @@ impl LinuxResourceGovernor {
             cpu_quota_percent,
             cpu_weight: Some(cpu_weight),
             memory_high_mb: mem_mb,
-            memory_max_mb: mem_mb.map(|m| m.saturating_mul(5) / 4),
+            memory_max_mb: mem_mb.map(|m| m.saturating_add(m / 4)),
             command,
         };
         build_systemd_scope_args(&spec)

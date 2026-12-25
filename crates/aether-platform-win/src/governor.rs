@@ -62,6 +62,7 @@ impl PlatformResourceGovernor for WinResourceGovernor {
                 .jobs
                 .lock()
                 .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            guard.retain(|&existing_pid, _| win_gov::is_pid_alive(existing_pid));
             guard.insert(pid, job);
             Ok(())
         }
@@ -184,6 +185,7 @@ mod win_gov {
     extern "system" {
         fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
         fn CloseHandle(object: *mut c_void) -> i32;
+        fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
         fn GetLastError() -> u32;
         fn SetProcessInformation(
             process: *mut c_void,
@@ -238,6 +240,19 @@ mod win_gov {
                 self.0 = null_mut();
             }
         }
+    }
+
+    pub fn is_pid_alive(pid: u32) -> bool {
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: Requests query-only rights for `pid`; non-null handle is closed by `HandleGuard`.
+        let proc_h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_h.is_null() {
+            return false;
+        }
+        let _guard = HandleGuard(proc_h);
+        let mut exit_code: u32 = 0;
+        // SAFETY: `proc_h` is valid and `exit_code` is a writable stack `u32`.
+        unsafe { GetExitCodeProcess(proc_h, &mut exit_code) != 0 && exit_code == STILL_ACTIVE }
     }
 
     /// Reads `WorkingSetSize` in bytes for an open process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
@@ -336,13 +351,12 @@ mod win_gov {
                 std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
             ) != 0
         };
-        if !qos_ok {
+        let qos_err = if !qos_ok {
             // SAFETY: Reads the calling thread's last Win32 error immediately after `SetProcessInformation` failed.
-            let err = unsafe { GetLastError() };
-            return Err(PlatformError::Internal(format!(
-                "SetProcessInformation(ProcessPowerThrottling) failed with error {err}"
-            )));
-        }
+            Some(unsafe { GetLastError() })
+        } else {
+            None
+        };
 
         let prio_class = match tier {
             ProcessQosTier::Interactive => ABOVE_NORMAL_PRIORITY_CLASS,
@@ -354,9 +368,12 @@ mod win_gov {
         if unsafe { SetPriorityClass(proc_h, prio_class) } == 0 {
             // SAFETY: Reads the calling thread's last Win32 error immediately after `SetPriorityClass` failed.
             let err = unsafe { GetLastError() };
-            return Err(PlatformError::Internal(format!(
-                "SetPriorityClass failed with error {err}"
-            )));
+            return Err(PlatformError::Internal(match qos_err {
+                Some(qe) => format!(
+                    "SetProcessInformation failed ({qe}) and SetPriorityClass failed ({err})"
+                ),
+                None => format!("SetPriorityClass failed with error {err}"),
+            }));
         }
         Ok(())
     }

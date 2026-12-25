@@ -13,9 +13,9 @@ use crate::views::{AetherGpuiShell, pill_button};
 use aether_core::models::{AiPosture, SplitLayoutPreset};
 use aether_shell_native::ChromeStyle;
 use aether_shell_native::layout::{
-    CLASSIC_COMPACT_TOOLBAR_HEIGHT, CLASSIC_TITLEBAR_HEIGHT, CLASSIC_TOOLBAR_HEIGHT,
-    ISLAND_CAPTION_HEIGHT, ISLAND_COMPACT_CAPTION_HEIGHT, SPATIAL_CAPTION_HEIGHT,
-    WINDOW_CONTROL_COMPACT_WIDTH, WINDOW_CONTROL_WIDTH,
+    CLASSIC_COMPACT_TITLEBAR_HEIGHT, CLASSIC_COMPACT_TOOLBAR_HEIGHT, CLASSIC_TITLEBAR_HEIGHT,
+    CLASSIC_TOOLBAR_HEIGHT, ISLAND_CAPTION_HEIGHT, ISLAND_COMPACT_CAPTION_HEIGHT,
+    SPATIAL_CAPTION_HEIGHT, WINDOW_CONTROL_COMPACT_WIDTH, WINDOW_CONTROL_WIDTH,
 };
 use gpui::{
     Context, FontWeight, IntoElement, MouseButton, Window, WindowControlArea, div, prelude::*, px,
@@ -50,7 +50,7 @@ pub fn render_titlebar(
         ChromeStyle::Spatial => SPATIAL_CAPTION_HEIGHT,
         ChromeStyle::Classic => {
             if state.compact_mode {
-                CLASSIC_TITLEBAR_HEIGHT + CLASSIC_COMPACT_TOOLBAR_HEIGHT
+                CLASSIC_COMPACT_TITLEBAR_HEIGHT + CLASSIC_COMPACT_TOOLBAR_HEIGHT
             } else {
                 CLASSIC_TITLEBAR_HEIGHT + CLASSIC_TOOLBAR_HEIGHT
             }

@@ -8,24 +8,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChromeStyle {
-    /// Unified single top bar (`50 px` standard, `44 px` compact).
+    /// Unified single top bar (`44 px` standard, `38 px` compact).
     #[default]
     Island,
-    /// `32 px` Aura caption bar + collapsible vertical tab rail.
+    /// `36 px` Aura caption bar + collapsible vertical tab rail.
     Spatial,
-    /// `34 px` horizontal tab strip + `50 px` (`38 px` compact) toolbar.
+    /// `40 px` (`34 px` compact) horizontal tab strip + `44 px` (`38 px` compact) toolbar.
     Classic,
-}
-
-impl ChromeStyle {
-    /// Parses a settings string (`"island"`, `"spatial"`, `"classic"`), defaulting to [`Self::Island`].
-    pub fn from_setting(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "spatial" => Self::Spatial,
-            "classic" => Self::Classic,
-            _ => Self::Island,
-        }
-    }
 }
 
 /// Logical DIP rectangle (`width >= 0.0`, `height >= 0.0`).
@@ -98,18 +87,6 @@ impl ShellRect {
             && py < self.bottom()
     }
 
-    /// Returns `true` when `inner` fits completely within `self`.
-    #[inline]
-    pub fn contains_rect(&self, inner: &ShellRect) -> bool {
-        const EPS: f32 = 0.01;
-        !self.is_empty()
-            && !inner.is_empty()
-            && inner.x >= self.x - EPS
-            && inner.y >= self.y - EPS
-            && inner.right() <= self.right() + EPS
-            && inner.bottom() <= self.bottom() + EPS
-    }
-
     /// Converts to rounded physical client pixel bounds `(left, top, right, bottom)`,
     /// matching `window_subclass.rs::hit_test_max_button_rect`.
     #[inline]
@@ -155,28 +132,6 @@ pub struct WindowControlRects {
     pub minimize: ShellRect,
     pub maximize: ShellRect,
     pub close: ShellRect,
-}
-
-impl WindowControlRects {
-    /// Combined bounding rectangle covering minimize, maximize, and close buttons.
-    pub fn combined_bounds(&self) -> ShellRect {
-        if self.minimize.is_empty() && self.close.is_empty() {
-            return ShellRect::empty();
-        }
-        let x = self.minimize.x.min(self.maximize.x).min(self.close.x);
-        let y = self.minimize.y.min(self.maximize.y).min(self.close.y);
-        let r = self
-            .minimize
-            .right()
-            .max(self.maximize.right())
-            .max(self.close.right());
-        let b = self
-            .minimize
-            .bottom()
-            .max(self.maximize.bottom())
-            .max(self.close.bottom());
-        ShellRect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
-    }
 }
 
 /// Interactive chrome element categories excluded from `HTCAPTION` window dragging.

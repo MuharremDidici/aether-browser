@@ -247,14 +247,14 @@ pub fn hit_test_shell(layout: &ShellLayout, phys_x: i32, phys_y: i32) -> HitTest
                     }
                 }
                 InteractiveKind::MinimizeButton => {
-                    if layout.modal_overlay_active {
+                    if layout.is_fullscreen || layout.modal_overlay_active {
                         HitTestResult::ClientContent
                     } else {
                         HitTestResult::MinimizeButton
                     }
                 }
                 InteractiveKind::CloseButton => {
-                    if layout.modal_overlay_active {
+                    if layout.is_fullscreen || layout.modal_overlay_active {
                         HitTestResult::ClientContent
                     } else {
                         HitTestResult::CloseButton

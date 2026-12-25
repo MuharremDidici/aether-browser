@@ -181,6 +181,109 @@ fn min_circular_gap(sorted: &[u32], modulus: u32) -> u32 {
     best.min(wrap)
 }
 
+struct CronSchedule {
+    minutes: Vec<u32>,
+    hours: Vec<u32>,
+    dom: Vec<u32>,
+    mon: Vec<u32>,
+    dow: Vec<u32>,
+    dom_wildcard: bool,
+    dow_wildcard: bool,
+}
+
+/// Converts Unix timestamp (seconds) to UTC `(year, month 1..=12, day 1..=31, hour 0..=23, minute 0..=59, dow 0..=6 where 0=Sunday)`.
+fn unix_to_utc_fields(unix_secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = (unix_secs % 86_400) as u32;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    // 1970-01-01 was a Thursday (dow = 4).
+    let dow = ((days.rem_euclid(7) + 4) % 7) as u32;
+
+    // Howard Hinnant's civil_from_days algorithm (Gregorian proleptic calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, hour, minute, dow)
+}
+
+impl CronSchedule {
+    fn matches_utc(&self, now_unix: u64) -> bool {
+        let (_year, mon, dom, hour, minute, dow) = unix_to_utc_fields(now_unix);
+        if !self.minutes.contains(&minute)
+            || !self.hours.contains(&hour)
+            || !self.mon.contains(&mon)
+        {
+            return false;
+        }
+        let dom_match = self.dom.contains(&dom);
+        let dow_match = self.dow.contains(&dow);
+        // Standard Vixie cron semantics: when both dom and dow are restricted, match if either matches.
+        if !self.dom_wildcard && !self.dow_wildcard {
+            dom_match || dow_match
+        } else {
+            dom_match && dow_match
+        }
+    }
+}
+
+fn parse_cron_schedule(expr: &str) -> Result<(CronSchedule, u64), SchedulerError> {
+    let fields: Vec<&str> = expr.trim().split_ascii_whitespace().collect();
+    if fields.len() != 5 {
+        return Err(SchedulerError::InvalidSchedule(format!(
+            "cron expression must have exactly 5 fields (got {})",
+            fields.len()
+        )));
+    }
+    let minutes = parse_cron_field_values(fields[0], 0, 59)?;
+    let hours = parse_cron_field_values(fields[1], 0, 23)?;
+    let dom = parse_cron_field_values(fields[2], 1, 31)?;
+    let mon = parse_cron_field_values(fields[3], 1, 12)?;
+    let mut dow = parse_cron_field_values(fields[4], 0, 7)?;
+    // Standard cron treats both 0 and 7 as Sunday.
+    if dow.contains(&7) {
+        dow.retain(|&v| v != 7);
+        if !dow.contains(&0) {
+            dow.push(0);
+            dow.sort_unstable();
+        }
+    }
+    let dom_wildcard = fields[2] == "*" || fields[2].starts_with("*/");
+    let dow_wildcard = fields[4] == "*" || fields[4].starts_with("*/");
+
+    let cadence_secs = if minutes.len() > 1 {
+        u64::from(min_circular_gap(&minutes, 60)) * 60
+    } else if hours.len() > 1 {
+        u64::from(min_circular_gap(&hours, 24)) * 3600
+    } else {
+        86_400
+    };
+    if cadence_secs < MIN_CADENCE_SECS {
+        return Err(SchedulerError::InvalidSchedule(format!(
+            "schedule cadence ({cadence_secs}s) must be >= {MIN_CADENCE_SECS}s"
+        )));
+    }
+    Ok((
+        CronSchedule {
+            minutes,
+            hours,
+            dom,
+            mon,
+            dow,
+            dom_wildcard,
+            dow_wildcard,
+        },
+        cadence_secs,
+    ))
+}
+
 /// Validates `"every:Nm"` (`5..=10080`), `"every:Nh"` (`1..=168`), or a 5-field cron expression
 /// and returns its minimum firing cadence in seconds (`>= 300`).
 pub fn validate_schedule_expr(expr: &str) -> Result<u64, SchedulerError> {
@@ -223,32 +326,7 @@ pub fn validate_schedule_expr(expr: &str) -> Result<u64, SchedulerError> {
         )));
     }
 
-    let fields: Vec<&str> = trimmed.split_ascii_whitespace().collect();
-    if fields.len() != 5 {
-        return Err(SchedulerError::InvalidSchedule(format!(
-            "cron expression must have exactly 5 fields (got {})",
-            fields.len()
-        )));
-    }
-    let minutes = parse_cron_field_values(fields[0], 0, 59)?;
-    let hours = parse_cron_field_values(fields[1], 0, 23)?;
-    let _dom = parse_cron_field_values(fields[2], 1, 31)?;
-    let _mon = parse_cron_field_values(fields[3], 1, 12)?;
-    let _dow = parse_cron_field_values(fields[4], 0, 7)?;
-
-    let cadence_secs = if minutes.len() > 1 {
-        u64::from(min_circular_gap(&minutes, 60)) * 60
-    } else if hours.len() > 1 {
-        u64::from(min_circular_gap(&hours, 24)) * 3600
-    } else {
-        86_400
-    };
-    if cadence_secs < MIN_CADENCE_SECS {
-        return Err(SchedulerError::InvalidSchedule(format!(
-            "schedule cadence ({cadence_secs}s) must be >= {MIN_CADENCE_SECS}s"
-        )));
-    }
-    Ok(cadence_secs)
+    parse_cron_schedule(trimmed).map(|(_, cadence_secs)| cadence_secs)
 }
 
 fn validate_task(task: ScheduledPilotTask) -> Result<ScheduledPilotTask, SchedulerError> {
@@ -393,10 +471,8 @@ impl BoundedScheduler {
             task.last_run_status = ScheduledTaskStatus::Paused;
         } else {
             task.enabled = true;
-            if matches!(
-                task.last_run_status,
-                ScheduledTaskStatus::Paused | ScheduledTaskStatus::PausedForCheckpoint
-            ) {
+            // Preserve PausedForCheckpoint so unpausing never bypasses an unresolved HITL checkpoint.
+            if task.last_run_status == ScheduledTaskStatus::Paused {
                 task.last_run_status = ScheduledTaskStatus::Idle;
                 task.pending_checkpoint_reason = None;
             }
@@ -437,13 +513,26 @@ impl BoundedScheduler {
             {
                 continue;
             }
-            let Ok(cadence_secs) = validate_schedule_expr(&task.schedule_expr) else {
-                continue;
+            let expr = task.schedule_expr.trim();
+            let is_due = if expr
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case("every:"))
+            {
+                let Ok(cadence_secs) = validate_schedule_expr(expr) else {
+                    continue;
+                };
+                task.last_run_at_unix
+                    .is_none_or(|prev| now_unix.saturating_sub(prev) >= cadence_secs)
+            } else {
+                let Ok((cron, _cadence_secs)) = parse_cron_schedule(expr) else {
+                    continue;
+                };
+                let not_same_minute = task
+                    .last_run_at_unix
+                    .is_none_or(|prev| prev / 60 < now_unix / 60);
+                not_same_minute && cron.matches_utc(now_unix)
             };
-            let elapsed_ok = task
-                .last_run_at_unix
-                .is_none_or(|prev| now_unix.saturating_sub(prev) >= cadence_secs);
-            if elapsed_ok {
+            if is_due {
                 due.push(task);
             }
         }
@@ -649,16 +738,40 @@ mod tests {
             .evaluate_due_tasks(5000, PilotPosture::Pilot)
             .is_empty());
 
+        // Unpausing must preserve PausedForCheckpoint so unresolved HITL gates are never bypassed.
         sched.set_paused("daily-1", false).unwrap();
         assert_eq!(
             sched.get("daily-1").unwrap().last_run_status,
-            ScheduledTaskStatus::Idle
+            ScheduledTaskStatus::PausedForCheckpoint
         );
+        assert_eq!(
+            sched
+                .get("daily-1")
+                .unwrap()
+                .pending_checkpoint_reason
+                .as_deref(),
+            Some("Needs approval")
+        );
+
+        // Explicit completion/reset clears checkpoint state, then normal Pause/Resume transitions to Idle.
+        sched
+            .finish_run("daily-1", ScheduledTaskStatus::Completed, 5000)
+            .unwrap();
         assert!(sched
             .get("daily-1")
             .unwrap()
             .pending_checkpoint_reason
             .is_none());
+        sched.set_paused("daily-1", true).unwrap();
+        assert_eq!(
+            sched.get("daily-1").unwrap().last_run_status,
+            ScheduledTaskStatus::Paused
+        );
+        sched.set_paused("daily-1", false).unwrap();
+        assert_eq!(
+            sched.get("daily-1").unwrap().last_run_status,
+            ScheduledTaskStatus::Idle
+        );
 
         sched.begin_run("daily-1", 5000).unwrap();
         sched.stop_all();
@@ -671,5 +784,54 @@ mod tests {
         let mut reloaded = BoundedScheduler::new();
         assert_eq!(reloaded.import_json(&json).unwrap(), 1);
         assert_eq!(reloaded.list().len(), 1);
+    }
+
+    #[test]
+    fn cron_calendar_matching_honors_utc_fields_and_does_not_fire_on_creation() {
+        // 2024-02-29 09:30:00 UTC (leap day Thursday: dow = 4)
+        let thu_leap_0930: u64 = 1_709_199_000;
+        assert_eq!(
+            unix_to_utc_fields(thu_leap_0930),
+            (2024, 2, 29, 9, 30, 4)
+        );
+        // 2024-03-03 09:30:00 UTC (Sunday: dow = 0, also cron 7)
+        let sun_0930: u64 = thu_leap_0930 + 3 * 86_400;
+        assert_eq!(unix_to_utc_fields(sun_0930), (2024, 3, 3, 9, 30, 0));
+
+        let mut sched = BoundedScheduler::new();
+        sched.upsert(sample_task("leap-job", "30 9 29 2 *")).unwrap();
+        sched.upsert(sample_task("weekday-job", "30 9 * * 1-5")).unwrap();
+        sched.upsert(sample_task("sunday-7", "30 9 * * 7")).unwrap();
+        sched.upsert(sample_task("or-rule", "30 9 15 * 4")).unwrap();
+
+        // Non-matching minute: nothing fires immediately on creation.
+        assert!(sched
+            .evaluate_due_tasks(thu_leap_0930 + 60, PilotPosture::Pilot)
+            .is_empty());
+
+        let due_thu: Vec<String> = sched
+            .evaluate_due_tasks(thu_leap_0930, PilotPosture::Pilot)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(due_thu, vec!["leap-job", "or-rule", "weekday-job"]);
+
+        // Recording run at thu_leap_0930 prevents duplicate fire within the same minute.
+        sched.begin_run("weekday-job", thu_leap_0930).unwrap();
+        sched
+            .finish_run("weekday-job", ScheduledTaskStatus::Completed, thu_leap_0930 + 10)
+            .unwrap();
+        assert!(sched
+            .evaluate_due_tasks(thu_leap_0930 + 30, PilotPosture::Pilot)
+            .iter()
+            .all(|t| t.id != "weekday-job"));
+
+        // On Sunday 09:30 UTC, only sunday-7 matches (dow=7 normalized to 0).
+        let due_sun: Vec<String> = sched
+            .evaluate_due_tasks(sun_0930, PilotPosture::Pilot)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(due_sun, vec!["sunday-7"]);
     }
 }

@@ -1,6 +1,7 @@
 use aether_cli::{
     cli_help_text, parse_cli_args, resolve_bridge_config_path, resolve_sibling_browser_exe,
-    serve_stdio_with_bridge, BridgeClient, BridgeErrorPayload, CliCommand, CliError, CliRuntime,
+    serve_stdio_with_reloading_bridge, BridgeClient, BridgeErrorPayload, CliCommand, CliError,
+    CliRuntime,
 };
 use aether_pilot::checkpoints::RiskTier;
 use serde_json::json;
@@ -97,6 +98,7 @@ fn load_bridge_if_selected(
 
 fn map_bridge_error(err: BridgeErrorPayload) -> CliError {
     match err.code {
+        -32001 => CliError::Unauthorized(err.message),
         -32003 => {
             let msg = if err.message.contains("ReadOnly") {
                 format!(
@@ -121,6 +123,7 @@ fn map_bridge_error(err: BridgeErrorPayload) -> CliError {
             }
         }
         -32005 => CliError::NotFound(err.message),
+        -32601 => CliError::MethodNotFound(err.message),
         -32602 => CliError::InvalidInput(err.message),
         code => CliError::Io(format!("bridge error ({code}): {}", err.message)),
     }
@@ -138,6 +141,16 @@ fn forward_cli_to_bridge(
                 None => json!({}),
             },
         ),
+        CliCommand::Tidy {
+            workspace_id,
+            apply,
+        } => {
+            let mut obj = json!({ "apply": apply });
+            if let Some(ws) = workspace_id {
+                obj["workspace_id"] = json!(ws);
+            }
+            ("tidy_tabs", obj)
+        }
         CliCommand::Open {
             url,
             workspace_id,
@@ -205,7 +218,7 @@ fn run() -> Result<(), CliError> {
             Ok(())
         }
         CliCommand::McpServe => {
-            let bridge = load_bridge_if_selected(
+            let mut bridge = load_bridge_if_selected(
                 invocation.bridge_path.as_deref(),
                 invocation.state_path.as_deref(),
             )?;
@@ -216,7 +229,12 @@ fn run() -> Result<(), CliError> {
             };
             let stdin = io::stdin();
             let stdout = io::stdout();
-            serve_stdio_with_bridge(&mut runtime, bridge.as_ref(), stdin.lock(), stdout.lock())
+            serve_stdio_with_reloading_bridge(
+                &mut runtime,
+                bridge.as_mut(),
+                stdin.lock(),
+                stdout.lock(),
+            )
         }
         other => {
             let output = if let Some(bridge) = load_bridge_if_selected(
@@ -324,6 +342,24 @@ mod tests {
                 data: None,
             }),
             CliError::InvalidInput("Missing 'url' parameter".to_string())
+        );
+
+        assert_eq!(
+            map_bridge_error(BridgeErrorPayload {
+                code: -32001,
+                message: "invalid bearer token".to_string(),
+                data: None,
+            }),
+            CliError::Unauthorized("invalid bearer token".to_string())
+        );
+
+        assert_eq!(
+            map_bridge_error(BridgeErrorPayload {
+                code: -32601,
+                message: "method missing".to_string(),
+                data: None,
+            }),
+            CliError::MethodNotFound("method missing".to_string())
         );
 
         assert_eq!(

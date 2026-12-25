@@ -21,6 +21,11 @@ pub struct CliInvocation {
 pub enum CliCommand {
     /// `aether tabs list [--workspace <id>]`
     TabsList { workspace_id: Option<String> },
+    /// `aether tidy [--workspace <id>] [--apply]`
+    Tidy {
+        workspace_id: Option<String>,
+        apply: bool,
+    },
     /// `aether open <url> [--workspace <id>] [--little]`
     Open {
         url: String,
@@ -70,6 +75,10 @@ pub enum CliError {
     CheckpointRequired { tier: RiskTier, reason: String },
     /// Provided [`aether_pilot::checkpoints::CheckpointGrant`] failed verification.
     CheckpointInvalid(CheckpointError),
+    /// Bridge rejected bearer token authentication (`-32001`).
+    Unauthorized(String),
+    /// Bridge or MCP server does not implement the requested method (`-32601`).
+    MethodNotFound(String),
     /// I/O or serialization failure.
     Io(String),
 }
@@ -85,6 +94,8 @@ impl fmt::Display for CliError {
                 write!(f, "checkpoint required ({tier:?}): {reason}")
             }
             Self::CheckpointInvalid(err) => write!(f, "invalid checkpoint grant: {err}"),
+            Self::Unauthorized(msg) => write!(f, "unauthorized: {msg}"),
+            Self::MethodNotFound(msg) => write!(f, "method not found: {msg}"),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
         }
     }
@@ -152,6 +163,7 @@ where
         "-h" | "--help" | "help" => CliCommand::Help,
         "-V" | "--version" | "version" => CliCommand::Version,
         "tabs" => parse_tabs_subcommand(&rest[1..])?,
+        "tidy" => parse_tidy_subcommand(&rest[1..])?,
         "open" => parse_open_subcommand(&rest[1..])?,
         "ax-tree" => parse_ax_tree_subcommand(&rest[1..])?,
         "route-test" => parse_route_test_subcommand(&rest[1..])?,
@@ -250,6 +262,36 @@ fn parse_tabs_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
         }
     }
     Ok(CliCommand::TabsList { workspace_id })
+}
+
+fn parse_tidy_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut workspace_id: Option<String> = None;
+    let mut apply = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--workspace" => {
+                let val = args.get(i + 1).ok_or_else(|| {
+                    CliError::InvalidArgs("--workspace requires a workspace ID".to_string())
+                })?;
+                workspace_id = Some(val.clone());
+                i += 2;
+            }
+            "--apply" => {
+                apply = true;
+                i += 1;
+            }
+            other => {
+                return Err(CliError::InvalidArgs(format!(
+                    "unexpected argument '{other}' for `tidy`"
+                )));
+            }
+        }
+    }
+    Ok(CliCommand::Tidy {
+        workspace_id,
+        apply,
+    })
 }
 
 fn parse_open_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
@@ -371,6 +413,7 @@ pub fn cli_help_text() -> &'static str {
     "aether — Aether Browser CLI & policy-gated MCP server\n\n\
      USAGE:\n  \
      aether [--bridge <path> | --state <path>] tabs list [--workspace <id>]\n  \
+     aether [--bridge <path> | --state <path>] tidy [--workspace <id>] [--apply]\n  \
      aether [--bridge <path> | --state <path>] open <url> [--workspace <id>] [--little]\n  \
      aether [--bridge <path> | --state <path>] ax-tree <tab_id>\n  \
      aether [--bridge <path> | --state <path>] route-test <url> [--workspace <id>] [--opener <tab_id>]\n  \

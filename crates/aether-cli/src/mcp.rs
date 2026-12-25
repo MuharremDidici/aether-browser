@@ -15,6 +15,7 @@ pub const JSONRPC_PARSE_ERROR: i64 = -32700;
 pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
 pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
+pub const JSONRPC_UNAUTHORIZED: i64 = -32001;
 pub const JSONRPC_POLICY_DENIED: i64 = -32003;
 pub const JSONRPC_CHECKPOINT_REQUIRED: i64 = -32004;
 pub const JSONRPC_NOT_FOUND: i64 = -32005;
@@ -547,6 +548,10 @@ fn cli_error_to_jsonrpc(id: Value, err: CliError) -> JsonRpcResponse {
             ce.to_string(),
             Some(json!({ "decision": "checkpoint_invalid", "error": ce })),
         ),
+        CliError::Unauthorized(msg) => JsonRpcResponse::err(id, JSONRPC_UNAUTHORIZED, msg, None),
+        CliError::MethodNotFound(msg) => {
+            JsonRpcResponse::err(id, JSONRPC_METHOD_NOT_FOUND, msg, None)
+        }
         CliError::Io(msg) => JsonRpcResponse::err(id, -32603, msg, None),
     }
 }
@@ -575,6 +580,36 @@ pub fn serve_stdio_with_bridge<R: BufRead, W: Write>(
             continue;
         }
         if let Some(resp) = dispatch_jsonrpc_line_with_bridge(runtime, bridge, trimmed) {
+            let encoded = serde_json::to_string(&resp).map_err(|e| CliError::Io(e.to_string()))?;
+            writeln!(writer, "{encoded}").map_err(|e| CliError::Io(e.to_string()))?;
+            writer.flush().map_err(|e| CliError::Io(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the line-delimited JSON-RPC 2.0 MCP server loop, automatically reloading `mcp-bridge.json`
+/// if the live `aether-browser` process restarted.
+pub fn serve_stdio_with_reloading_bridge<R: BufRead, W: Write>(
+    runtime: &mut CliRuntime,
+    mut bridge: Option<&mut BridgeClient>,
+    reader: R,
+    mut writer: W,
+) -> Result<(), CliError> {
+    for line_res in reader.lines() {
+        let line = line_res.map_err(|e| CliError::Io(e.to_string()))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let active_bridge = match bridge.as_deref_mut() {
+            Some(client) => {
+                let _ = client.reload_if_needed();
+                Some(&*client)
+            }
+            None => None,
+        };
+        if let Some(resp) = dispatch_jsonrpc_line_with_bridge(runtime, active_bridge, trimmed) {
             let encoded = serde_json::to_string(&resp).map_err(|e| CliError::Io(e.to_string()))?;
             writeln!(writer, "{encoded}").map_err(|e| CliError::Io(e.to_string()))?;
             writer.flush().map_err(|e| CliError::Io(e.to_string()))?;

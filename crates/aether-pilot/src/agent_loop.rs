@@ -194,8 +194,9 @@ impl PilotRunState {
         self.status == PilotRunStatus::Running && self.steps_used < self.max_steps
     }
 
-    /// Appends a step record, increments `steps_used`, and transitions [`PilotRunStatus::Running`]
-    /// to [`PilotRunStatus::BudgetExhausted`] when the clamped step budget is reached.
+    /// Appends a step record when [`Self::can_step`] is `true`, increments `steps_used`, and
+    /// transitions [`PilotRunStatus::Running`] to [`PilotRunStatus::BudgetExhausted`] when the
+    /// clamped step budget is reached. Returns `None` without mutating state if the run cannot step.
     pub fn record_step(
         &mut self,
         tool_name: Option<String>,
@@ -203,7 +204,10 @@ impl PilotRunState {
         summary: impl Into<String>,
         status: impl Into<String>,
         timestamp_ms: u64,
-    ) -> PilotStepRecord {
+    ) -> Option<PilotStepRecord> {
+        if !self.can_step() {
+            return None;
+        }
         self.steps_used = self.steps_used.saturating_add(1);
         let record = PilotStepRecord {
             step_index: self.steps_used,
@@ -217,7 +221,7 @@ impl PilotRunState {
         if self.status == PilotRunStatus::Running && self.steps_used >= self.max_steps {
             self.status = PilotRunStatus::BudgetExhausted;
         }
-        record
+        Some(record)
     }
 }
 
@@ -813,29 +817,44 @@ mod tests {
 
         let mut state = PilotRunState::new("r3", "t1", "Find docs", 2);
         assert!(state.can_step());
-        let s1 = state.record_step(
-            Some("read_ax_tree".to_string()),
-            RiskTier::Tier0ReadOnly,
-            "Read DOM",
-            "ok",
-            1000,
-        );
+        let s1 = state
+            .record_step(
+                Some("read_ax_tree".to_string()),
+                RiskTier::Tier0ReadOnly,
+                "Read DOM",
+                "ok",
+                1000,
+            )
+            .expect("step 1 allowed");
         assert_eq!(s1.step_index, 1);
         assert_eq!(state.steps_used, 1);
         assert_eq!(state.status, PilotRunStatus::Running);
         assert!(state.can_step());
 
-        let s2 = state.record_step(
-            Some("click".to_string()),
-            RiskTier::Tier1LowRisk,
-            "Clicked Docs link",
-            "ok",
-            2000,
-        );
+        let s2 = state
+            .record_step(
+                Some("click".to_string()),
+                RiskTier::Tier1LowRisk,
+                "Clicked Docs link",
+                "ok",
+                2000,
+            )
+            .expect("step 2 allowed");
         assert_eq!(s2.step_index, 2);
         assert_eq!(state.steps_used, 2);
         assert_eq!(state.status, PilotRunStatus::BudgetExhausted);
         assert!(!state.can_step());
+        assert!(state
+            .record_step(
+                Some("click".to_string()),
+                RiskTier::Tier1LowRisk,
+                "Over budget",
+                "denied",
+                3000,
+            )
+            .is_none());
+        assert_eq!(state.steps_used, 2);
+        assert_eq!(state.steps.len(), 2);
 
         let json_val = serde_json::to_value(&state).unwrap();
         assert_eq!(json_val["runId"], "r3");

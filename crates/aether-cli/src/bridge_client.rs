@@ -2,45 +2,65 @@
 //! running `aether-browser` instance via `<data_dir>/mcp-bridge.json`.
 
 use crate::CliError;
-use serde::{Deserialize, Serialize};
+pub use aether_pilot::mcp::{
+    McpBridgeConfig as BridgeConfig, McpBridgeError as BridgeErrorPayload,
+    McpBridgeResponse as BridgeResponse, MCP_BRIDGE_FILE_NAME,
+};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use uuid::Uuid;
 
-pub const MCP_BRIDGE_FILE_NAME: &str = "mcp-bridge.json";
+/// Maximum permitted byte length for a single line-delimited MCP bridge response (8 MiB).
+pub const MAX_BRIDGE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const BRIDGE_IO_TIMEOUT: Duration = Duration::from_secs(75);
 
-/// Discovery metadata emitted by a running `aether-browser` instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeConfig {
-    pub version: u32,
-    pub pipe_path: String,
-    pub token: String,
-    pub pid: u32,
-    #[serde(default)]
-    pub data_dir: String,
-    #[serde(default)]
-    pub created_at_ms: u64,
-}
+/// Checks whether a local OS process `pid` appears to be alive.
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use core::ffi::c_void;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct BridgeErrorPayload {
-    pub code: i64,
-    pub message: String,
-    #[serde(default)]
-    pub data: Option<Value>,
-}
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+            fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(object: *mut c_void) -> i32;
+        }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct BridgeResponse {
-    #[allow(dead_code)]
-    pub id: Value,
-    pub ok: bool,
-    #[serde(default)]
-    pub result: Option<Value>,
-    #[serde(default)]
-    pub error: Option<BridgeErrorPayload>,
+        // SAFETY: Requests query-only rights for `pid`; non-null handle is closed before returning.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        // SAFETY: `handle` is valid and `exit_code` is a writable stack `u32`.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0;
+        // SAFETY: `handle` is owned exclusively by this function and closed once.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        ok && exit_code == STILL_ACTIVE
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
 }
 
 /// Resolves the path to `mcp-bridge.json` when live bridge mode should be used.
@@ -75,14 +95,26 @@ pub fn resolve_bridge_config_path(
 #[derive(Debug, Clone)]
 pub struct BridgeClient {
     config: BridgeConfig,
+    config_path: Option<PathBuf>,
 }
 
 impl BridgeClient {
     pub fn from_config(config: BridgeConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            config_path: None,
+        }
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, CliError> {
+        let config = Self::read_config_file(path)?;
+        Ok(Self {
+            config,
+            config_path: Some(path.to_path_buf()),
+        })
+    }
+
+    fn read_config_file(path: &Path) -> Result<BridgeConfig, CliError> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             CliError::Io(format!(
                 "failed to read MCP bridge config '{}': {e}",
@@ -101,7 +133,34 @@ impl BridgeClient {
                 path.display()
             )));
         }
-        Ok(Self { config })
+        if !is_process_alive(config.pid) {
+            return Err(CliError::Io(format!(
+                "stale MCP bridge config '{}': owning browser pid {} is not running",
+                path.display(),
+                config.pid
+            )));
+        }
+        Ok(config)
+    }
+
+    /// Reloads `mcp-bridge.json` when the browser process restarted or rotated its bridge file.
+    pub fn reload_if_needed(&mut self) -> Result<bool, CliError> {
+        let Some(path) = self.config_path.clone() else {
+            return if is_process_alive(self.config.pid) {
+                Ok(false)
+            } else {
+                Err(CliError::Io(format!(
+                    "MCP bridge pid {} is no longer running",
+                    self.config.pid
+                )))
+            };
+        };
+        let fresh = Self::read_config_file(&path)?;
+        if fresh != self.config {
+            self.config = fresh;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn config(&self) -> &BridgeConfig {
@@ -130,8 +189,15 @@ impl BridgeClient {
         .to_string();
 
         let resp_line = send_line_over_local_ipc(&self.config.pipe_path, &req_line)?;
-        serde_json::from_str::<BridgeResponse>(&resp_line)
-            .map_err(|e| CliError::Io(format!("invalid MCP bridge response JSON: {e}")))
+        let resp: BridgeResponse = serde_json::from_str(&resp_line)
+            .map_err(|e| CliError::Io(format!("invalid MCP bridge response JSON: {e}")))?;
+        if resp.id != Value::String(id.clone()) {
+            return Err(CliError::Io(format!(
+                "MCP bridge response id mismatch: expected '{id}', got {}",
+                resp.id
+            )));
+        }
+        Ok(resp)
     }
 
     /// Sends a request and maps bridge errors cleanly into [`Result<Value, BridgeErrorPayload>`].
@@ -150,6 +216,26 @@ impl BridgeClient {
             }),
         }
     }
+}
+
+fn read_bounded_line<R: Read>(reader: R) -> Result<String, CliError> {
+    let mut limited = BufReader::new(reader).take((MAX_BRIDGE_RESPONSE_BYTES + 1) as u64);
+    let mut buf = Vec::new();
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| CliError::Io(format!("failed reading MCP bridge response: {e}")))?;
+    if n == 0 {
+        return Err(CliError::Io(
+            "MCP bridge closed connection before replying".to_string(),
+        ));
+    }
+    if buf.len() > MAX_BRIDGE_RESPONSE_BYTES {
+        return Err(CliError::Io(format!(
+            "MCP bridge response exceeded maximum size ({MAX_BRIDGE_RESPONSE_BYTES} bytes)"
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| CliError::Io(format!("MCP bridge response is not valid UTF-8: {e}")))
 }
 
 #[cfg(target_os = "windows")]
@@ -189,17 +275,12 @@ fn send_line_over_local_ipc(pipe_path: &str, req_line: &str) -> Result<String, C
         .map_err(|e| CliError::Io(format!("failed writing to MCP bridge: {e}")))?;
     pipe.flush()
         .map_err(|e| CliError::Io(format!("failed flushing MCP bridge: {e}")))?;
-    let mut reader = BufReader::new(pipe);
-    let mut line = String::new();
-    let n = reader
-        .read_line(&mut line)
-        .map_err(|e| CliError::Io(format!("failed reading MCP bridge response: {e}")))?;
-    if n == 0 {
-        return Err(CliError::Io(
-            "MCP bridge closed connection before replying".to_string(),
-        ));
-    }
-    Ok(line)
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_bounded_line(pipe));
+    });
+    rx.recv_timeout(BRIDGE_IO_TIMEOUT)
+        .map_err(|_| CliError::Io("timed out waiting for MCP bridge response".to_string()))?
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -210,20 +291,16 @@ fn send_line_over_local_ipc(pipe_path: &str, req_line: &str) -> Result<String, C
             "failed to connect to MCP bridge '{pipe_path}': {e}"
         ))
     })?;
+    stream
+        .set_read_timeout(Some(BRIDGE_IO_TIMEOUT))
+        .map_err(|e| CliError::Io(format!("failed setting MCP read timeout: {e}")))?;
+    stream
+        .set_write_timeout(Some(BRIDGE_IO_TIMEOUT))
+        .map_err(|e| CliError::Io(format!("failed setting MCP write timeout: {e}")))?;
     writeln!(stream, "{req_line}")
         .map_err(|e| CliError::Io(format!("failed writing to MCP bridge: {e}")))?;
     stream
         .flush()
         .map_err(|e| CliError::Io(format!("failed flushing MCP bridge: {e}")))?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let n = reader
-        .read_line(&mut line)
-        .map_err(|e| CliError::Io(format!("failed reading MCP bridge response: {e}")))?;
-    if n == 0 {
-        return Err(CliError::Io(
-            "MCP bridge closed connection before replying".to_string(),
-        ));
-    }
-    Ok(line)
+    read_bounded_line(stream)
 }

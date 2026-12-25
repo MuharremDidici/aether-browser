@@ -7,6 +7,7 @@
 //! zero Win32 `SetWindowRgn` GDI cutouts.
 
 use aether_core::models::{AetherModManifest, StudioPaletteConfig};
+use aether_shell_native::layout::VERTICAL_RAIL_MAX_WIDTH;
 use aether_shell_native::theme::{
     PrivateOverride, Rgba8, ShellThemeTokens, ThemeModifiers, ThemePreset, wcag_contrast_ratio,
 };
@@ -251,7 +252,6 @@ impl GpuiThemeEngine {
             if !mod_manifest.enabled
                 || mod_manifest.crash_count >= 2
                 || (self.safe_mode && mod_manifest.safe_mode_disabled)
-                || self.safe_mode
             {
                 skipped_mod_ids.push(mod_manifest.id.clone());
                 continue;
@@ -439,10 +439,11 @@ fn apply_mod_tokens(
     mod_manifest: &AetherModManifest,
 ) {
     for (raw_key, raw_value) in &mod_manifest.tokens {
-        let key = raw_key.trim().to_ascii_lowercase().replace('_', "-");
+        let normalized = raw_key.trim().to_ascii_lowercase().replace('_', "-");
+        let key = normalized.strip_prefix("--mod-").unwrap_or(&normalized);
         let val = raw_value.trim();
 
-        match key.as_str() {
+        match key {
             "bg" => {
                 if let Some(c) = parse_color_token(val) {
                     shell.bg = c;
@@ -529,6 +530,23 @@ fn apply_mod_tokens(
                     shell.info_fg = c;
                 }
             }
+            "radius" => {
+                if let Some(v) = parse_px_f32(val, 0.0, 32.0) {
+                    layout.radius_md = v;
+                    layout.radius_sm = (v * 0.75).clamp(0.0, 24.0);
+                    layout.radius_lg = (v * 1.5).clamp(0.0, 40.0);
+                }
+            }
+            "radius-scale" | "radiusscale" => {
+                if let Ok(scale) = val.parse::<f32>()
+                    && scale.is_finite()
+                {
+                    let clamped = scale.clamp(0.5, 2.0);
+                    layout.radius_sm = (layout.radius_sm * clamped).clamp(0.0, 24.0);
+                    layout.radius_md = (layout.radius_md * clamped).clamp(0.0, 32.0);
+                    layout.radius_lg = (layout.radius_lg * clamped).clamp(0.0, 40.0);
+                }
+            }
             "radius-sm" | "radiussm" => {
                 if let Some(v) = parse_px_f32(val, 0.0, 24.0) {
                     layout.radius_sm = v;
@@ -550,7 +568,7 @@ fn apply_mod_tokens(
                 }
             }
             "sidebar-width" | "sidebarwidth" => {
-                if let Some(v) = parse_px_f32(val, 180.0, 360.0) {
+                if let Some(v) = parse_px_f32(val, 180.0, VERTICAL_RAIL_MAX_WIDTH) {
                     layout.sidebar_width = v;
                 }
             }

@@ -331,62 +331,75 @@ pub(crate) fn extract_zip_bounded(
 
         let remaining_budget = max_uncompressed_bytes - total_uncompressed;
         let mut crc = Crc::new();
-        let mut written_for_file: usize = 0;
 
         let mut out_file = File::create(&out_path)
             .map_err(|e| CwsError::Io(format!("failed to create {}: {e}", out_path.display())))?;
 
-        match method {
-            0 => {
-                if compressed_slice.len() > remaining_budget {
-                    return Err(CwsError::InvalidArchive(format!(
-                        "archive exceeds {max_uncompressed_bytes} byte uncompressed limit"
-                    )));
-                }
-                crc.update(compressed_slice);
-                out_file.write_all(compressed_slice).map_err(|e| {
-                    CwsError::Io(format!("write error for {}: {e}", out_path.display()))
-                })?;
-                written_for_file = compressed_slice.len();
-            }
-            8 => {
-                let mut decoder = DeflateDecoder::new(compressed_slice);
-                let mut buf = [0u8; 8192];
-                loop {
-                    let n = decoder.read(&mut buf).map_err(|e| {
-                        CwsError::InvalidArchive(format!(
-                            "deflate decode error for {raw_name}: {e}"
-                        ))
-                    })?;
-                    if n == 0 {
-                        break;
-                    }
-                    written_for_file = written_for_file
-                        .checked_add(n)
-                        .ok_or_else(|| CwsError::InvalidArchive("archive size overflow".into()))?;
-                    if written_for_file > remaining_budget {
+        let write_result: Result<usize, CwsError> = (|| {
+            let mut local_written: usize = 0;
+            match method {
+                0 => {
+                    if compressed_slice.len() > remaining_budget {
                         return Err(CwsError::InvalidArchive(format!(
                             "archive exceeds {max_uncompressed_bytes} byte uncompressed limit"
                         )));
                     }
-                    crc.update(&buf[..n]);
-                    out_file.write_all(&buf[..n]).map_err(|e| {
+                    crc.update(compressed_slice);
+                    out_file.write_all(compressed_slice).map_err(|e| {
                         CwsError::Io(format!("write error for {}: {e}", out_path.display()))
                     })?;
+                    local_written = compressed_slice.len();
+                }
+                8 => {
+                    let mut decoder = DeflateDecoder::new(compressed_slice);
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        let n = decoder.read(&mut buf).map_err(|e| {
+                            CwsError::InvalidArchive(format!(
+                                "deflate decode error for {raw_name}: {e}"
+                            ))
+                        })?;
+                        if n == 0 {
+                            break;
+                        }
+                        local_written = local_written
+                            .checked_add(n)
+                            .ok_or_else(|| {
+                                CwsError::InvalidArchive("archive size overflow".into())
+                            })?;
+                        if local_written > remaining_budget {
+                            return Err(CwsError::InvalidArchive(format!(
+                                "archive exceeds {max_uncompressed_bytes} byte uncompressed limit"
+                            )));
+                        }
+                        crc.update(&buf[..n]);
+                        out_file.write_all(&buf[..n]).map_err(|e| {
+                            CwsError::Io(format!("write error for {}: {e}", out_path.display()))
+                        })?;
+                    }
+                }
+                other => {
+                    return Err(CwsError::InvalidArchive(format!(
+                        "unsupported ZIP compression method {other} for {raw_name}"
+                    )));
                 }
             }
-            other => {
+            if crc.sum() != expected_crc {
                 return Err(CwsError::InvalidArchive(format!(
-                    "unsupported ZIP compression method {other} for {raw_name}"
+                    "CRC-32 mismatch for {raw_name}"
                 )));
             }
-        }
+            Ok(local_written)
+        })();
 
-        if crc.sum() != expected_crc {
-            return Err(CwsError::InvalidArchive(format!(
-                "CRC-32 mismatch for {raw_name}"
-            )));
-        }
+        drop(out_file);
+        let written_for_file = match write_result {
+            Ok(n) => n,
+            Err(err) => {
+                let _ = fs::remove_file(&out_path);
+                return Err(err);
+            }
+        };
 
         total_uncompressed += written_for_file;
         files_written += 1;

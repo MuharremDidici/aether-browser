@@ -3,6 +3,7 @@
 //! All operating-system-specific FFI (`Win32`, `AppKit`, `Wayland`/`X11`, `TPM`, `oo7`) is
 //! isolated into separate downstream platform crates that implement these traits.
 
+#[cfg(any(test, feature = "test-utils"))]
 pub mod mock;
 pub mod traits;
 pub mod types;

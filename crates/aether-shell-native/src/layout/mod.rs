@@ -33,9 +33,11 @@ pub const ISLAND_COMPACT_CAPTION_HEIGHT: f32 = 38.0;
 pub const SPATIAL_CAPTION_HEIGHT: f32 = 36.0;
 /// `Classic` titlebar tab strip height in logical DIPs (matches `Titlebar.tsx`).
 pub const CLASSIC_TITLEBAR_HEIGHT: f32 = 40.0;
+/// `Classic` compact titlebar tab strip height in logical DIPs (`34 + 38 = 72`, matches `design-tokens.json`).
+pub const CLASSIC_COMPACT_TITLEBAR_HEIGHT: f32 = 34.0;
 /// `Classic` standard navigation/omnibox toolbar height in logical DIPs (`40 + 44 = 84`, matches `Toolbar.tsx`).
 pub const CLASSIC_TOOLBAR_HEIGHT: f32 = 44.0;
-/// `Classic` compact navigation/omnibox toolbar height in logical DIPs (`40 + 38 = 78`, matches `index.css`).
+/// `Classic` compact navigation/omnibox toolbar height in logical DIPs (`34 + 38 = 72`, matches `design-tokens.json`).
 pub const CLASSIC_COMPACT_TOOLBAR_HEIGHT: f32 = 38.0;
 /// `Classic` vertical-layout toolbar height in logical DIPs (matches `Toolbar.tsx`).
 pub const VERTICAL_TOOLBAR_HEIGHT: f32 = 42.0;
@@ -190,6 +192,7 @@ impl PartialEq for ShellLayout {
             && self.content_insets.left == other.content_insets.left
             && self.content_insets.right == other.content_insets.right
             && self.content_insets.bottom == other.content_insets.bottom
+            && self.content_insets.sidebar_stage_rect == other.content_insets.sidebar_stage_rect
             && self.interactive_exclusions == other.interactive_exclusions
             && self.is_rtl == other.is_rtl
     }
@@ -277,11 +280,15 @@ impl ShellLayout {
             ),
             ChromeStyle::Spatial => (SPATIAL_CAPTION_HEIGHT, 0.0),
             ChromeStyle::Classic => (
-                CLASSIC_TITLEBAR_HEIGHT,
-                if config.vertical_tabs && !config.compact_mode {
-                    VERTICAL_TOOLBAR_HEIGHT
-                } else if config.compact_mode {
+                if config.compact_mode {
+                    CLASSIC_COMPACT_TITLEBAR_HEIGHT
+                } else {
+                    CLASSIC_TITLEBAR_HEIGHT
+                },
+                if config.compact_mode {
                     CLASSIC_COMPACT_TOOLBAR_HEIGHT
+                } else if config.vertical_tabs {
+                    VERTICAL_TOOLBAR_HEIGHT
                 } else {
                     CLASSIC_TOOLBAR_HEIGHT
                 },
@@ -494,15 +501,80 @@ impl ShellLayout {
         )
     }
 
-    /// Returns the side-by-side split WebView2 bounds from [`aether_core::layout::compute_split_bounds`].
+    /// Returns the side-by-side split WebView2 bounds from [`aether_core::layout::compute_split_bounds`],
+    /// mirrored horizontally when `self.is_rtl` is `true`.
     #[inline]
     pub fn compute_split_bounds(&self, ratio: f64) -> SplitBounds {
-        compute_split_bounds(
+        let mut bounds = compute_split_bounds(
             self.viewport_width.round() as i32,
             self.viewport_height.round() as i32,
             self.content_insets,
             ratio,
             SPLIT_DIVIDER_WIDTH as i32,
-        )
+        );
+        if self.is_rtl {
+            let avail = self.compute_single_bounds();
+            let mirror = |r: Rect| Rect {
+                x: avail
+                    .x
+                    .saturating_add(avail.width.saturating_sub(r.x.saturating_sub(avail.x)).saturating_sub(r.width).max(0)),
+                y: r.y,
+                width: r.width,
+                height: r.height,
+            };
+            let left = mirror(bounds.left);
+            let right = mirror(bounds.right);
+            bounds.left = left;
+            bounds.right = right;
+        }
+        bounds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_compact_height_matches_design_tokens_72px() {
+        let cfg = ShellLayoutConfig {
+            chrome_style: ChromeStyle::Classic,
+            compact_mode: true,
+            ..Default::default()
+        };
+        let layout = cfg.solve();
+        assert_eq!(layout.caption_rect.height, 34.0);
+        assert_eq!(layout.toolbar_rect.unwrap().height, 38.0);
+        assert_eq!(layout.content_insets.top, 72);
+    }
+
+    #[test]
+    fn compute_split_bounds_mirrors_for_rtl_and_partial_eq_checks_sidebar_stage_rect() {
+        let base = ShellLayoutConfig {
+            split_enabled: true,
+            is_rtl: false,
+            ..Default::default()
+        }
+        .solve();
+        let rtl = ShellLayoutConfig {
+            split_enabled: true,
+            is_rtl: true,
+            ..Default::default()
+        }
+        .solve();
+        let b_ltr = base.compute_split_bounds(0.3);
+        let b_rtl = rtl.compute_split_bounds(0.3);
+        assert!(b_ltr.left.x < b_ltr.right.x);
+        assert!(b_rtl.left.x > b_rtl.right.x);
+
+        let mut modified = base.clone();
+        modified.content_insets.sidebar_stage_rect =
+            Some(aether_core::models::SidebarStageRect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 200,
+            });
+        assert_ne!(base, modified);
     }
 }

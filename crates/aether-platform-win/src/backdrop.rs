@@ -3,13 +3,22 @@ use aether_platform::{
     PlatformBackdrop, PlatformError, WindowCornerPolicy,
 };
 
-/// Minimum Windows 11 OS build number (`22000`) supporting `DWMWA_SYSTEMBACKDROP_TYPE` Mica.
+/// Minimum Windows 11 OS build number (`22000`) supporting rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`).
 pub const WINDOWS_11_MIN_BUILD: u32 = 22_000;
+
+/// Minimum Windows 11 22H2 OS build number (`22621`) supporting `DWMWA_SYSTEMBACKDROP_TYPE`.
+pub const WINDOWS_11_22H2_MIN_BUILD: u32 = 22_621;
 
 /// Returns `true` when `(major, build)` corresponds to Windows 11 or newer.
 #[inline]
 pub const fn is_windows_11_build_or_newer(major_version: u32, build_number: u32) -> bool {
     major_version > 10 || (major_version == 10 && build_number >= WINDOWS_11_MIN_BUILD)
+}
+
+/// Returns `true` when `(major, build)` supports `DWMWA_SYSTEMBACKDROP_TYPE` (Win11 22H2 build >= 22621).
+#[inline]
+pub const fn is_windows_11_22h2_or_newer(major_version: u32, build_number: u32) -> bool {
+    major_version > 10 || (major_version == 10 && build_number >= WINDOWS_11_22H2_MIN_BUILD)
 }
 
 /// Resolved Win32 DWM attributes derived from `(material, appearance, is_win11)`.
@@ -34,22 +43,24 @@ pub const fn corner_policy_to_dwm_value(policy: WindowCornerPolicy) -> i32 {
     }
 }
 
-/// Derives Win32 DWM backdrop policy and validates material support against `is_win11`.
+/// Derives Win32 DWM backdrop policy and validates material support against `supports_system_backdrop`
+/// (Windows 11 22H2 build >= 22621).
 pub fn derive_win_backdrop_policy(
-    is_win11: bool,
+    supports_system_backdrop: bool,
     material: BackdropMaterial,
     appearance: AppearanceMode,
 ) -> Result<WinBackdropPolicy, PlatformError> {
     let dwm_backdrop_type = match material {
         BackdropMaterial::None | BackdropMaterial::Tonal => 1,
-        BackdropMaterial::Mica if is_win11 => 2,
-        BackdropMaterial::MicaAlt if is_win11 => 4,
-        BackdropMaterial::Mica | BackdropMaterial::MicaAlt => {
+        BackdropMaterial::Mica if supports_system_backdrop => 2,
+        BackdropMaterial::MicaAlt if supports_system_backdrop => 4,
+        BackdropMaterial::Acrylic if supports_system_backdrop => 3,
+        BackdropMaterial::Mica | BackdropMaterial::MicaAlt | BackdropMaterial::Acrylic => {
             return Err(PlatformError::Unsupported(
-                "Mica/MicaAlt require Windows 11 build >= 22000".to_string(),
+                "Mica/MicaAlt/Acrylic system backdrops require Windows 11 22H2 build >= 22621"
+                    .to_string(),
             ));
         }
-        BackdropMaterial::Acrylic => 3,
         BackdropMaterial::LiquidGlass | BackdropMaterial::WaylandExtBackground => {
             return Err(PlatformError::Unsupported(format!(
                 "{material:?} is not supported on Windows"
@@ -57,7 +68,11 @@ pub fn derive_win_backdrop_policy(
         }
     };
 
-    let immersive_dark_mode = matches!(appearance, AppearanceMode::Dark | AppearanceMode::System);
+    let immersive_dark_mode = match appearance {
+        AppearanceMode::Dark => true,
+        AppearanceMode::Light => false,
+        AppearanceMode::System => query_windows_apps_dark_mode(),
+    };
     let extend_glass_frame = matches!(
         material,
         BackdropMaterial::Mica | BackdropMaterial::MicaAlt | BackdropMaterial::Acrylic
@@ -68,6 +83,58 @@ pub fn derive_win_backdrop_policy(
         immersive_dark_mode,
         extend_glass_frame,
     })
+}
+
+/// Queries Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`.
+/// Returns `true` when dark mode is active (defaults to `true` on read error or non-Windows).
+pub fn query_windows_apps_dark_mode() -> bool {
+    #[cfg(windows)]
+    {
+        use core::ffi::c_void;
+        const HKEY_CURRENT_USER: isize = -2_147_483_647;
+        const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(
+                hkey: isize,
+                lp_sub_key: *const u16,
+                lp_value: *const u16,
+                dw_flags: u32,
+                pdw_type: *mut u32,
+                pv_data: *mut c_void,
+                pcb_data: *mut u32,
+            ) -> i32;
+        }
+
+        let subkey: Vec<u16> =
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                .encode_utf16()
+                .collect();
+        let value_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+        let mut data: u32 = 0;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `subkey` and `value_name` are NUL-terminated UTF-16; `data` is a writable stack `u32` of size 4.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                std::ptr::from_mut(&mut data).cast::<c_void>(),
+                &mut size,
+            )
+        };
+        if status == 0 {
+            return data == 0;
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 /// Queries the live Windows `(major, minor, build)` version via `RtlGetVersion`.
@@ -112,25 +179,23 @@ pub fn query_windows_version() -> (u32, u32, u32) {
     }
 }
 
-/// Builds [`BackdropCapabilities`] for a Windows host with `is_win11` support flag.
-pub fn win_backdrop_capabilities(is_win11: bool) -> BackdropCapabilities {
+/// Builds [`BackdropCapabilities`] for a Windows host with `supports_system_backdrop` (Win11 22H2 build >= 22621).
+pub fn win_backdrop_capabilities(supports_system_backdrop: bool) -> BackdropCapabilities {
     let mut supported_materials = vec![BackdropMaterial::None, BackdropMaterial::Tonal];
-    if is_win11 {
+    if supports_system_backdrop {
         supported_materials.extend([
             BackdropMaterial::Mica,
             BackdropMaterial::MicaAlt,
             BackdropMaterial::Acrylic,
         ]);
-    } else {
-        supported_materials.push(BackdropMaterial::Acrylic);
     }
 
     BackdropCapabilities {
         os_kind: OsKind::Windows,
-        supports_translucent_backdrop: true,
-        supports_corner_policy: is_win11,
+        supports_translucent_backdrop: supports_system_backdrop,
+        supports_corner_policy: supports_system_backdrop,
         supported_materials,
-        preferred_material: if is_win11 {
+        preferred_material: if supports_system_backdrop {
             BackdropMaterial::Mica
         } else {
             BackdropMaterial::Tonal
@@ -141,7 +206,8 @@ pub fn win_backdrop_capabilities(is_win11: bool) -> BackdropCapabilities {
 /// Windows 11 DWM compositor [`PlatformBackdrop`] implementation.
 #[derive(Debug, Clone)]
 pub struct WinBackdrop {
-    is_win11: bool,
+    supports_system_backdrop: bool,
+    supports_corner_policy: bool,
 }
 
 impl Default for WinBackdrop {
@@ -155,24 +221,26 @@ impl WinBackdrop {
     pub fn new() -> Self {
         let (major, _, build) = query_windows_version();
         Self {
-            is_win11: is_windows_11_build_or_newer(major, build),
+            supports_system_backdrop: is_windows_11_22h2_or_newer(major, build),
+            supports_corner_policy: is_windows_11_build_or_newer(major, build),
         }
     }
 
-    /// Creates a [`WinBackdrop`] with an explicit Windows 11 capability override (useful for tests).
-    pub fn with_win11_override(is_win11: bool) -> Self {
-        Self { is_win11 }
-    }
-
-    /// Returns `true` when Windows 11 Mica backdrop is supported.
-    pub fn is_win11(&self) -> bool {
-        self.is_win11
+    /// Creates a [`WinBackdrop`] with an explicit capability override for tests.
+    #[cfg(test)]
+    pub(crate) fn with_win11_override(is_win11_22h2: bool) -> Self {
+        Self {
+            supports_system_backdrop: is_win11_22h2,
+            supports_corner_policy: is_win11_22h2,
+        }
     }
 }
 
 impl PlatformBackdrop for WinBackdrop {
     fn capabilities(&self) -> BackdropCapabilities {
-        win_backdrop_capabilities(self.is_win11)
+        let mut caps = win_backdrop_capabilities(self.supports_system_backdrop);
+        caps.supports_corner_policy = self.supports_corner_policy;
+        caps
     }
 
     fn apply_backdrop(
@@ -181,7 +249,8 @@ impl PlatformBackdrop for WinBackdrop {
         material: BackdropMaterial,
         appearance: AppearanceMode,
     ) -> Result<(), PlatformError> {
-        let policy = derive_win_backdrop_policy(self.is_win11, material, appearance)?;
+        let policy =
+            derive_win_backdrop_policy(self.supports_system_backdrop, material, appearance)?;
         let raw_hwnd = match window {
             NativeWindowHandle::Win32Hwnd(hwnd) => hwnd,
             other => {
@@ -310,16 +379,23 @@ mod win_dwm {
             )
             .map_err(|e| PlatformError::Internal(format!("DWM dark mode failed: {e}")))?;
 
-            if policy.extend_glass_frame {
-                let margins = MARGINS {
+            let margins = if policy.extend_glass_frame {
+                MARGINS {
                     cxLeftWidth: -1,
                     cxRightWidth: -1,
                     cyTopHeight: -1,
                     cyBottomHeight: -1,
-                };
-                DwmExtendFrameIntoClientArea(hwnd, &margins)
-                    .map_err(|e| PlatformError::Internal(format!("DwmExtendFrame failed: {e}")))?;
-            }
+                }
+            } else {
+                MARGINS {
+                    cxLeftWidth: 0,
+                    cxRightWidth: 0,
+                    cyTopHeight: 0,
+                    cyBottomHeight: 0,
+                }
+            };
+            DwmExtendFrameIntoClientArea(hwnd, &margins)
+                .map_err(|e| PlatformError::Internal(format!("DwmExtendFrame failed: {e}")))?;
 
             DwmSetWindowAttribute(
                 hwnd,

@@ -12,7 +12,7 @@
 use crate::state::{GpuiTab, TabStripScope};
 use crate::theme::ResolvedGpuiTheme;
 use crate::views::{AetherGpuiShell, pill_button};
-use aether_shell_native::layout::VERTICAL_RAIL_COLLAPSED_WIDTH;
+use aether_shell_native::layout::{VERTICAL_RAIL_COLLAPSED_WIDTH, VERTICAL_RAIL_MAX_WIDTH};
 use gpui::{Context, FontWeight, IntoElement, div, prelude::*, px};
 
 /// Renders the Spaces v2 vertical sidebar.
@@ -25,7 +25,7 @@ pub fn render_vertical_sidebar(
     let rail_w = if state.vertical_collapsed {
         VERTICAL_RAIL_COLLAPSED_WIDTH
     } else {
-        theme.layout.sidebar_width.clamp(180.0, 360.0)
+        theme.layout.sidebar_width.clamp(180.0, VERTICAL_RAIL_MAX_WIDTH)
     };
     let is_unified = matches!(state.tab_strip_scope, TabStripScope::Unified);
 

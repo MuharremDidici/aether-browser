@@ -173,10 +173,8 @@ impl CefRuntimeConfig {
         if self.extension_views_excluded_patch {
             args.push("--aether-extension-views-excluded-fix=1".to_string());
         }
-        if !self.enable_mv2_opt_in {
+        if self.enable_mv2_opt_in {
             args.push("--disable-features=ExtensionsManifestV2Unsupported".to_string());
-        } else {
-            args.push("--allow-legacy-mv2-extensions".to_string());
         }
         if let Some(port) = self.remote_debugging_port {
             if port > 0 {

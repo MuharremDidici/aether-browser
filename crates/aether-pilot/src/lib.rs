@@ -34,8 +34,9 @@ pub use firewall::{
     SpotlightedWebData, TabPrivacyContext, TaintTracker,
 };
 pub use mcp::{
-    is_loopback_http_url, AetherCliCommand, ExternalAgentPolicy, McpCommandRouter, McpDecision,
-    WorkspacePolicyContext,
+    compute_action_target_hash, is_loopback_http_url, parse_external_agent_policy,
+    AetherCliCommand, ExternalAgentPolicy, McpBridgeConfig, McpBridgeError, McpBridgeResponse,
+    McpCommandRouter, McpDecision, WorkspacePolicyContext, MCP_BRIDGE_FILE_NAME,
 };
 pub use memory::{MemoryError, MemoryFact, MemoryStore};
 pub use perception::{
@@ -55,11 +56,27 @@ pub use skills::{
     effective_skill_risk_tier, validate_skill_manifest, PilotSkillManifest, SkillError, SkillStore,
 };
 pub use tidy_boost::{
-    build_tidy_payloads, sanitize_boost_css, CssSanitizeError, RawTabMetadata, TidyTabPayload,
+    build_tidy_payloads, group_tidy_payloads, sanitize_boost_css, tidy_group_color,
+    tidy_group_display_name, CssSanitizeError, RawTabMetadata, TidyGroupSummary, TidyTabPayload,
+    TIDY_GROUP_COLORS,
 };
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use zeroize::Zeroizing;
+
+/// RAII guard tracking a live Pilot worker thread inside [`PilotRuntime`].
+#[derive(Debug)]
+pub struct ActivePilotThreadGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ActivePilotThreadGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// AI posture matching Aether's Persona capability gates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -120,6 +137,8 @@ pub struct PilotRuntime {
     pub scheduler: BoundedScheduler,
     /// Registered MCP subprocess handles terminated on downgrade to `Pure`.
     pub mcp_handles: Vec<McpSubprocessHandle>,
+    /// Live count of active Pilot worker threads.
+    active_threads: Arc<AtomicUsize>,
 }
 
 impl PilotRuntime {
@@ -135,6 +154,15 @@ impl PilotRuntime {
             rag: HybridRagIndex::new(),
             scheduler: BoundedScheduler::new(),
             mcp_handles: Vec::new(),
+            active_threads: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Registers an active Pilot worker thread and returns an RAII guard decrementing the count on drop.
+    pub fn enter_active_thread(&self) -> ActivePilotThreadGuard {
+        self.active_threads.fetch_add(1, Ordering::AcqRel);
+        ActivePilotThreadGuard {
+            counter: Arc::clone(&self.active_threads),
         }
     }
 
@@ -193,7 +221,15 @@ impl PilotSlot {
 
     /// Returns the number of active Pilot worker threads (`0` when `Dormant`).
     pub fn active_thread_count(&self) -> usize {
-        0
+        match self {
+            Self::Dormant => 0,
+            Self::Active(rt) => rt.active_threads.load(Ordering::Acquire),
+        }
+    }
+
+    /// Enters a tracked Pilot worker thread scope when active, returning `None` when `Dormant`.
+    pub fn enter_active_thread(&self) -> Option<ActivePilotThreadGuard> {
+        self.runtime().map(PilotRuntime::enter_active_thread)
     }
 
     /// Returns the number of live MCP subprocesses (`0` when `Dormant`).
@@ -310,10 +346,15 @@ mod tests {
             rt.expeditions.start_expedition("Compare specs", 5).unwrap();
         }
         assert_eq!(slot.active_subprocess_count(), 1);
+        let thread_guard = slot.enter_active_thread().expect("active slot tracks threads");
+        assert_eq!(slot.active_thread_count(), 1);
+        drop(thread_guard);
+        assert_eq!(slot.active_thread_count(), 0);
 
         slot.transition(PilotPosture::Pure);
         assert!(slot.is_dormant());
         assert_eq!(slot.posture(), PilotPosture::Pure);
+        assert_eq!(slot.active_thread_count(), 0);
         assert_eq!(slot.active_subprocess_count(), 0);
     }
 

@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 /// Atomic, user-editable local memory fact stored for `aether://pilot-memory`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryFact {
     /// Unique identifier (UUID v4).
     pub id: String,
@@ -13,14 +14,18 @@ pub struct MemoryFact {
     /// Fact content.
     pub value: String,
     /// Optional origin where the fact was learned.
+    #[serde(alias = "source_origin")]
     pub source_origin: Option<String>,
     /// User-searchable tags.
     pub tags: Vec<String>,
     /// Whether the user explicitly verified or edited this fact.
+    #[serde(alias = "user_verified")]
     pub user_verified: bool,
     /// Unix creation timestamp (seconds).
+    #[serde(alias = "created_at_unix")]
     pub created_at_unix: u64,
     /// Unix last-modified timestamp (seconds).
+    #[serde(alias = "updated_at_unix")]
     pub updated_at_unix: u64,
 }
 
@@ -163,17 +168,19 @@ impl MemoryStore {
         serde_json::to_string_pretty(&all).map_err(|e| MemoryError::Serialization(e.to_string()))
     }
 
-    /// Imports facts from a JSON array exported by [`Self::export_json`].
+    /// Atomically validates and imports facts from a JSON array exported by [`Self::export_json`].
     pub fn import_json(&mut self, json: &str) -> Result<usize, MemoryError> {
         let items: Vec<MemoryFact> =
             serde_json::from_str(json).map_err(|e| MemoryError::Serialization(e.to_string()))?;
-        let count = items.len();
-        for item in items {
+        for item in &items {
             if item.key.trim().is_empty() || item.value.trim().is_empty() {
                 return Err(MemoryError::InvalidInput(
                     "imported memory fact has empty key or value".to_string(),
                 ));
             }
+        }
+        let count = items.len();
+        for item in items {
             self.facts.insert(item.id.clone(), item);
         }
         Ok(count)
@@ -192,5 +199,63 @@ impl MemoryStore {
     /// Returns `true` when no facts are stored.
     pub fn is_empty(&self) -> bool {
         self.facts.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_fact_serializes_camelcase_and_accepts_legacy_snake_case() {
+        let mut store = MemoryStore::new();
+        let fact = store
+            .add_fact(
+                "editor",
+                "helix",
+                Some("https://example.com".into()),
+                vec!["tools".into()],
+                true,
+                100,
+            )
+            .unwrap();
+        let json_val = serde_json::to_value(&fact).unwrap();
+        assert_eq!(json_val["sourceOrigin"], "https://example.com");
+        assert_eq!(json_val["userVerified"], true);
+        assert_eq!(json_val["createdAtUnix"], 100);
+        assert_eq!(json_val["updatedAtUnix"], 100);
+
+        let legacy_json = r#"[{
+            "id": "legacy-1",
+            "key": "city",
+            "value": "Istanbul",
+            "source_origin": "https://aether.example",
+            "tags": ["home"],
+            "user_verified": true,
+            "created_at_unix": 50,
+            "updated_at_unix": 60
+        }]"#;
+        assert_eq!(store.import_json(legacy_json).unwrap(), 1);
+        let imported = store.get("legacy-1").unwrap();
+        assert_eq!(imported.source_origin.as_deref(), Some("https://aether.example"));
+        assert!(imported.user_verified);
+        assert_eq!(imported.created_at_unix, 50);
+        assert_eq!(imported.updated_at_unix, 60);
+    }
+
+    #[test]
+    fn import_json_is_atomic_on_invalid_entry() {
+        let mut store = MemoryStore::new();
+        let existing = store
+            .add_fact("existing", "keep-me", None, vec![], true, 10)
+            .unwrap();
+        let bad_batch = r#"[
+            {"id":"good-1","key":"k1","value":"v1","sourceOrigin":null,"tags":[],"userVerified":false,"createdAtUnix":1,"updatedAtUnix":1},
+            {"id":"bad-2","key":"   ","value":"v2","sourceOrigin":null,"tags":[],"userVerified":false,"createdAtUnix":1,"updatedAtUnix":1}
+        ]"#;
+        assert!(store.import_json(bad_batch).is_err());
+        assert_eq!(store.len(), 1);
+        assert!(store.get(&existing.id).is_some());
+        assert!(store.get("good-1").is_none());
     }
 }

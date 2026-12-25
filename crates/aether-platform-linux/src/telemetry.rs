@@ -334,13 +334,14 @@ impl PlatformTelemetry for LinuxTelemetry {
         #[cfg(target_os = "linux")]
         {
             let fdinfo_dir = format!("/proc/{}/fdinfo", std::process::id());
+            let mut best: Option<GpuTelemetry> = None;
             if let Ok(entries) = std::fs::read_dir(&fdinfo_dir) {
                 for entry in entries.flatten() {
                     if let Ok(content) = std::fs::read_to_string(entry.path()) {
                         if let Ok(parsed) = parse_drm_fdinfo(&content) {
                             let driver = parsed.driver.clone().unwrap_or_else(|| "drm".to_string());
                             let vendor_id = vendor_id_for_drm_driver(&driver);
-                            return Ok(GpuTelemetry {
+                            let candidate = GpuTelemetry {
                                 adapter_name: format!("DRM ({driver})"),
                                 vendor_id,
                                 vram_used_mb: parsed.vram_bytes / (1024 * 1024),
@@ -348,10 +349,22 @@ impl PlatformTelemetry for LinuxTelemetry {
                                 hardware_accelerated: true,
                                 zero_copy_scanout_active: false,
                                 driver_version: Some(driver),
+                            };
+                            let replace = best.as_ref().is_none_or(|prev| {
+                                candidate.vram_used_mb > prev.vram_used_mb
+                                    || (candidate.vram_used_mb == prev.vram_used_mb
+                                        && prev.vendor_id == 0
+                                        && candidate.vendor_id != 0)
                             });
+                            if replace {
+                                best = Some(candidate);
+                            }
                         }
                     }
                 }
+            }
+            if let Some(found) = best {
+                return Ok(found);
             }
             Ok(GpuTelemetry {
                 adapter_name: "Linux DRM/Mesa".to_string(),
@@ -378,13 +391,11 @@ impl PlatformTelemetry for LinuxTelemetry {
                 .map_err(|e| PlatformError::Internal(format!("read /proc/meminfo: {e}")))?;
             let (total_ram_mb, available_ram_mb) = parse_proc_meminfo(&meminfo)?;
             let smaps_path = format!("/proc/{}/smaps_rollup", std::process::id());
-            let (process_rss_mb, process_private_mb) = match std::fs::read_to_string(&smaps_path) {
-                Ok(smaps) => {
-                    let parsed = parse_smaps_rollup(&smaps)?;
-                    (parsed.rss_kb / 1024, parsed.pss_kb / 1024)
-                }
-                Err(_) => (0, 0),
-            };
+            let smaps = std::fs::read_to_string(&smaps_path)
+                .map_err(|e| PlatformError::Internal(format!("read {smaps_path}: {e}")))?;
+            let parsed = parse_smaps_rollup(&smaps)?;
+            let (process_rss_mb, process_private_mb) =
+                (parsed.rss_kb / 1024, parsed.pss_kb / 1024);
             Ok(SystemMemoryStats {
                 total_ram_mb,
                 available_ram_mb,

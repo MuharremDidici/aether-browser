@@ -112,53 +112,66 @@ fn read_protobuf_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-fn extract_pb_field_bytes(msg: &[u8], target_field: u64) -> Vec<&[u8]> {
+fn extract_pb_field_bytes(msg: &[u8], target_field: u64) -> Result<Vec<&[u8]>, CwsError> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < msg.len() {
-        let Some(tag) = read_protobuf_varint(msg, &mut pos) else {
-            break;
-        };
+        let tag = read_protobuf_varint(msg, &mut pos).ok_or_else(|| {
+            CwsError::InvalidArchive("truncated protobuf tag in CRX3 header".into())
+        })?;
         let field_num = tag >> 3;
         let wire_type = tag & 0x07;
         match wire_type {
             0 => {
-                if read_protobuf_varint(msg, &mut pos).is_none() {
-                    break;
-                }
+                read_protobuf_varint(msg, &mut pos).ok_or_else(|| {
+                    CwsError::InvalidArchive("truncated protobuf varint in CRX3 header".into())
+                })?;
             }
             1 => {
-                if pos + 8 > msg.len() {
-                    break;
+                if pos.checked_add(8).is_none_or(|end| end > msg.len()) {
+                    return Err(CwsError::InvalidArchive(
+                        "truncated protobuf 64-bit field in CRX3 header".into(),
+                    ));
                 }
                 pos += 8;
             }
             2 => {
-                let Some(len) = read_protobuf_varint(msg, &mut pos) else {
-                    break;
-                };
-                let Ok(len) = usize::try_from(len) else {
-                    break;
-                };
-                if pos.saturating_add(len) > msg.len() {
-                    break;
+                let len = read_protobuf_varint(msg, &mut pos).ok_or_else(|| {
+                    CwsError::InvalidArchive("truncated protobuf length in CRX3 header".into())
+                })?;
+                let len = usize::try_from(len).map_err(|_| {
+                    CwsError::InvalidArchive("protobuf field length overflow in CRX3 header".into())
+                })?;
+                let end = pos.checked_add(len).ok_or_else(|| {
+                    CwsError::InvalidArchive("protobuf field offset overflow in CRX3 header".into())
+                })?;
+                if end > msg.len() {
+                    return Err(CwsError::InvalidArchive(
+                        "truncated protobuf length-delimited field in CRX3 header".into(),
+                    ));
                 }
-                let slice = &msg[pos..pos + len];
-                pos += len;
+                let slice = &msg[pos..end];
+                pos = end;
                 if field_num == target_field {
                     out.push(slice);
                 }
             }
             5 => {
-                if pos + 4 > msg.len() {
-                    break;
+                if pos.checked_add(4).is_none_or(|end| end > msg.len()) {
+                    return Err(CwsError::InvalidArchive(
+                        "truncated protobuf 32-bit field in CRX3 header".into(),
+                    ));
                 }
                 pos += 4;
             }
-            _ => break,
+            other => {
+                return Err(CwsError::InvalidArchive(format!(
+                    "unsupported protobuf wire type {other} in CRX3 header"
+                )));
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Parses a CRX2 (`Cr24` v2), CRX3 (`Cr24` v3), or plain ZIP header.
@@ -257,13 +270,13 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, CwsError>
                 (3u64, CrxSignatureAlg::EcdsaP256Sha256),
                 (4u64, CrxSignatureAlg::Ed25519),
             ] {
-                for proof in extract_pb_field_bytes(header, field) {
-                    let pk = extract_pb_field_bytes(proof, 1)
+                for proof in extract_pb_field_bytes(header, field)? {
+                    let pk = extract_pb_field_bytes(proof, 1)?
                         .into_iter()
                         .next()
                         .unwrap_or(&[])
                         .to_vec();
-                    let sig = extract_pb_field_bytes(proof, 2)
+                    let sig = extract_pb_field_bytes(proof, 2)?
                         .into_iter()
                         .next()
                         .unwrap_or(&[])
@@ -280,15 +293,18 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, CwsError>
                 }
             }
 
-            let signed_header_data = extract_pb_field_bytes(header, 10000)
+            let signed_header_data = extract_pb_field_bytes(header, 10000)?
                 .into_iter()
                 .next()
                 .map(|s| s.to_vec());
 
-            let signed_crx_id = signed_header_data.as_deref().and_then(|signed_hdr| {
-                let raw = extract_pb_field_bytes(signed_hdr, 1).into_iter().next()?;
-                chromium_id_from_raw_bytes(raw)
-            });
+            let signed_crx_id = match signed_header_data.as_deref() {
+                Some(signed_hdr) => extract_pb_field_bytes(signed_hdr, 1)?
+                    .into_iter()
+                    .next()
+                    .and_then(chromium_id_from_raw_bytes),
+                None => None,
+            };
 
             let proof_id = proofs.iter().find_map(|p| p.chromium_id.clone());
             if let (Some(signed_id), Some(pk_id)) = (&signed_crx_id, &proof_id) {
@@ -536,24 +552,30 @@ pub fn verify_crx_publisher_signature(
         CrxFormat::Zip => unreachable!(),
     };
 
+    let mut last_verify_err: Option<CwsError> = None;
     for proof in &header.proofs {
         if !pin.matches_key(&proof.public_key) {
             continue;
         }
-        match proof.algorithm {
+        let verify_res = match proof.algorithm {
             CrxSignatureAlg::RsaSha256 => {
-                verify_rsa_sha256(&proof.public_key, &signed_payload, &proof.signature)?;
-                return Ok(header);
+                verify_rsa_sha256(&proof.public_key, &signed_payload, &proof.signature)
             }
             CrxSignatureAlg::Ed25519 => {
-                verify_ed25519(&proof.public_key, &signed_payload, &proof.signature)?;
-                return Ok(header);
+                verify_ed25519(&proof.public_key, &signed_payload, &proof.signature)
             }
             CrxSignatureAlg::EcdsaP256Sha256 => {
-                verify_ecdsa_p256_sha256(&proof.public_key, &signed_payload, &proof.signature)?;
-                return Ok(header);
+                verify_ecdsa_p256_sha256(&proof.public_key, &signed_payload, &proof.signature)
             }
+        };
+        match verify_res {
+            Ok(()) => return Ok(header),
+            Err(err) => last_verify_err = Some(err),
         }
+    }
+
+    if let Some(err) = last_verify_err {
+        return Err(err);
     }
 
     Err(CwsError::SignatureVerificationFailed(

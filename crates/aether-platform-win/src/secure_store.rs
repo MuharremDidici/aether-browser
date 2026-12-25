@@ -1,7 +1,11 @@
 use aether_platform::{BiometricOutcome, PlatformError, PlatformSecureStore};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
+
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Hardens `path` with a protected NTFS DACL granting `FILE_ALL_ACCESS` strictly to the current
 /// process token `TokenUser` SID and `LOCAL SYSTEM`.
@@ -44,14 +48,28 @@ impl Default for WinSecureStore {
 }
 
 impl WinSecureStore {
-    /// Creates a store rooted at `%LOCALAPPDATA%\AetherBrowser\SecureStore` (or temp fallback).
-    pub fn new() -> Self {
+    /// Creates a store rooted at `%LOCALAPPDATA%\AetherBrowser\SecureStore` without falling back to `temp_dir()`.
+    pub fn try_new() -> Result<Self, PlatformError> {
         let base = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Self {
+            .ok_or_else(|| {
+                PlatformError::NotFound(
+                    "LOCALAPPDATA is not set; refusing temp_dir fallback for persistent secrets"
+                        .to_string(),
+                )
+            })?;
+        Ok(Self {
             root_dir: base.join("AetherBrowser").join("SecureStore"),
-        }
+        })
+    }
+
+    /// Creates a store rooted at `%LOCALAPPDATA%\AetherBrowser\SecureStore`.
+    /// If `LOCALAPPDATA` is unset, operations fail closed instead of writing persistent secrets to `temp_dir()`.
+    pub fn new() -> Self {
+        Self::try_new().unwrap_or_else(|_| Self {
+            root_dir: PathBuf::new(),
+        })
     }
 
     /// Creates a store rooted at an explicit directory (ideal for isolated tests).
@@ -66,15 +84,27 @@ impl WinSecureStore {
         &self.root_dir
     }
 
+    fn require_root_dir(&self) -> Result<&Path, PlatformError> {
+        if self.root_dir.as_os_str().is_empty() {
+            return Err(PlatformError::NotFound(
+                "LOCALAPPDATA is not set; refusing temp_dir fallback for persistent secrets"
+                    .to_string(),
+            ));
+        }
+        Ok(&self.root_dir)
+    }
+
     fn ensure_hardened_root(&self) -> Result<(), PlatformError> {
-        if !self.root_dir.exists() {
-            std::fs::create_dir_all(&self.root_dir)
+        let root = self.require_root_dir()?;
+        if !root.exists() {
+            std::fs::create_dir_all(root)
                 .map_err(|e| PlatformError::Internal(format!("create_dir_all failed: {e}")))?;
         }
-        harden_path_user_only_acl(&self.root_dir)
+        harden_path_user_only_acl(root)
     }
 
     fn entry_path(&self, service: &str, account: &str) -> Result<PathBuf, PlatformError> {
+        let root = self.require_root_dir()?;
         if service.trim().is_empty() || account.trim().is_empty() {
             return Err(PlatformError::InvalidInput(
                 "service and account must be non-empty".to_string(),
@@ -91,7 +121,7 @@ impl WinSecureStore {
             use std::fmt::Write;
             let _ = write!(&mut hex, "{b:02x}");
         }
-        Ok(self.root_dir.join(format!("{hex}.dpapi")))
+        Ok(root.join(format!("{hex}.dpapi")))
     }
 
     fn entry_entropy(service: &str, account: &str) -> Vec<u8> {
@@ -111,12 +141,49 @@ impl PlatformSecureStore for WinSecureStore {
         let entropy = Self::entry_entropy(service, account);
         let sealed = dpapi_protect(secret, &entropy)?;
 
-        let tmp = path.with_extension("dpapi.tmp");
-        std::fs::write(&tmp, &sealed)
-            .map_err(|e| PlatformError::Internal(format!("write sealed secret failed: {e}")))?;
-        harden_path_user_only_acl(&tmp)?;
-        std::fs::rename(&tmp, &path)
-            .map_err(|e| PlatformError::Internal(format!("rename sealed secret failed: {e}")))?;
+        let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("secret");
+        let tmp = path.with_file_name(format!(
+            "{stem}.{}.{seq}.{nanos}.dpapi.tmp",
+            std::process::id()
+        ));
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| PlatformError::Internal(format!("create temp secret failed: {e}")))?;
+            if let Err(e) = file.write_all(&sealed) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(PlatformError::Internal(format!(
+                    "write sealed secret failed: {e}"
+                )));
+            }
+            if let Err(e) = file.sync_all() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(PlatformError::Internal(format!(
+                    "sync sealed secret failed: {e}"
+                )));
+            }
+        }
+        if let Err(err) = harden_path_user_only_acl(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(PlatformError::Internal(format!(
+                "rename sealed secret failed: {e}"
+            )));
+        }
         harden_path_user_only_acl(&path)?;
         Ok(())
     }
@@ -404,16 +471,20 @@ mod win_acl {
         HLOCAL,
     };
     use windows::Win32::Security::Authorization::{
-        SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE,
-        SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP,
-        TRUSTEE_W,
+        SetEntriesInAclW, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS, TRUSTEE_IS_SID,
+        TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
     };
     use windows::Win32::Security::{
-        CreateWellKnownSid, GetTokenInformation, TokenUser, WinLocalSystemSid, ACL,
-        DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-        SECURITY_MAX_SID_SIZE, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
+        CreateWellKnownSid, GetTokenInformation, InitializeSecurityDescriptor,
+        SetKernelObjectSecurity, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+        TokenUser, WinLocalSystemSid, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
+        PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
     };
-    use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     struct WinHandleGuard(HANDLE);
@@ -539,28 +610,56 @@ mod win_acl {
         }
         let _acl_guard = AclGuard(new_dacl);
 
+        const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+        let mut sd = SECURITY_DESCRIPTOR::default();
+        let sd_ptr = PSECURITY_DESCRIPTOR((&mut sd as *mut SECURITY_DESCRIPTOR).cast());
+        // SAFETY: `sd` is stack-allocated and `new_dacl` remains valid until `_acl_guard` drops.
+        unsafe {
+            InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION)
+                .map_err(|e| PlatformError::Internal(format!("InitializeSecurityDescriptor: {e}")))?;
+            SetSecurityDescriptorDacl(sd_ptr, true, Some(new_dacl), false)
+                .map_err(|e| PlatformError::Internal(format!("SetSecurityDescriptorDacl: {e}")))?;
+            SetSecurityDescriptorControl(sd_ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+                .map_err(|e| PlatformError::Internal(format!("SetSecurityDescriptorControl: {e}")))?;
+        }
+
         let wide_path: Vec<u16> = path
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        // SAFETY: `wide_path` is null-terminated UTF-16 and `new_dacl` is a valid ACL owned by `_acl_guard`.
-        let set_err = unsafe {
-            SetNamedSecurityInfoW(
+        // Apply O(1) non-recursively on the single file/directory handle via `SetKernelObjectSecurity`.
+        // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
+        let obj_handle = unsafe {
+            CreateFileW(
                 PCWSTR(wide_path.as_ptr()),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                WRITE_DAC.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 None,
-                None,
-                Some(new_dacl),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
                 None,
             )
+            .map_err(|e| {
+                PlatformError::PermissionDenied(format!(
+                    "CreateFileW(WRITE_DAC) failed on '{}': {e}",
+                    path.display()
+                ))
+            })?
         };
-        if set_err != ERROR_SUCCESS {
-            return Err(PlatformError::PermissionDenied(format!(
-                "SetNamedSecurityInfoW failed: {}",
-                set_err.0
-            )));
+        let _obj_guard = WinHandleGuard(obj_handle);
+
+        // SAFETY: `obj_handle` has `WRITE_DAC` access and `sd_ptr` points to a valid
+        // `SECURITY_DESCRIPTOR` referencing `new_dacl`.
+        unsafe {
+            SetKernelObjectSecurity(obj_handle, DACL_SECURITY_INFORMATION, sd_ptr).map_err(
+                |e| {
+                    PlatformError::PermissionDenied(format!(
+                        "SetKernelObjectSecurity failed on '{}': {e}",
+                        path.display()
+                    ))
+                },
+            )?;
         }
         Ok(())
     }

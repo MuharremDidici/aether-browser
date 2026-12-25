@@ -1,5 +1,6 @@
 //! Canonical `BrowserEngineBackend` abstraction and `CompositeEngineRouter` for Aether Browser.
 
+#[cfg(any(test, feature = "test-utils"))]
 pub mod mock;
 pub mod router;
 pub mod traits;
@@ -113,6 +114,18 @@ mod tests {
         assert_eq!(normal.selected_engine, EngineKind::CefChromeRuntime);
         assert!(!normal.is_vmp_fallback);
         assert!(!normal.extensions_paused);
+
+        // `*.spotify.com` must NOT match apex `spotify.com`, and `/gp/videogames` must NOT match `/gp/video`.
+        assert!(!router.decide_route("https://spotify.com/about").is_vmp_fallback);
+        assert!(!router
+            .decide_route("https://www.amazon.com/gp/videogames")
+            .is_vmp_fallback);
+        assert!(router
+            .decide_route("https://www.amazon.de/gp/video/storefront")
+            .is_vmp_fallback);
+        assert!(router
+            .decide_route("https://www.amazon.com.tr/gp/video")
+            .is_vmp_fallback);
     }
 
     #[test]

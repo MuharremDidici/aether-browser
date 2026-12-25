@@ -216,6 +216,15 @@ fn cli_parser_covers_all_subcommands_and_flags() {
         }
     );
     assert_eq!(
+        parse_cli_args(["tidy", "--workspace", "ws-work", "--apply"])
+            .unwrap()
+            .command,
+        CliCommand::Tidy {
+            workspace_id: Some("ws-work".into()),
+            apply: true,
+        }
+    );
+    assert_eq!(
         parse_cli_args(["mcp-serve"]).unwrap().command,
         CliCommand::McpServe
     );
@@ -472,10 +481,19 @@ fn offline_tidy_tabs_apply_updates_tab_groups_and_assignments() {
     assert!(rt.state.tab_groups.is_empty());
     assert!(rt.state.tabs[0].group_id.is_none());
 
+    // Downgrade hint (ClickSafe) must NOT bypass server-derived DeleteResource (Tier3HardStop).
+    assert!(matches!(
+        rt.tidy_tabs(Some("ws-work"), true, Some(ActionKind::ClickSafe), None),
+        Err(CliError::CheckpointRequired {
+            tier: RiskTier::Tier3HardStop,
+            ..
+        })
+    ));
+
     let scope_id = "tidy:ws-work";
     let grant = rt.checkpoint_authority.issue_grant(
         scope_id,
-        ActionKind::ClickSafe,
+        ActionKind::DeleteResource,
         compute_action_target_hash(scope_id),
         1_700_000_000,
         60,
@@ -487,7 +505,7 @@ fn offline_tidy_tabs_apply_updates_tab_groups_and_assignments() {
             Some(ActionKind::ClickSafe),
             Some(&grant),
         )
-        .expect("apply tidy tabs with grant");
+        .expect("apply tidy tabs with Tier-3 grant");
     assert!(out.applied);
     assert_eq!(out.groups.len(), 1);
     assert_eq!(out.groups[0].tab_ids, vec!["tab-work-1".to_string()]);
@@ -496,4 +514,58 @@ fn offline_tidy_tabs_apply_updates_tab_groups_and_assignments() {
         rt.state.tabs[0].group_id.as_deref(),
         Some(rt.state.tab_groups[0].id.as_str())
     );
+}
+
+#[test]
+fn tidy_tabs_all_workspaces_blocks_readonly_and_type_blocks_password() {
+    let mut rt = sample_runtime();
+    // ws-default is ReadOnly by default; adding a tab in ws-default must block tidy_tabs(None, true).
+    rt.state.tabs.push(CliTab {
+        id: "tab-ro-1".into(),
+        workspace_id: "ws-default".into(),
+        url: "https://example.com".into(),
+        title: "ReadOnly Tab".into(),
+        is_private: false,
+        little_window: false,
+        has_auth_cookies: false,
+        dom_snippet: None,
+        group_id: None,
+    });
+    assert!(matches!(
+        rt.tidy_tabs(None, true, None, None),
+        Err(CliError::PolicyDenied(_))
+    ));
+
+    // Add password field to tab-work-1 and confirm type_handle hard-blocks it.
+    rt.state.ax_trees.get_mut("tab-work-1").unwrap().push(RawAxNode {
+        backend_node_id: 42,
+        role: "textbox".into(),
+        name: "Password".into(),
+        value: None,
+        href: None,
+        form_action: None,
+        input_type: Some("password".into()),
+        bounds: AxRect {
+            x: 10.0,
+            y: 60.0,
+            width: 200.0,
+            height: 30.0,
+        },
+        display_none: false,
+        visibility_hidden: false,
+        opacity: 1.0,
+        aria_hidden: false,
+        foreground_rgb: Some(ColorRgb { r: 0, g: 0, b: 0 }),
+        background_rgb: Some(ColorRgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        }),
+        is_interactive: true,
+        children: vec![],
+    });
+    assert!(matches!(
+        rt.type_handle("tab-work-1", "e2", "hunter2", None),
+        Err(CliError::PolicyDenied(_))
+    ));
 }

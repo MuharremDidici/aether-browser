@@ -112,7 +112,7 @@ mod tests {
     fn posix_permission_planner_and_secret_service_adapter_contract() {
         let dir = std::env::temp_dir().join(format!("aether-linux-store-{}", uuid::Uuid::new_v4()));
         let backend = Arc::new(InMemorySecretServiceBackend::new());
-        let store = LinuxSecureStore::new(backend, &dir);
+        let store = LinuxSecureStore::new(Arc::clone(&backend) as Arc<dyn SecretServiceBackend>, &dir);
         assert_eq!(store.backend_name(), "in-memory-oo7-secret-service");
 
         let [dir_plan, file_plan] = store.plan_entry_permissions("aether-vault", "main");
@@ -129,16 +129,37 @@ mod tests {
             Err(PlatformError::PermissionDenied(_))
         ));
 
-        store
-            .set_secret("aether-vault", "main", b"linux-oo7-secret")
-            .unwrap();
-        assert!(store.has_secret("aether-vault", "main").unwrap());
-        assert_eq!(
-            &*store.get_secret("aether-vault", "main").unwrap().unwrap(),
-            b"linux-oo7-secret"
-        );
-        assert!(store.delete_secret("aether-vault", "main").unwrap());
-        assert!(!store.has_secret("aether-vault", "main").unwrap());
+        #[cfg(unix)]
+        {
+            store
+                .set_secret("aether-vault", "main", b"linux-oo7-secret")
+                .unwrap();
+            assert!(store.has_secret("aether-vault", "main").unwrap());
+            assert_eq!(
+                &*store.get_secret("aether-vault", "main").unwrap().unwrap(),
+                b"linux-oo7-secret"
+            );
+            assert!(store.delete_secret("aether-vault", "main").unwrap());
+            assert!(!store.has_secret("aether-vault", "main").unwrap());
+        }
+        #[cfg(not(unix))]
+        {
+            // Non-Unix hosts must fail closed rather than silently succeeding without POSIX modes.
+            assert!(matches!(
+                store.set_secret("aether-vault", "main", b"linux-oo7-secret"),
+                Err(PlatformError::Unsupported(_))
+            ));
+            backend
+                .store_secret("aether-vault", "main", b"linux-oo7-secret")
+                .unwrap();
+            assert!(store.has_secret("aether-vault", "main").unwrap());
+            assert_eq!(
+                &*store.get_secret("aether-vault", "main").unwrap().unwrap(),
+                b"linux-oo7-secret"
+            );
+            assert!(store.delete_secret("aether-vault", "main").unwrap());
+            assert!(!store.has_secret("aether-vault", "main").unwrap());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -198,6 +219,16 @@ full avg10=6.75 avg60=3.10 avg300=1.25 total=2222222
 
         assert!(parse_proc_pressure_memory("invalid line").is_err());
         assert!(parse_proc_pressure_memory("some avg10=NaN avg60=0 avg300=0 total=0").is_err());
+
+        // Large memory limits must saturate cleanly without multiplying overflow before dividing.
+        gov.apply_memory_limit_mb(9999, u64::MAX / 2).unwrap();
+        let huge_args = gov
+            .planned_systemd_scope_args(9999, vec!["aether-renderer".into()])
+            .unwrap();
+        assert!(huge_args.iter().any(|a| a == &format!("MemoryHigh={}M", u64::MAX / 2)));
+        assert!(huge_args
+            .iter()
+            .any(|a| a == &format!("MemoryMax={}M", (u64::MAX / 2).saturating_add((u64::MAX / 2) / 4))));
     }
 
     #[test]

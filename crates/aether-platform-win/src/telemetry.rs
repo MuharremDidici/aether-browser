@@ -67,6 +67,7 @@ mod win_tel {
     use aether_platform::{GpuTelemetry, PlatformError};
     use core::ffi::c_void;
     use std::mem::size_of;
+    use std::sync::{Mutex, OnceLock};
     use windows::core::Interface;
     use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
     use windows::Win32::Graphics::Dxgi::{
@@ -75,6 +76,37 @@ mod win_tel {
     };
 
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    #[repr(C)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    struct CachedDxgiFactory(IDXGIFactory1);
+    // SAFETY: Access is serialized through a `Mutex` and DXGI factories are thread-safe COM objects.
+    unsafe impl Send for CachedDxgiFactory {}
+
+    fn cached_dxgi_factory() -> Option<&'static Mutex<CachedDxgiFactory>> {
+        static FACTORY: OnceLock<Option<Mutex<CachedDxgiFactory>>> = OnceLock::new();
+        FACTORY
+            .get_or_init(|| {
+                // SAFETY: Calls standard DXGI factory constructor returning an owned COM interface on success.
+                unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
+                    .ok()
+                    .map(|f| Mutex::new(CachedDxgiFactory(f)))
+            })
+            .as_ref()
+    }
 
     #[repr(C)]
     struct ProcessMemoryCountersEx2 {
@@ -139,16 +171,31 @@ mod win_tel {
                 return locale;
             }
         }
-        // Fallback to primary LANGID.
+        // Fallback to full 15-locale table matching `aether-core::models::settings::locale`.
         // SAFETY: `GetUserDefaultUILanguage` takes no pointers and always returns a `LANGID`.
         let lang_id = unsafe { GetUserDefaultUILanguage() };
-        match lang_id & 0x03FF {
-            0x1F => "tr-TR".to_string(),
-            0x07 => "de-DE".to_string(),
-            0x0C => "fr-FR".to_string(),
-            0x0A => "es-ES".to_string(),
-            _ => "en-US".to_string(),
+        let primary = lang_id & 0x03FF;
+        let sub = (lang_id >> 10) & 0x3F;
+        match primary {
+            0x1F => "tr-TR",
+            0x07 => "de-DE",
+            0x0C => "fr-FR",
+            0x0A => "es-ES",
+            0x01 => "ar-SA",
+            0x0D => "he-IL",
+            0x29 => "fa-IR",
+            0x11 => "ja-JP",
+            0x04 => match sub {
+                0x01 | 0x03 | 0x05 => "zh-TW",
+                _ => "zh-CN",
+            },
+            0x12 => "ko-KR",
+            0x19 => "ru-RU",
+            0x22 => "uk-UA",
+            0x15 => "pl-PL",
+            _ => "en-US",
         }
+        .to_string()
     }
 
     pub fn query_system_memory_mb() -> Result<(u64, u64), PlatformError> {
@@ -182,14 +229,33 @@ mod win_tel {
         let _guard = HandleGuard(proc_h);
 
         // SAFETY: `ProcessMemoryCountersEx2` is a plain-old-data `#[repr(C)]` struct where zero is valid.
-        let mut counters: ProcessMemoryCountersEx2 = unsafe { std::mem::zeroed() };
-        counters.cb = size_of::<ProcessMemoryCountersEx2>() as u32;
-        // SAFETY: `proc_h` is valid with query rights and `counters.cb` matches the exact struct size.
+        let mut counters_v2: ProcessMemoryCountersEx2 = unsafe { std::mem::zeroed() };
+        counters_v2.cb = size_of::<ProcessMemoryCountersEx2>() as u32;
+        // SAFETY: `proc_h` is valid with query rights and `counters_v2.cb` matches the exact struct size.
         if unsafe {
             K32GetProcessMemoryInfo(
                 proc_h,
-                std::ptr::from_mut(&mut counters).cast::<c_void>(),
-                counters.cb,
+                std::ptr::from_mut(&mut counters_v2).cast::<c_void>(),
+                counters_v2.cb,
+            )
+        } != 0
+        {
+            return Ok((
+                counters_v2.working_set_size as u64,
+                counters_v2.private_working_set_size as u64,
+            ));
+        }
+
+        // Fallback for Windows builds lacking `PROCESS_MEMORY_COUNTERS_EX2` (pre-Win11 22H2 / Win10).
+        // SAFETY: `ProcessMemoryCountersEx` is a plain-old-data `#[repr(C)]` struct where zero is valid.
+        let mut counters_ex: ProcessMemoryCountersEx = unsafe { std::mem::zeroed() };
+        counters_ex.cb = size_of::<ProcessMemoryCountersEx>() as u32;
+        // SAFETY: `proc_h` is valid with query rights and `counters_ex.cb` matches the exact struct size.
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                proc_h,
+                std::ptr::from_mut(&mut counters_ex).cast::<c_void>(),
+                counters_ex.cb,
             )
         } == 0
         {
@@ -200,14 +266,13 @@ mod win_tel {
             )));
         }
         Ok((
-            counters.working_set_size as u64,
-            counters.private_working_set_size as u64,
+            counters_ex.working_set_size as u64,
+            counters_ex.private_usage as u64,
         ))
     }
 
     pub fn query_dxgi_gpu() -> Result<GpuTelemetry, PlatformError> {
-        // SAFETY: Calls standard DXGI factory constructor returning an owned COM interface on success.
-        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        let Some(factory_mutex) = cached_dxgi_factory() else {
             return Ok(GpuTelemetry {
                 adapter_name: "Software Rasterizer".to_string(),
                 vendor_id: 0,
@@ -218,8 +283,13 @@ mod win_tel {
                 driver_version: None,
             });
         };
+        let guard = factory_mutex
+            .lock()
+            .map_err(|e| PlatformError::Internal(format!("DXGI factory mutex poisoned: {e}")))?;
+        let factory = &guard.0;
 
-        let mut best: Option<GpuTelemetry> = None;
+        let mut best_hw: Option<GpuTelemetry> = None;
+        let mut best_sw: Option<GpuTelemetry> = None;
         let mut idx = 0u32;
         // SAFETY: `factory` is a valid `IDXGIFactory1` interface; `EnumAdapters1` terminates when returning `Err`.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
@@ -262,18 +332,23 @@ mod win_tel {
                 vram_used_mb,
                 vram_total_mb,
                 hardware_accelerated: !is_sw,
-                zero_copy_scanout_active: !is_sw,
+                // DXGI adapter enumeration alone does not prove active zero-copy swapchain scanout.
+                zero_copy_scanout_active: false,
                 driver_version: None,
             };
             if !is_sw {
-                return Ok(candidate);
-            }
-            if best.is_none() {
-                best = Some(candidate);
+                let replace = best_hw
+                    .as_ref()
+                    .is_none_or(|prev| candidate.vram_total_mb > prev.vram_total_mb);
+                if replace {
+                    best_hw = Some(candidate);
+                }
+            } else if best_sw.is_none() {
+                best_sw = Some(candidate);
             }
         }
 
-        Ok(best.unwrap_or(GpuTelemetry {
+        Ok(best_hw.or(best_sw).unwrap_or(GpuTelemetry {
             adapter_name: "Software Rasterizer".to_string(),
             vendor_id: 0,
             vram_used_mb: 0,

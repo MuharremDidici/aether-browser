@@ -15,42 +15,41 @@ pub use bridge_client::{
 };
 pub use mcp::{
     dispatch_jsonrpc_line, dispatch_jsonrpc_line_with_bridge, mcp_tool_definitions, serve_stdio,
-    serve_stdio_with_bridge, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-    JSONRPC_CHECKPOINT_REQUIRED, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
+    serve_stdio_with_bridge, serve_stdio_with_reloading_bridge, JsonRpcError, JsonRpcRequest,
+    JsonRpcResponse, JSONRPC_CHECKPOINT_REQUIRED, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
     JSONRPC_METHOD_NOT_FOUND, JSONRPC_NOT_FOUND, JSONRPC_PARSE_ERROR, JSONRPC_POLICY_DENIED,
-    MCP_PROTOCOL_VERSION,
+    JSONRPC_UNAUTHORIZED, MCP_PROTOCOL_VERSION,
 };
 
 use aether_core::models::{default_workspaces, SpaceRoutingRule, TabGroup, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
+use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
 use aether_pilot::checkpoints::{
     classify_action, ActionKind, CheckpointAuthority, CheckpointGrant, RiskTier,
 };
+use aether_pilot::firewall::canonical_origin;
+pub use aether_pilot::mcp::{compute_action_target_hash, parse_external_agent_policy};
 use aether_pilot::mcp::{
     AetherCliCommand, ExternalAgentPolicy, McpCommandRouter, McpDecision, WorkspacePolicyContext,
 };
 use aether_pilot::perception::{RawAxNode, SanitizeConfig, SanitizedAxTree};
-use aether_pilot::tidy_boost::{build_tidy_payloads, RawTabMetadata, TidyTabPayload};
+pub use aether_pilot::tidy_boost::TidyGroupSummary;
+use aether_pilot::tidy_boost::{
+    build_tidy_payloads, tidy_group_color, tidy_group_display_name, RawTabMetadata, TidyTabPayload,
+};
 use args::validate_routable_url;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// Parses a workspace's configured `external_agent_policy` string into [`ExternalAgentPolicy`].
-pub fn parse_external_agent_policy(raw: &str) -> ExternalAgentPolicy {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "blocked" => ExternalAgentPolicy::Blocked,
-        "interactive" | "interactive-with-checkpoints" | "interactive_with_checkpoints" => {
-            ExternalAgentPolicy::InteractiveWithCheckpoints
-        }
-        "autonomous-localhost" | "autonomous_localhost" | "localhost" => {
-            ExternalAgentPolicy::AutonomousLocalhost
-        }
-        _ => ExternalAgentPolicy::ReadOnly,
+/// Prevents callers from downgrading the server-derived [`ActionKind`] risk tier.
+fn monotonic_action_kind(derived: ActionKind, caller_hint: Option<ActionKind>) -> ActionKind {
+    match caller_hint {
+        Some(hint) if classify_action(hint) > classify_action(derived) => hint,
+        _ => derived,
     }
 }
 
@@ -119,15 +118,6 @@ pub struct OpenUrlOutcome {
     pub effective_policy: ExternalAgentPolicy,
 }
 
-/// Group suggestion / assignment returned by `aether_tidy_tabs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TidyGroupSummary {
-    pub name: String,
-    pub color: String,
-    pub tab_ids: Vec<String>,
-}
-
 /// Result returned by `aether_tidy_tabs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,14 +127,6 @@ pub struct TidyTabsOutcome {
     #[serde(default)]
     pub groups: Vec<TidyGroupSummary>,
     pub payloads: Vec<TidyTabPayload>,
-}
-
-/// Computes the canonical 32-byte target hash used to bind [`CheckpointGrant`]s for CLI/MCP actions.
-pub fn compute_action_target_hash(target: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"aether-cli:target:v1:");
-    hasher.update(target.as_bytes());
-    hasher.finalize().into()
 }
 
 /// Stateful runtime powering both CLI commands and the JSON-RPC 2.0 MCP server.
@@ -183,6 +165,7 @@ impl CliRuntime {
     }
 
     /// Overrides the Unix clock used when verifying [`CheckpointGrant`] expiration in tests.
+    #[cfg(test)]
     pub fn set_clock_unix_for_test(&mut self, now_unix: u64) {
         self.clock_override_unix = Some(now_unix);
     }
@@ -336,7 +319,7 @@ impl CliRuntime {
             }
         };
 
-        let effective_action = action_kind.unwrap_or(ActionKind::NavigateCrossOrigin);
+        let effective_action = monotonic_action_kind(ActionKind::NavigateCrossOrigin, action_kind);
         let scope_tab_id = format!("open:{target_ws_id}");
         let target_hash = compute_action_target_hash(&canonical_url);
         let cmd = match classify_action(effective_action) {
@@ -421,8 +404,8 @@ impl CliRuntime {
 
     /// Produces privacy-preserving `{ tabId, origin, title }` tidy payloads for non-private tabs.
     ///
-    /// When `apply` is `true`, mutations are gated on [`ExternalAgentPolicy`] and require a
-    /// verified [`CheckpointGrant`] when the policy or action tier requires one.
+    /// When `apply` is `true`, every distinct workspace affected by `visible_tabs` (or `workspace_id`)
+    /// is authorized before mutating state so `ReadOnly` workspaces cannot be mutated via `None`.
     pub fn tidy_tabs(
         &mut self,
         workspace_id: Option<&str>,
@@ -432,12 +415,51 @@ impl CliRuntime {
     ) -> Result<TidyTabsOutcome, CliError> {
         let visible_tabs = self.list_tabs(workspace_id)?;
         if apply {
-            let ws_scope = workspace_id.unwrap_or("ws-default");
-            let effective_action = action_kind.unwrap_or(ActionKind::DeleteResource);
-            let scope_id = format!("tidy:{ws_scope}");
+            let effective_action = monotonic_action_kind(ActionKind::DeleteResource, action_kind);
+            let mut target_workspaces = BTreeSet::new();
+            if let Some(ws_id) = workspace_id {
+                target_workspaces.insert(ws_id.to_string());
+            } else {
+                for tab in &visible_tabs {
+                    target_workspaces.insert(tab.workspace_id.clone());
+                }
+                if target_workspaces.is_empty() {
+                    target_workspaces.insert("ws-default".to_string());
+                }
+            }
+
+            // Pre-check every distinct workspace policy so a ReadOnly/Blocked workspace fails before
+            // consuming any checkpoint grant or mutating another workspace.
+            for ws_scope in &target_workspaces {
+                if ws_scope == "ws-private" {
+                    return Err(CliError::PolicyDenied(
+                        "external agents are hard-blocked in 'ws-private'".to_string(),
+                    ));
+                }
+                let ws = self.find_workspace(ws_scope)?;
+                let ctx = policy_context_for_workspace(ws);
+                if matches!(
+                    ctx.effective_policy(),
+                    ExternalAgentPolicy::Blocked | ExternalAgentPolicy::ReadOnly
+                ) {
+                    return Err(CliError::PolicyDenied(format!(
+                        "workspace '{ws_scope}' policy {:?} forbids mutating tidy_tabs(apply=true)",
+                        ctx.effective_policy()
+                    )));
+                }
+            }
+
+            let scope_id = match workspace_id {
+                Some(ws_id) => format!("tidy:{ws_id}"),
+                None => "tidy:all".to_string(),
+            };
             let target_hash = compute_action_target_hash(&scope_id);
+            let auth_ws = workspace_id
+                .map(str::to_string)
+                .or_else(|| target_workspaces.iter().next().cloned())
+                .unwrap_or_else(|| "ws-default".to_string());
             self.authorize_workspace_command(
-                ws_scope,
+                &auth_ws,
                 &AetherCliCommand::Click {
                     tab_id: scope_id.clone(),
                     handle: "tidy".to_string(),
@@ -466,34 +488,22 @@ impl CliRuntime {
             .iter()
             .map(|t| (t.id.clone(), t.workspace_id.clone()))
             .collect();
-        let mut grouped: std::collections::BTreeMap<(String, String), Vec<String>> =
-            std::collections::BTreeMap::new();
+        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for item in &payloads {
             let ws_id = tab_ws_map
                 .get(&item.tab_id)
                 .cloned()
                 .unwrap_or_else(|| "ws-default".to_string());
-            let name = url::Url::parse(&item.origin)
-                .ok()
-                .and_then(|u| {
-                    u.host_str()
-                        .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "General".to_string());
+            let name = tidy_group_display_name(&item.origin);
             grouped
                 .entry((ws_id, name))
                 .or_default()
                 .push(item.tab_id.clone());
         }
 
-        const COLORS: &[&str] = &["indigo", "emerald", "amber", "rose", "cyan"];
         let mut groups = Vec::with_capacity(grouped.len());
         for ((ws_id, name), tab_ids) in grouped {
-            let color_idx = name.bytes().fold(0usize, |acc, b| {
-                acc.wrapping_mul(31).wrapping_add(b as usize)
-            }) % COLORS.len();
-            let color = COLORS[color_idx].to_string();
+            let color = tidy_group_color(&name).to_string();
             groups.push(TidyGroupSummary {
                 name: name.clone(),
                 color: color.clone(),
@@ -588,7 +598,11 @@ impl CliRuntime {
                 "external agents are hard-blocked on private tabs".to_string(),
             ));
         }
-        let eff_action = action_kind.unwrap_or(ActionKind::NavigateCrossOrigin);
+        let derived_action = match (canonical_origin(&tab.url), canonical_origin(&canonical)) {
+            (Ok(curr), Ok(dest)) if curr == dest => ActionKind::NavigateSameOrigin,
+            _ => ActionKind::NavigateCrossOrigin,
+        };
+        let eff_action = monotonic_action_kind(derived_action, action_kind);
         let hash = compute_action_target_hash(&canonical);
         self.authorize_workspace_command(
             &tab.workspace_id,
@@ -626,6 +640,16 @@ impl CliRuntime {
                 CliError::NotFound(format!("AX handle '{handle}' not found in tab '{tab_id}'"))
             })?
             .clone();
+        if binding
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+            || binding.role.trim().eq_ignore_ascii_case("password")
+        {
+            return Err(CliError::PolicyDenied(
+                "typing into password inputs via external agents is hard-blocked".to_string(),
+            ));
+        }
         let tab = self
             .state
             .tabs
@@ -633,7 +657,28 @@ impl CliRuntime {
             .find(|t| t.id == tab_id)
             .ok_or_else(|| CliError::NotFound(format!("tab '{tab_id}' not found")))?
             .clone();
-        let eff_action = action_kind.unwrap_or(ActionKind::ClickSafe);
+        let derived_by_input = match binding
+            .input_type
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("submit") => ActionKind::FormSubmit,
+            Some("file") => ActionKind::FileUpload,
+            Some("password") => ActionKind::LoginOAuth,
+            _ => ActionKind::ClickSafe,
+        };
+        let label_action = classify_pilot_tool_action(
+            &PilotToolCall {
+                id: "cli-click".to_string(),
+                name: "click".to_string(),
+                arguments: json!({ "handle": handle }),
+            },
+            canonical_origin(&tab.url).ok().as_deref(),
+            Some(&binding.name),
+        );
+        let derived_action = monotonic_action_kind(derived_by_input, Some(label_action));
+        let eff_action = monotonic_action_kind(derived_action, action_kind);
         self.authorize_workspace_command(
             &tab.workspace_id,
             &AetherCliCommand::Click {
@@ -670,6 +715,16 @@ impl CliRuntime {
                 CliError::NotFound(format!("AX handle '{handle}' not found in tab '{tab_id}'"))
             })?
             .clone();
+        if binding
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+            || binding.role.trim().eq_ignore_ascii_case("password")
+        {
+            return Err(CliError::PolicyDenied(
+                "typing into password inputs via external agents is hard-blocked".to_string(),
+            ));
+        }
         let tab = self
             .state
             .tabs
@@ -744,6 +799,13 @@ impl CliRuntime {
             CliCommand::TabsList { workspace_id } => {
                 let tabs = self.list_tabs(workspace_id.as_deref())?;
                 serde_json::to_value(tabs).map_err(|e| CliError::Io(e.to_string()))
+            }
+            CliCommand::Tidy {
+                workspace_id,
+                apply,
+            } => {
+                let out = self.tidy_tabs(workspace_id.as_deref(), apply, None, None)?;
+                serde_json::to_value(out).map_err(|e| CliError::Io(e.to_string()))
             }
             CliCommand::Open {
                 url,

@@ -289,14 +289,30 @@ pub struct CwsUpdateManifestEntry {
     pub codebase: String,
 }
 
-fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+fn unescape_xml_attr(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn extract_xml_attr(tag: &str, attr: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
     for quote in ['"', '\''] {
         let needle = format!("{attr}={quote}");
-        if let Some(start) = tag.find(&needle) {
-            let rest = &tag[start + needle.len()..];
-            if let Some(end) = rest.find(quote) {
-                return Some(&rest[..end]);
+        let mut search_from = 0usize;
+        while let Some(rel) = tag[search_from..].find(&needle) {
+            let abs = search_from + rel;
+            let boundary_ok = abs == 0 || bytes[abs - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let rest = &tag[abs + needle.len()..];
+                if let Some(end) = rest.find(quote) {
+                    return Some(unescape_xml_attr(&rest[..end]));
+                }
+                return None;
             }
+            search_from = abs + 1;
         }
     }
     None
@@ -327,11 +343,30 @@ pub fn parse_cws_update_manifest_xml(xml: &str) -> Vec<CwsUpdateManifestEntry> {
             ) {
                 entries.push(CwsUpdateManifestEntry {
                     app_id,
-                    version: version.to_string(),
-                    codebase: codebase.to_string(),
+                    version,
+                    codebase,
                 });
             }
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_update_manifest_enforces_attr_boundaries_and_unescapes_entities() {
+        let xml = r#"
+        <gupdate>
+          <app appid="cjpalhdlnbpafiamejdnhcphjbkeiagm">
+            <updatecheck data-version="9.9.9" codebase="https://example.com/a.crx?foo=1&amp;bar=2" version="1.2.3"/>
+          </app>
+        </gupdate>"#;
+        let entries = parse_cws_update_manifest_xml(xml);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].version, "1.2.3");
+        assert_eq!(entries[0].codebase, "https://example.com/a.crx?foo=1&bar=2");
+    }
 }

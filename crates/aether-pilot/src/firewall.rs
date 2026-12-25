@@ -319,9 +319,10 @@ impl TaintTracker {
         Ok(())
     }
 
-    /// Clears all session taint state.
+    /// Clears all session taint state and allowlisted destinations.
     pub fn reset(&mut self) {
         self.tainted_origins.clear();
+        self.allowlisted_destinations.clear();
     }
 
     /// Returns the active set of tainted origins.
@@ -422,5 +423,26 @@ mod tests {
         assert!(clean.contains("[image:single]"));
         assert!(clean.contains("[image:paren]"));
         assert!(clean.contains(r#"<img src="/safe.png">"#));
+    }
+
+    #[test]
+    fn taint_tracker_reset_clears_allowlisted_destinations() {
+        let mut tracker = TaintTracker::new();
+        tracker.mark_tainted("https://bank.example/home").unwrap();
+        tracker
+            .allow_destination("https://partner.example/api")
+            .unwrap();
+        assert!(tracker
+            .check_outbound_action("https://partner.example/post")
+            .is_ok());
+
+        tracker.reset();
+        assert!(tracker.tainted_origins().is_empty());
+
+        tracker.mark_tainted("https://mail.example/inbox").unwrap();
+        assert!(matches!(
+            tracker.check_outbound_action("https://partner.example/post"),
+            Err(FirewallViolation::CrossOriginExfiltrationBlocked { .. })
+        ));
     }
 }

@@ -17,15 +17,16 @@ pub struct ColorRgb {
 impl ColorRgb {
     /// Computes WCAG 2.1 relative luminance in `0.0..=1.0`.
     pub fn relative_luminance(self) -> f32 {
-        fn linearize(channel: u8) -> f32 {
-            let srgb = f32::from(channel) / 255.0;
-            if srgb <= 0.03928 {
+        fn linearize(channel: u8) -> f64 {
+            let srgb = f64::from(channel) / 255.0;
+            if srgb <= 0.04045 {
                 srgb / 12.92
             } else {
                 ((srgb + 0.055) / 1.055).powf(2.4)
             }
         }
-        0.2126 * linearize(self.r) + 0.7152 * linearize(self.g) + 0.0722 * linearize(self.b)
+        (0.2126 * linearize(self.r) + 0.7152 * linearize(self.g) + 0.0722 * linearize(self.b))
+            as f32
     }
 
     /// Computes WCAG 2.1 contrast ratio (`1.0..=21.0`) between two sRGB colors.
@@ -279,7 +280,9 @@ fn is_node_hidden_or_trap(node: &RawAxNode, config: &SanitizeConfig) -> bool {
     if !node.opacity.is_finite() || node.opacity < config.min_opacity {
         return true;
     }
-    if !node.bounds.width.is_finite()
+    if !node.bounds.x.is_finite()
+        || !node.bounds.y.is_finite()
+        || !node.bounds.width.is_finite()
         || !node.bounds.height.is_finite()
         || node.bounds.width < config.min_dimension_px
         || node.bounds.height < config.min_dimension_px
@@ -489,5 +492,21 @@ mod tests {
         assert!(legacy.input_type.is_none());
         assert!(legacy.href.is_none());
         assert!(legacy.form_action.is_none());
+    }
+
+    #[test]
+    fn non_finite_xy_bounds_are_stripped_and_wcag_threshold_uses_04045() {
+        let mut nan_x = sample_node();
+        nan_x.bounds.x = f32::NAN;
+        let mut inf_y = sample_node();
+        inf_y.bounds.y = f32::INFINITY;
+        let tree = SanitizedAxTree::from_raw(&[nan_x, inf_y], &SanitizeConfig::default());
+        assert_eq!(tree.stripped_count, 2);
+        assert!(tree.nodes.is_empty());
+
+        // Channel value 10 => 10/255 = 0.0392157 <= 0.04045 (exact linear branch).
+        let c = ColorRgb { r: 10, g: 10, b: 10 };
+        let expected = ((10.0_f64 / 255.0) / 12.92) as f32;
+        assert!((c.relative_luminance() - expected).abs() < 1e-6);
     }
 }

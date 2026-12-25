@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Pure-Rust, zero-OS-dependency platform trait contracts, DTOs, and portable in-memory test mocks."
 
+[features]
+test-utils = []
+
 [dependencies]
 serde.workspace = true
 zeroize.workspace = true
