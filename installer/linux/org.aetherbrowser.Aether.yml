@@ -3,7 +3,7 @@
 # manifest packages `aether` honestly without creating a misleading `aether-browser` symlink.
 #
 # Offline Cargo builds inside flatpak-builder require vendored crates placed at
-# `vendor/` plus a `.cargo/config.toml` pointing `CARGO_HOME` to `/run/build/aether/cargo`:
+# `vendor/` plus a `.cargo/config.toml` pointing `CARGO_HOME` to `/run/build/aether-cli/cargo`:
 #   cargo vendor --locked vendor
 #   mkdir -p .cargo && cargo vendor --locked vendor > .cargo/config.toml
 # Or generate `cargo-sources.json` via `flatpak-cargo-generator.py Cargo.lock` and add it to `sources`.
@@ -28,7 +28,6 @@ modules:
       - type: git
         url: https://github.com/refi64/zypak.git
         tag: v2024.01.17
-        # Verify commit SHA against upstream tag before release builds (web-sourced).
         commit: ded79a2f8a509adc21834b95a9892073d4a91fdc
 
   - name: aether-cli

@@ -97,6 +97,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (getCachedLocale(normalized)) {
         setLangState(normalized);
       } else {
+        let cancelled = false;
         void loadLocale(normalized)
           .catch(() => {
             if (normalized !== 'en' && !getCachedLocale('en')) {
@@ -105,13 +106,17 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return undefined;
           })
           .finally(() => {
-            if (langSeqRef.current === seq) {
+            if (!cancelled && langSeqRef.current === seq) {
               setLangState(normalized);
               setLocaleRevision((v) => v + 1);
             }
           });
+        return () => {
+          cancelled = true;
+        };
       }
     }
+    return undefined;
   }, [hasLoadedSettings, settingsLang, settingsDispatch]);
 
   // Keep <html lang="..." dir="..."> synchronized with the active locale

@@ -3,7 +3,7 @@ name = "aether-sync-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Self-hosted zero-knowledge E2EE Sync v2 and scrypt + AES-256-GCM pairing code-room relay server for Aether Browser"
+description = "Self-hosted zero-knowledge X25519 + scrypt/AES-256-GCM pairing relay and encrypted delta sync server for Aether Browser"
 
 [lib]
 name = "aether_sync_server"

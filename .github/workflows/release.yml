@@ -162,8 +162,7 @@ jobs:
 
       - name: Azure Artifact Sign native binary (optional)
         if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
-        # TODO(release): Pin to verified 40-char commit SHA (repo renamed to azure/artifact-signing-action in v1/v2; verify input names before migrating).
-        uses: azure/trusted-signing-action@v0
+        uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -358,8 +357,7 @@ jobs:
 
       - name: Azure Artifact Sign release executables (optional)
         if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
-        # TODO(release): Pin to verified 40-char commit SHA (repo renamed to azure/artifact-signing-action in v1/v2; verify input names before migrating).
-        uses: azure/trusted-signing-action@v0
+        uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}

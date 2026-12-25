@@ -113,7 +113,7 @@ aether-browser/
 │   ├── aether-engine-api/                    # Canonical BrowserEngineBackend, extension host traits & CompositeEngineRouter
 │   ├── aether-engine-cef/                    # Experimental CEF Chrome Runtime backend (`cef-native` optional; cws/, runtime/, bootstrap, native_bridge)
 │   ├── aether-pilot/                         # lib (PilotSlot), agent_loop, checkpoints, expeditions, firewall, mcp, memory, perception, policy, rag, scheduler, skills, tidy_boost
-│   ├── aether-sync-server/                   # Self-hosted Sync v2 & opaque pairing code-room server (http_proto, namespace, pairing, storage)
+│   ├── aether-sync-server/                   # Self-hosted Sync v2 & zero-knowledge X25519 pairing relay (opaque room capability token) (http_proto, namespace, pairing, storage)
 │   ├── aether-cli/                           # Standalone `aether` CLI & stdio MCP server (args, bridge_client, lib, main, mcp)
 │   └── aether-chrome-gpui/                   # [EXCLUDED, edition 2024] Standalone experimental GPUI outer chrome prototype
 ├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER)

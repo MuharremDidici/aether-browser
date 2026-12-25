@@ -4,7 +4,8 @@ import path from 'node:path';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
+import { DEFAULT_NTP_WIDGETS, DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
+import { DESIGN_TOKENS } from '@shared/generatedTokens';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   BrowserSettings,
@@ -43,6 +44,7 @@ import { VerticalFoldersSection } from '../src/renderer/src/components/chrome/ve
 import type { VerticalTabRowSharedProps } from '../src/renderer/src/components/chrome/vertical-tabs/types';
 import { useVerticalTabResize } from '../src/renderer/src/components/chrome/vertical-tabs/useVerticalTabResize';
 import { OnboardingModal } from '../src/renderer/src/components/OnboardingModal';
+import { ThemeAppearanceSection } from '../src/renderer/src/components/settings/ThemeAppearanceSection';
 import { ClearDataModal } from '../src/renderer/src/components/ClearDataModal';
 import { FullscreenChromeOverlay } from '../src/renderer/src/shell/FullscreenChromeOverlay';
 import { ShellOverlaysLayer } from '../src/renderer/src/shell/ShellOverlaysLayer';
@@ -814,5 +816,136 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
         expect(deadKey in dict, `locale ${loc} must not contain pruned key ${deadKey}`).toBe(false);
       }
     }
+  });
+
+  it('15. UI-01: all 11 themes pass WCAG 1.4.11 (>= 3.0) for switchTrackOff across 6 surfaces and switchThumbOff/switchTrackOff', () => {
+    const srgbToLinear = (channel: number): number => {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const relativeLuminance = (hex: string): number => {
+      const clean = hex.trim().replace(/^#/, '');
+      expect(clean).toMatch(/^[0-9a-f]{6}$/i);
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+    };
+    const contrastRatio = (a: string, b: string): number => {
+      const l1 = relativeLuminance(a);
+      const l2 = relativeLuminance(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const surfaces = [
+      'bg',
+      'surface',
+      'tonalTile',
+      'elevated',
+      'tonalSurfaceHigh',
+      'tonalSurfaceHighest',
+    ] as const;
+
+    const themeEntries = Object.entries(DESIGN_TOKENS.themes);
+    expect(themeEntries).toHaveLength(11);
+
+    for (const [themeName, tokens] of themeEntries) {
+      for (const surfaceKey of surfaces) {
+        const ratio = contrastRatio(tokens.switchTrackOff, tokens[surfaceKey]);
+        expect(
+          ratio,
+          `${themeName}: switchTrackOff (${tokens.switchTrackOff}) vs ${surfaceKey} (${tokens[surfaceKey]}) = ${ratio.toFixed(2)}:1`
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+      const thumbRatio = contrastRatio(tokens.switchThumbOff, tokens.switchTrackOff);
+      expect(
+        thumbRatio,
+        `${themeName}: switchThumbOff (${tokens.switchThumbOff}) vs switchTrackOff (${tokens.switchTrackOff}) = ${thumbRatio.toFixed(2)}:1`
+      ).toBeGreaterThanOrEqual(3.0);
+    }
+  });
+
+  it('16. UI-04: ThemeAppearanceSection flushes pending debounced studioPalette update on unmount', async () => {
+    const api = createPreviewFallbackAPI();
+    const updateSpy = vi.spyOn(api.settings, 'update').mockResolvedValue(DEFAULT_SETTINGS);
+    const onUpdateNtpWidgets = vi.fn(async () => {});
+
+    const { unmount } = render(
+      <TestShell api={api}>
+        <ThemeAppearanceSection
+          ntpWidgets={DEFAULT_NTP_WIDGETS}
+          onUpdateNtpWidgets={onUpdateNtpWidgets}
+        />
+      </TestShell>
+    );
+
+    const hueSlider = screen.getByRole('slider', {
+      name: translateCached('en', 'studio.hue'),
+    });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(hueSlider, { target: { value: '210' } });
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      unmount();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledWith({
+        studioPalette: expect.objectContaining({
+          customOklch: true,
+          hue: 210,
+        }),
+      });
+
+      // Advancing past the debounce interval must not double-flush.
+      vi.advanceTimersByTime(300);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('17. UI-17: OnboardingModal shows role="alert" error banner and Retry when importer.detect() rejects', async () => {
+    const api = createPreviewFallbackAPI();
+    const detectSpy = vi
+      .spyOn(api.importer, 'detect')
+      .mockRejectedValueOnce(new Error('Profile scan failed'))
+      .mockResolvedValueOnce([
+        {
+          id: 'firefox',
+          name: 'Firefox',
+          profilePath: 'C:\\Users\\Demo\\Firefox\\default',
+          hasBookmarks: true,
+          hasHistory: false,
+          hasPasswords: false,
+          bookmarkCountEstimate: 8,
+          historyCountEstimate: 0,
+        },
+      ]);
+
+    render(
+      <TestShell api={api}>
+        <OnboardingModal isOpen />
+      </TestShell>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'onboarding.next') }));
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'onboarding.next') }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(translateCached('en', 'common.actionFailed'));
+    expect(screen.queryByText(translateCached('en', 'importer.noneFound'))).toBeNull();
+    expect(detectSpy).toHaveBeenCalledTimes(1);
+
+    const retryBtn = screen.getByRole('button', {
+      name: translateCached('en', 'onboarding.importRetry'),
+    });
+    await act(async () => {
+      fireEvent.click(retryBtn);
+    });
+
+    expect(detectSpy).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Firefox')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
