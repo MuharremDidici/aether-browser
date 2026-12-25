@@ -1,4 +1,4 @@
-# Aether Browser — AI Mimarisi ve Uygulama Yol Haritası (Faz 1 → Faz 4)
+# Aether Browser — AI Mimarisi ve Uygulama Yol Haritası (Faz 1 → Faz 4 · v4.6.1)
 
 Bu belge, Aether Browser'ın çift duruşlu (**Pure / Assist / Pilot**) yapay zekâ ve otonom tarayıcı ajanı mimarisini Faz 1'den Faz 4'e kadar tanımlar. Her faz; somut veri modellerini, IPC sözleşmelerini, crate sınırlarını, güvenlik güven sınırlarını, dosya sahiplik haritasını ve CI kabul kriterlerini içerir.
 
@@ -23,7 +23,7 @@ flowchart TD
     UI["Renderer UI (React / Vite)"]
     OMNI["Omnibox (@ai / /ai) ve AiAssistantPanel"]
     CTX["Native WebView2 Context Menu (context_menu.rs)"]
-    IPC["Tauri / WebView2 IPC Katmani (ipc_media_ai, ipc_v4, ipc_tabs)"]
+    IPC["WebView2 IPC Katmani (ipc_media_ai, ipc_v4, ipc_tabs)"]
     CORE["BrowserEngine (crates/aether-app)"]
     PILOT["PilotSlot (crates/aether-pilot)"]
     FW["4-Katmanli PromptInjectionFirewall"]
@@ -211,7 +211,7 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 - **Kapsam**:
   1. **Gerçek `Aether Work` (`aether://work`)**:
-     - `crates/aether-pilot/src/expeditions.rs` içindeki `ExpeditionManager` (`ws-pilot-<id>` izole konteynerleri, sert `max_steps`, `pause_for_checkpoint`, `resume`, `cancel_all`) canlı tarayıcı sekmelerine bağlanır.
+     - `crates/aether-pilot/src/expeditions.rs` içindeki `ExpeditionManager` (`ws-pilot-<id>` izole konteynerleri, sert `max_steps`, `cancel_all`) canlı tarayıcı sekmelerine bağlanır.
      - `WorkCanvasBuilder` (`ComparisonRow`, `ComparisonCell`, `SourceCitation`) çok sekmeli araştırma sonuçlarını tıklanabilir kaynak çipleriyle `aether://work` sayfasına ve GFM Markdown dışa aktarımına (`to_markdown`) dönüştürür.
   2. **Tekrar Kullanılabilir Skills / Workflows**:
      - Bildirimsel (declarative) JSON/TOML tanımlı çok adımlı şablonlar (örn. "fiyat karşılaştır", "PR incele", "döküman özetle").

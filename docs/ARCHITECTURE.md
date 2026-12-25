@@ -1,9 +1,9 @@
 # Aether Browser — System Architecture
 
-**Version:** 4.5.0  
-**Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
+**Version:** 4.6.1  
+**Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `x25519-dalek` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` [optional `extensions-pkg`] · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
 **Chrome UI Stack:** Unified Single-Engine WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, DWM Mica/Acrylic)  
-**Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development
+**Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development; `aether-chrome-gpui` (edition 2024) is standalone/excluded from the default Cargo workspace
 
 ---
 
@@ -61,7 +61,7 @@ flowchart TB
 ### Core Architectural Pillars
 1. **Unified `SharedTabEnvManager` & Lean `aether-shell-native`:**
    - `SharedTabEnvManager` hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` custom scheme registered **only** on `direct_env`, `SetIsReputationCheckingRequired(false)`) alongside workspace web tabs inside `direct_env` (`--enable-quic`), plus a lazy `tunneled_env` instantiated only when needed.
-   - **4-Layer Chrome Isolation:** `aether-chrome://*` resource filtering, `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach exclusively to `chrome_webview`. Web tabs are blocked from navigating or requesting `aether-chrome:` / `aether-chrome.localhost` (`403 Forbidden`).
+   - **4-Layer Chrome Isolation:** `aether-chrome://*` resource filtering, `FrameNavigationStarting` allow-list guards (both `chrome_webview` and web tabs), `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach exclusively to `chrome_webview`. Web tabs are blocked from navigating or requesting `aether-chrome:` / `aether-chrome.localhost` (`403 Forbidden`). Release builds remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` at startup (`main.rs`) and pass `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
    - `aether-shell-native` handles Win32 DWM Mica/Acrylic/Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy`), `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds (`compute_split_bounds_n`).
 2. **2-Engine `aether-shield`, CNAME Uncloaking & `BounceTracker`:**
    - Compiles **2** `adblock::Engine` instances (`content_engine` + `malware_engine`) alongside **`tracker_rule_hashes`** and **`annoyance_rule_hashes`** for per-category toggling without duplicating full engines.
@@ -71,19 +71,20 @@ flowchart TB
 3. **Lazy `aether-tunnel` + Per-Workspace `WorkspaceLaneRouter`:**
    - Zero background threads when `TunnelMode::Off` via `TunnelManager::start_lazy_off_with_preferred_port`.
    - `arti-client 0.49` (default feature `tor`) powers embedded Arti Tor with bridges, exit country, circuit rotation, Ephemeral Private Tor, and `.onion` v3 strictly gated to `TunnelMode::Tor`.
-   - **`WorkspaceLaneRouter`** is shared inside `ProxySharedState`, extracting `ws-<id>` from the single `Proxy-Authorization` header to enforce per-workspace policies (`direct`, `doh3-only`, `dpi-ech-bypass`, `tor`, `wire-guard`, `custom-proxy`), custom upstream proxies, and workspace-prefixed Tor first-party isolation keys.
+   - **`WorkspaceLaneRouter`** is shared inside `ProxySharedState`, extracting `ws-<id>` from the single `Proxy-Authorization` header to enforce per-workspace policies (`direct`, `doh3-only`, `dpi-ech-bypass`, `tor`, `custom-proxy`; `wire-guard` is unimplemented and rejected by `validate_workspace_route_mode`), custom upstream proxies, and composite **`(workspace_id, etld1)`** Tor isolation keys (`composite_isolation_key`, honoring per-workspace `tor_exit_country` overrides).
 4. **Vault v4 & Windows Hello v2:**
    - `aether-vault` (`VAULT_VERSION_V4`) extends encrypted storage beyond passwords/TOTP/cards/addresses to **Passkeys** (`ES256`/`EdDSA`), **SSH Keys** (`Ed25519`/`P-256` generate/import/sign), and **Workspace API/Env Secrets** (`.env` export), all encrypted with per-entry AES-256-GCM + domain-separated AAD, `scrypt` (`log_n = 17` prod / `12` test), whole-vault HMAC-SHA256, and `zeroize`.
-   - `vault_hello.rs` wraps unlock payloads using TPM-CNG (`MS_PLATFORM_CRYPTO_PROVIDER` RSA-2048 OAEP) with DPAPI fallback and CredUI `EqualSid` verification.
+   - `vault_hello.rs` wraps unlock payloads using TPM-CNG (`MS_PLATFORM_CRYPTO_PROVIDER` RSA-2048 OAEP) with DPAPI fallback and CredUI `EqualSid` verification. `vault.devicekey.json` v2 authenticates `require_verify_on_reveal` and `require_hardware_hello` inside the DPAPI-sealed payload and enforces `requireVerifyOnReveal` across `vault:get`, `vault:totp`, `vault:get-card`, `vault:ssh-sign`, `vault:api-secrets-get`, `vault:api-secrets-export-env`, and `vault:autofill-inline` (`kind == "card"`).
 5. **Multi-Tier E2EE Sync (`crates/aether-core/src/sync/`, `aether-sync-server`, `workers/sync-relay`):**
-   - Local `.aethersync` bundles, **Tier 1 Sync v2 Relay** (`SyncRelayV2Client` speaking the wire protocol of `aether-sync-server` and Cloudflare Workers + R2/D1 `workers/sync-relay` with honest E2EE pairing code-room key transfer using `scrypt + AES-256-GCM`, delta push/pull, checkpoint ETag CAS, and Send-Tab inbox), **Tier 2 BYOC** (`ByocFsTransport` folder + **`ByocWebDavTransport`** with DPAPI-sealed auth), and **Tier 3 BYOS HTTPS** (`ETag`/`If-Match` + SSRF DNS pinning).
+   - Local `.aethersync` bundles, **Tier 1 Sync v2 Relay** (`SyncRelayV2Client` speaking the wire protocol of `aether-sync-server` and Cloudflare Workers + R2/D1 `workers/sync-relay` with **ephemeral X25519 DH + client-only 80-bit `pairing_secret`** pairing authenticated via opaque `roomToken` / `X-Pairing-Token`, paginated delta push/pull, safe `X-Compacted-Through-Seq` checkpoint ETag CAS, and broadcast-preserving Send-Tab inbox), **Tier 2 BYOC** (`ByocFsTransport` folder + **`ByocWebDavTransport`** with DPAPI-sealed auth), and **Tier 3 BYOS HTTPS** (`ETag`/`If-Match` + SSRF DNS pinning). `sync_v2_byoc.json` is sealed with DPAPI (`AETHERSYNCBYOC1:`) and wiped with `sync.state.json` and `sync_tier.json` on `sync:disconnect` and Panic Burn (`wipe_sync_state`).
 6. **Dual-Posture `PilotSlot`, Faz 1–4 AI Stack & Live Named Pipe MCP Bridge:**
    - `PilotSlot` guarantees zero heap allocation, zero background threads, zero pipes/sockets, zero RAG memory, and zero mic handles in `Pure`; `AppRuntime::sync_mcp_bridge_for_posture` starts `mcp_bridge` only in `Assist`/`Pilot`, and downgrade to `Pure` cancels work expeditions, stops scheduled tasks, clears `HybridRagIndex`, calls `shutdown_voice_on_pure()`, resets `taint_tracker`, disables `AI_CONTEXT_MENU_ENABLED`, and tears down the bridge.
    - **Faz 1–4 Modules:** Multi-tab spotlighted DOM + `MemoryStore` + `ai:rewrite-selection` + Omnibox `@ai` / `/ai` + native context menu AI actions (Faz 1); multi-provider native tool-calling ReAct loop (`agent_loop.rs`, `pilot_runner.rs`) with live `build_verify_handle_script` TOCTOU (Faz 2); isolated `Aether Work` (`expeditions.rs`, `work_orchestrator.rs`, `aether://work`), declarative `skills.rs`, and zero-disk-write CDP viewport multimodal vision (`cdp/capture.rs`, Layer-2 local-only gated) (Faz 3); offline `HybridRagIndex` (BM25 + 64-dim `i8` vectors + RRF, `rag.rs` / `rag_manager.rs`), opt-in local Whisper (`voice_local.rs`, zero cloud audio upload), `UnifiedActionPolicy` (`policy.rs`), and `BoundedScheduler` (`scheduler.rs` / `task_scheduler.rs`, headless Tier 2/3 auto-pause to `PausedForCheckpoint`) (Faz 4).
    - `mcp_bridge.rs` exposes a local Named Pipe (`\\.\pipe\aether-mcp-<16hex>`, user-only DACL, `PIPE_REJECT_REMOTE_CLIENTS`) / Unix socket authenticated by a 256-bit CSPRNG bearer token written atomically to owner-only `<data_dir>/mcp-bridge.json`. Dispatches `UserEvent::McpBridgeRequest` to `BrowserEngine::handle_mcp_bridge_command(...)` covering **9 MCP tools** with `UnifiedActionPolicy` / `ExternalAgentPolicy`, `CheckpointAuthority`, and `dom_node_hash` TOCTOU enforcement.
 7. **Workspace Hardening, PWA Launcher & Extensions:**
    - Strict fail-closed biometric workspace unlock (`bypassForTest` gated behind `#[cfg(test)]` only; Vault master-password fallback when OS Hello is unavailable), validated `externalAgentPolicy` per-workspace CRUD, `SpaceRouteBehavior::Ask` floating confirmation prompt, and Windows Start Menu `.lnk` PWA shortcuts (`pwa_launcher.rs`) + `--app`/`--pwa`/`--workspace` standalone launch.
-   - Extensions unpack via pure-Rust zip-slip-safe extractor (`64 MB` / `2,048` files) and verify **CRX2/CRX3 cryptographic signatures** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match) in `webview2_hooks/extensions/crx.rs` before WebView2 `AddBrowserExtension` registration.
+   - Extensions unpack via shared **`aether_core::extensions_pkg`** (optional `extensions-pkg` feature on `aether-core`, zip-slip-safe extractor with `64 MB` / `2,048` file caps) and verify **CRX2/CRX3 cryptographic signatures** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519`, multi-proof `any()` match on `SignedData.crx_id`, strict RFC 5480 P-256 parsing) before WebView2 `AddBrowserExtension` registration.
+   - Live Folders (`browser/live_folders.rs`, `folders:refresh-live`) and PWA manifest inspection (`pwa:inspect-manifest` in `ipc_v4/boost_pwa_mods.rs`) perform deferred SSRF-safe HTTPS fetches with DNS pinning (`redirects(0)`, byte caps, XML entity/DOCTYPE rejection).
 
 ---
 
@@ -91,7 +92,7 @@ flowchart TB
 
 ```text
 aether-browser/
-├── Cargo.toml                                # Workspace root (v4.5.0, 14 members + 1 excluded)
+├── Cargo.toml                                # Workspace root (v4.6.1, 14 members + 1 excluded)
 ├── LICENSE                                   # MIT License
 ├── vite.config.ts                            # Pure Vite 6 build -> out/renderer/
 ├── crates/
@@ -114,15 +115,15 @@ aether-browser/
 │   ├── aether-pilot/                         # lib (PilotSlot), agent_loop, checkpoints, expeditions, firewall, mcp, memory, perception, policy, rag, scheduler, skills, tidy_boost
 │   ├── aether-sync-server/                   # Self-hosted Sync v2 & opaque pairing code-room server (http_proto, namespace, pairing, storage)
 │   ├── aether-cli/                           # Standalone `aether` CLI & stdio MCP server (args, bridge_client, lib, main, mcp)
-│   └── aether-chrome-gpui/                   # [EXCLUDED] Standalone experimental GPUI outer chrome prototype
+│   └── aether-chrome-gpui/                   # [EXCLUDED, edition 2024] Standalone experimental GPUI outer chrome prototype
 ├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER)
 ├── installer/linux/                          # Experimental AppImage/Flatpak packaging scripts & desktop/metainfo
 ├── fuzz/                                     # 4 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                               # Canonical TS types, IPC channels/events/api (`APP_VERSION` 4.5.0)
+│   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.1)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
-├── tests/                                    # 62 Vitest test files (482 tests)
+├── tests/                                    # 68 Vitest test files (529 passed, 2 skipped)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
 
@@ -130,11 +131,12 @@ aether-browser/
 - **Windows 10/11 `x64`:** Full primary target.
 - **Linux (`aether-platform-linux`, `.github/workflows/linux-ci.yml`, `installer/linux/`):** Experimental/in-development. Linux CI verifies format, tests, and Clippy across the 12 Linux-portable crates (`aether-core`, `aether-shield`, `aether-vault`, `aether-tunnel`, `aether-platform`, `aether-platform-linux`, `aether-engine-api`, `aether-engine-cef`, `aether-pilot`, `aether-shell-native`, `aether-sync-server`, `aether-cli`).
 - **CEF (`aether-engine-cef`):** Experimental/in-development optional backend (`--features aether-app/cef`).
+- **`aether-chrome-gpui`:** Standalone experimental GPUI prototype (`edition = "2024"`), excluded from the default Cargo workspace and without a workspace lockfile.
 - **macOS / iOS / iPadOS / Android:** Not yet supported.
 
 ---
 
-## 3. IPC Architecture & Newly Wired v4.5.0 Channels
+## 3. IPC Architecture & Current v4.6.1 Channels
 
 ### 3.1 Renderer ↔ Rust Transport (`window.ipc` JSON-RPC)
 - **Request:** `nativeTransport/*` sends `window.ipc.postMessage(JSON.stringify({ id, channel, args }))` exclusively from `chrome_webview` (`aether-chrome://localhost`).
@@ -142,7 +144,7 @@ aether-browser/
 - **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-metrics-updated`, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
 - **Preview Fallback:** Outside WebView2, `previewFallback/*` supplies matching mock implementations for `pnpm dev` and Vitest.
 
-### 3.2 Key IPC Domains (Including v4.5.0 Additions)
+### 3.2 Key IPC Domains (Including v4.6.1 Additions)
 | Domain | Key Channels |
 | :--- | :--- |
 | `app:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:{get-state,check,download,install-and-restart}` |
@@ -153,7 +155,7 @@ aether-browser/
 | `vault:*` | Session/Hello/passwords/cards/addresses/TOTP/HIBP, **`vault:passkeys-{list,create,delete}`**, **`vault:ssh-{list,generate,import,sign,delete}`**, **`vault:api-secrets-{list,save,get,export-env,delete}`** |
 | `sync:*` | `sync:{get-status,setup-key,configure,export-bundle,import-bundle,run-now,disconnect,create-pairing,join-pairing,set-tier,byoc-sync-now}`, **`sync:send-tab`**, **`sync:poll-sent-tabs`** |
 | `pilot:*` / `ai:*` / `work:*` / `rag:*` / `voice:*` | `pilot:{status,set-posture,tidy-tabs,generate-boost,checkpoint-approve,checkpoint-reject,memory-*,run-start,run-cancel,run-status,skills-*,tasks-*}`, `ai:{chat,chat-stream,summarize-tab,rewrite-selection,capture-tab-screenshot,list-models,cancel}`, `work:{expedition-start,expedition-cancel,canvas-get,canvas-export-md}`, `rag:{search,reindex,clear}`, `voice:{start,stop,status,model-download}` |
-| `pwa:*` / `extensions:*` | `pwa:{inspect-manifest,install-app,launch-app,remove-app}` (returning `shortcutPath`), `extensions:*` (CRX2/CRX3 verified install/manage/remove) |
+| `pwa:*` / `extensions:*` / `folders:*` | `pwa:{list,inspect-manifest,install-app,launch-app,remove-app}` (unwrapped `PwaManifestSummary | null` on inspect, `shortcutPath` on install), `folders:{upsert,delete,refresh-live}` (SSRF-safe HTTPS `liveItems`), `extensions:*` (shared `aether_core::extensions_pkg` CRX2/CRX3 verified install/manage/remove) |
 
 ### 3.3 Live MCP Bridge (`mcp_bridge.rs` ↔ `aether-cli`)
 ```mermaid
@@ -191,7 +193,7 @@ All state resides under `%APPDATA%\AetherBrowser\` managed by `aether-core::stor
 | `vault.enc.json` | `aether-vault` | **AES-256-GCM Encrypted (v4)** — Passwords, TOTP, Cards (`card:` AAD), Addresses (`address:` AAD), Passkeys (`ES256`/`EdDSA`), SSH Keys (`Ed25519`/`P-256`), Workspace API/Env Secrets; whole-vault HMAC-SHA256; NTFS user-only DACL |
 | `vault.hello.json` | `aether-app` | Windows Hello v2 (`tpm-cng` RSA-2048 OAEP or `dpapi-fallback`) |
 | `vault.lockout.json` + local pepper | `aether-vault` | Lockout counter MAC bound to DPAPI-sealed pepper + vault header tag |
-| `sync` state & tier config | `aether-core` / `aether-app` | DPAPI-sealed root key, bearer token, WebDAV password/token, relay cursors (`relayLastDeltaSeq`, `relayCheckpointEtag`, `relayLastSendTabSeq`), CRDT tombstones |
+| `sync.state.json`, `sync_tier.json`, `sync_v2_byoc.json` | `aether-core` / `aether-app` | DPAPI-sealed root key, bearer token, pending X25519 pairing secrets (`roomToken`, `pairingSecret`, `skA`), WebDAV password/token, DPAPI-sealed `sync_v2_byoc.json` (`AETHERSYNCBYOC1:`), relay cursors (`relayLastDeltaSeq`, `relayCheckpointEtag`, `relayLastSendTabSeq`), CRDT tombstones; all three wiped on `sync:disconnect` / Panic Burn |
 | `pilot_memory.json`, `pilot_skills.json`, `pilot_tasks.json`, `pilot_rag_index.json` | `aether-pilot` / `aether-app` | Atomic owner-only hardened JSON stores; `pilot_rag_index.json` excludes private/forgetful/`strict_isolation` records; cleared/stopped on `Pure` downgrade (`voice-models/` stores opt-in local Whisper weights only when explicitly downloaded) |
 | `mcp-bridge.json` | `aether-app` | Owner-only hardened discovery file (`version`, `pipePath`, 256-bit `token`, `pid`, `dataDir`, `createdAtMs`); removed on `Pure` downgrade / exit |
 | `filter_lists/` & snapshot cache | `aether-shield` | Cached community filter lists + warm binary engine snapshot |

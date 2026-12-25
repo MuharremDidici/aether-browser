@@ -1,5 +1,7 @@
 # Aether Browser — Tasarım, UX ve Mimari Adli Denetim Raporu
 
+> **v4.6.1 Güncel Durum Notu:** Bu belgenin Bölüm 1–8 içeriği ilk adli denetimin tarihsel anlık görüntüsüdür. Bölüm 9'da belgelendiği üzere **`src/shared/design-tokens.json` artık aktif tek kaynaktır**: `scripts/sync-design-tokens.mjs` betiği `src/shared/generatedTokens.ts` çıktısını üretir ve `pnpm run tokens:check` (`classicCompactTitlebarHeight` dahil) senkronizasyonu CI'da doğrular. Varsayılan vurgu rengi `'cobalt'`, `ECO_MODE_PRESETS['ultra-eco']` (`hardwareAcceleration: true`, `trySuspendDelaySecs: 5`, `reduceMotion: true`) ve 11 ölü i18n anahtarının 8 dilden temizliği v4.6.1'de tamamlanmıştır.
+
 **Kapsam:** Üretim renderer arayüzü (`src/renderer/src/`), tasarım token zinciri (`src/shared/design-tokens.json`, `tailwind.config.js`, `src/renderer/src/index.css`, `src/renderer/src/utils/theme.ts`), ana kabuk ekran görüntüsü (`tabLayout='vertical'`, `chromeStyle='spatial'`, çerçeveli/büyütülmemiş pencere, sağ ray açık) ve native kabuk bağlantı sınırları (`crates/aether-app/Cargo.toml`).
 
 **Yöntem ve Kapsam Notu:** Aşağıdaki sayısal metrikler farklı denetim katmanlarından elde edilmiştir ve kapsadığı dosya kümeleri birbirinden farklıdır; karşılaştırma yaparken kapsam farkı dikkate alınmalıdır:
@@ -18,7 +20,7 @@
 
 | Değerlendirme Ekseni | Puan (0–10) | Kısa Kanıt Özeti |
 | :--- | :---: | :--- |
-| **Tasarım Mimarisi & Token Sistemi** | **5.8 / 10** | Sıfır blur ve güçlü baz kontrast; ancak `design-tokens.json` tamamen kopuk (0 tüketici), `chrome-*` / `tonal-*` çift sözlüğü parçalı, 1.981 arbitrary `text-[Npx]`, 4 somut runtime/tema hatası |
+| **Tasarım Mimarisi & Token Sistemi** | **5.8 / 10** | Sıfır blur ve güçlü baz kontrast; ilk denetim anlık görüntüsünde `design-tokens.json` kopuktu *(güncel v4.6.1: `scripts/sync-design-tokens.mjs` üzerinden aktif)*, `chrome-*` / `tonal-*` çift sözlüğü parçalı, 1.981 arbitrary `text-[Npx]`, 4 somut runtime/tema hatası |
 | **Görsel Modernlik & Zanaatkârlık** | **7.4 / 10** | Yerel `Inter Variable` + `JetBrains Mono Variable`, OpenType ayarları, `0` `backdrop-blur`, `0` `transition-all`, 8 dil RTL ve sakin obsidian kabuk; puan kıranlar: orantısız omnibox boşluğu, 986 adet `11px` tavanı ve mekanik micro-header tekrarı |
 | **UX / Ergonomi & Bilgi Mimarisi** | **5.5 / 10** | Altyapı (`CommandPalette`, kısayollar, inset/cutout) güçlü; ancak varsayılan kabukta 3'lü kimlik çatışması, 320px/680px krom kaybı, ~660px boş üst şerit, bağlamsız `49`, zayıf aktif sekme kontrastı ve 3–5x mükerrer navigasyon var |
 | **Tasarım Bütünlüğü (Yüzeyler Arası)** | **6.4 / 10** | 16/16 ana/dış popover `AnchoredPopover` üzerinde; fakat uygulama içinde 4 ayrı görsel dönem (A/B/C/D), 8 popover genişliği, 3 başlık ikonu kalıbı, 3 toggle mekanizması, `VaultHeader` istisnası ve sabit İngilizce metin kaçakları mevcut |
@@ -40,7 +42,7 @@ Bu denetimde en yüksek kaldıraçlı gerçek şudur: **sıfırdan yeniden tasar
 flowchart LR
   subgraph Current["Mevcut Durum (Parçalı 3 Taraflı Kabuk ve Kopuk Token Zinciri)"]
     direction TB
-    T0["design-tokens.json (0 tüketici, ölü belge)"]
+    T0["design-tokens.json (ilk denetimde kopuk; v4.6.1'de aktif)"]
     T1["index.css (2.167 satır) + theme.ts (985 satır)"]
     T2["tailwind.config.js (12/13 tonal sınıfı ölü, textColor.accent gölgeli)"]
     T1 --> S1["Sol Dikey Çubuk (chrome-* / rounded-xl / 244px)"]
@@ -122,7 +124,7 @@ Hesaplama gerçek sabitlere dayanır: sol dış boşluk `8px` + varsayılan dike
 
 ### 3.1 Token Zinciri Kopuklukları (`design-tokens.json` → `index.css` → `tailwind.config.js` → `theme.ts`)
 
-1. **Tek kaynak yanılsaması (`0` tüketici):** `src/shared/design-tokens.json` (v4.5.1, `description` alanında React/Tailwind ve Rust arasında kanonik kaynak olarak tanımlı) `src/`, `scripts/`, `package.json`, `crates/*/src` ve testlerde **hiçbir yerde import veya codegen edilmiyor**. 11 tema ve layout ölçüleri `src/renderer/src/index.css` (2.167 satır) ve `src/renderer/src/utils/theme.ts` (985 satır) içinde elle çoğaltılmış durumda.
+1. **Tek kaynak yanılsaması *(tarihsel — v4.6.1'de `scripts/sync-design-tokens.mjs` ile aktif hale getirildi)*:** İlk denetim anında `src/shared/design-tokens.json` hiçbir yerde tüketilmiyordu; v4.6.1 itibarıyla `scripts/sync-design-tokens.mjs` ve `src/shared/generatedTokens.ts` üzerinden aktif codegen ve `pnpm run tokens:check` doğrulaması çalışmaktadır. *(Aşağıdaki satır sayıları ve drift notları ilk denetimin tarihsel kaydıdır.)*
 2. **Ölçü sapması kanıtı:** `src/shared/design-tokens.json:33` satırında `"verticalRailCollapsedWidth": 52` yazarken, gerçek bileşen `src/renderer/src/components/VerticalTabBar.tsx:362` satırında `w-14` (`56px`) kullanıyor.
 3. **JSON'da eksik katmanlar:** Ortak 17 temel anahtarda (`bg`, `surface`, `text` vb.) 11 temanın tamamı uyumlu olsa da `--aether-tonal-*`, `--aether-accent-text`, `--aether-sidebar-bg`, `--aether-border(-strong)`, `--aether-shadow-*`, `*-bg`/`*-border` semantik tonları, `--aether-switch-*`, `--reader-*` ve hareket tokenları (`--aether-dur-*`, `--aether-ease-*`) JSON'da hiç tanımlı değil.
 4. **`index.css` tema blok eksikleri:**
@@ -499,10 +501,10 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
 | `npm run tokens:check` | Tasarım token senkronizasyonu | **exit `0`** |
 | `npm run typecheck` (4 tsconfig) | Web, Test, Node, `workers/sync-relay` | **exit `0`** |
 | Vite üretim derlemesi (`build:renderer`) | Renderer paketi | **`0` uyarı** |
-| Test paketi (`npm test`) | Tüm Vitest dosyaları | **`66/66` dosya · `509` geçti, `2` atlandı** *(`test:build` **`3/3`** geçti)* |
+| Test paketi (`pnpm run test`) | Tüm Vitest dosyaları | **`68/68` dosya · `529` geçti, `2` atlandı** *(v4.6.1 Wave 3 QA)* |
 
 ### 9.4 Görsel Doğrulama ve Ortam Notları
 
 - **Üst-orta turuncu şerit (`y=0..3px`):** Ekran görüntülerinde pencere üst kenarında görünen sıcak/turuncu çizgi kullanıcının sistemindeki başka bir uygulamaya aittir; Aether Browser ile ilgisizdir.
 - **Dar pencere taşma düzeltmesi (`1225x835`):** Dar pencere genişliğinde üst çubuk çakışmasını gideren responsive ızgara düzeltmesi kullanıcı tarafından temiz olarak doğrulanmıştır.
-- **v4.6.0 Kapanış Durumu:** Önceki raporda açık bırakılan `.bg-accent-soft/40|/50|/60` `color-mix` uyumu, ölü `--mod-chrome-density` / `--mod-accent-override` tanımları, `downloadIcons.tsx` token uyumu ve tüm büyük renderer bileşenlerinin `< 900` satır altına bölünmesi Wave 1–2 kapsamında tamamen kapatılmıştır. *(Bölüm 3 ve 8'deki ilk denetim bulguları tarihsel başlangıç anlık görüntüsüdür.)*
+- **v4.6.1 Kapanış Durumu:** Önceki raporda açık bırakılan `.bg-accent-soft/40|/50|/60` `color-mix` uyumu, ölü `--mod-chrome-density` / `--mod-accent-override` tanımları, `downloadIcons.tsx` token uyumu, `ToggleSwitch` CSS değişken önceliği, `:where(.btn-ghost):hover:where(:not(:disabled))` özgüllüğü, `FullscreenChromeOverlay` + `ShellOverlaysLayer` popover sabitleme, `VaultRecoveryKeyModal` onay kapısı, kalıcı `aria-live` toast bölgeleri, `CommandPalette` `Shift+Tab`, `AiMemoryDrawer` ve `VerticalFoldersSection` 2 adımlı silme onayları, gerçek `liveItems` sayacı, `SplitViewStage` `tabId` / `0..3` bölme indeksleri, `useVerticalTabResize` RTL terslemesi, `OnboardingModal` 0-adet hata / Retry akışı, `ClearDataModal` toast düzeltmesi ve 11 ek ölü i18n anahtarının 8 dilden temizlenmesi v4.6.1 kapsamında tamamlanmıştır. *(Bölüm 3 ve 8'deki ilk denetim bulguları tarihsel başlangıç anlık görüntüsüdür.)*

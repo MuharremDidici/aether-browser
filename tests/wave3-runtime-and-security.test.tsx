@@ -1,6 +1,10 @@
+// @vitest-environment happy-dom
 import fs from 'node:fs';
 import path from 'node:path';
+import React from 'react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TotpCountdownRing } from '../src/renderer/src/components/vault/TotpCountdownRing';
 import { readProdSourceOrDir, readSourceOrDir } from './sourceReadUtils';
 import {
   buildOmniboxSuggestions,
@@ -57,27 +61,48 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
   });
 
   it('computes TOTP remaining seconds strictly from wall-clock Date.now() across slot rollovers', () => {
-    const computeRemaining = (nowMs: number, period = 30) => {
-      const nowSec = Math.floor(nowMs / 1000);
-      return Math.max(1, period - (nowSec % period));
-    };
+    vi.useFakeTimers();
+    const period = 30;
 
-    expect(computeRemaining(0)).toBe(30);
-    expect(computeRemaining(29_999)).toBe(1);
-    expect(computeRemaining(30_000)).toBe(30);
-    expect(computeRemaining(45_000)).toBe(15);
+    // 1. At exact rollover start (0 ms) -> full 30s remaining
+    vi.setSystemTime(0);
+    const { rerender, unmount } = render(
+      React.createElement(TotpCountdownRing, { expiresAtMs: 30_000, period })
+    );
+    expect(screen.getByText('30')).toBeTruthy();
+
+    // 2. Just before rollover (29,999 ms) -> 1s remaining (urgent)
+    act(() => {
+      vi.advanceTimersByTime(29_999);
+    });
+    expect(screen.getByText('1')).toBeTruthy();
+
+    // 3. After advancing to next slot (30,000 ms -> expiresAtMs 60,000) -> resets to 30s
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    rerender(React.createElement(TotpCountdownRing, { expiresAtMs: 60_000, period }));
+    expect(screen.getByText('30')).toBeTruthy();
+
+    // 4. Mid-slot (45,015 ms tick after +15ms timer jitter -> 15s remaining)
+    act(() => {
+      vi.advanceTimersByTime(15_015);
+    });
+    expect(screen.getByText('15')).toBeTruthy();
+
+    // 5. Past expiry (61,015 ms) clamps safely to 0 without negative values
+    act(() => {
+      vi.advanceTimersByTime(16_000);
+    });
+    expect(screen.getByText('0')).toBeTruthy();
+    unmount();
 
     const vaultPageSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'src/renderer/src/components/pages/VaultPage.tsx'),
       'utf8'
     );
-    const totpRingSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/components/vault/TotpCountdownRing.tsx'),
-      'utf8'
-    );
     expect(vaultPageSrc).toContain('Math.floor(fetchedAt / 1000)');
     expect(vaultPageSrc).toContain('IPC_EVENTS.VAULT_STATUS');
-    expect(totpRingSrc).toContain('Math.ceil((expiresAtMs - Date.now()) / 1000)');
   });
 
   it('preserves multi-note V2 JSON payloads across NewTabPage & QuickNotesPanel via notesUtils', () => {

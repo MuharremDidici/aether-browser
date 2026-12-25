@@ -1045,3 +1045,458 @@ fn sync04_workspace_security_preserved_and_byoc_multi_collection_and_dpapi_migra
     let _ = std::fs::remove_dir_all(&dir_b);
     let _ = std::fs::remove_dir_all(&shared);
 }
+
+#[test]
+fn qa02_live_sync_server_e2e_pairing_pagination_race_compaction_auth_and_broadcast_send_tab() {
+    use super::byoc::{load_sync_tier_config, run_relay_v2_sync_core, save_sync_tier_config, SyncTierConfig};
+    use super::handlers_deferred::{
+        complete_pairing_initiator_core, create_pairing_core, join_pairing_core_with_wait,
+        poll_sent_tabs_relay_core, send_tab_relay_core,
+    };
+    use aether_core::byoc_sync::seal_checkpoint_v2;
+    use aether_core::sync::{
+        build_joiner_hello, derive_sync_subkeys, load_sync_state, open_initiator_bundle,
+        save_sync_state, seal_bearer_token_dpapi, seal_delta_v2, unseal_root_key_dpapi,
+        validate_sync_kdf_meta, BookmarkNode, BookmarkNodeKind, HlcTimestamp, PutCheckpointOutcome,
+        SyncDeltaV2, SyncLocalState, SyncRelayV2Client, SYNC_DELTA_V2_VERSION,
+    };
+    use aether_sync_server::{derive_capability_token, spawn_server, SyncServerConfig};
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+
+    let srv_dir = std::env::temp_dir().join(format!("aether-qa02-srv-{}", Uuid::new_v4()));
+    let dir_a = std::env::temp_dir().join(format!("aether-qa02-a-{}", Uuid::new_v4()));
+    let dir_b = std::env::temp_dir().join(format!("aether-qa02-b-{}", Uuid::new_v4()));
+    let dir_c = std::env::temp_dir().join(format!("aether-qa02-c-{}", Uuid::new_v4()));
+    for d in [&srv_dir, &dir_a, &dir_b, &dir_c] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let cap_secret = b"qa02-closed-instance-capability-secret".to_vec();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &srv_dir);
+    cfg.capability_secret = Some(cap_secret.clone());
+    cfg.pair_ttl_secs = 180;
+    cfg.pair_max_attempts = 3;
+
+    let handle = rt.block_on(spawn_server(cfg)).unwrap();
+    let addr = handle.local_addr();
+    assert_eq!(addr.ip(), std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let relay_url = format!("http://{addr}");
+
+    // -------------------------------------------------------------------------
+    // 1. Zero-knowledge X25519 pairing + transcript inspection on disk
+    // -------------------------------------------------------------------------
+    let created = create_pairing_core(&dir_a, Some(&relay_url), Some(true), Some(180), None).unwrap();
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["mode"], "relay-x25519-e2ee");
+    let pairing_secret = created["pairingSecret"].as_str().unwrap().to_string();
+    let room_id = created["roomId"].as_str().unwrap().to_string();
+    let room_token = created["roomToken"].as_str().unwrap().to_string();
+
+    let st_a_init = load_sync_state(&dir_a);
+    let root_key_a = unseal_root_key_dpapi(st_a_init.encrypted_root_key.as_deref().unwrap()).unwrap();
+    let root_key_b64 = B64.encode(*root_key_a);
+
+    let raw_client = SyncRelayV2Client::new(&relay_url, true, None).unwrap();
+    let (kp_b, hello_b64) = build_joiner_hello(&pairing_secret, &room_id).unwrap();
+    raw_client
+        .pair_post_msg(&room_id, &room_token, "joiner_hello", &hello_b64)
+        .unwrap();
+
+    // Complete initiator handshake against real server and inspect persisted room JSON BEFORE delete.
+    assert!(complete_pairing_initiator_core(&dir_a, Some(&room_id), None).unwrap());
+    let pairing_file = srv_dir.join("pairing").join(format!("{room_id}.json"));
+    assert!(pairing_file.exists(), "server pairing transcript must exist before consume");
+    let transcript = std::fs::read_to_string(&pairing_file).unwrap();
+    assert!(
+        !transcript.contains(&pairing_secret),
+        "server room transcript MUST NOT contain client-only pairing_secret"
+    );
+    assert!(
+        !transcript.contains(&root_key_b64),
+        "server room transcript MUST NOT contain plaintext root_key_b64"
+    );
+    assert!(
+        !transcript.contains("root_key_b64"),
+        "server room transcript MUST NOT expose bundle field names"
+    );
+
+    let fetched = raw_client.pair_get_msg(&room_id, &room_token, 0).unwrap();
+    let bundle_msg = fetched
+        .messages
+        .iter()
+        .find(|m| m.sender_role == "initiator_bundle")
+        .expect("initiator_bundle must be posted");
+    let opened_bundle =
+        open_initiator_bundle(&bundle_msg.payload_b64, &kp_b.secret, &pairing_secret, &room_id)
+            .unwrap();
+    assert_eq!(opened_bundle.root_key_b64, root_key_b64);
+    raw_client.pair_delete_room(&room_id, &room_token).unwrap();
+    assert!(!pairing_file.exists(), "pairing room must be deleted after consume");
+
+    // Also run full create -> join_pairing_core_with_wait -> initiator round-trip for Device B.
+    let created2 =
+        create_pairing_core(&dir_a, Some(&relay_url), Some(true), Some(180), None).unwrap();
+    let ps2 = created2["pairingSecret"].as_str().unwrap().to_string();
+    let rid2 = created2["roomId"].as_str().unwrap().to_string();
+    let rtok2 = created2["roomToken"].as_str().unwrap().to_string();
+    let dir_a_bg = dir_a.clone();
+    let rid2_bg = rid2.clone();
+    let init_thread = std::thread::spawn(move || {
+        for _ in 0..50 {
+            if complete_pairing_initiator_core(&dir_a_bg, Some(&rid2_bg), None).unwrap_or(false) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        false
+    });
+    let joined = join_pairing_core_with_wait(
+        &dir_b,
+        &ps2,
+        Some(&rid2),
+        Some(&rtok2),
+        Some(&relay_url),
+        Some(true),
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(init_thread.join().unwrap(), "initiator must complete pairing");
+    assert_eq!(joined["ok"], true);
+    assert_eq!(joined["mode"], "relay-x25519-e2ee");
+    assert!(!srv_dir.join("pairing").join(format!("{rid2}.json")).exists());
+
+    let mut st_a = load_sync_state(&dir_a);
+    let mut st_b = load_sync_state(&dir_b);
+    assert_eq!(st_a.namespace_id, st_b.namespace_id);
+    let ns = st_a.namespace_id.clone().unwrap();
+    let kdf = st_a.kdf.clone().unwrap();
+    let salt = validate_sync_kdf_meta(&kdf).unwrap();
+    let subkeys = derive_sync_subkeys(&root_key_a, &salt).unwrap();
+
+    // Provision closed-instance HMAC capability bearer token for Devices A, B, and C.
+    let valid_bearer = derive_capability_token(&cap_secret, &ns);
+    let sealed_bearer = seal_bearer_token_dpapi(&valid_bearer).unwrap();
+    st_a.encrypted_bearer_token = Some(sealed_bearer.clone());
+    st_b.encrypted_bearer_token = Some(sealed_bearer.clone());
+    save_sync_state(&dir_a, &st_a).unwrap();
+    save_sync_state(&dir_b, &st_b).unwrap();
+
+    let st_c = SyncLocalState {
+        device_id: "qa02-device-c".into(),
+        namespace_id: Some(ns.clone()),
+        kdf: Some(kdf.clone()),
+        encrypted_root_key: st_a.encrypted_root_key.clone(),
+        encrypted_bearer_token: Some(sealed_bearer.clone()),
+        ..Default::default()
+    };
+    save_sync_state(&dir_c, &st_c).unwrap();
+    save_sync_tier_config(
+        &dir_c,
+        &SyncTierConfig {
+            tier: "tier1-spake2".into(),
+            relay_url: Some(relay_url.clone()),
+            relay_allow_loopback_http: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // -------------------------------------------------------------------------
+    // 4a. Bearer auth rejection (401 on missing token, 403 on wrong token)
+    // -------------------------------------------------------------------------
+    let no_auth_err = raw_client.pull_deltas(&ns, "", 0, Some(10)).unwrap_err();
+    assert!(
+        no_auth_err.contains("bearer token"),
+        "empty bearer token must be rejected client-side, got: {no_auth_err}"
+    );
+    let raw_no_hdr = ureq::get(&format!("{relay_url}/v2/ns/{ns}/deltas?since_seq=0")).call();
+    assert_eq!(raw_no_hdr.unwrap_err().into_response().unwrap().status(), 401);
+
+    let wrong_auth_err = raw_client
+        .pull_deltas(&ns, "deadbeef-wrong-token", 0, Some(10))
+        .unwrap_err();
+    assert!(
+        wrong_auth_err.contains("403"),
+        "wrong bearer must be rejected with 403, got: {wrong_auth_err}"
+    );
+
+    let ckpt_no_auth = ureq::put(&format!("{relay_url}/v2/ns/{ns}/checkpoint"))
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(b"unauth");
+    assert_eq!(ckpt_no_auth.unwrap_err().into_response().unwrap().status(), 401);
+
+    let ckpt_wrong_auth = ureq::put(&format!("{relay_url}/v2/ns/{ns}/checkpoint"))
+        .set("Authorization", "Bearer deadbeef-wrong-token")
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(b"wrong");
+    assert_eq!(ckpt_wrong_auth.unwrap_err().into_response().unwrap().status(), 403);
+
+    // -------------------------------------------------------------------------
+    // 2. Authenticated delta push/pull with >100 deltas pagination (125 deltas)
+    // -------------------------------------------------------------------------
+    for seq in 1..=125u64 {
+        let delta = SyncDeltaV2 {
+            version: SYNC_DELTA_V2_VERSION,
+            namespace_id: ns.clone(),
+            device_id: st_a.device_id.clone(),
+            seq,
+            hlc: HlcTimestamp::new(10_000 + seq, 0, &st_a.device_id),
+            bookmark_nodes: vec![BookmarkNode {
+                id: format!("qa02-bm-{seq:03}"),
+                parent_id: None,
+                kind: BookmarkNodeKind::Bookmark,
+                title: format!("Bookmark {seq}"),
+                url: Some(format!("https://page-{seq}.example.org/")),
+                favicon: None,
+                fractional_index: format!("{seq:04}"),
+                created_at: 10_000 + seq,
+                updated_at: HlcTimestamp::new(10_000 + seq, 0, &st_a.device_id),
+                move_ts: HlcTimestamp::new(10_000 + seq, 0, &st_a.device_id),
+                deleted: false,
+            }],
+            ..Default::default()
+        };
+        let sealed = seal_delta_v2(&delta, &subkeys.enc_key).unwrap();
+        let pushed = raw_client.push_deltas(&ns, &valid_bearer, &sealed).unwrap();
+        assert_eq!(pushed.seq, seq);
+    }
+
+    let storage_b = Arc::new(Mutex::new(StorageManager::new(dir_b.clone())));
+    let pulled_b = run_relay_v2_sync_core(&dir_b, &storage_b, None).unwrap();
+    assert_eq!(
+        pulled_b.report.deltas_pulled, 125,
+        "paginated pull must retrieve all 125 deltas across page boundary with zero drops"
+    );
+    assert_eq!(storage_b.lock().unwrap().list_bookmarks().len(), 125);
+    let after_b_seq = load_sync_tier_config(&dir_b).relay_last_delta_seq.unwrap();
+    let expected_b_seq = if pulled_b.report.delta_pushed.is_some() {
+        126
+    } else {
+        125
+    };
+    assert_eq!(after_b_seq, expected_b_seq);
+
+    // -------------------------------------------------------------------------
+    // 3. Concurrent push race without pruning unpulled deltas (X-Compacted-Through-Seq)
+    // -------------------------------------------------------------------------
+    let race_b_seq = after_b_seq + 1;
+    let race_a_seq = after_b_seq + 2;
+    let race_b_delta = SyncDeltaV2 {
+        version: SYNC_DELTA_V2_VERSION,
+        namespace_id: ns.clone(),
+        device_id: st_b.device_id.clone(),
+        seq: race_b_seq,
+        hlc: HlcTimestamp::new(20_000, 0, &st_b.device_id),
+        bookmark_nodes: vec![BookmarkNode {
+            id: "qa02-race-b".into(),
+            parent_id: None,
+            kind: BookmarkNodeKind::Bookmark,
+            title: "Concurrent B".into(),
+            url: Some("https://race-b.example.org/".into()),
+            favicon: None,
+            fractional_index: format!("{race_b_seq:04}"),
+            created_at: 20_000,
+            updated_at: HlcTimestamp::new(20_000, 0, &st_b.device_id),
+            move_ts: HlcTimestamp::new(20_000, 0, &st_b.device_id),
+            deleted: false,
+        }],
+        ..Default::default()
+    };
+    let race_b_push = raw_client
+        .push_deltas(&ns, &valid_bearer, &seal_delta_v2(&race_b_delta, &subkeys.enc_key).unwrap())
+        .unwrap();
+    assert_eq!(race_b_push.seq, race_b_seq);
+
+    // Replica A has NOT pulled race_b_seq yet, pushes race_a_seq, and compacts strictly through after_b_seq!
+    let race_a_delta = SyncDeltaV2 {
+        version: SYNC_DELTA_V2_VERSION,
+        namespace_id: ns.clone(),
+        device_id: st_a.device_id.clone(),
+        seq: race_a_seq,
+        hlc: HlcTimestamp::new(20_001, 0, &st_a.device_id),
+        bookmark_nodes: vec![BookmarkNode {
+            id: "qa02-race-a".into(),
+            parent_id: None,
+            kind: BookmarkNodeKind::Bookmark,
+            title: "Concurrent A".into(),
+            url: Some("https://race-a.example.org/".into()),
+            favicon: None,
+            fractional_index: format!("{race_a_seq:04}"),
+            created_at: 20_001,
+            updated_at: HlcTimestamp::new(20_001, 0, &st_a.device_id),
+            move_ts: HlcTimestamp::new(20_001, 0, &st_a.device_id),
+            deleted: false,
+        }],
+        ..Default::default()
+    };
+    let race_a_push = raw_client
+        .push_deltas(&ns, &valid_bearer, &seal_delta_v2(&race_a_delta, &subkeys.enc_key).unwrap())
+        .unwrap();
+    assert_eq!(race_a_push.seq, race_a_seq);
+
+    // -------------------------------------------------------------------------
+    // 4b. Checkpoint compaction (X-Compacted-Through-Seq=after_b_seq keeps race_b_seq & race_a_seq!) & CAS conflict
+    // -------------------------------------------------------------------------
+    let mut replica_for_ckpt =
+        aether_core::byoc_sync::SyncV2ReplicaState::new(&ns, &st_a.device_id).unwrap();
+    let existing_ckpt = raw_client.get_checkpoint(&ns, &valid_bearer).unwrap();
+    let mut cursor = 0u64;
+    let mut current_etag: Option<String> = None;
+    if let Some(ckpt) = existing_ckpt {
+        assert_eq!(
+            ckpt.checkpoint_seq, after_b_seq,
+            "auto-compacted checkpoint must not exceed B's contiguous_seq"
+        );
+        let decoded =
+            aether_core::byoc_sync::unseal_checkpoint_v2(&ckpt.bytes, &subkeys.enc_key).unwrap();
+        replica_for_ckpt.apply_checkpoint(&decoded, 20_000).unwrap();
+        cursor = ckpt.checkpoint_seq;
+        current_etag = ckpt.etag;
+    }
+    while cursor < after_b_seq {
+        let page = raw_client
+            .pull_deltas(
+                &ns,
+                &valid_bearer,
+                cursor,
+                Some((after_b_seq - cursor).min(100) as usize),
+            )
+            .unwrap();
+        assert!(!page.deltas.is_empty(), "missing delta before after_b_seq");
+        for rec in page.deltas {
+            if rec.seq <= after_b_seq {
+                let d = aether_core::sync::unseal_delta_v2(
+                    &B64.decode(rec.payload_b64).unwrap(),
+                    &subkeys.enc_key,
+                )
+                .unwrap();
+                replica_for_ckpt.apply_delta(&d, 20_000).unwrap();
+                cursor = cursor.max(rec.seq);
+            }
+        }
+    }
+    let ckpt_bytes = seal_checkpoint_v2(&replica_for_ckpt.to_checkpoint(), &subkeys.enc_key).unwrap();
+    let ckpt_etag = match raw_client
+        .put_checkpoint(
+            &ns,
+            &valid_bearer,
+            &ckpt_bytes,
+            current_etag.as_deref(),
+            Some(after_b_seq),
+        )
+        .unwrap()
+    {
+        PutCheckpointOutcome::Success(res) => {
+            assert_eq!(res.compacted_through_seq, after_b_seq);
+            res.etag
+        }
+        PutCheckpointOutcome::PreconditionFailed { .. } => {
+            panic!("checkpoint PUT with matching ETag must succeed")
+        }
+    };
+
+    // Stale ETag MUST conflict (412 Precondition Failed).
+    match raw_client
+        .put_checkpoint(
+            &ns,
+            &valid_bearer,
+            &ckpt_bytes,
+            Some("\"stale-etag\""),
+            Some(after_b_seq),
+        )
+        .unwrap()
+    {
+        PutCheckpointOutcome::PreconditionFailed { .. } => {}
+        PutCheckpointOutcome::Success(_) => panic!("stale If-Match ETag must return conflict"),
+    }
+
+    // Unpulled concurrent deltas race_b_seq & race_a_seq MUST remain intact!
+    let survivors = raw_client
+        .pull_deltas(&ns, &valid_bearer, after_b_seq, Some(100))
+        .unwrap();
+    let survivor_seqs: Vec<u64> = survivors.deltas.iter().map(|d| d.seq).collect();
+    assert_eq!(survivor_seqs, vec![race_b_seq, race_a_seq]);
+
+    // Replica C cold-syncs from checkpoint(after_b_seq) + survivors -> all 127 bookmarks!
+    let storage_c = Arc::new(Mutex::new(StorageManager::new(dir_c.clone())));
+    let sync_c = run_relay_v2_sync_core(&dir_c, &storage_c, None).unwrap();
+    assert!(sync_c.report.checkpoint_applied.is_some());
+    assert_eq!(sync_c.report.deltas_pulled, 2);
+    assert_eq!(storage_c.lock().unwrap().list_bookmarks().len(), 127);
+    let expected_c_seq = if sync_c.report.delta_pushed.is_some() {
+        race_a_seq + 1
+    } else {
+        race_a_seq
+    };
+    assert_eq!(load_sync_tier_config(&dir_c).relay_last_delta_seq, Some(expected_c_seq));
+    assert!(!ckpt_etag.is_empty());
+
+    // -------------------------------------------------------------------------
+    // 5. Multi-device broadcast Send-Tab NOT deleted by Device A's consume=true
+    // -------------------------------------------------------------------------
+    let bcast = send_tab_relay_core(
+        &dir_c,
+        "https://broadcast.example.org/release",
+        "Broadcast Release",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(bcast["ok"], true);
+
+    let targeted = send_tab_relay_core(
+        &dir_c,
+        "https://targeted-a.example.org/private",
+        "Only Device A",
+        Some(&st_a.device_id),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(targeted["ok"], true);
+
+    let a_first = poll_sent_tabs_relay_core(&dir_a, Some(0), true, false, None).unwrap();
+    let a_urls: Vec<&str> = a_first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["url"].as_str())
+        .collect();
+    assert!(a_urls.contains(&"https://broadcast.example.org/release"));
+    assert!(a_urls.contains(&"https://targeted-a.example.org/private"));
+
+    // Device B polls with consume=true and MUST still receive the broadcast tab (NOT the targeted one).
+    let b_poll = poll_sent_tabs_relay_core(&dir_b, Some(0), true, false, None).unwrap();
+    let b_urls: Vec<&str> = b_poll["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["url"].as_str())
+        .collect();
+    assert_eq!(b_urls, vec!["https://broadcast.example.org/release"]);
+
+    // Device A re-polling from seq 0 sees broadcast still alive, targeted deleted by consume=true.
+    let a_second = poll_sent_tabs_relay_core(&dir_a, Some(0), false, false, None).unwrap();
+    let a_second_urls: Vec<&str> = a_second["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["url"].as_str())
+        .collect();
+    assert_eq!(a_second_urls, vec!["https://broadcast.example.org/release"]);
+
+    rt.block_on(handle.shutdown());
+    drop(rt);
+    for d in [&srv_dir, &dir_a, &dir_b, &dir_c] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
