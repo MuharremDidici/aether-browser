@@ -73,7 +73,8 @@ impl BrowserEngine {
                     workspace_id: requested_ws,
                 };
                 self.tab_state.tab_groups.push(grp.clone());
-                self.storage_lock()
+                let _ = self
+                    .storage_lock()
                     .save_tab_groups(self.tab_state.tab_groups.clone());
                 self.persist_session();
                 self.emit_and_broadcast_tab_groups_updated(None);
@@ -100,7 +101,8 @@ impl BrowserEngine {
                         g.clone()
                     });
                 if updated.is_some() {
-                    self.storage_lock()
+                    let _ = self
+                        .storage_lock()
                         .save_tab_groups(self.tab_state.tab_groups.clone());
                     self.persist_session();
                     self.emit_and_broadcast_tab_groups_updated(None);
@@ -115,7 +117,8 @@ impl BrowserEngine {
                         t.group_id = None;
                     }
                 }
-                self.storage_lock()
+                let _ = self
+                    .storage_lock()
                     .save_tab_groups(self.tab_state.tab_groups.clone());
                 self.persist_session();
                 self.emit_and_broadcast_tab_groups_updated(Some(id));

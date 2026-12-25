@@ -110,7 +110,7 @@ pub fn merge_json_object_patch(
 impl BrowserEngine {
     fn handle_ipc_voice_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
         let data_dir = self.runtime.data_dir.clone();
-        let is_pure = self.pilot.is_dormant();
+        let is_pure = self.pilot_is_dormant();
         let args = msg.args.clone();
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
@@ -269,7 +269,7 @@ impl BrowserEngine {
             },
             "voice" => {
                 let data_dir = self.runtime.data_dir.clone();
-                let is_pure = self.pilot.is_dormant();
+                let is_pure = self.pilot_is_dormant();
                 match channel {
                     "voice:status" => {
                         Some(Ok(crate::voice_local::voice_status(&data_dir, is_pure)))

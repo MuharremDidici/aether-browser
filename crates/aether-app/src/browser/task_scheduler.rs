@@ -210,9 +210,6 @@ impl BrowserEngine {
     /// Loads persisted `<data_dir>/pilot_tasks.json` into `rt.scheduler` when Pilot is active.
     pub(crate) fn load_pilot_tasks_from_disk(&mut self) {
         let data_dir = self.runtime.data_dir.clone();
-        let Some(rt) = self.pilot.runtime_mut() else {
-            return;
-        };
         let path = pilot_tasks_file_path(&data_dir);
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return;
@@ -220,6 +217,10 @@ impl BrowserEngine {
         if raw.trim().is_empty() {
             return;
         }
+        let mut slot = self.pilot_lock();
+        let Some(rt) = slot.runtime_mut() else {
+            return;
+        };
         if let Err(err) = rt.scheduler.import_json(&raw) {
             eprintln!("[aether-pilot] warning: failed to import pilot tasks: {err}");
         }
@@ -227,12 +228,14 @@ impl BrowserEngine {
 
     /// Persists `<data_dir>/pilot_tasks.json` atomically with hardened ACLs.
     pub(crate) fn save_pilot_tasks_to_disk(&self) -> Result<(), String> {
-        let rt = self
-            .pilot
-            .runtime()
-            .ok_or_else(|| "Scheduled tasks are disabled in Pure mode".to_string())?;
+        let payload = {
+            let slot = self.pilot_lock();
+            let rt = slot
+                .runtime()
+                .ok_or_else(|| "Scheduled tasks are disabled in Pure mode".to_string())?;
+            rt.scheduler.export_json().map_err(|e| e.to_string())?
+        };
         let path = pilot_tasks_file_path(&self.runtime.data_dir);
-        let payload = rt.scheduler.export_json().map_err(|e| e.to_string())?;
         write_bytes_atomic(&path, payload.as_bytes())
             .map_err(|e| format!("Failed to save pilot tasks: {e}"))?;
         if let Err(err) = harden_sensitive_file(&path) {
@@ -252,22 +255,26 @@ impl BrowserEngine {
 
     /// Halts all running scheduled tasks (called on downgrade to `Pure`).
     pub(crate) fn stop_all_scheduled_tasks(&mut self) {
-        if let Some(rt) = self.pilot.runtime_mut() {
+        if let Some(rt) = self.pilot_lock().runtime_mut() {
             rt.scheduler.stop_all();
         }
     }
 
     /// Lists all configured scheduled Pilot tasks (fail-closed in `Pure`).
     pub(crate) fn handle_pilot_tasks_list(&self) -> Value {
-        let Some(rt) = self.pilot.runtime() else {
-            return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+        let tasks = {
+            let slot = self.pilot_lock();
+            slot.runtime().map(|rt| tasks_to_json(&rt.scheduler.list()))
         };
-        json!({ "ok": true, "tasks": tasks_to_json(&rt.scheduler.list()) })
+        match tasks {
+            Some(tasks) => json!({ "ok": true, "tasks": tasks }),
+            None => json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" }),
+        }
     }
 
     /// Validates, persists, and emits updates for a scheduled Pilot task (rolling back on disk error).
     pub(crate) fn handle_pilot_tasks_upsert(&mut self, args: &[Value]) -> Value {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
         }
         let Some(raw) = args.first() else {
@@ -285,7 +292,8 @@ impl BrowserEngine {
             });
         }
         let (prev_scheduler, saved) = {
-            let Some(rt) = self.pilot.runtime_mut() else {
+            let mut slot = self.pilot_lock();
+            let Some(rt) = slot.runtime_mut() else {
                 return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
             };
             if rt.skills.get(&task.skill_id).is_none() {
@@ -306,13 +314,13 @@ impl BrowserEngine {
             }
         };
         if let Err(err) = self.save_pilot_tasks_to_disk() {
-            if let Some(rt) = self.pilot.runtime_mut() {
+            if let Some(rt) = self.pilot_lock().runtime_mut() {
                 rt.scheduler = prev_scheduler;
             }
             return json!({ "ok": false, "error": err });
         }
         let tasks = self
-            .pilot
+            .pilot_lock()
             .runtime()
             .map(|rt| rt.scheduler.list())
             .unwrap_or_default();
@@ -331,7 +339,7 @@ impl BrowserEngine {
 
     /// Deletes a scheduled Pilot task (rolling back if disk persistence fails).
     pub(crate) fn handle_pilot_tasks_delete(&mut self, args: &[Value]) -> Value {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
         }
         let id = args
@@ -343,7 +351,8 @@ impl BrowserEngine {
             return json!({ "ok": false, "error": "Missing scheduled task id" });
         }
         let prev_scheduler = {
-            let Some(rt) = self.pilot.runtime_mut() else {
+            let mut slot = self.pilot_lock();
+            let Some(rt) = slot.runtime_mut() else {
                 return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
             };
             let prev = rt.scheduler.clone();
@@ -353,13 +362,13 @@ impl BrowserEngine {
             prev
         };
         if let Err(err) = self.save_pilot_tasks_to_disk() {
-            if let Some(rt) = self.pilot.runtime_mut() {
+            if let Some(rt) = self.pilot_lock().runtime_mut() {
                 rt.scheduler = prev_scheduler;
             }
             return json!({ "ok": false, "error": err });
         }
         let tasks = self
-            .pilot
+            .pilot_lock()
             .runtime()
             .map(|rt| rt.scheduler.list())
             .unwrap_or_default();
@@ -379,7 +388,7 @@ impl BrowserEngine {
 
     /// Pauses or resumes a scheduled Pilot task (rolling back if disk persistence fails).
     pub(crate) fn handle_pilot_tasks_pause(&mut self, args: &[Value]) -> Value {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
         }
         let Some(obj) = args.first().and_then(|v| v.as_object()) else {
@@ -397,7 +406,8 @@ impl BrowserEngine {
             return json!({ "ok": false, "error": "Missing boolean paused flag" });
         };
         let (prev_scheduler, updated) = {
-            let Some(rt) = self.pilot.runtime_mut() else {
+            let mut slot = self.pilot_lock();
+            let Some(rt) = slot.runtime_mut() else {
                 return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
             };
             let prev = rt.scheduler.clone();
@@ -407,13 +417,13 @@ impl BrowserEngine {
             }
         };
         if let Err(err) = self.save_pilot_tasks_to_disk() {
-            if let Some(rt) = self.pilot.runtime_mut() {
+            if let Some(rt) = self.pilot_lock().runtime_mut() {
                 rt.scheduler = prev_scheduler;
             }
             return json!({ "ok": false, "error": err });
         }
         let tasks = self
-            .pilot
+            .pilot_lock()
             .runtime()
             .map(|rt| rt.scheduler.list())
             .unwrap_or_default();
@@ -434,14 +444,17 @@ impl BrowserEngine {
     /// Evaluates due scheduled tasks under [`UnifiedActionPolicy`], executing policy-allowed
     /// low-risk skills through the bounded skill runner and auto-pausing any Tier-2/Tier-3 step.
     pub(crate) fn tick_scheduled_pilot_tasks(&mut self, window: &Window) {
-        let posture = self.pilot.posture();
+        let posture = self.pilot_posture();
         if posture != PilotPosture::Pilot {
             return;
         }
         let now_unix = now_millis() / 1000;
-        let due_tasks = match self.pilot.runtime() {
-            Some(rt) => rt.scheduler.evaluate_due_tasks(now_unix, posture),
-            None => return,
+        let due_tasks = {
+            let slot = self.pilot_lock();
+            match slot.runtime() {
+                Some(rt) => rt.scheduler.evaluate_due_tasks(now_unix, posture),
+                None => return,
+            }
         };
         if due_tasks.is_empty() {
             return;
@@ -457,7 +470,8 @@ impl BrowserEngine {
                 strict_isolation: ws_ctx.strict_isolation,
             };
 
-            let Some(rt) = self.pilot.runtime_mut() else {
+            let mut slot = self.pilot_lock();
+            let Some(rt) = slot.runtime_mut() else {
                 break;
             };
             let Some(skill) = rt.skills.get(&task.skill_id).cloned() else {
@@ -519,7 +533,7 @@ impl BrowserEngine {
         }
 
         for (task_id, task, skill) in allowed_runs {
-            if self.pilot.is_dormant() {
+            if self.pilot_is_dormant() {
                 break;
             }
             let goal = format!(
@@ -543,32 +557,35 @@ impl BrowserEngine {
                 .get("error")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            if let Some(rt) = self.pilot.runtime_mut() {
-                if run_ok {
-                    let _ = rt.scheduler.finish_run(
-                        &task_id,
-                        ScheduledTaskStatus::Completed,
-                        finished_unix,
-                    );
-                } else {
-                    let decision = UnifiedPolicyDecision::PauseForCheckpoint {
-                        tier: RiskTier::Tier1LowRisk,
-                        reason: err_msg.unwrap_or_else(|| {
-                            "Headless background skill execution requires an active Aether Work session"
-                                .to_string()
-                        }),
-                    };
-                    let _ = rt
-                        .scheduler
-                        .apply_headless_policy_decision(&task_id, &decision);
-                }
-                if let Some(updated) = rt.scheduler.get(&task_id).cloned() {
-                    let ev_name = if run_ok {
-                        "completed"
+            {
+                let mut slot = self.pilot_lock();
+                if let Some(rt) = slot.runtime_mut() {
+                    if run_ok {
+                        let _ = rt.scheduler.finish_run(
+                            &task_id,
+                            ScheduledTaskStatus::Completed,
+                            finished_unix,
+                        );
                     } else {
-                        "paused-checkpoint"
-                    };
-                    events_to_emit.push((ev_name, updated, None));
+                        let decision = UnifiedPolicyDecision::PauseForCheckpoint {
+                            tier: RiskTier::Tier1LowRisk,
+                            reason: err_msg.unwrap_or_else(|| {
+                                "Headless background skill execution requires an active Aether Work session"
+                                    .to_string()
+                            }),
+                        };
+                        let _ = rt
+                            .scheduler
+                            .apply_headless_policy_decision(&task_id, &decision);
+                    }
+                    if let Some(updated) = rt.scheduler.get(&task_id).cloned() {
+                        let ev_name = if run_ok {
+                            "completed"
+                        } else {
+                            "paused-checkpoint"
+                        };
+                        events_to_emit.push((ev_name, updated, None));
+                    }
                 }
             }
         }
@@ -578,7 +595,7 @@ impl BrowserEngine {
                 eprintln!("[aether-pilot] warning: failed to save ticked pilot tasks: {err}");
             }
             let tasks_val = self
-                .pilot
+                .pilot_lock()
                 .runtime()
                 .map(|rt| tasks_to_json(&rt.scheduler.list()))
                 .unwrap_or_else(|| json!([]));
@@ -622,8 +639,8 @@ mod tests {
         let event_loop = builder.build();
         let proxy = event_loop.create_proxy();
         let runtime = AppRuntime::initialize(dir.clone(), proxy.clone(), false);
-        let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
-        engine.pilot.transition(PilotPosture::Pilot);
+        let engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+        engine.pilot_lock().transition(PilotPosture::Pilot);
         (dir, event_loop, engine)
     }
 
@@ -692,7 +709,8 @@ mod tests {
 
         // Unpausing must NOT bypass an unresolved PausedForCheckpoint state.
         {
-            let rt = engine.pilot.runtime_mut().unwrap();
+            let mut slot = engine.pilot_lock();
+            let rt = slot.runtime_mut().unwrap();
             let preserved = rt.scheduler.set_paused("form-watch", false).unwrap();
             assert_eq!(
                 preserved.last_run_status,
@@ -712,13 +730,14 @@ mod tests {
             "allowedOrigins": ["https://example.com"]
         })]);
         {
-            let rt = engine.pilot.runtime_mut().unwrap();
+            let mut slot = engine.pilot_lock();
+            let rt = slot.runtime_mut().unwrap();
             rt.scheduler.begin_run("safe-watch", 1000).unwrap();
         }
         engine.stop_all_scheduled_tasks();
         assert_eq!(
             engine
-                .pilot
+                .pilot_lock()
                 .runtime()
                 .unwrap()
                 .scheduler
@@ -728,7 +747,7 @@ mod tests {
             ScheduledTaskStatus::Paused
         );
 
-        engine.pilot.transition(PilotPosture::Pure);
+        engine.pilot_lock().transition(PilotPosture::Pure);
         assert_eq!(engine.handle_pilot_tasks_list()["ok"], json!(false));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -757,7 +776,7 @@ mod tests {
         })]);
         assert_eq!(fail_res["ok"], json!(false));
         assert!(engine
-            .pilot
+            .pilot_lock()
             .runtime()
             .unwrap()
             .scheduler

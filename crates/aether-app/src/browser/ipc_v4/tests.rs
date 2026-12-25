@@ -308,7 +308,7 @@ fn make_interactive_mcp_test_engine() -> (
     let runtime = AppRuntime::initialize(temp_dir.clone(), proxy.clone(), false);
     let mut engine =
         BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, Some(window_id));
-    engine.pilot.transition(PilotPosture::Pilot);
+    engine.pilot_lock().transition(PilotPosture::Pilot);
     if let Some(ws) = engine
         .tab_state
         .workspaces
@@ -925,6 +925,64 @@ fn ipc_v4_contracts_mods_folders_pwa_archive_and_async_boost_forgetful() {
         engine.handle_ipc_v4_deferred(&async_msg),
         Some(IpcReply::Deferred)
     ));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn deferred_mcp_open_url_with_little_true_opens_glance_on_checkpoint_approve() {
+    let _fw_guard = SESSION_FW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+    let ws_id = engine.tab_state.active_workspace_id.clone();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "open_url",
+        &json!({
+            "url": "https://example.com/glance-preview",
+            "workspace_id": ws_id,
+            "little": true,
+        }),
+        tx,
+        &window,
+    );
+
+    assert!(rx.try_recv().is_err(), "open_url must wait for checkpoint approval");
+    let grant_id = engine
+        .pending_checkpoints
+        .keys()
+        .next()
+        .cloned()
+        .expect("pending checkpoint must be queued");
+    assert!(
+        matches!(
+            engine.pending_checkpoints[&grant_id]
+                .deferred_mcp
+                .as_ref()
+                .map(|d| &d.command),
+            Some(DeferredMcpCommand::OpenUrl { little: true, .. })
+        ),
+        "deferred OpenUrl command must preserve little=true"
+    );
+
+    let approve_res = engine
+        .handle_pilot_checkpoint_approve(&[json!({ "grantId": grant_id })], &window)
+        .expect("checkpoint approval must succeed");
+    assert_eq!(approve_res["approved"], true);
+
+    let bridge_res = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("responder must receive deferred Glance result")
+        .expect("deferred little open_url must succeed");
+    assert_eq!(bridge_res["ok"], true);
+    let glance = engine.glance.as_ref().expect("Glance must be opened for little=true");
+    assert!(glance.is_open);
+    assert_eq!(glance.url, "https://example.com/glance-preview");
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

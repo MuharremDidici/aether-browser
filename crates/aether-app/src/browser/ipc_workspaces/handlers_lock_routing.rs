@@ -353,7 +353,8 @@ impl BrowserEngine {
         ws.locked_by_biometric = false;
         record_biometric_unlocked_at(self.window_id, ws_id, Instant::now());
         let updated = ws.clone();
-        self.storage_lock()
+        let _ = self
+            .storage_lock()
             .save_workspaces(self.tab_state.workspaces.clone());
         self.layout_webviews(window);
         self.emit_and_broadcast_workspaces_updated(None);
@@ -424,7 +425,8 @@ impl BrowserEngine {
                             ws.route_mode = mode.as_str().to_string();
                         }
                         let updated = ws.clone();
-                        self.storage_lock()
+                        let _ = self
+                            .storage_lock()
                             .save_workspaces(self.tab_state.workspaces.clone());
                         if route_mode.is_some() {
                             let (mode, port) = self.current_tunnel_mode_and_port();
@@ -467,7 +469,8 @@ impl BrowserEngine {
                 ws.locked_by_biometric = true;
                 clear_biometric_unlock_time(&ws_id);
                 let updated = ws.clone();
-                self.storage_lock()
+                let _ = self
+                    .storage_lock()
                     .save_workspaces(self.tab_state.workspaces.clone());
                 self.layout_webviews(window);
                 self.emit_and_broadcast_workspaces_updated(None);
@@ -535,7 +538,8 @@ impl BrowserEngine {
             }
         }
         if locked_any {
-            self.storage_lock()
+            let _ = self
+                .storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
             self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);
@@ -568,7 +572,8 @@ impl BrowserEngine {
             }
         }
         if locked_any {
-            self.storage_lock()
+            let _ = self
+                .storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
             self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);

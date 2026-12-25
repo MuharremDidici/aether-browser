@@ -528,7 +528,10 @@ impl BrowserEngine {
                 saved_tabs.retain(|t| {
                     !super::super::forgetful::is_url_forgetful(&t.url, forgetful_domains)
                 });
-                Ok(json!(storage.save_session_snapshot(name, saved_tabs)))
+                storage
+                    .save_session_snapshot(name, saved_tabs)
+                    .map(|snap| json!(snap))
+                    .map_err(|e| format!("Failed to save session snapshot: {e}"))
             }
             "sessions:restore" => Ok(json!(self.restore_named_session(&arg_str(args, 0), window))),
             "sessions:delete" => Ok(json!(self
@@ -627,7 +630,7 @@ impl BrowserEngine {
             .forgetful_domains
             .clone();
         let session = build_session_data(self, &[self], &forgetful_domains, 20);
-        self.storage_lock().save_session(session);
+        let _ = self.storage_lock().save_session(session);
     }
 }
 

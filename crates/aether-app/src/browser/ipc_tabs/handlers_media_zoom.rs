@@ -46,10 +46,10 @@ impl BrowserEngine {
                 .unwrap_or_default()
         };
         match msg.channel.as_str() {
-            "tab:capture-screenshot" | "tab:screenshot" | "screenshot:capture" => {
+            "tab:capture-screenshot" | "screenshot:capture" => {
                 Some(self.handle_tab_screenshot_deferred(msg))
             }
-            "tab:get-reader-content" | "tab:reader-mode" => {
+            "tab:get-reader-content" => {
                 let id = resolve_tab_id();
                 let url = self
                     .tabs
@@ -69,7 +69,7 @@ impl BrowserEngine {
                 }
                 Some(IpcReply::Immediate(msg.id.clone(), true, Value::Null))
             }
-            "tab:save-pdf" | "tab:print-to-pdf" => {
+            "tab:save-pdf" => {
                 let id = resolve_tab_id();
                 let dl_dir = self.resolve_download_dir();
                 if let Some(wv) = self.tab_state.tab_webviews.get(&id) {

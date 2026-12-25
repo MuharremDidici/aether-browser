@@ -53,7 +53,7 @@ pub(super) fn save_pilot_memory_to_disk(
     Ok(())
 }
 
-pub(in crate::browser) fn ai_posture_to_pilot(posture: AiPosture) -> PilotPosture {
+pub(crate) fn ai_posture_to_pilot(posture: AiPosture) -> PilotPosture {
     match posture {
         AiPosture::Pure => PilotPosture::Pure,
         AiPosture::Assist => PilotPosture::Assist,
@@ -74,7 +74,8 @@ impl BrowserEngine {
     /// Loads persisted `<data_dir>/pilot_memory.json` when Aether Pilot is active.
     pub(crate) fn load_pilot_memory_if_active(&mut self) {
         let data_dir = self.runtime.data_dir.clone();
-        if let Some(rt) = self.pilot.runtime_mut() {
+        let mut slot = self.pilot_lock();
+        if let Some(rt) = slot.runtime_mut() {
             if let Err(err) = load_pilot_memory_from_disk(&data_dir, &mut rt.memory) {
                 eprintln!("[aether-pilot] warning: {err}");
             }
@@ -105,8 +106,8 @@ impl BrowserEngine {
     ) -> Result<Value, String> {
         let now_secs = now_millis() / 1000;
         let grant = {
-            let rt = self
-                .pilot
+            let slot = self.pilot_lock();
+            let rt = slot
                 .runtime()
                 .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
             rt.checkpoint_authority
@@ -133,26 +134,36 @@ impl BrowserEngine {
     }
 
     pub(super) fn pilot_status_json(&self) -> Value {
-        let posture = match self.pilot.posture() {
+        let (posture_enum, dormant, active_subprocs, active_threads, memory_count, active_expeditions) = {
+            let slot = self.pilot_lock();
+            let (mc, ae) = slot
+                .runtime()
+                .map(|rt| (rt.memory.len(), rt.expeditions.active_count()))
+                .unwrap_or((0, 0));
+            (
+                slot.posture(),
+                slot.is_dormant(),
+                slot.active_subprocess_count(),
+                slot.active_thread_count(),
+                mc,
+                ae,
+            )
+        };
+        let posture = match posture_enum {
             PilotPosture::Pure => "pure",
             PilotPosture::Assist => "assist",
             PilotPosture::Pilot => "pilot",
         };
         let engine_kind = format!("{:?}", self.engine_kind);
-        let (memory_count, active_expeditions) = self
-            .pilot
-            .runtime()
-            .map(|rt| (rt.memory.len(), rt.expeditions.active_count()))
-            .unwrap_or((0, 0));
         json!({
             "posture": posture,
-            "dormant": self.pilot.is_dormant(),
-            "activeSubprocessCount": self.pilot.active_subprocess_count(),
+            "dormant": dormant,
+            "activeSubprocessCount": active_subprocs,
             "activeExpeditions": active_expeditions,
             "pendingCheckpoint": self.active_pending_checkpoint_json(),
             "memoryCount": memory_count,
             "engineKind": engine_kind,
-            "activeThreads": self.pilot.active_thread_count(),
+            "activeThreads": active_threads,
         })
     }
 
@@ -162,14 +173,18 @@ impl BrowserEngine {
         persist_settings: bool,
         broadcast_to_siblings: bool,
     ) -> Value {
-        let was_dormant = self.pilot.is_dormant();
-        self.pilot.transition(ai_posture_to_pilot(ai_posture));
+        let (was_dormant, is_now_dormant) = {
+            let mut slot = self.pilot_lock();
+            let was = slot.is_dormant();
+            slot.transition(ai_posture_to_pilot(ai_posture));
+            (was, slot.is_dormant())
+        };
         if ai_posture != AiPosture::Pilot {
             super::super::pilot_runner::cancel_all_pilot_runs();
             self.reject_checkpoints_for_run(None);
         }
-        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
-        if self.pilot.is_dormant() {
+        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!is_now_dormant);
+        if is_now_dormant {
             self.cancel_all_work_expeditions();
             self.stop_all_scheduled_tasks();
             crate::voice_local::shutdown_voice_on_pure();
@@ -288,7 +303,7 @@ impl BrowserEngine {
         args: &[Value],
         window: &Window,
     ) -> Result<Value, String> {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return Err("Aether Pilot is dormant in Pure mode".to_string());
         }
         let obj = args.first().and_then(|v| v.as_object());
@@ -327,18 +342,19 @@ impl BrowserEngine {
             }
         }
         let now_secs = now_millis() / 1000;
-        let verify_res = self
-            .pilot
-            .runtime_mut()
-            .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?
-            .checkpoint_authority
-            .verify_and_consume(
-                &pending.grant,
-                &pending.tab_id,
-                pending.action_kind,
-                &pending.dom_hash,
-                now_secs,
-            );
+        let verify_res = {
+            let mut slot = self.pilot_lock();
+            slot.runtime_mut()
+                .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?
+                .checkpoint_authority
+                .verify_and_consume(
+                    &pending.grant,
+                    &pending.tab_id,
+                    pending.action_kind,
+                    &pending.dom_hash,
+                    now_secs,
+                )
+        };
         match verify_res {
             Ok(()) => {
                 if let Some(tx) = pending.responder {
@@ -469,7 +485,7 @@ impl BrowserEngine {
         ws_filter: Option<&str>,
         apply: bool,
     ) -> Result<Value, String> {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return Err("Aether Pilot is dormant in Pure mode".to_string());
         }
         let locked: HashSet<String> = self
@@ -558,7 +574,8 @@ impl BrowserEngine {
 
         if apply && (groups_changed || tabs_changed) {
             if groups_changed {
-                self.storage_lock()
+                let _ = self
+                    .storage_lock()
                     .save_tab_groups(self.tab_state.tab_groups.clone());
                 self.emit_and_broadcast_tab_groups_updated(None);
             }
@@ -594,9 +611,6 @@ impl BrowserEngine {
     }
 
     pub(super) fn handle_pilot_memory_list(&self, args: &[Value]) -> Result<Value, String> {
-        let Some(rt) = self.pilot.runtime() else {
-            return Ok(json!([]));
-        };
         let query = args
             .first()
             .and_then(|v| {
@@ -604,43 +618,65 @@ impl BrowserEngine {
                     .or_else(|| v.get("query").and_then(|q| q.as_str()))
             })
             .unwrap_or("");
+        let slot = self.pilot_lock();
+        let Some(rt) = slot.runtime() else {
+            return Ok(json!([]));
+        };
         let facts = rt.memory.search(query);
         Ok(json!(facts))
     }
 
     pub(super) fn handle_pilot_memory_upsert(&mut self, args: &[Value]) -> Result<Value, String> {
         let data_dir = self.runtime.data_dir.clone();
-        let rt = self
-            .pilot
-            .runtime_mut()
-            .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
-        let obj = args
-            .first()
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| "Expected memory fact object".to_string())?;
-        let now_unix = now_millis() / 1000;
-        let tags: Vec<String> = obj
-            .get("tags")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(str::trim))
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let fact = if let Some(id) = obj
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if rt.memory.get(id).is_some() {
-                let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                rt.memory
-                    .edit_fact(id, value, Some(tags), now_unix)
-                    .map_err(|e| format!("Failed to update memory fact: {e:?}"))?
+        let fact = {
+            let mut slot = self.pilot_lock();
+            let rt = slot
+                .runtime_mut()
+                .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
+            let obj = args
+                .first()
+                .and_then(|v| v.as_object())
+                .ok_or_else(|| "Expected memory fact object".to_string())?;
+            let now_unix = now_millis() / 1000;
+            let tags: Vec<String> = obj
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::trim))
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fact = if let Some(id) = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if rt.memory.get(id).is_some() {
+                    let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    rt.memory
+                        .edit_fact(id, value, Some(tags), now_unix)
+                        .map_err(|e| format!("Failed to update memory fact: {e:?}"))?
+                } else {
+                    let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    let source_origin = obj
+                        .get("sourceOrigin")
+                        .or_else(|| obj.get("source_origin"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    let verified = obj
+                        .get("userVerified")
+                        .or_else(|| obj.get("user_verified"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    rt.memory
+                        .add_fact(key, value, source_origin, tags, verified, now_unix)
+                        .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
+                }
             } else {
                 let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
                 let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
@@ -657,25 +693,10 @@ impl BrowserEngine {
                 rt.memory
                     .add_fact(key, value, source_origin, tags, verified, now_unix)
                     .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
-            }
-        } else {
-            let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            let source_origin = obj
-                .get("sourceOrigin")
-                .or_else(|| obj.get("source_origin"))
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            let verified = obj
-                .get("userVerified")
-                .or_else(|| obj.get("user_verified"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            rt.memory
-                .add_fact(key, value, source_origin, tags, verified, now_unix)
-                .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
+            };
+            save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
+            fact
         };
-        save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
         let _ = self
             .proxy
             .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
@@ -687,19 +708,22 @@ impl BrowserEngine {
 
     pub(super) fn handle_pilot_memory_delete(&mut self, args: &[Value]) -> Result<Value, String> {
         let data_dir = self.runtime.data_dir.clone();
-        let rt = self
-            .pilot
-            .runtime_mut()
-            .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
-        let id = args
-            .first()
-            .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|i| i.as_str())))
-            .unwrap_or("");
-        let removed = rt
-            .memory
-            .delete_fact(id)
-            .map_err(|e| format!("Failed to delete memory fact: {e:?}"))?;
-        save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
+        let removed = {
+            let mut slot = self.pilot_lock();
+            let rt = slot
+                .runtime_mut()
+                .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
+            let id = args
+                .first()
+                .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|i| i.as_str())))
+                .unwrap_or("");
+            let removed = rt
+                .memory
+                .delete_fact(id)
+                .map_err(|e| format!("Failed to delete memory fact: {e:?}"))?;
+            save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
+            removed
+        };
         let _ = self
             .proxy
             .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {

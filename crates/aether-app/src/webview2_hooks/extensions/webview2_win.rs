@@ -98,61 +98,6 @@ pub fn add_browser_extension_on_profile<F>(
     }
 }
 
-/// Lists all extensions registered on `profile` via `ICoreWebView2Profile7::GetBrowserExtensions`.
-#[allow(dead_code)]
-pub fn get_browser_extensions_on_profile<F>(profile: &ICoreWebView2Profile, on_done: F)
-where
-    F: FnOnce(Result<Vec<BrowserExtensionInfo>, String>) + Send + 'static,
-{
-    let cb_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
-    let finish = |res: Result<Vec<BrowserExtensionInfo>, String>| {
-        if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-            cb(res);
-        }
-    };
-
-    let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
-        finish(Err(
-            "ICoreWebView2Profile7 unavailable (WebView2 runtime too old)".to_string(),
-        ));
-        return;
-    };
-
-    let cb_done = std::sync::Arc::clone(&cb_slot);
-    let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
-        let res = if hr.is_err() {
-            Err(format!("GetBrowserExtensions failed (hr={hr:?})"))
-        } else if let Some(list) = list {
-            let mut out = Vec::new();
-            // SAFETY: `list` is a live `ICoreWebView2BrowserExtensionList` supplied to this STA completion callback.
-            unsafe {
-                let mut count = 0u32;
-                if list.Count(&mut count).is_ok() {
-                    for i in 0..count {
-                        if let Ok(ext) = list.GetValueAtIndex(i) {
-                            if let Some(info) = read_extension_info(&ext) {
-                                out.push(info);
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(out)
-        } else {
-            Ok(Vec::new())
-        };
-        if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
-            cb(res);
-        }
-        Ok(())
-    }));
-
-    // SAFETY: `profile7` is a live `ICoreWebView2Profile7` on the UI STA thread and `handler` stays alive via COM refcounting.
-    if let Err(e) = unsafe { profile7.GetBrowserExtensions(&handler) } {
-        finish(Err(format!("GetBrowserExtensions COM call failed: {e}")));
-    }
-}
-
 fn find_extension_match(
     list: &ICoreWebView2BrowserExtensionList,
     primary_id: &str,
@@ -254,25 +199,6 @@ pub fn set_browser_extension_enabled_on_profile_matching<F>(
     }
 }
 
-/// Enables or disables a loaded extension on `profile` via `ICoreWebView2BrowserExtension::Enable`.
-#[allow(dead_code)]
-pub fn set_browser_extension_enabled_on_profile<F>(
-    profile: &ICoreWebView2Profile,
-    extension_id: &str,
-    enabled: bool,
-    on_done: F,
-) where
-    F: FnOnce(Result<(), String>) + Send + 'static,
-{
-    set_browser_extension_enabled_on_profile_matching(
-        profile,
-        extension_id,
-        None,
-        enabled,
-        on_done,
-    );
-}
-
 /// Removes a loaded extension from `profile` via `ICoreWebView2BrowserExtension::Remove`,
 /// matching by `extension_id` (Chromium 32-char ID) first and optional `fallback_name` second.
 pub fn remove_browser_extension_on_profile_matching<F>(
@@ -343,18 +269,6 @@ pub fn remove_browser_extension_on_profile_matching<F>(
     }
 }
 
-/// Removes a loaded extension from `profile` via `ICoreWebView2BrowserExtension::Remove`.
-#[allow(dead_code)]
-pub fn remove_browser_extension_on_profile<F>(
-    profile: &ICoreWebView2Profile,
-    extension_id: &str,
-    on_done: F,
-) where
-    F: FnOnce(Result<(), String>) + Send + 'static,
-{
-    remove_browser_extension_on_profile_matching(profile, extension_id, None, on_done);
-}
-
 pub fn add_browser_extension<W: AsWebViewRef + ?Sized, F>(
     webview: &W,
     unpacked_dir: &Path,
@@ -366,18 +280,6 @@ pub fn add_browser_extension<W: AsWebViewRef + ?Sized, F>(
         Ok(profile) => add_browser_extension_on_profile(&profile, unpacked_dir, on_done),
         Err(e) => on_done(Err(e)),
     }
-}
-
-#[allow(dead_code)]
-pub fn set_browser_extension_enabled<W: AsWebViewRef + ?Sized, F>(
-    webview: &W,
-    extension_id: &str,
-    enabled: bool,
-    on_done: F,
-) where
-    F: FnOnce(Result<(), String>) + Send + 'static,
-{
-    set_browser_extension_enabled_matching(webview, extension_id, None, enabled, on_done);
 }
 
 pub fn set_browser_extension_enabled_matching<W: AsWebViewRef + ?Sized, F>(
@@ -399,17 +301,6 @@ pub fn set_browser_extension_enabled_matching<W: AsWebViewRef + ?Sized, F>(
         ),
         Err(e) => on_done(Err(e)),
     }
-}
-
-#[allow(dead_code)]
-pub fn remove_browser_extension<W: AsWebViewRef + ?Sized, F>(
-    webview: &W,
-    extension_id: &str,
-    on_done: F,
-) where
-    F: FnOnce(Result<(), String>) + Send + 'static,
-{
-    remove_browser_extension_matching(webview, extension_id, None, on_done);
 }
 
 pub fn remove_browser_extension_matching<W: AsWebViewRef + ?Sized, F>(

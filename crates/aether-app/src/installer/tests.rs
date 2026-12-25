@@ -4,7 +4,7 @@ use super::paths::{
 use super::{
     command_points_to_exe, copy_sibling_webview2_loader_if_present, install_location_matches,
     is_staged_temp_cleanup_helper, parse_cli_args, resolve_startup_arg_to_url, CliAction,
-    APP_PATHS_REG_SUBKEY, CAPABILITIES_REG_SUBKEY, PROG_ID_NAME, PROG_ID_PDF_NAME,
+    CliLaunchOverrides, APP_PATHS_REG_SUBKEY, CAPABILITIES_REG_SUBKEY, PROG_ID_NAME, PROG_ID_PDF_NAME,
     PROG_ID_WEBP_NAME, START_MENU_INTERNET_SUBKEY, UNINSTALL_REG_SUBKEY,
 };
 use std::path::{Path, PathBuf};
@@ -55,6 +55,7 @@ fn parse_cli_args_recognizes_install_uninstall_and_urls() {
             ],
             new_window: false,
             data_dir: None,
+            overrides: CliLaunchOverrides::default(),
         }
     );
     assert_eq!(
@@ -67,6 +68,7 @@ fn parse_cli_args_recognizes_install_uninstall_and_urls() {
             startup_urls: vec!["https://rust-lang.org".to_string()],
             new_window: true,
             data_dir: None,
+            overrides: CliLaunchOverrides::default(),
         }
     );
     assert_eq!(
@@ -80,6 +82,7 @@ fn parse_cli_args_recognizes_install_uninstall_and_urls() {
             startup_urls: vec!["https://example.com".to_string()],
             new_window: false,
             data_dir: Some(PathBuf::from("C:\\Temp\\aether-smoke")),
+            overrides: CliLaunchOverrides::default(),
         }
     );
     assert_eq!(
@@ -88,6 +91,7 @@ fn parse_cli_args_recognizes_install_uninstall_and_urls() {
             startup_urls: Vec::new(),
             new_window: false,
             data_dir: Some(PathBuf::from("C:\\Temp\\aether-smoke-eq")),
+            overrides: CliLaunchOverrides::default(),
         }
     );
 }
@@ -133,6 +137,7 @@ fn cli_parser_rejects_flag_values_and_control_chars_in_startup_urls() {
             startup_urls: vec!["https://example.com".to_string()],
             new_window: true,
             data_dir: None,
+            overrides: CliLaunchOverrides::default(),
         }
     );
     assert_eq!(
@@ -146,6 +151,7 @@ fn cli_parser_rejects_flag_values_and_control_chars_in_startup_urls() {
             startup_urls: Vec::new(),
             new_window: false,
             data_dir: None,
+            overrides: CliLaunchOverrides::default(),
         }
     );
 

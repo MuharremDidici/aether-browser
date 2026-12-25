@@ -933,7 +933,7 @@ fn sync04_workspace_security_preserved_and_byoc_multi_collection_and_dpapi_migra
         external_agent_policy: "blocked".into(),
         routing_rules: Vec::new(),
     });
-    storage.save_workspaces(local_ws);
+    storage.save_workspaces(local_ws).unwrap();
 
     let mut remote_snap = SyncSnapshot::default();
     remote_snap.workspaces.insert(

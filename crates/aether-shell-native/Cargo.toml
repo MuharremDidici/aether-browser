@@ -10,9 +10,9 @@ aether-core = { path = "../aether-core" }
 serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+aether-platform-win = { path = "../aether-platform-win" }
 windows = { version = "0.60", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
-  "Win32_UI_Controls",
   "Win32_UI_WindowsAndMessaging",
 ] }

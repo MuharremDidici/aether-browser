@@ -249,9 +249,9 @@ pub use env_manager::{
 #[allow(unused_imports)]
 pub use extensions::{
     add_browser_extension, chromium_id_from_manifest_key, extract_crx_chromium_id,
-    extract_extension_archive, parse_manifest_json, remove_browser_extension,
-    remove_browser_extension_matching, select_best_extension_icon, set_browser_extension_enabled,
-    set_browser_extension_enabled_matching, BrowserExtensionInfo, ExtensionManifest,
+    extract_extension_archive, parse_manifest_json, remove_browser_extension_matching,
+    select_best_extension_icon, set_browser_extension_enabled_matching, BrowserExtensionInfo,
+    ExtensionManifest,
 };
 #[allow(unused_imports)]
 pub use ipc_bridge::{

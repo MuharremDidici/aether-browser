@@ -8,6 +8,7 @@ license.workspace = true
 default = []
 require-release-signing = []
 cef = ["dep:aether-engine-cef"]
+cef-native = ["cef", "aether-engine-cef/cef-native"]
 
 [[bin]]
 name = "aether-browser"

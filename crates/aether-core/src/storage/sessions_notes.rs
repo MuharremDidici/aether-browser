@@ -27,12 +27,19 @@ impl StorageManager {
         self.session.clone()
     }
 
-    pub fn save_session(&mut self, session: SessionData) {
+    pub fn save_session(&mut self, session: SessionData) -> std::io::Result<()> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write session.json without holding profile.lock",
+            ));
+        }
         self.session = Some(session);
         if let Some(ref s) = self.session {
             self.writer
                 .schedule(self.data_dir.join("session.json"), s, false);
         }
+        Ok(())
     }
 
     // --- Reading List ---
@@ -142,10 +149,17 @@ impl StorageManager {
         self.quick_notes.clone()
     }
 
-    pub fn save_notes(&mut self, text: String) {
+    pub fn save_notes(&mut self, text: String) -> std::io::Result<()> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write notes.json without holding profile.lock",
+            ));
+        }
         self.quick_notes = truncate_utf8_bytes(text, MAX_QUICK_NOTES_BYTES);
         self.writer
             .schedule(self.data_dir.join("notes.json"), &self.quick_notes, false);
+        Ok(())
     }
 
     // --- Named Session Snapshots ---
@@ -153,7 +167,17 @@ impl StorageManager {
         (*self.session_snapshots).clone()
     }
 
-    pub fn save_session_snapshot(&mut self, name: String, tabs: Vec<SavedTab>) -> SessionSnapshot {
+    pub fn save_session_snapshot(
+        &mut self,
+        name: String,
+        tabs: Vec<SavedTab>,
+    ) -> std::io::Result<SessionSnapshot> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write session-snapshots.json without holding profile.lock",
+            ));
+        }
         let snap = SessionSnapshot {
             id: Uuid::new_v4().to_string(),
             name: if name.trim().is_empty() {
@@ -174,7 +198,7 @@ impl StorageManager {
             Arc::clone(&self.session_snapshots),
             true,
         );
-        snap
+        Ok(snap)
     }
 
     pub fn get_session_snapshot(&self, id: &str) -> Option<SessionSnapshot> {
@@ -208,7 +232,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aether-sentinel-{}", Uuid::new_v4()));
         {
             let mut store = StorageManager::new(dir.clone());
-            store.save_notes("Hello Aether Notes".into());
+            store.save_notes("Hello Aether Notes".into()).unwrap();
             store.mark_session_active();
             store.flush();
         }
@@ -254,14 +278,14 @@ mod tests {
 
         // Caps session snapshots
         for i in 0..(MAX_SESSION_SNAPSHOTS + 10) {
-            store.save_session_snapshot(format!("Snap {i}"), vec![]);
+            store.save_session_snapshot(format!("Snap {i}"), vec![]).unwrap();
         }
         assert_eq!(store.list_session_snapshots().len(), MAX_SESSION_SNAPSHOTS);
 
         // Caps quick notes at UTF-8 boundary
         let mut big_notes = "a".repeat(MAX_QUICK_NOTES_BYTES - 1);
         big_notes.push('ğ'); // 2-byte UTF-8 char straddling the limit
-        store.save_notes(big_notes);
+        store.save_notes(big_notes).unwrap();
         assert_eq!(store.get_notes().len(), MAX_QUICK_NOTES_BYTES - 1);
 
         // Caps reading list

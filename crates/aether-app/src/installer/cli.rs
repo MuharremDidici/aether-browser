@@ -6,10 +6,49 @@ use super::win_shell::{run_native_self_dir_cleanup, show_info_box};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliLaunchOverrides {
+    pub profile_id: String,
+    pub user_data_dir: Option<PathBuf>,
+    pub app_url: Option<String>,
+    pub pwa_id: Option<String>,
+    pub workspace_id: Option<String>,
+}
+
+impl Default for CliLaunchOverrides {
+    fn default() -> Self {
+        Self {
+            profile_id: "default".to_string(),
+            user_data_dir: None,
+            app_url: None,
+            pwa_id: None,
+            workspace_id: None,
+        }
+    }
+}
+
+fn sanitize_cli_launch_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.starts_with('-') {
+        return None;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .then(|| trimmed.to_string())
+}
+
+fn validate_cli_app_url(raw: &str) -> Option<String> {
+    aether_core::pwa::validate_public_pwa_url(raw)
+        .ok()
+        .map(|u| u.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupLaunchOptions {
     pub startup_urls: Vec<String>,
     pub new_window: bool,
     pub data_dir: Option<PathBuf>,
+    pub overrides: CliLaunchOverrides,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +57,7 @@ pub enum CliAction {
         startup_urls: Vec<String>,
         new_window: bool,
         data_dir: Option<PathBuf>,
+        overrides: CliLaunchOverrides,
     },
     Install {
         silent: bool,
@@ -62,6 +102,7 @@ where
     let mut apply_update = false;
     let mut cleanup_install_dir = false;
     let mut data_dir: Option<PathBuf> = None;
+    let mut overrides = CliLaunchOverrides::default();
     let mut pid: u32 = 0;
     let mut target_exe: Option<PathBuf> = None;
     let mut staged_exe: Option<PathBuf> = None;
@@ -145,14 +186,76 @@ where
                     data_dir = Some(PathBuf::from(val));
                 }
             }
-            "--profile" | "--user-data-dir" | "--app" | "--pwa" | "--workspace" => {
-                let _ = take_flag_value(&raw_vec, &mut i);
+            "--profile" => {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    overrides.profile_id = crate::app_runtime::sanitize_profile_id(&val);
+                }
+            }
+            "--user-data-dir" => {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    overrides.user_data_dir = Some(PathBuf::from(val));
+                }
+            }
+            "--app" => {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    overrides.app_url = validate_cli_app_url(&val);
+                }
+            }
+            "--pwa" => {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    overrides.pwa_id = sanitize_cli_launch_id(&val);
+                }
+            }
+            "--workspace" => {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    overrides.workspace_id = sanitize_cli_launch_id(&val);
+                }
             }
             _ if lower.starts_with("--data-dir=") => {
                 if let Some((_, val)) = arg.split_once('=') {
                     let trimmed = val.trim();
                     if !trimmed.is_empty() && !trimmed.starts_with("--") {
                         data_dir = Some(PathBuf::from(trimmed));
+                    }
+                }
+            }
+            _ if lower.starts_with("--profile=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        overrides.profile_id = crate::app_runtime::sanitize_profile_id(trimmed);
+                    }
+                }
+            }
+            _ if lower.starts_with("--user-data-dir=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with("--") {
+                        overrides.user_data_dir = Some(PathBuf::from(trimmed));
+                    }
+                }
+            }
+            _ if lower.starts_with("--app=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with("--") {
+                        overrides.app_url = validate_cli_app_url(trimmed);
+                    }
+                }
+            }
+            _ if lower.starts_with("--pwa=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        overrides.pwa_id = sanitize_cli_launch_id(trimmed);
+                    }
+                }
+            }
+            _ if lower.starts_with("--workspace=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        overrides.workspace_id = sanitize_cli_launch_id(trimmed);
                     }
                 }
             }
@@ -198,6 +301,7 @@ where
             startup_urls,
             new_window,
             data_dir,
+            overrides,
         }
     }
 }
@@ -260,6 +364,7 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
             startup_urls,
             new_window,
             data_dir,
+            overrides,
         } => {
             let resolved_data_dir = data_dir.or_else(|| {
                 std::env::var_os("AETHER_DATA_DIR")
@@ -271,6 +376,7 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
                 startup_urls,
                 new_window,
                 data_dir: resolved_data_dir,
+                overrides,
             })
         }
         CliAction::Install {

@@ -353,7 +353,7 @@ impl BrowserEngine {
         }
         engines.extend_from_slice(other_engines);
         let session = super::ipc_data::build_session_data(self, &engines, &forgetful_domains, 25);
-        self.storage_lock().save_session(session);
+        let _ = self.storage_lock().save_session(session);
     }
 }
 
@@ -429,7 +429,7 @@ mod tests {
             forgetful_domains: &forgetful,
             closed_limit: 25,
         });
-        storage.save_session(session);
+        storage.save_session(session).unwrap();
         storage.mark_session_clean_exit();
 
         let reloaded = StorageManager::new(dir.clone());

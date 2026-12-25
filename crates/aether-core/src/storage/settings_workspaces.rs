@@ -110,6 +110,9 @@ impl StorageManager {
         &mut self,
         mut next: BrowserSettings,
     ) -> Result<BrowserSettings, String> {
+        if !self.is_profile_locked() {
+            return Err("Cannot write settings.json without holding profile.lock".into());
+        }
         let had_readable_proxy = !self.settings.tunnel.custom_proxy_url.is_empty();
         let next_proxy_empty = next.tunnel.custom_proxy_url.trim().is_empty();
         // Protect `ai_api_key` from redacted round-trip overwrites (`redacted_for_ipc()` sets
@@ -168,26 +171,40 @@ impl StorageManager {
         (*self.workspaces).clone()
     }
 
-    pub fn save_workspaces(&mut self, workspaces: Vec<Workspace>) {
+    pub fn save_workspaces(&mut self, workspaces: Vec<Workspace>) -> std::io::Result<()> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write workspaces.json without holding profile.lock",
+            ));
+        }
         self.workspaces = Arc::new(workspaces);
         self.writer.schedule_arc(
             self.data_dir.join("workspaces.json"),
             Arc::clone(&self.workspaces),
             true,
         );
+        Ok(())
     }
 
     pub fn tab_groups(&self) -> Vec<TabGroup> {
         (*self.tab_groups).clone()
     }
 
-    pub fn save_tab_groups(&mut self, groups: Vec<TabGroup>) {
+    pub fn save_tab_groups(&mut self, groups: Vec<TabGroup>) -> std::io::Result<()> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write groups.json without holding profile.lock",
+            ));
+        }
         self.tab_groups = Arc::new(groups);
         self.writer.schedule_arc(
             self.data_dir.join("groups.json"),
             Arc::clone(&self.tab_groups),
             true,
         );
+        Ok(())
     }
 
     // --- Site Permissions ---
@@ -269,7 +286,13 @@ impl StorageManager {
         &mut self,
         host: String,
         mut config: SiteBoostConfig,
-    ) -> HashMap<String, SiteBoostConfig> {
+    ) -> std::io::Result<HashMap<String, SiteBoostConfig>> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write boosts.json without holding profile.lock",
+            ));
+        }
         if config.host.is_empty() {
             config.host = host.clone();
         }
@@ -279,7 +302,7 @@ impl StorageManager {
             Arc::clone(&self.boosts),
             true,
         );
-        (*self.boosts).clone()
+        Ok((*self.boosts).clone())
     }
 
     pub fn delete_boost(&mut self, origin: &str) -> bool {
@@ -418,23 +441,25 @@ mod tests {
             1
         );
 
-        store.save_boost_config(
-            "https://example.com".into(),
-            SiteBoostConfig {
-                host: "https://example.com".into(),
-                enabled: true,
-                force_dark: true,
-                font_scale: 1.15,
-                sepia_tint: false,
-                grayscale: false,
-                hide_images: false,
-                reader_tint: "sepia".into(),
-                custom_css: "body { color: red; }".into(),
-                css: None,
-                hidden_selectors: Vec::new(),
-                font_family: None,
-            },
-        );
+        store
+            .save_boost_config(
+                "https://example.com".into(),
+                SiteBoostConfig {
+                    host: "https://example.com".into(),
+                    enabled: true,
+                    force_dark: true,
+                    font_scale: 1.15,
+                    sepia_tint: false,
+                    grayscale: false,
+                    hide_images: false,
+                    reader_tint: "sepia".into(),
+                    custom_css: "body { color: red; }".into(),
+                    css: None,
+                    hidden_selectors: Vec::new(),
+                    font_family: None,
+                },
+            )
+            .unwrap();
         store.flush();
 
         let reloaded = StorageManager::new(dir.clone());

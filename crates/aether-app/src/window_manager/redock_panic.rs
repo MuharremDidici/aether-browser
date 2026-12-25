@@ -26,7 +26,7 @@ impl WindowManagerState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             storage.clear_history_since(None);
-            storage.save_downloads(Vec::new());
+            let _ = storage.save_downloads(Vec::new());
             storage.clear_permissions(None);
             let boost_origins: Vec<String> = storage.list_boost_configs().into_keys().collect();
             for origin in boost_origins {

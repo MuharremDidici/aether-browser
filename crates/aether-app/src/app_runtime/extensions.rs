@@ -43,7 +43,6 @@ impl AppRuntime {
         self.extensions_store_handle().remove_extension(id)
     }
 
-    #[allow(dead_code)]
     pub fn set_extension_pinned(
         &self,
         id: &str,
@@ -58,7 +57,6 @@ impl AppRuntime {
         Ok(next)
     }
 
-    #[allow(dead_code)]
     pub fn record_extension_chromium_id(
         &self,
         ext_id: &str,

@@ -46,13 +46,20 @@ impl StorageManager {
         }
     }
 
-    pub fn save_downloads(&mut self, mut items: Vec<DownloadItem>) {
+    pub fn save_downloads(&mut self, mut items: Vec<DownloadItem>) -> std::io::Result<()> {
+        if !self.is_profile_locked() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Cannot write downloads.json without holding profile.lock",
+            ));
+        }
         if items.len() > MAX_DOWNLOAD_ENTRIES {
             items.truncate(MAX_DOWNLOAD_ENTRIES);
         }
         self.downloads = Arc::new(items);
         self.downloads_dirty.store(false, Ordering::Release);
         self.schedule_downloads_persist();
+        Ok(())
     }
 
     pub fn clear_completed_downloads(&mut self) {

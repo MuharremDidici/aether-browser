@@ -163,7 +163,8 @@ impl BrowserEngine {
     }
 
     fn is_ai_disabled_in_pure(&self) -> bool {
-        self.pilot.is_dormant() || self.storage_lock().settings_ref().ai_posture == AiPosture::Pure
+        let dormant = self.pilot_is_dormant();
+        dormant || self.storage_lock().settings_ref().ai_posture == AiPosture::Pure
     }
 
     fn is_active_workspace_private(&self) -> bool {
@@ -182,14 +183,15 @@ impl BrowserEngine {
             .get("includeMemory")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        if !include_memory || any_private || self.pilot.is_dormant() {
+        if !include_memory || any_private || self.pilot_is_dormant() {
             return None;
         }
-        let facts = self
-            .pilot
-            .runtime()
-            .map(|rt| rt.memory.search(""))
-            .unwrap_or_default();
+        let facts = {
+            let slot = self.pilot_lock();
+            slot.runtime()
+                .map(|rt| rt.memory.search(""))
+                .unwrap_or_default()
+        };
         format_memory_preferences_block(&facts, any_private)
     }
 

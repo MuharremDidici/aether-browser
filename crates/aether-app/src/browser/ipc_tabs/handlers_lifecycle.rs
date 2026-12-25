@@ -373,7 +373,7 @@ impl BrowserEngine {
                 self.persist_session();
                 Ok(json!(updated))
             }
-            "tab:reorder" | "tabs:reorder" => {
+            "tab:reorder" => {
                 let from_id = arg_str(args, 0);
                 let place_after = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
                 let changed = if let Some(to_id) = args.get(1).and_then(|v| v.as_str()) {

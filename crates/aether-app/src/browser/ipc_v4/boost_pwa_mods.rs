@@ -125,7 +125,7 @@ pub(super) fn save_installed_pwas(data_dir: &Path, apps: &[InstalledWebApp]) -> 
 
 impl BrowserEngine {
     pub(super) fn handle_pilot_generate_boost_deferred(&self, msg: &IpcMessage) -> IpcReply {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return IpcReply::Immediate(
                 msg.id.clone(),
                 false,

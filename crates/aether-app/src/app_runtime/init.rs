@@ -84,6 +84,11 @@ impl AppRuntime {
             let _ = external_webview2_args;
             #[cfg(not(test))]
             let _ = clean_profile_id;
+            let initial_pilot_slot = {
+                let mut slot = aether_pilot::PilotSlot::Dormant;
+                slot.transition(browser::ai_posture_to_pilot(settings.ai_posture));
+                slot
+            };
             return Arc::new(Self {
                 base_data_dir,
                 data_dir: data_dir.clone(),
@@ -140,6 +145,7 @@ impl AppRuntime {
                 proxy_auth_realm: String::new(),
                 proxy_auth_password: String::new(),
                 mcp_bridge: Mutex::new(None),
+                pilot: Arc::new(Mutex::new(initial_pilot_slot)),
             });
         }
         let unclean_shutdown = storage_mgr.was_unclean_shutdown();
@@ -157,7 +163,7 @@ impl AppRuntime {
             }
         }
         if cleaned_stale {
-            storage_mgr.save_downloads(loaded_downloads.clone());
+            let _ = storage_mgr.save_downloads(loaded_downloads.clone());
         }
 
         let settings: BrowserSettings = storage_mgr.settings();
@@ -416,6 +422,11 @@ impl AppRuntime {
             custom_schemes: default_chrome_custom_schemes(),
         };
 
+        let initial_pilot_slot = {
+            let mut slot = aether_pilot::PilotSlot::Dormant;
+            slot.transition(browser::ai_posture_to_pilot(settings.ai_posture));
+            slot
+        };
         let runtime = Arc::new(Self {
             base_data_dir,
             data_dir: data_dir.clone(),
@@ -467,6 +478,7 @@ impl AppRuntime {
             proxy_auth_realm: proxy_auth_realm.clone(),
             proxy_auth_password: proxy_auth_password.clone(),
             mcp_bridge: Mutex::new(None),
+            pilot: Arc::new(Mutex::new(initial_pilot_slot)),
         });
         runtime.sync_translator_proxy();
 

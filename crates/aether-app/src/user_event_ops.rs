@@ -487,7 +487,7 @@ fn handle_tick_metrics_and_runtime_event(
                 if Some(wid) == primary_non_private_wid {
                     bw.engine.maybe_tick_auto_sync();
                     bw.engine.sweep_expired_today_tabs(&bw.window);
-                    if bw.engine.pilot.posture() == aether_pilot::PilotPosture::Pilot {
+                    if bw.engine.pilot_posture() == aether_pilot::PilotPosture::Pilot {
                         bw.engine.tick_scheduled_pilot_tasks(&bw.window);
                     }
                 }

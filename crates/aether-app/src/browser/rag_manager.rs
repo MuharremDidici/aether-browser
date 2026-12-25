@@ -129,7 +129,7 @@ impl BrowserEngine {
     /// Rebuilds the local hybrid RAG index from non-private bookmarks, reading list, quick notes,
     /// and browsing history, strictly skipping private/strict workspaces and forgetful domains.
     pub(crate) fn handle_rag_reindex(&mut self) -> Value {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
         }
         let now_unix = now_millis() / 1000;
@@ -264,7 +264,7 @@ impl BrowserEngine {
             return json!({ "ok": false, "error": err });
         }
         let indexed_count = next_index.len();
-        if let Some(rt) = self.pilot.runtime_mut() {
+        if let Some(rt) = self.pilot_lock().runtime_mut() {
             rt.rag = next_index;
         }
         json!({
@@ -277,7 +277,7 @@ impl BrowserEngine {
 
     /// Searches the local hybrid RAG index, lazy-loading from disk or reindexing when empty.
     pub(crate) fn handle_rag_search(&mut self, args: &[Value]) -> Value {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
         }
         let (query, limit, workspace_filter) = match args.first() {
@@ -312,7 +312,7 @@ impl BrowserEngine {
                 || private_ws.contains(ws)
                 || strict_ws.contains(ws)
             {
-                let indexed_count = self.pilot.runtime().map(|rt| rt.rag.len()).unwrap_or(0);
+                let indexed_count = self.pilot_lock().runtime().map(|rt| rt.rag.len()).unwrap_or(0);
                 return json!({
                     "ok": true,
                     "query": query,
@@ -323,7 +323,7 @@ impl BrowserEngine {
         }
 
         let data_dir = self.runtime.data_dir.clone();
-        let needs_load = self.pilot.runtime().is_some_and(|rt| rt.rag.is_empty());
+        let needs_load = self.pilot_lock().runtime().is_some_and(|rt| rt.rag.is_empty());
         if needs_load {
             let forgetful_domains = self
                 .storage_lock()
@@ -331,32 +331,37 @@ impl BrowserEngine {
                 .shield
                 .forgetful_domains
                 .clone();
-            let mut loaded_any = false;
-            if let Some(rt) = self.pilot.runtime_mut() {
-                match load_rag_index_from_disk(
-                    &data_dir,
-                    &mut rt.rag,
-                    &private_ws,
-                    &strict_ws,
-                    &forgetful_domains,
-                ) {
-                    Ok(count) => loaded_any = count > 0,
-                    Err(err) => {
-                        eprintln!("[aether-pilot] warning: failed to load RAG index: {err}");
+            let loaded_any = {
+                let mut slot = self.pilot_lock();
+                if let Some(rt) = slot.runtime_mut() {
+                    match load_rag_index_from_disk(
+                        &data_dir,
+                        &mut rt.rag,
+                        &private_ws,
+                        &strict_ws,
+                        &forgetful_domains,
+                    ) {
+                        Ok(count) => count > 0,
+                        Err(err) => {
+                            eprintln!("[aether-pilot] warning: failed to load RAG index: {err}");
+                            false
+                        }
                     }
+                } else {
+                    false
                 }
-            }
+            };
             if !loaded_any {
                 let _ = self.handle_rag_reindex();
             }
         }
 
-        let (results, indexed_count) = match self.pilot.runtime() {
-            Some(rt) => (
-                rt.rag.search(&query, limit, workspace_filter.as_deref()),
-                rt.rag.len(),
-            ),
-            None => return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" }),
+        let Some((results, indexed_count)) = self
+            .pilot_lock()
+            .runtime()
+            .map(|rt| (rt.rag.search(&query, limit, workspace_filter.as_deref()), rt.rag.len()))
+        else {
+            return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
         };
         let results_json: Vec<Value> = results.iter().map(rag_result_to_ipc_json).collect();
 
@@ -370,7 +375,7 @@ impl BrowserEngine {
 
     /// Clears the in-memory RAG index and deletes `<data_dir>/pilot_rag_index.json` if present.
     pub(crate) fn handle_rag_clear(&mut self) -> Value {
-        if let Some(rt) = self.pilot.runtime_mut() {
+        if let Some(rt) = self.pilot_lock().runtime_mut() {
             rt.rag.clear();
         }
         let path = pilot_rag_index_path(&self.runtime.data_dir);
@@ -389,7 +394,7 @@ impl BrowserEngine {
 
     /// Clears any in-memory RAG index state so zero RAG RAM is held in `Pure` mode.
     pub(crate) fn clear_in_memory_rag_on_pure(&mut self) {
-        if let Some(rt) = self.pilot.runtime_mut() {
+        if let Some(rt) = self.pilot_lock().runtime_mut() {
             rt.rag.clear();
         }
     }
@@ -421,8 +426,8 @@ mod tests {
         let event_loop = builder.build();
         let proxy = event_loop.create_proxy();
         let runtime = AppRuntime::initialize(dir.clone(), proxy.clone(), false);
-        let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
-        engine.pilot.transition(PilotPosture::Pilot);
+        let engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+        engine.pilot_lock().transition(PilotPosture::Pilot);
         (dir, event_loop, engine)
     }
 
@@ -453,7 +458,7 @@ mod tests {
                 external_agent_policy: "blocked".to_string(),
                 routing_rules: Vec::new(),
             });
-            storage.save_workspaces(workspaces);
+            storage.save_workspaces(workspaces).unwrap();
 
             storage.add_bookmark(
                 "Public Rust Handbook".into(),
@@ -491,7 +496,7 @@ mod tests {
                 None,
                 Some("ws-default".to_string()),
             );
-            storage.save_notes("Alpha architecture memo\n\nSecond note paragraph".into());
+            storage.save_notes("Alpha architecture memo\n\nSecond note paragraph".into()).unwrap();
         }
 
         let reindex = engine.handle_rag_reindex();
@@ -575,7 +580,7 @@ mod tests {
         assert!(!pilot_rag_index_path(&dir).exists());
 
         engine.clear_in_memory_rag_on_pure();
-        engine.pilot.transition(PilotPosture::Pure);
+        engine.pilot_lock().transition(PilotPosture::Pure);
         assert_eq!(engine.handle_rag_reindex()["ok"], json!(false));
         assert_eq!(
             engine.handle_rag_search(&[json!("rust")])["ok"],

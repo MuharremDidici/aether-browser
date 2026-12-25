@@ -742,7 +742,7 @@ impl BrowserEngine {
             }
             "ask-ai-selection" | "rewrite-ai-selection" => {
                 if let Some(body) = build_ai_inline_action_payload(
-                    self.pilot.is_dormant(),
+                    self.pilot_is_dormant(),
                     action.as_str(),
                     &payload,
                     &tab_id,
