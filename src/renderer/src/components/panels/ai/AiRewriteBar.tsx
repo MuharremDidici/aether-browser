@@ -2,7 +2,7 @@ import React from 'react';
 import { Check, Copy, Loader2, PenLine, X } from 'lucide-react';
 import type { AiRewriteMode } from './aiChatUtils';
 
-export interface AiRewriteBarState {
+interface AiRewriteBarState {
   text: string;
   tabId?: string;
   mode: AiRewriteMode;
@@ -12,7 +12,7 @@ export interface AiRewriteBarState {
   copied: boolean;
 }
 
-export interface AiRewriteBarProps {
+interface AiRewriteBarProps {
   state: AiRewriteBarState;
   modes: ReadonlyArray<{ id: AiRewriteMode; label: string }>;
   configIncomplete: boolean;
@@ -52,7 +52,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
         type="button"
         aria-label={dismissLabel}
         onClick={onDismiss}
-        className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome shrink-0"
+        className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome shrink-0"
       >
         <X className="w-3 h-3" />
       </button>
@@ -67,7 +67,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
           type="button"
           disabled={state.loading || configIncomplete}
           onClick={() => onRunMode(item.id)}
-          className={`px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors disabled:opacity-45 ${
+          className={`min-h-6 px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors disabled:opacity-45 ${
             state.mode === item.id && (state.loading || state.result)
               ? 'bg-tonal-indigo text-tonal-on-indigo'
               : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome'
@@ -95,7 +95,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
           <button
             type="button"
             onClick={onCopy}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90"
+            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90"
           >
             {state.copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
             <span>{state.copied ? copiedLabel : copyLabel}</span>

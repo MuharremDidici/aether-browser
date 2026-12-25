@@ -28,6 +28,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { matchForgetfulDomain } from '../../utils/translate';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -105,7 +106,8 @@ export const SiteInfoPopover: React.FC = () => {
       .then((list) => {
         if (alive) setSitePerms(list);
       })
-      .catch(() => {
+      .catch((err) => {
+        logIgnoredError('SiteInfoPopover.getPermissions', err);
         if (alive) setSitePerms(activeSiteSecurity?.permissions ?? []);
       });
     return () => {
@@ -150,7 +152,10 @@ export const SiteInfoPopover: React.FC = () => {
     if (isInternal) return;
     try {
       await api.security.setPermission(origin, perm, decision);
-      const updated = await api.security.getPermissions(origin).catch(() => null);
+      const updated = await api.security.getPermissions(origin).catch((err) => {
+        logIgnoredError('SiteInfoPopover.refreshPermissions', err);
+        return null;
+      });
       if (updated) {
         setSitePerms(updated);
       } else {
@@ -233,7 +238,7 @@ export const SiteInfoPopover: React.FC = () => {
           }
           className={`px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] border text-micro font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shrink-0 focus:border-accent ${
             current === 'allow'
-              ? 'border-[var(--aether-tonal-teal)]/50 text-[var(--aether-tonal-teal)]'
+              ? 'border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-[var(--aether-tonal-teal)]'
               : current === 'deny'
                 ? 'border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
                 : 'border-[var(--aether-border)] text-chrome'
@@ -429,7 +434,7 @@ export const SiteInfoPopover: React.FC = () => {
         {/* Persistent Per-Site Permissions */}
         {!isInternal && (
           <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--aether-border)]/60">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="aether-section-label">{t('siteInfo.permissions')}</span>
                 {customOverrideCount > 0 && (
@@ -447,11 +452,11 @@ export const SiteInfoPopover: React.FC = () => {
                 <Trash2 className="w-3 h-3" /> {t('common.reset')}
               </button>
             </div>
-            <div className="px-3 py-1.5 divide-y divide-[var(--aether-border)]/60">
+            <div className="px-3 py-1.5 divide-y divide-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
               {primaryPerms.map(renderPermRow)}
             </div>
             {secondaryPerms.length > 0 && (
-              <div className="border-t border-[var(--aether-border)]/60">
+              <div className="border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
                 <button
                   type="button"
                   aria-expanded={showMorePerms}
@@ -468,7 +473,7 @@ export const SiteInfoPopover: React.FC = () => {
                   )}
                 </button>
                 {showMorePerms && (
-                  <div className="px-3 pb-2 pt-1 border-t border-[var(--aether-border)]/60 divide-y divide-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/35">
+                  <div className="px-3 pb-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] divide-y divide-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_35%,transparent)]">
                     {secondaryPerms.map(renderPermRow)}
                   </div>
                 )}

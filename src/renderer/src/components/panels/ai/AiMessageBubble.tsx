@@ -3,7 +3,7 @@ import { Check, Copy, RotateCcw } from 'lucide-react';
 import { SafeMarkdownPreview } from '../SafeMarkdownPreview';
 import type { PanelChatMessage } from './aiChatUtils';
 
-export interface AiMessageBubbleProps {
+interface AiMessageBubbleProps {
   message: PanelChatMessage;
   index: number;
   isCopied: boolean;
@@ -74,7 +74,7 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                   aria-label={copyLabel}
                   title={copyLabel}
                   onClick={() => onCopy(index, message.content)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
+                  className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
                 >
                   {isCopied ? (
                     <Check className="w-3 h-3 text-tonal-teal" />
@@ -90,7 +90,7 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                     aria-label={regenerateLabel}
                     title={regenerateLabel}
                     onClick={() => onRegenerate(index)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface disabled:opacity-40 transition-colors"
+                    className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface disabled:opacity-40 transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>{regenerateLabel}</span>

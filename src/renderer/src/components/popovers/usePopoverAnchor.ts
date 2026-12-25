@@ -4,7 +4,7 @@ import type { AnchorRectLike } from '../AnchoredPopover';
 /**
  * Escapes an attribute value for safe use inside CSS `[attr="value"]` selectors.
  */
-export function escapeCssAttrValue(value: string): string {
+function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
@@ -57,7 +57,7 @@ function sameRect(a: AnchorRectLike | null, b: AnchorRectLike | null): boolean {
  * Synchronously locates the first visible element matching `selectors` (skipping NTP dock
  * triggers so chrome popovers never anchor to New Tab bottom dock buttons on aria-label collisions).
  */
-export function resolveAnchorRect(
+function resolveAnchorRect(
   selectors: readonly string[]
 ): { element: HTMLElement; rect: AnchorRectLike } | null {
   if (typeof document === 'undefined') return null;

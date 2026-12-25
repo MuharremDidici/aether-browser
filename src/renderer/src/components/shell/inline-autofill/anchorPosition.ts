@@ -7,7 +7,7 @@ const MAX_CARD_WIDTH = 340;
 const ESTIMATED_LOCKED_HEIGHT = 236;
 const ESTIMATED_UNLOCKED_HEIGHT = 264;
 
-export function isValidAnchorRect(
+function isValidAnchorRect(
   rect?: InlineAutofillAnchorRect | null
 ): rect is InlineAutofillAnchorRect {
   if (!rect) return false;
@@ -30,7 +30,7 @@ export function isValidAnchorRect(
   );
 }
 
-export interface ComputedAnchorPlacement {
+interface ComputedAnchorPlacement {
   anchored: boolean;
   flippedAbove: boolean;
   style?: React.CSSProperties;

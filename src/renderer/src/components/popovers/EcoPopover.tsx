@@ -21,6 +21,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatMB } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import {
@@ -37,17 +38,18 @@ const ECO_PROFILES: {
   {
     mode: 'performance',
     icon: <Gauge className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-    accent: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/55',
+    accent: 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]',
   },
   {
     mode: 'balanced',
     icon: <Activity className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-    accent: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/55',
+    accent: 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]',
   },
   {
     mode: 'eco',
     icon: <Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
-    accent: 'bg-[var(--aether-tonal-teal-soft)]/35 ring-1 ring-[var(--aether-tonal-teal)]/55',
+    accent:
+      'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_35%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_55%,transparent)]',
   },
   {
     mode: 'ultra-eco',
@@ -124,7 +126,9 @@ export const EcoPopover: React.FC = () => {
         pendingRamRef.current = null;
       }
       if (Object.keys(patch).length > 0) {
-        void apiRef.current.performance.updateLimiter(patch).catch(() => {});
+        void apiRef.current.performance.updateLimiter(patch).catch((err) => {
+          logIgnoredError('EcoPopover.flushLimiter', err);
+        });
       }
     };
 
@@ -410,7 +414,7 @@ export const EcoPopover: React.FC = () => {
           </div>
 
           {/* Network Throttle Presets */}
-          <div className="space-y-1.5 pt-2 border-t border-[var(--aether-border)]/60">
+          <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
             <div className="flex items-center gap-1.5 text-micro font-medium text-chrome-secondary">
               <Wifi className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               <span>{t('limiter.networkLimit')}</span>

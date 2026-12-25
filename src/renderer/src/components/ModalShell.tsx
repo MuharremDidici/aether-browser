@@ -1,22 +1,53 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useI18n } from '../i18n';
+import { useOptionalI18n } from '../i18n';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 
 function useOptionalCloseLabel(): string {
-  try {
-    const { t } = useI18n();
-    return t('common.close');
-  } catch {
-    return 'Close';
-  }
+  const i18n = useOptionalI18n();
+  return i18n ? i18n.t('common.close') : 'Close';
 }
 
-export interface ModalShellProps {
+const INERT_DEPTH_ATTR = 'data-aether-inert-depth';
+
+function markBackgroundInert(activeNode: HTMLElement): () => void {
+  const marked: HTMLElement[] = [];
+  let cursor: HTMLElement | null = activeNode;
+  while (cursor && cursor !== document.body && cursor.parentElement) {
+    const parent: HTMLElement = cursor.parentElement;
+    for (const child of Array.from(parent.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === cursor) continue;
+      const tag = child.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK') continue;
+      const depth = Number(child.getAttribute(INERT_DEPTH_ATTR) ?? '0');
+      child.setAttribute(INERT_DEPTH_ATTR, String(depth + 1));
+      if (depth === 0) {
+        child.setAttribute('inert', '');
+      }
+      marked.push(child);
+    }
+    cursor = parent;
+  }
+  return () => {
+    for (const el of marked) {
+      const depth = Number(el.getAttribute(INERT_DEPTH_ATTR) ?? '1') - 1;
+      if (depth <= 0) {
+        el.removeAttribute(INERT_DEPTH_ATTR);
+        el.removeAttribute('inert');
+      } else {
+        el.setAttribute(INERT_DEPTH_ATTR, String(depth));
+      }
+    }
+  };
+}
+
+interface ModalShellProps {
   isOpen: boolean;
   onClose: () => void;
   ariaLabel: string;
+  role?: 'dialog' | 'alertdialog';
   title?: React.ReactNode;
   subtitle?: React.ReactNode;
   icon?: React.ReactNode;
@@ -37,6 +68,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   isOpen,
   onClose,
   ariaLabel,
+  role = 'dialog',
   title,
   subtitle,
   icon,
@@ -54,6 +86,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 }) => {
   const defaultCloseLabel = useOptionalCloseLabel();
   const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
+  const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(isOpen, dialogRef, {
@@ -66,7 +100,11 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    const releaseInert = overlayRef.current
+      ? markBackgroundInert(overlayRef.current)
+      : undefined;
     return () => {
+      releaseInert?.();
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     };
   }, [isOpen]);
@@ -77,6 +115,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   const modalNode = (
     <div
+      ref={overlayRef}
       className={`fixed ${overlayClassName} z-modal flex items-center justify-center p-4 ${
         scrim ? 'bg-black/50' : ''
       }`}
@@ -87,9 +126,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-label={ariaLabel}
+        aria-labelledby={title !== undefined ? titleId : undefined}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
@@ -101,7 +141,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
               {icon && <span className="shrink-0 flex items-center justify-center">{icon}</span>}
               <div className="min-w-0">
                 {title !== undefined && (
-                  <h2 className="text-subhead font-semibold tracking-[-0.01em] leading-tight text-chrome truncate">
+                  <h2
+                    id={titleId}
+                    className="text-subhead font-semibold tracking-[-0.01em] leading-tight text-chrome truncate"
+                  >
                     {title}
                   </h2>
                 )}
@@ -126,7 +169,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         )}
         <div className="overflow-y-auto flex-1 min-h-0">{children}</div>
         {footer && (
-          <div className="px-5 py-3 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface)]/65 shrink-0">
+          <div className="px-5 py-3 border-t border-[var(--aether-border)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] shrink-0">
             {footer}
           </div>
         )}

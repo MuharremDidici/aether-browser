@@ -111,6 +111,16 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
   }
 
   if (!isSetup && protectionMode === 'device-seamless') {
+    const handleSeamlessRecoverySubmit = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (busy || !onUnlockDevice) return;
+      const trimmed = recoveryKey.trim();
+      if (!trimmed) return;
+      setLocalValidationError('');
+      onClearError();
+      onUnlockDevice(trimmed);
+    };
+
     return (
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 px-1">
@@ -133,6 +143,62 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           )}
           <span>{t('vault.unlockDeviceBtn')}</span>
         </button>
+
+        {Boolean(displayError) && onUnlockDevice && (
+          <div className="space-y-2 pt-0.5">
+            <p className="text-micro text-chrome-muted leading-snug px-1">
+              {t('vault.seamlessRecoveryHint')}
+            </p>
+            <button
+              type="button"
+              aria-expanded={showRecovery}
+              onClick={() => {
+                setShowRecovery((v) => !v);
+                setLocalValidationError('');
+              }}
+              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <span>{t('vault.unlockRecoveryToggle')}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showRecovery ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+            {showRecovery && (
+              <form onSubmit={handleSeamlessRecoverySubmit} className="space-y-2">
+                <input
+                  ref={masterInputRef}
+                  type="text"
+                  dir="ltr"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  value={recoveryKey}
+                  onChange={(e) => {
+                    setRecoveryKey(e.target.value);
+                    if (localValidationError) setLocalValidationError('');
+                    if (error) onClearError();
+                  }}
+                  placeholder={t('vault.recoveryKeyPlaceholder')}
+                  aria-label={t('vault.recoveryKeyPlaceholder')}
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !recoveryKey.trim()}
+                  className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  {busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{t('vault.unlockAndFill')}</span>
+                </button>
+              </form>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -198,6 +264,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 <input
                   ref={masterInputRef}
                   type="text"
+                  dir="ltr"
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
@@ -209,7 +276,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   }}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -305,6 +372,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
               <input
                 ref={masterInputRef}
                 type={showMaster ? 'text' : 'password'}
+                dir="ltr"
                 autoFocus
                 disabled={busy}
                 value={masterPassword}
@@ -315,7 +383,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 }}
                 placeholder={t('vault.masterPlaceholder')}
                 aria-label={t('vault.masterPlaceholder')}
-                className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
               />
               <button
                 type="button"
@@ -335,6 +403,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             />
             <input
               type={showMaster ? 'text' : 'password'}
+              dir="ltr"
               disabled={busy}
               value={confirmPassword}
               onChange={(e) => {
@@ -344,7 +413,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
               }}
               placeholder={t('vault.confirmPlaceholder')}
               aria-label={t('vault.confirmPlaceholder')}
-              className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+              className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
             />
             {renderErrorAlert()}
             <button
@@ -371,6 +440,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
         <input
           ref={masterInputRef}
           type={showMaster ? 'text' : 'password'}
+          dir="ltr"
           autoFocus
           disabled={busy}
           value={masterPassword}
@@ -381,7 +451,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           }}
           placeholder={t('vault.masterPlaceholder')}
           aria-label={t('vault.masterPlaceholder')}
-          className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+          className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
         />
         <button
           type="button"
@@ -404,6 +474,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           />
           <input
             type={showMaster ? 'text' : 'password'}
+            dir="ltr"
             disabled={busy}
             value={confirmPassword}
             onChange={(e) => {
@@ -413,7 +484,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             }}
             placeholder={t('vault.confirmPlaceholder')}
             aria-label={t('vault.confirmPlaceholder')}
-            className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+            className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
           />
         </>
       )}

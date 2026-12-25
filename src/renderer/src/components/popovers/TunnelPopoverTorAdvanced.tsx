@@ -11,7 +11,7 @@ import type { TunnelConfig } from '@shared/security-types';
 import { tl } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
 
-export interface TunnelPopoverTorAdvancedProps {
+interface TunnelPopoverTorAdvancedProps {
   torAdvancedOpen: boolean;
   onToggleOpen: () => void;
   tunnelConfig: TunnelConfig & { torBridges?: string[]; torEphemeralPrivate?: boolean };
@@ -42,7 +42,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
   onToggleEphemeralPrivate,
   t,
 }) => (
-  <div className="pt-1 border-t border-[var(--aether-border)]/70">
+  <div className="pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)]">
     <button
       type="button"
       aria-expanded={torAdvancedOpen}
@@ -98,7 +98,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
           </p>
         </div>
 
-        <div className="pt-2 border-t border-[var(--aether-border)]/70 flex items-center justify-between gap-3">
+        <div className="pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-micro font-semibold text-chrome">
               {t('tunnel.torEphemeralPrivate')}
@@ -119,7 +119,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
           />
         </div>
 
-        <div className="pt-2 border-t border-[var(--aether-border)]/70 space-y-1.5">
+        <div className="pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="tunnel-tor-bridges"
@@ -151,7 +151,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
           </p>
         </div>
 
-        <div className="space-y-1.5 pt-2 border-t border-[var(--aether-border)]/70 text-micro text-chrome-muted leading-snug">
+        <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] text-micro text-chrome-muted leading-snug">
           <p>{t('tunnel.torNotice')}</p>
           {onionSupported ? (
             <p className="text-[var(--aether-tonal-teal)] flex items-center gap-1 font-medium">

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, MicOff } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 
-export interface AiVoiceIndicatorProps {
+interface AiVoiceIndicatorProps {
   api: AetherAPI;
   disabled?: boolean;
   onTranscript: (text: string) => void;
@@ -28,7 +29,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
             setCapturing(Boolean(res.state.capturing));
             if (res.state.modelId) setModelId(res.state.modelId);
           })
-          .catch(() => {});
+          .catch((err) => logIgnoredError('AiVoiceIndicator.status', err));
       }
       const unsub = api.on?.voiceTranscript?.((payload) => {
         if (!payload || typeof payload.text !== 'string') return;

@@ -14,6 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { AetherMonogram } from './chrome/AetherMonogram';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import { PERSONA_PRESETS, normalizePersonaPreset } from '@shared/constants';
 import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type {
@@ -286,7 +287,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       } else {
         setImportedCounts((prev) => ({ ...prev, [browser.id]: count }));
       }
-      await bookmarksActions?.refreshBookmarks().catch(() => {});
+      await bookmarksActions
+        ?.refreshBookmarks()
+        .catch((err) => logIgnoredError('OnboardingModal.refreshBookmarks', err));
     } catch (err) {
       const msg = err instanceof Error && err.message ? err.message : t('onboarding.importFailed');
       setImportErrors((prev) => ({ ...prev, [browser.id]: msg }));
@@ -424,14 +427,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         </div>
       }
     >
-      <div className="p-5 space-y-5">
+      <div className="p-5 space-y-4">
         {step === 0 && (
           <>
-            <div className="space-y-2">
+            <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="text-caption font-semibold text-chrome">
+                <h3 className="text-caption font-semibold text-chrome">
                   {t('persona.title')}
-                </div>
+                </h3>
                 <span className="text-micro text-chrome-muted">
                   {t('persona.zeroBloatNote')}
                 </span>
@@ -499,10 +502,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   );
                 })}
               </div>
-            </div>
+            </section>
 
-            <div className="space-y-2">
-              <div className="text-caption font-semibold text-chrome">{t('onboarding.languageLabel')}</div>
+            <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
+              <h3 className="text-caption font-semibold text-chrome">{t('onboarding.languageLabel')}</h3>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {languages.map((l) => {
                   const active = lang === l.code;
@@ -524,10 +527,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   );
                 })}
               </div>
-            </div>
+            </section>
 
-            <div className="space-y-2">
-              <div className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</div>
+            <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
+              <h3 className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</h3>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {THEME_DEFINITIONS.map((th) => {
                   const active = settings.theme === th.id;
@@ -587,7 +590,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   );
                 })}
               </div>
-            </div>
+            </section>
           </>
         )}
 

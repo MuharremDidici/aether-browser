@@ -53,7 +53,7 @@ import {
 } from '../../utils/translate';
 import type { PaletteAction } from './types';
 
-export interface BuildNavigationActionsParams {
+interface BuildNavigationActionsParams {
   api: AetherAPI;
   isWebPage: boolean;
   glanceEnabled: boolean;

@@ -134,7 +134,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
                 type="button"
                 onClick={dismissCrashBanner}
                 aria-label={t('crash.dismissBtn')}
-                className="p-1 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out"
+                className="min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

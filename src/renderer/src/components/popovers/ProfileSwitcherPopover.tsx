@@ -67,7 +67,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
+      className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] space-y-2.5"
     >
       <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{title}</div>
       <label className="block space-y-1">
@@ -170,7 +170,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
   );
 };
 
-export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
+const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const {
     profiles,
     activeProfileId,
@@ -311,7 +311,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
               data-profile-active={isActive ? 'true' : 'false'}
               className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
                 isActive
-                  ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
+                  ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
               }`}
             >
@@ -349,7 +349,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                     )}
                   </div>
                   <div className="text-micro text-chrome-muted truncate flex items-center gap-1 mt-0.5">
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    <ExternalLink className="w-3 h-3 shrink-0" />
                     <span>{t('profiles.launchWindow')}</span>
                   </div>
                 </div>
@@ -447,7 +447,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
   );
 };
 
-export interface ProfileSwitcherPopoverProps {
+interface ProfileSwitcherPopoverProps {
   isOpen?: boolean;
   onClose?: () => void;
   anchorRef?: React.RefObject<HTMLElement | null>;

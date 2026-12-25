@@ -4,13 +4,13 @@ import type { PanelChatMessage } from './aiChatUtils';
 import { AiMessageBubble } from './AiMessageBubble';
 import { EmptyState } from '../../ui/EmptyState';
 
-export interface AiStarterChip {
+interface AiStarterChip {
   label: string;
   onClick: () => void;
   disabled: boolean;
 }
 
-export interface AiPanelMessagesAreaProps {
+interface AiPanelMessagesAreaProps {
   messagesContainerRef: React.RefObject<HTMLDivElement | null>;
   bottomRef: React.RefObject<HTMLDivElement | null>;
   messages: PanelChatMessage[];

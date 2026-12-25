@@ -8,7 +8,7 @@ import { Checkbox } from '../../Checkbox';
 import { renderWorkspaceIcon } from '../../chrome/ToolbarPrimitives';
 import { WorkspaceThemeOverrideFields } from './WorkspaceThemeOverrideFields';
 
-export const WORKSPACE_ICONS = [
+const WORKSPACE_ICONS = [
   'globe',
   'briefcase',
   'book-open',
@@ -31,12 +31,7 @@ export const ROUTE_MODES: ReadonlyArray<{
   { id: 'doh3-only', labelKey: 'spaces.routeDoh3', fallbackLabel: 'DoH3 Only' },
   { id: 'dpi-ech-bypass', labelKey: 'spaces.routeDpiEch', fallbackLabel: 'DPI / ECH Bypass' },
   { id: 'tor', labelKey: 'spaces.routeTor', fallbackLabel: 'Tor' },
-  {
-    id: 'wire-guard',
-    labelKey: 'spaces.routeWireGuardSoon',
-    fallbackLabel: 'WireGuard (Coming Soon)',
-    disabled: true,
-  },
+  // 'wire-guard' intentionally omitted until implemented; kept in WorkspaceRouteMode type for backward compatibility.
   { id: 'custom-proxy', labelKey: 'spaces.routeCustomProxy', fallbackLabel: 'Custom Proxy' },
 ];
 
@@ -120,7 +115,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
 }) => (
   <form
     onSubmit={onSubmit}
-    className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
+    className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] space-y-2.5"
   >
     <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{heading}</div>
     <input

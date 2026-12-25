@@ -89,7 +89,7 @@ export const ReaderToolbar: React.FC<{
               onClick={onToggleTts}
               aria-label={ttsState === 'playing' ? t('media.pause') : t('media.play')}
               title={ttsState === 'playing' ? t('media.pause') : t('media.play')}
-              className="flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--reader-hover)]"
+              className="flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--reader-hover)]"
             >
               {ttsState === 'playing' ? (
                 <Pause className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
@@ -104,7 +104,7 @@ export const ReaderToolbar: React.FC<{
                 onClick={onStopTts}
                 aria-label={t('toolbar.stop')}
                 title={t('toolbar.stop')}
-                className="p-1 rounded-ae-md hover:bg-[var(--reader-hover)]"
+                className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-[var(--reader-hover)]"
               >
                 <Square className="w-3 h-3" />
               </button>
@@ -114,7 +114,7 @@ export const ReaderToolbar: React.FC<{
               onClick={onCycleTtsRate}
               aria-label={t('reader.ttsSpeed', { rate: ttsRate })}
               title={t('reader.ttsSpeed', { rate: ttsRate })}
-              className="px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--reader-hover)] font-mono text-micro"
+              className="min-w-6 min-h-6 inline-flex items-center justify-center px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--reader-hover)] font-mono text-micro"
             >
               {ttsRate}x
             </button>
@@ -126,7 +126,7 @@ export const ReaderToolbar: React.FC<{
           <button
             type="button"
             onClick={onDecreaseFont}
-            className="p-1 rounded-ae-md hover:bg-[var(--reader-hover)]"
+            className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-[var(--reader-hover)]"
             aria-label={t('reader.decreaseFont')}
             title={t('reader.decreaseFont')}
           >
@@ -136,7 +136,7 @@ export const ReaderToolbar: React.FC<{
           <button
             type="button"
             onClick={onIncreaseFont}
-            className="p-1 rounded-ae-md hover:bg-[var(--reader-hover)]"
+            className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-[var(--reader-hover)]"
             aria-label={t('reader.increaseFont')}
             title={t('reader.increaseFont')}
           >

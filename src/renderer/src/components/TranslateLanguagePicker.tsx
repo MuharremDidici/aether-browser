@@ -7,7 +7,7 @@ import {
   getTranslateLanguageInfo,
 } from '../utils/translate';
 
-export interface TranslateLanguagePickerProps {
+interface TranslateLanguagePickerProps {
   id?: string;
   label: string;
   value: string;
@@ -179,7 +179,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
             </span>
           )}
           <ChevronDown
-            className={`w-3.5 h-3.5 text-chrome-muted transition-transform duration-150 ${
+            className={`w-3.5 h-3.5 text-chrome-muted transition-transform duration-ae-micro ease-ae-out ${
               open ? 'rotate-180' : ''
             }`}
           />
@@ -191,7 +191,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
           onKeyDown={handleKeyDown}
           className="mt-1.5 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border-strong)] shadow-ae-raised overflow-hidden"
         >
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[var(--aether-border)]/70">
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)]">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               ref={searchInputRef}
@@ -203,7 +203,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
               }}
               placeholder={t('translate.searchLanguage')}
               aria-label={t('translate.searchLanguage')}
-              className="flex-1 min-w-0 bg-transparent text-caption text-chrome placeholder:text-chrome-muted outline-none"
+              className="flex-1 min-w-0 bg-transparent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               autoComplete="off"
               spellCheck={false}
             />
@@ -215,7 +215,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                   setQuery('');
                   searchInputRef.current?.focus();
                 }}
-                className="p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -223,7 +223,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
           </div>
 
           {recentInfos.length > 0 && (
-            <div className="px-2 pt-2 pb-1.5 border-b border-[var(--aether-border)]/60 space-y-1">
+            <div className="px-2 pt-2 pb-1.5 border-b border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] space-y-1">
               <div className="text-micro font-medium text-chrome-muted px-0.5">
                 {t('translate.recentLanguages')}
               </div>

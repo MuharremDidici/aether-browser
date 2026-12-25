@@ -24,6 +24,7 @@ import {
   isSafeNavigationUrl,
 } from '../../utils/format';
 import { openUrlInBrowser } from '../../utils/navigation';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { EmptyState } from '../ui/EmptyState';
 
 type ReadingFilter = 'all' | 'unread' | 'read';
@@ -201,7 +202,10 @@ export const ReadingListPanel: React.FC = () => {
         } else if (sawTargetActive) {
           return;
         }
-        const content = await api.tabs.getReaderContent(created.id).catch(() => null);
+        const content = await api.tabs.getReaderContent(created.id).catch((err) => {
+          logIgnoredError('ReadingListPanel.getReaderContent', err);
+          return null;
+        });
         if (!mountedRef.current || readerSeqRef.current !== seq) return;
         if (sawTargetActive && activeTabIdRef.current !== created.id) return;
         if (content) {
@@ -320,7 +324,7 @@ export const ReadingListPanel: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('readingList.searchPlaceholder')}
                 aria-label={t('readingList.searchPlaceholder')}
-                className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
+                className="flex-1 min-w-0 bg-transparent text-caption focus-visible:outline-none placeholder:text-chrome-muted"
               />
               {search && (
                 <button
@@ -328,7 +332,7 @@ export const ReadingListPanel: React.FC = () => {
                   aria-label={t('common.clear')}
                   title={t('common.clear')}
                   onClick={() => setSearch('')}
-                  className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
+                  className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -445,7 +449,7 @@ export const ReadingListPanel: React.FC = () => {
                     aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
                     title={item.isRead ? t('readingList.read') : t('readingList.unread')}
                     onClick={() => void handleToggleRead(item.id)}
-                    className="mt-0.5 text-chrome-muted hover:text-tonal-teal shrink-0 transition-colors"
+                    className="min-w-6 min-h-6 -ms-1 -mt-0.5 inline-flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-tonal-teal shrink-0 transition-colors"
                   >
                     {item.isRead ? (
                       <CheckCircle2 className="w-4 h-4 text-tonal-teal" />

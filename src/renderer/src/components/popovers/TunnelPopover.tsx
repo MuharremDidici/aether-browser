@@ -13,7 +13,7 @@ import {
   Waypoints,
   Zap,
 } from 'lucide-react';
-import type { TunnelMode, TunnelStatus } from '@shared/security-types';
+import type { TunnelConfig, TunnelMode, TunnelStatus } from '@shared/security-types';
 
 type ExtendedTunnelStatus = TunnelStatus & {
   onionSupported?: boolean;
@@ -38,6 +38,7 @@ import {
   isValidCustomProxyUrl,
   resolveIntlLocale,
 } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { TunnelPopoverTorAdvanced } from './TunnelPopoverTorAdvanced';
@@ -89,18 +90,20 @@ export const TunnelPopover: React.FC = () => {
 
   const [switchingMode, setSwitchingMode] = useState<TunnelMode | null>(null);
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
+  const [liveTunnelConfig, setLiveTunnelConfig] = useState<TunnelConfig | null>(null);
+  const effectiveTunnelConfig = liveTunnelConfig ?? tunnelConfig;
   const [customDohDraft, setCustomDohDraft] = useState(
     () => settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || ''
   );
   const [savingCustomDoh, setSavingCustomDoh] = useState(false);
   const [customDohError, setCustomDohError] = useState('');
   const [customProxyDraft, setCustomProxyDraft] = useState(
-    () => tunnelConfig.customProxyUrl || ''
+    () => effectiveTunnelConfig.customProxyUrl || ''
   );
   const [savingCustomProxy, setSavingCustomProxy] = useState(false);
   const [customProxyError, setCustomProxyError] = useState('');
   const [bridgesDraft, setBridgesDraft] = useState(
-    () => (tunnelConfig.torBridges ?? []).join('\n')
+    () => (effectiveTunnelConfig.torBridges ?? []).join('\n')
   );
   const [savingBridges, setSavingBridges] = useState(false);
   const [torAdvancedOpen, setTorAdvancedOpen] = useState(false);
@@ -128,13 +131,37 @@ export const TunnelPopover: React.FC = () => {
   }, [settings.shield.dohCustomUrl, tunnelStatus.dohCustomUrl, isOpen]);
 
   useEffect(() => {
-    setCustomProxyDraft(tunnelConfig.customProxyUrl || '');
-    setCustomProxyError('');
-  }, [tunnelConfig.customProxyUrl, isOpen]);
+    setLiveTunnelConfig(null);
+  }, [tunnelConfig]);
 
   useEffect(() => {
-    setBridgesDraft((tunnelConfig.torBridges ?? []).join('\n'));
-  }, [tunnelConfig.torBridges, isOpen]);
+    if (!isOpen) {
+      setLiveTunnelConfig(null);
+      return;
+    }
+    if (typeof api.tunnel.getConfig !== 'function') return;
+    let active = true;
+    api.tunnel
+      .getConfig()
+      .then((cfg) => {
+        if (active && cfg) setLiveTunnelConfig(cfg);
+      })
+      .catch((err) => {
+        logIgnoredError('TunnelPopover.getConfig', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, api]);
+
+  useEffect(() => {
+    setCustomProxyDraft(effectiveTunnelConfig.customProxyUrl || '');
+    setCustomProxyError('');
+  }, [effectiveTunnelConfig.customProxyUrl, isOpen]);
+
+  useEffect(() => {
+    setBridgesDraft((effectiveTunnelConfig.torBridges ?? []).join('\n'));
+  }, [effectiveTunnelConfig.torBridges, isOpen]);
 
   useEffect(() => {
     if (tunnelStatus.mode === 'proxy') {
@@ -284,7 +311,9 @@ export const TunnelPopover: React.FC = () => {
     try {
       const next = await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
       if (next && activeTab && !isInternalUrl(activeTab.url)) {
-        api.tabs.reload(activeTab.id, true).catch(() => {});
+        api.tabs.reload(activeTab.id, true).catch((err) => {
+          logIgnoredError('TunnelPopover.reloadAfterProxy', err);
+        });
       }
     } catch {
       setCustomProxyError(t('tunnel.invalidProxyUrl'));
@@ -330,7 +359,8 @@ export const TunnelPopover: React.FC = () => {
       title: t('tunnel.modeDoh'),
       desc: t('tunnel.modeDohDesc'),
       icon: <Globe className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/50',
+      activeClass:
+        'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_50%,transparent)]',
     },
     {
       mode: 'fast-dpi',
@@ -338,14 +368,16 @@ export const TunnelPopover: React.FC = () => {
       desc: t('tunnel.modeFastDpiDesc'),
       badge: t('tunnel.recommendedBadge'),
       icon: <Zap className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
-      activeClass: 'bg-[var(--aether-tonal-teal-soft)]/35 ring-1 ring-[var(--aether-tonal-teal)]/50',
+      activeClass:
+        'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_35%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)]',
     },
     {
       mode: 'tor',
       title: t('tunnel.modeTor'),
       desc: t('tunnel.modeTorDesc'),
       icon: <Waypoints className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/50',
+      activeClass:
+        'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_50%,transparent)]',
     },
   ];
 
@@ -634,7 +666,7 @@ export const TunnelPopover: React.FC = () => {
               className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
             >
               <div
-                className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left rtl:origin-right transition-transform duration-300"
+                className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left rtl:origin-right transition-transform duration-ae-state"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
               />
             </div>
@@ -665,7 +697,7 @@ export const TunnelPopover: React.FC = () => {
             <TunnelPopoverTorAdvanced
               torAdvancedOpen={torAdvancedOpen}
               onToggleOpen={() => setTorAdvancedOpen((v) => !v)}
-              tunnelConfig={tunnelConfig}
+              tunnelConfig={effectiveTunnelConfig}
               torEphemeralFallback={extTunnelStatus.torEphemeralPrivate}
               onionSupported={extTunnelStatus.onionSupported}
               regionNames={regionNames}
@@ -677,7 +709,9 @@ export const TunnelPopover: React.FC = () => {
                 void updateTunnelConfig({ torExitCountry: next })
                   .then((res) => {
                     if (res && activeTab && !isInternalUrl(activeTab.url)) {
-                      api.tabs.reload(activeTab.id, true).catch(() => {});
+                      api.tabs.reload(activeTab.id, true).catch((err) => {
+                        logIgnoredError('TunnelPopover.reloadAfterExitCountry', err);
+                      });
                     }
                   })
                   .catch(() => showToast(t('common.actionFailed'), 'error'));

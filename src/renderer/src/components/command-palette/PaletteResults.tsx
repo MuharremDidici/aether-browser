@@ -1,7 +1,7 @@
 import React from 'react';
 import type { PaletteAction, PaletteFilterKind } from './types';
 
-export interface PaletteResultsProps {
+interface PaletteResultsProps {
   actions: PaletteAction[];
   selectedIdx: number;
   effectiveFilter: PaletteFilterKind;
@@ -30,7 +30,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
     <div
       role="tablist"
       aria-label={commandPaletteLabel}
-      className="flex items-center gap-1.5 px-3.5 py-2 border-b border-chrome bg-[var(--aether-tonal-surface)]/55 overflow-x-auto"
+      className="flex items-center gap-1.5 px-3.5 py-2 border-b border-chrome bg-[color-mix(in_srgb,var(--aether-tonal-surface)_55%,transparent)] overflow-x-auto"
     >
       {(
         [
@@ -126,7 +126,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
       )}
     </div>
 
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-micro text-chrome-muted">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[color-mix(in_srgb,var(--aether-tonal-surface)_45%,transparent)] text-micro text-chrome-muted">
       <div className="flex items-center gap-3">
         <span className="inline-flex items-center gap-1">
           <kbd className="aether-kbd">↑↓</kbd>

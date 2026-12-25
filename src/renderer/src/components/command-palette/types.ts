@@ -1,7 +1,7 @@
 import type React from 'react';
 
 export type PaletteFilterKind = 'all' | 'ai' | 'tabs' | 'actions';
-export type PaletteScopePrefix = '>' | '@' | '#' | '!' | '/' | '?' | null;
+type PaletteScopePrefix = '>' | '@' | '#' | '!' | '/' | '?' | null;
 
 export function parsePaletteQuery(raw: string): { scope: PaletteScopePrefix; term: string } {
   const trimmed = raw.trimStart();

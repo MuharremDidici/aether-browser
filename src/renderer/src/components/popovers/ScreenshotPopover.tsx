@@ -238,7 +238,7 @@ export const ScreenshotPopover: React.FC = () => {
         </div>
 
         {result && (
-          <div className="space-y-2.5 pt-2.5 border-t border-[var(--aether-border)]/60">
+          <div className="space-y-2.5 pt-2.5 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
             <div className="relative">
               {result.dataUrl ? (
                 <div className="rounded-ae-lg overflow-hidden bg-tonal-tile shadow-ae-rest max-h-44 flex items-center justify-center">
@@ -259,7 +259,7 @@ export const ScreenshotPopover: React.FC = () => {
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
                 onClick={() => setLastScreenshot(null)}
-                className="absolute top-1.5 end-1.5 w-6 h-6 rounded-ae-md bg-tonal-tile/95 shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
+                className="absolute top-1.5 end-1.5 w-6 h-6 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))_95%,transparent)] shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>

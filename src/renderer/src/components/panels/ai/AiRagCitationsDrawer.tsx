@@ -5,7 +5,7 @@ import type { RagQueryResult } from '@shared/types';
 import { getHostname } from '../../../utils/format';
 import { isSafeHttpUrl } from '../../../utils/navigation';
 
-export interface AiRagCitationsDrawerProps {
+interface AiRagCitationsDrawerProps {
   api: AetherAPI;
   isPrivateMode: boolean;
   onClose: () => void;
@@ -89,7 +89,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             type="button"
             aria-label={tl('common.close', 'Close')}
             onClick={onClose}
-            className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
+            className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
           >
             <X aria-hidden="true" className="w-3 h-3" />
           </button>
@@ -117,7 +117,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             type="submit"
             disabled={!query.trim() || loading}
             aria-label={tl('rag.searchBtn', 'Search')}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45 shrink-0"
+            className="inline-flex items-center justify-center gap-1 min-w-6 min-h-6 px-2 py-1 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45 shrink-0"
           >
             {loading ? (
               <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />
@@ -167,21 +167,21 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
                         type="button"
                         onClick={() => onOpenLink(safeUrl)}
                         title={safeUrl}
-                        className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft border border-[var(--aether-border)] text-micro text-chrome-secondary transition-colors"
+                        className="inline-flex items-center gap-1 min-h-6 max-w-[165px] px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft border border-[var(--aether-border)] text-micro text-chrome-secondary transition-colors"
                       >
-                        <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
+                        <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
                         <span className="truncate">{chipLabel}</span>
                       </button>
                     ) : (
                       <span className="inline-flex items-center gap-1 max-w-[165px] px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-[var(--aether-border)] text-micro text-chrome-muted">
-                        <FileText aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
+                        <FileText aria-hidden="true" className="w-3 h-3 shrink-0" />
                         <span className="truncate">{chipLabel}</span>
                       </span>
                     )}
                     <button
                       type="button"
                       onClick={() => handleQuote(item)}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
+                      className="inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
                     >
                       <span>{tl('rag.quoteInPrompt', 'Quote in Prompt')}</span>
                     </button>

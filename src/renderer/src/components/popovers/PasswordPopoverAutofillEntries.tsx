@@ -2,7 +2,7 @@ import React from 'react';
 import { Check, Copy, Dices, Loader2, Plus, Wand2 } from 'lucide-react';
 import type { VaultEntrySummary } from '@shared/security-types';
 
-export interface PasswordPopoverAutofillEntriesProps {
+interface PasswordPopoverAutofillEntriesProps {
   entries: VaultEntrySummary[];
   copiedTotpId: string | null;
   fillingGenerated: boolean;

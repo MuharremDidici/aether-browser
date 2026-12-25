@@ -31,6 +31,7 @@ import {
   formatSpeed,
   isSafeNavigationUrl,
 } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { EmptyState } from '../ui/EmptyState';
 import {
@@ -154,7 +155,10 @@ export const DownloadsPopover: React.FC = () => {
 
   const handleRetry = async (id: string, url: string) => {
     try {
-      const resumed = await api.downloads.resume(id).catch(() => false);
+      const resumed = await api.downloads.resume(id).catch((err) => {
+        logIgnoredError('DownloadsPopover.retryResume', err);
+        return false;
+      });
       if (!resumed && url && isSafeNavigationUrl(url)) {
         await api.tabs.create({ url, activate: false });
       }
@@ -289,12 +293,12 @@ export const DownloadsPopover: React.FC = () => {
             return (
               <div
                 key={dl.id}
-                className={`p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2 transition-colors duration-150 ${
+                className={`p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2 transition-colors duration-ae-state ${
                   dl.isDangerous
                     ? 'ring-1 ring-[var(--aether-warning-border)]'
                     : isFailed
                       ? 'ring-1 ring-[var(--aether-danger-border)]'
-                      : 'hover:bg-[var(--aether-tonal-surface)]/75'
+                      : 'hover:bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2.5">
@@ -550,7 +554,7 @@ export const DownloadsPopover: React.FC = () => {
                   >
                     {hasKnownTotal ? (
                       <div
-                        className={`h-full w-full origin-left rtl:origin-right rounded-full transition-transform duration-150 ease-out ${
+                        className={`h-full w-full origin-left rtl:origin-right rounded-full transition-transform duration-ae-state ease-out ${
                           dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-[var(--aether-tonal-indigo)]'
                         }`}
                         style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }}

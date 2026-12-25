@@ -3,15 +3,15 @@ import { Camera, ImagePlus, Loader2, Lock, X } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
 import type { AiImageAttachment } from '@shared/types';
 
-export const MAX_AI_VISION_ATTACHMENTS = 4;
-export const MAX_AI_VISION_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_AI_VISION_ATTACHMENTS = 4;
+const MAX_AI_VISION_FILE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_VISION_MIMES = new Set<AiImageAttachment['mimeType']>([
   'image/png',
   'image/jpeg',
   'image/webp',
 ]);
 
-export interface VisionValidationError extends Error {
+interface VisionValidationError extends Error {
   code: 'invalid-type' | 'too-large' | 'read-error';
 }
 
@@ -24,7 +24,7 @@ function makeVisionError(
   return err;
 }
 
-export async function validateAndConvertImageFile(file: File): Promise<AiImageAttachment> {
+async function validateAndConvertImageFile(file: File): Promise<AiImageAttachment> {
   const normalizedMime = (file.type || '').trim().toLowerCase() as AiImageAttachment['mimeType'];
   if (!ALLOWED_VISION_MIMES.has(normalizedMime)) {
     throw makeVisionError(
@@ -65,7 +65,7 @@ export async function validateAndConvertImageFile(file: File): Promise<AiImageAt
   };
 }
 
-export function formatVisionError(
+function formatVisionError(
   err: unknown,
   tl: (key: string, fallback: string) => string
 ): string {
@@ -83,7 +83,7 @@ export function formatVisionError(
   return tl('ai.visionReadError', 'Failed to read image file.');
 }
 
-export interface UseAiVisionAttachmentsOptions {
+interface UseAiVisionAttachmentsOptions {
   api: AetherAPI;
   activeTabId: string | null;
   sessionKey: string;
@@ -196,7 +196,7 @@ export function useAiVisionAttachments({
   };
 }
 
-export interface AiVisionPreviewStripProps {
+interface AiVisionPreviewStripProps {
   attachments: AiImageAttachment[];
   isPrivateMode?: boolean;
   onRemove: (index: number) => void;
@@ -249,9 +249,9 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   aria-label={`${removeLabel} ${idx + 1}`}
                   title={removeLabel}
                   onClick={() => onRemove(idx)}
-                  className="absolute top-0.5 end-0.5 w-4 h-4 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
+                  className="absolute top-0.5 end-0.5 min-w-6 min-h-6 w-6 h-6 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
                 >
-                  <X aria-hidden="true" className="w-2.5 h-2.5" />
+                  <X aria-hidden="true" className="w-3 h-3" />
                 </button>
               </div>
             );
@@ -263,7 +263,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
 );
 AiVisionPreviewStrip.displayName = 'AiVisionPreviewStrip';
 
-export interface AiVisionToolbarButtonsProps {
+interface AiVisionToolbarButtonsProps {
   disabled?: boolean;
   capturing?: boolean;
   canCaptureTab: boolean;
@@ -299,7 +299,7 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
             title={captureLabel}
             aria-label={captureLabel}
             onClick={onCaptureTab}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
+            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
           >
             {capturing ? (
               <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none shrink-0" />
@@ -333,7 +333,7 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
               title={attachLabel}
               aria-label={attachLabel}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
+              className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
             >
               <ImagePlus aria-hidden="true" className="w-3 h-3 text-tonal-indigo shrink-0" />
               <span className="truncate">{attachLabel}</span>

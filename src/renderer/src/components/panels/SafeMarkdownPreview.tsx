@@ -1,16 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
-import { useI18n } from '../../i18n';
+import { useOptionalI18n } from '../../i18n';
 import { translateCached } from '../../i18n/localeCache';
 import { isSafeHttpUrl as normalizeSafeHttpUrl } from '../../utils/navigation';
-
-function useOptionalI18n() {
-  try {
-    return useI18n();
-  } catch {
-    return null;
-  }
-}
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
   return normalizeSafeHttpUrl(rawUrl) !== null;
@@ -97,7 +89,7 @@ function parseMarkdownLinkAt(
   return null;
 }
 
-export function renderInlineMarkdown(
+function renderInlineMarkdown(
   text: string,
   onOpenLink?: (url: string) => void,
   depth = 0,
@@ -277,7 +269,7 @@ const FencedCodeBlock: React.FC<{
           onClick={() => void handleCopy()}
           aria-label={copied ? copiedLabel : copyLabel}
           title={copied ? copiedLabel : copyLabel}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome transition-colors shrink-0"
+          className="inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome transition-colors shrink-0"
         >
           {copied ? (
             <>
@@ -374,7 +366,7 @@ function getAlignClass(align: TableAlign | undefined): string {
   return 'text-start';
 }
 
-export interface SafeMarkdownPreviewProps {
+interface SafeMarkdownPreviewProps {
   content: string;
   emptyPlaceholder?: string;
   onOpenLink?: (url: string) => void;

@@ -16,9 +16,9 @@ import type { PilotRunState, PilotRunStatus, PilotStepRecord } from '@shared/typ
 
 export type { PilotRunState, PilotRunStatus, PilotStepRecord };
 
-export type PilotStepRiskTier = PilotStepRecord['riskTier'];
+type PilotStepRiskTier = PilotStepRecord['riskTier'];
 
-export interface PilotRunTimelineProps {
+interface PilotRunTimelineProps {
   run: PilotRunState;
   onCancel: () => void;
   onDismiss: () => void;
@@ -32,6 +32,25 @@ export function isPilotRunActive(status: PilotRunStatus): boolean {
 function normalizeRiskTier(tier: PilotStepRiskTier): 0 | 1 | 2 | 3 {
   return tier;
 }
+
+const RISK_TIER_TOOLTIPS: Record<0 | 1 | 2 | 3, { key: string; fallback: string }> = {
+  0: {
+    key: 'pilot.riskTooltipT0',
+    fallback: 'T0 · Read-only: inspects page metadata without modifying content.',
+  },
+  1: {
+    key: 'pilot.riskTooltipT1',
+    fallback: 'T1 · Low impact: safe reversible UI or navigation action.',
+  },
+  2: {
+    key: 'pilot.riskTooltipT2',
+    fallback: 'T2 · Sensitive: interacts with forms or site state; checkpoint may apply.',
+  },
+  3: {
+    key: 'pilot.riskTooltipT3',
+    fallback: 'T3 · Critical: high-risk action blocked without explicit approval.',
+  },
+};
 
 function getRiskTierBadgeClass(tier: 0 | 1 | 2 | 3): string {
   switch (tier) {
@@ -189,13 +208,14 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
+                  role="status"
                   data-testid="pilot-run-status"
                   className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm text-micro font-semibold leading-none ${statusMeta.className}`}
                 >
                   {run.status === 'running' && (
                     <Loader2
                       aria-hidden="true"
-                      className="w-2.5 h-2.5 animate-spin motion-reduce:animate-none"
+                      className="w-3 h-3 animate-spin motion-reduce:animate-none"
                     />
                   )}
                   <span>{statusMeta.label}</span>
@@ -214,9 +234,9 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                 onClick={onCancel}
                 aria-label={stopLabel}
                 title={stopLabel}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg hover:opacity-90 text-micro font-semibold transition-opacity"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg hover:opacity-90 text-micro font-semibold transition-opacity"
               >
-                <Square aria-hidden="true" className="w-2.5 h-2.5 fill-current" />
+                <Square aria-hidden="true" className="w-3 h-3 fill-current" />
                 <span>{stopLabel}</span>
               </button>
             ) : (
@@ -279,7 +299,10 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         )}
 
         {run.status === 'budget-exhausted' && (
-          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro">
+          <div
+            role="status"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro"
+          >
             <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
               {tl('pilot.runBudgetReached', 'Step budget reached before completion.')}
@@ -288,7 +311,10 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         )}
 
         {run.status === 'failed' && run.error && (
-          <div className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro break-words">
+          <div
+            role="alert"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro break-words"
+          >
             <XCircle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{run.error}</span>
           </div>
@@ -306,6 +332,8 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
               <ol className="max-h-40 overflow-y-auto space-y-1">
                 {run.steps.map((step) => {
                   const tier = normalizeRiskTier(step.riskTier);
+                  const tierTipMeta = RISK_TIER_TOOLTIPS[tier];
+                  const tierTip = tl(tierTipMeta.key, tierTipMeta.fallback);
                   return (
                     <li
                       key={`${step.stepIndex}-${step.timestampMs}`}
@@ -326,6 +354,8 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                             </span>
                           )}
                           <span
+                            title={tierTip}
+                            aria-label={tierTip}
                             className={`px-1.5 py-0.5 rounded-ae-sm font-mono text-micro font-semibold leading-none shrink-0 ${getRiskTierBadgeClass(tier)}`}
                           >
                             T{tier}

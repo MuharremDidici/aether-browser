@@ -4,7 +4,7 @@ import type { AetherAPI } from '@shared/ipc/api';
 import { AiModelSwitcher, type AiProviderId } from './AiModelSwitcher';
 import { AiVoiceIndicator } from './AiVoiceIndicator';
 
-export interface AiPanelIdentityRowProps {
+interface AiPanelIdentityRowProps {
   api: AetherAPI;
   switcherRef: React.RefObject<HTMLDivElement | null>;
   switcherOpen: boolean;

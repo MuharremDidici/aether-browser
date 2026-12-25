@@ -455,7 +455,9 @@ export const ControlCenterPopover: React.FC = () => {
               </div>
               <div
                 className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
-                  shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]/85' : 'text-chrome-muted'
+                  shieldEnabled
+                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_85%,transparent)]'
+                    : 'text-chrome-muted'
                 }`}
               >
                 {shieldEnabled
@@ -507,7 +509,7 @@ export const ControlCenterPopover: React.FC = () => {
               <div
                 className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
                   tunnelStatus.mode !== 'off'
-                    ? 'text-[var(--aether-tonal-on-indigo)]/85'
+                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
                     : 'text-chrome-muted'
                 }`}
               >
@@ -557,7 +559,7 @@ export const ControlCenterPopover: React.FC = () => {
               <div
                 className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
                   settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                    ? 'text-[var(--aether-tonal-on-teal-soft)]/85'
+                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_85%,transparent)]'
                     : 'text-chrome-muted'
                 }`}
               >
@@ -616,7 +618,7 @@ export const ControlCenterPopover: React.FC = () => {
               <div
                 className={`text-micro truncate mt-0.5 ${
                   readerActive
-                    ? 'text-[var(--aether-tonal-on-indigo)]/85'
+                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
                     : 'text-chrome-muted'
                 }`}
               >
@@ -660,7 +662,7 @@ export const ControlCenterPopover: React.FC = () => {
           <span
             className={`text-micro font-medium shrink-0 ${
               splitViewShowing
-                ? 'text-[var(--aether-tonal-on-indigo)]/85'
+                ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
                 : 'text-chrome-muted'
             }`}
           >

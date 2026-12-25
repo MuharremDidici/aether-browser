@@ -20,7 +20,12 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { BounceTrackerStatus, FilterListsStatus } from '@shared/types';
-import type { BlockedRequestEvent, SiteShieldOverride } from '@shared/security-types';
+import type {
+  BlockedRequestEvent,
+  ShieldConfig,
+  ShieldStats,
+  SiteShieldOverride,
+} from '@shared/security-types';
 import {
   useApi,
   useCapabilities,
@@ -33,6 +38,7 @@ import {
 } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
 import { formatBytes, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -55,6 +61,9 @@ export const ShieldPopover: React.FC = () => {
 
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
   const [bounceStatus, setBounceStatus] = useState<BounceTrackerStatus | null>(null);
+  const [liveShieldConfig, setLiveShieldConfig] = useState<ShieldConfig | null>(null);
+  const [liveShieldStats, setLiveShieldStats] = useState<ShieldStats | null>(null);
+  const [resettingStats, setResettingStats] = useState(false);
   const [purgingBounce, setPurgingBounce] = useState(false);
   const [updatingLists, setUpdatingLists] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -72,6 +81,8 @@ export const ShieldPopover: React.FC = () => {
   useEffect(() => {
     if (!isOpen) {
       setConfirmBurn(false);
+      setLiveShieldConfig(null);
+      setLiveShieldStats(null);
       return;
     }
     let active = true;
@@ -80,7 +91,8 @@ export const ShieldPopover: React.FC = () => {
       .then((res) => {
         if (active) setFilterStatus(res);
       })
-      .catch(() => {
+      .catch((err) => {
+        logIgnoredError('ShieldPopover.getFilterLists', err);
         if (active) showToast(t('common.actionFailed'), 'error');
       });
     if (typeof api.security.getBounceStatus === 'function') {
@@ -89,7 +101,29 @@ export const ShieldPopover: React.FC = () => {
         .then((res) => {
           if (active) setBounceStatus(res);
         })
-        .catch(() => {});
+        .catch((err) => {
+          logIgnoredError('ShieldPopover.getBounceStatus', err);
+        });
+    }
+    if (typeof api.security.getShieldConfig === 'function') {
+      api.security
+        .getShieldConfig()
+        .then((cfg) => {
+          if (active && cfg) setLiveShieldConfig(cfg);
+        })
+        .catch((err) => {
+          logIgnoredError('ShieldPopover.getShieldConfig', err);
+        });
+    }
+    if (typeof api.security.getShieldStats === 'function') {
+      api.security
+        .getShieldStats()
+        .then((stats) => {
+          if (active && stats) setLiveShieldStats(stats);
+        })
+        .catch((err) => {
+          logIgnoredError('ShieldPopover.getShieldStats', err);
+        });
     }
     return () => {
       active = false;
@@ -98,7 +132,8 @@ export const ShieldPopover: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const shield = settings.shield;
+  const shield = liveShieldConfig ?? settings.shield;
+  const effectiveStats = liveShieldStats ?? shieldStats;
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
   const host = isInternal
@@ -141,9 +176,46 @@ export const ShieldPopover: React.FC = () => {
   const updateShield = async (patch: Partial<typeof shield>, toastMsg?: string) => {
     try {
       await api.security.updateShieldConfig(patch);
+      setLiveShieldConfig((prev) => (prev ? { ...prev, ...patch } : null));
       if (toastMsg) showToast(toastMsg, 'shield');
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleResetStats = async () => {
+    if (resettingStats || typeof api.security.resetShieldStats !== 'function') return;
+    setResettingStats(true);
+    try {
+      await api.security.resetShieldStats();
+      setLiveShieldStats({
+        ...effectiveStats,
+        totalBlocked: 0,
+        adBlockCount: 0,
+        trackerBlockCount: 0,
+        cryptominerBlockCount: 0,
+        malwareBlockCount: 0,
+        httpsUpgrades: 0,
+        trackingParamsStripped: 0,
+        popupsBlocked: 0,
+        cookieBannersBlocked: 0,
+        estimatedBytesSaved: 0,
+        estimatedTimeSavedMs: 0,
+        perTabBlocked: {},
+      });
+      if (typeof api.security.getShieldStats === 'function') {
+        const fresh = await api.security.getShieldStats().catch((err) => {
+          logIgnoredError('ShieldPopover.refreshStatsAfterReset', err);
+          return null;
+        });
+        if (fresh) setLiveShieldStats(fresh);
+      }
+      showToast(t('shield.resetStatsDone'), 'shield');
+    } catch (err) {
+      logIgnoredError('ShieldPopover.resetShieldStats', err);
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setResettingStats(false);
     }
   };
 
@@ -365,7 +437,7 @@ export const ShieldPopover: React.FC = () => {
             </div>
 
             {/* Per-site Blocked Hero Metric Strip */}
-            <div className="px-3.5 py-2.5 bg-[var(--aether-tonal-surface)]/55 flex items-center justify-between gap-2">
+            <div className="px-3.5 py-2.5 bg-[color-mix(in_srgb,var(--aether-tonal-surface)_55%,transparent)] flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2 min-w-0">
                 <span className="text-title font-mono font-bold leading-none tabular-nums text-[var(--aether-tonal-indigo)]">
                   {formatNumber(blockedOnSite, lang)}
@@ -397,7 +469,7 @@ export const ShieldPopover: React.FC = () => {
             </div>
 
             {/* Expandable Per-Site Granular Controls */}
-            <div className="border-t border-[var(--aether-border)]/60">
+            <div className="border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
               <button
                 type="button"
                 disabled={!siteActive}
@@ -415,7 +487,7 @@ export const ShieldPopover: React.FC = () => {
 
               {showSiteControls && (
                 <div
-                  className={`px-3.5 pb-3 pt-2 space-y-2 border-t border-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/40 ${
+                  className={`px-3.5 pb-3 pt-2 space-y-2 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_40%,transparent)] ${
                     !siteActive ? 'opacity-50 pointer-events-none' : ''
                   }`}
                 >
@@ -483,37 +555,50 @@ export const ShieldPopover: React.FC = () => {
             <StatTile
               icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               label={t('shield.adsBlocked')}
-              value={formatNumber(shieldStats.adBlockCount, lang)}
+              value={formatNumber(effectiveStats.adBlockCount, lang)}
             />
             <StatTile
               icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />}
               label={t('shield.trackers')}
-              value={formatNumber(shieldStats.trackerBlockCount, lang)}
+              value={formatNumber(effectiveStats.trackerBlockCount, lang)}
             />
             <StatTile
               icon={<Cookie className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />}
               label={t('shield.cookieBannersBlocked')}
-              value={formatNumber(shieldStats.cookieBannersBlocked, lang)}
+              value={formatNumber(effectiveStats.cookieBannersBlocked, lang)}
             />
             <StatTile
               icon={<Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               label={t('shield.httpsUpgrades')}
-              value={formatNumber(shieldStats.httpsUpgrades, lang)}
+              value={formatNumber(effectiveStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
             <span className="truncate">
               {t('shield.paramsStrippedLabel')}{' '}
               <strong className="text-chrome font-mono font-semibold tabular-nums">
-                {formatNumber(shieldStats.trackingParamsStripped, lang)}
+                {formatNumber(effectiveStats.trackingParamsStripped, lang)}
               </strong>
             </span>
-            <span className="shrink-0">
-              {t('shield.savedLabel')}{' '}
-              <strong className="text-[var(--aether-tonal-teal)] font-mono font-semibold tabular-nums">
-                {formatBytes(shieldStats.estimatedBytesSaved)}
-              </strong>
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span>
+                {t('shield.savedLabel')}{' '}
+                <strong className="text-[var(--aether-tonal-teal)] font-mono font-semibold tabular-nums">
+                  {formatBytes(effectiveStats.estimatedBytesSaved)}
+                </strong>
+              </span>
+              {typeof api.security.resetShieldStats === 'function' && (
+                <button
+                  type="button"
+                  disabled={resettingStats}
+                  onClick={() => void handleResetStats()}
+                  className="inline-flex items-center gap-1 text-[var(--aether-tonal-indigo)] hover:opacity-85 font-semibold disabled:opacity-50"
+                >
+                  <RotateCcw className={`w-3 h-3 ${resettingStats ? 'animate-spin' : ''}`} />
+                  <span>{t('shield.resetStats')}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -534,7 +619,7 @@ export const ShieldPopover: React.FC = () => {
           </button>
 
           {showAdvanced && (
-            <div className="px-3.5 pb-3 pt-2.5 border-t border-[var(--aether-border)]/60 space-y-3 bg-[var(--aether-tonal-surface)]/35">
+            <div className="px-3.5 pb-3 pt-2.5 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] space-y-3 bg-[color-mix(in_srgb,var(--aether-tonal-surface)_35%,transparent)]">
               <div
                 className={`space-y-2 transition-opacity ${
                   !shield.enabled ? 'opacity-45 pointer-events-none' : ''
@@ -592,7 +677,7 @@ export const ShieldPopover: React.FC = () => {
               </div>
 
               {/* Live Recently Blocked Feed */}
-              <div className="pt-2.5 border-t border-[var(--aether-border)]/60 space-y-1.5">
+              <div className="pt-2.5 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="aether-section-label">{t('shield.recentlyBlocked')}</span>
                   {tabBlocked.length > 0 && (
@@ -693,7 +778,7 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
       {icon}
     </span>
     <div className="min-w-0 flex-1">
-      <div className="text-[14px] font-mono font-bold leading-tight tabular-nums text-chrome">{value}</div>
+      <div className="text-subhead font-mono font-bold leading-tight tabular-nums text-chrome">{value}</div>
       <div className="text-micro text-chrome-muted truncate mt-0.5">{label}</div>
     </div>
   </div>

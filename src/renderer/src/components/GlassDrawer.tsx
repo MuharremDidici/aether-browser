@@ -28,6 +28,7 @@ import {
   normalizeHexColor,
   shouldReduceMotionForEco,
 } from '../utils/theme';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 const DrawerMemoryBadge: React.FC = () => {
   const { metrics } = useMetrics();
@@ -61,8 +62,8 @@ export const GlassDrawer: React.FC = React.memo(() => {
         .then((items) => {
           if (!cancelled) setReadingItems(items);
         })
-        .catch(() => {
-          // Ignore unavailable reading list in preview fallback
+        .catch((err) => {
+          logIgnoredError('GlassDrawer.loadReadingList', err);
         });
     };
     loadReadingList();
@@ -83,7 +84,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
           setGlassDrawerOpen?.(false);
         }
       }}
-      className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass bg-chrome-surface'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
+      className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass bg-chrome-surface'} w-[264px] shrink-0 h-full flex flex-col select-none z-chromeOverlay overflow-hidden ${
         framedCanvas
           ? 'aether-rail-card rounded-ae-lg border border-[var(--aether-tonal-surface-high)]'
           : 'border-e border-[var(--aether-tonal-surface-high)]'
@@ -127,8 +128,8 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   }}
                   className={`flex items-center gap-1.5 px-2 py-1.5 rounded-ae-xl text-start transition-[background-color,color,box-shadow] ${
                     isActive
-                      ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/25 text-chrome'
-                      : 'bg-[var(--aether-tonal-surface)]/70 text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+                      ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_25%,transparent)] text-chrome'
+                      : 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_70%,transparent)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
                   }`}
                 >
                   <span
@@ -166,7 +167,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
               }}
               aria-label={t('tabs.newTab')}
               title={t('tabs.newTab')}
-              className="w-5 h-5 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+              className="w-6 h-6 min-w-6 min-h-6 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -224,7 +225,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                         void api.tabs.close(tab.id);
                       }}
                       aria-label={t('tabs.closeTab')}
-                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-5 h-5 rounded-ae-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-opacity shrink-0"
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-6 h-6 min-w-6 min-h-6 rounded-ae-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-opacity shrink-0"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -292,7 +293,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
         </section>
       </div>
 
-      <div className="px-3 py-2.5 border-t border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]/65 flex items-center justify-between text-micro text-chrome-muted">
+      <div className="px-3 py-2.5 border-t border-[var(--aether-tonal-surface-high)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] flex items-center justify-between text-micro text-chrome-muted">
         <span className="inline-flex items-center gap-1.5 font-medium text-chrome">
           {settings.shield.enabled ? (
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />

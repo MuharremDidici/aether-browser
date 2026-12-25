@@ -11,7 +11,7 @@ import {
 } from './aiChatUtils';
 import { AiVisionPreviewStrip, AiVisionToolbarButtons } from './AiVisionAttachments';
 
-export interface AiComposerProps {
+interface AiComposerProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   input: string;
   onChangeInput: (val: string) => void;
@@ -126,6 +126,10 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
 
     const safeHighlightedIndex =
       filteredTabs.length === 0 ? -1 : Math.min(highlightedIndex, filteredTabs.length - 1);
+    const activeOptionId =
+      pickerOpen && safeHighlightedIndex >= 0
+        ? `${listboxId}-opt-${safeHighlightedIndex}`
+        : undefined;
 
     useEffect(() => {
       setHighlightedIndex(0);
@@ -237,7 +241,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                       setManualPickerOpen(true);
                     }
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md text-micro font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md text-micro font-medium transition-colors ${
                     pickerOpen || selectedTabs.length > 0
                       ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                       : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
@@ -262,7 +266,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               type="button"
               aria-pressed={pilotAgentMode}
               onClick={() => onChangePilotAgentMode?.(!pilotAgentMode)}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md text-micro font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md text-micro font-semibold transition-colors ${
                 pilotAgentMode
                   ? 'bg-tonal-indigo text-tonal-on-indigo'
                   : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
@@ -276,7 +280,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 aria-label={label('pilot.maxStepsLabel', 'Max Pilot steps')}
                 value={pilotMaxSteps}
                 onChange={(e) => onChangePilotMaxSteps(Number(e.target.value))}
-                className="px-2 py-0.5 rounded-ae-md bg-tonal-tile border border-[var(--aether-border)] text-micro font-mono tabular-nums text-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-tile border border-[var(--aether-border)] text-micro font-mono tabular-nums text-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               >
                 {[4, 8, 12].map((steps) => (
                   <option key={steps} value={steps}>
@@ -305,9 +309,9 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                       type="button"
                       aria-label={`${label('ai.removeContextTab', 'Remove tab context')}: ${chipLabel}`}
                       onClick={() => onRemoveContextTab(tab.id)}
-                      className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-tonal-surface shrink-0"
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-tonal-surface shrink-0"
                     >
-                      <X className="w-2.5 h-2.5" />
+                      <X className="w-3 h-3" />
                     </button>
                   )}
                 </span>
@@ -356,6 +360,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                     return (
                       <button
                         key={tab.id}
+                        id={`${listboxId}-opt-${idx}`}
                         type="button"
                         role="option"
                         aria-selected={isSelected}
@@ -397,8 +402,11 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               value={input}
               disabled={configIncomplete}
               aria-label={t('ai.placeholder')}
-              aria-expanded={pickerOpen}
+              role={pickerOpen ? 'combobox' : undefined}
+              aria-autocomplete={pickerOpen ? 'list' : undefined}
+              aria-expanded={pickerOpen ? true : undefined}
               aria-controls={pickerOpen ? listboxId : undefined}
+              aria-activedescendant={activeOptionId}
               onChange={(e) => {
                 const val = e.target.value;
                 onChangeInput(val);

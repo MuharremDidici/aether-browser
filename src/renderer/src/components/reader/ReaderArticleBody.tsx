@@ -112,9 +112,9 @@ export const ReaderArticleBody: React.FC<{
           ...getFontStyle(fontFamily),
         }}
       >
-        <h1 className="text-3xl font-bold tracking-tight mb-3 leading-tight">{title}</h1>
+        <h1 className="text-display font-bold tracking-tight mb-3 leading-tight">{title}</h1>
         {(byline || siteName) && (
-          <div className="text-sm opacity-70 mb-8 pb-4 border-b border-[var(--reader-border)]">
+          <div className="text-subhead opacity-70 mb-8 pb-4 border-b border-[var(--reader-border)]">
             {[byline, siteName].filter(Boolean).join(' • ')}
           </div>
         )}
@@ -124,19 +124,19 @@ export const ReaderArticleBody: React.FC<{
             switch (block.tag) {
               case 'h1':
                 return (
-                  <h2 key={idx} className="text-2xl font-bold tracking-tight pt-4">
+                  <h2 key={idx} className="text-heading font-bold tracking-tight pt-4">
                     {renderInlineNodes(block.nodes, onOpenLink)}
                   </h2>
                 );
               case 'h2':
                 return (
-                  <h2 key={idx} className="text-xl font-bold tracking-tight pt-3">
+                  <h2 key={idx} className="text-title font-bold tracking-tight pt-3">
                     {renderInlineNodes(block.nodes, onOpenLink)}
                   </h2>
                 );
               case 'h3':
                 return (
-                  <h3 key={idx} className="text-lg font-semibold pt-2">
+                  <h3 key={idx} className="text-subhead font-semibold pt-2">
                     {renderInlineNodes(block.nodes, onOpenLink)}
                   </h3>
                 );

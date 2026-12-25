@@ -2,7 +2,7 @@ import React from 'react';
 import { BookOpen, Columns2, Compass, Layers, Search, Workflow } from 'lucide-react';
 import type { AiPosture } from '@shared/types';
 
-export interface AiPanelToolStripProps {
+interface AiPanelToolStripProps {
   activePosture: Exclude<AiPosture, 'pure'>;
   updatingPosture: boolean;
   tidyingTabs: boolean;

@@ -29,7 +29,7 @@ import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
 import { buildNavigationPaletteActions } from './buildNavigationActions';
 import type { PaletteAction } from './types';
 
-export interface BuildStaticActionsParams {
+interface BuildStaticActionsParams {
   api: AetherAPI;
   aiEnabled: boolean;
   isWebPage: boolean;

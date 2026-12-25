@@ -4,7 +4,7 @@ import type { MemoryFact } from '@shared/types';
 import { Checkbox } from '../../Checkbox';
 import { parseMemoryTagsInput } from './aiChatUtils';
 
-export interface AiMemoryDrawerProps {
+interface AiMemoryDrawerProps {
   memories: MemoryFact[];
   loadingMemories: boolean;
   savingMemory?: boolean;
@@ -113,7 +113,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                 onClick={openAddForm}
                 aria-label={t('pilot.memoryAdd')}
                 title={t('pilot.memoryAdd')}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
+                className="inline-flex items-center gap-0.5 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
               >
                 <Plus className="w-3 h-3" />
                 <span>{t('common.add')}</span>
@@ -123,7 +123,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               type="button"
               aria-label={t('common.close')}
               onClick={onClose}
-              className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
+              className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
             >
               <X className="w-3 h-3" />
             </button>
@@ -186,14 +186,14 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
               >
                 {savingMemory && <Loader2 className="w-3 h-3 animate-spin" />}
                 <span>{t('common.save')}</span>
@@ -240,7 +240,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       aria-label={`${t('common.edit')}: ${fact.key}`}
                       title={t('common.edit')}
                       onClick={() => openEditForm(fact)}
-                      className="p-1 rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome shrink-0"
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome shrink-0"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -257,14 +257,14 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                           if (formMode === 'edit' && editingId === fact.id) resetForm();
                           onDeleteMemory(fact.id);
                         }}
-                        className="aether-btn-danger py-0.5 px-1.5 text-micro"
+                        className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-micro"
                       >
                         {t('common.delete')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
+                        className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
                       >
                         {t('common.cancel')}
                       </button>
@@ -275,7 +275,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                       aria-label={`${t('pilot.memoryDelete')}: ${fact.key}`}
                       title={t('pilot.memoryDelete')}
                       onClick={() => setConfirmDeleteId(fact.id)}
-                      className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

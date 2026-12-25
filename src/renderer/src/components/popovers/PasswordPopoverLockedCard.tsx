@@ -3,7 +3,7 @@ import { Lock } from 'lucide-react';
 import { MasterPasswordFields } from './PasswordPopoverAuthViews';
 import type { scorePasswordStrength } from '../vault/vaultUtils';
 
-export interface PasswordPopoverLockedSectionProps {
+interface PasswordPopoverLockedSectionProps {
   isSeamlessLocked: boolean;
   isHelloOnlyLocked: boolean;
   initialized: boolean;

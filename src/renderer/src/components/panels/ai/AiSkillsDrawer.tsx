@@ -10,7 +10,7 @@ import type {
 } from '@shared/types';
 import { Checkbox } from '../../Checkbox';
 
-export const CANONICAL_SKILL_TOOLS = [
+const CANONICAL_SKILL_TOOLS = [
   'list_tabs',
   'read_ax_tree',
   'screenshot',
@@ -76,7 +76,7 @@ function draftFromSkill(skill: PilotSkillManifest): SkillDraft {
   };
 }
 
-export interface AiSkillsDrawerProps {
+interface AiSkillsDrawerProps {
   api: AetherAPI;
   activePosture: Exclude<AiPosture, 'pure'>;
   activeTabId: string | null;
@@ -318,7 +318,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
+                className="inline-flex items-center gap-0.5 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
               >
                 <Plus aria-hidden="true" className="w-3 h-3" />
                 <span>{tl('skills.newSkill', 'New Skill')}</span>
@@ -328,7 +328,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               type="button"
               aria-label={tl('common.close', 'Close')}
               onClick={onClose}
-              className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
+              className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted"
             >
               <X aria-hidden="true" className="w-3 h-3" />
             </button>
@@ -492,14 +492,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
               >
                 {tl('common.cancel', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
               >
                 {saving && <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />}
                 <span>{tl('skills.save', 'Save Skill')}</span>
@@ -570,7 +570,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             type="button"
                             aria-label={`${tl('skills.editSkill', 'Edit Skill')}: ${skill.name}`}
                             onClick={() => openEdit(skill)}
-                            className="p-1 rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome"
+                            className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome"
                           >
                             <Pencil aria-hidden="true" className="w-3 h-3" />
                           </button>
@@ -578,7 +578,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                             type="button"
                             aria-label={`${tl('common.delete', 'Delete')}: ${skill.name}`}
                             onClick={() => setConfirmDeleteId(skill.id)}
-                            className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
+                            className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                           >
                             <Trash2 aria-hidden="true" className="w-3 h-3" />
                           </button>
@@ -607,14 +607,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         <button
                           type="button"
                           onClick={() => void handleDelete(skill.id)}
-                          className="aether-btn-danger py-0.5 px-1.5 text-micro"
+                          className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-micro"
                         >
                           {tl('common.delete', 'Delete')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
+                          className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
                         >
                           {tl('common.cancel', 'Cancel')}
                         </button>
@@ -624,7 +624,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         type="button"
                         disabled={needsPilot || Boolean(runningSkillId)}
                         onClick={() => void handleRun(skill)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
+                        className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
                       >
                         {isRunning ? (
                           <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />
