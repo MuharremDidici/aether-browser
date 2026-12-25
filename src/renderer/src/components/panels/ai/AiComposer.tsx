@@ -39,7 +39,6 @@ interface AiComposerProps {
   onCaptureTab?: () => void;
   onAddImageFiles?: (files: File[]) => void;
   onRemoveAttachment?: (index: number) => void;
-  lang?: string;
   t: (key: string, vars?: Record<string, string | number>) => string;
   tl?: (key: string, fallback: string) => string;
 }
@@ -78,7 +77,17 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
   }) => {
     const pickerContainerRef = useRef<HTMLDivElement>(null);
     const toggleBtnRef = useRef<HTMLButtonElement>(null);
+    const focusRafRef = useRef<number | null>(null);
     const listboxId = useId();
+
+    useEffect(() => {
+      return () => {
+        if (focusRafRef.current !== null) {
+          window.cancelAnimationFrame(focusRafRef.current);
+          focusRafRef.current = null;
+        }
+      };
+    }, []);
     const [manualPickerOpen, setManualPickerOpen] = useState(false);
     const [caretPos, setCaretPos] = useState<number>(input.length);
     const [dismissedMentionToken, setDismissedMentionToken] = useState<string | null>(null);
@@ -171,7 +180,9 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
         onChangeInput(nextText);
         setCaretPos(Math.min(activeMention.start, nextText.length));
         setDismissedMentionToken(null);
-        window.requestAnimationFrame(() => {
+        if (focusRafRef.current !== null) window.cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = window.requestAnimationFrame(() => {
+          focusRafRef.current = null;
           const el = textareaRef.current;
           if (!el) return;
           el.focus();

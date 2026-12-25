@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -24,9 +24,10 @@ import {
   usePopoverState,
   useSettingsCore,
   useSiteSecurity,
-  useTabsList,
   useToast,
+  useWorkspaceSummary,
 } from '../../store/useBrowserStore';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useI18n } from '../../i18n';
 import { formatDate, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
@@ -55,7 +56,7 @@ export const SiteInfoPopover: React.FC = () => {
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = usePopoverState();
   const { activeTab } = useActiveTab();
-  const { activeWorkspace } = useTabsList();
+  const { activeWorkspace } = useWorkspaceSummary();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { toggleForgetfulDomain } = usePermissionPrompt();
   const { showToast } = useToast();
@@ -77,6 +78,16 @@ export const SiteInfoPopover: React.FC = () => {
 
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
+  const mountedRef = useRef(true);
+  const originRef = useLatestRef(origin);
+  const permSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const displayOrigin = isInternal
     ? activeTab?.url || 'aether://newtab'
     : origin && origin !== 'null'
@@ -152,39 +163,47 @@ export const SiteInfoPopover: React.FC = () => {
 
   const handlePermission = async (perm: PermissionType, decision: PermissionDecision) => {
     if (isInternal) return;
+    const reqOrigin = origin;
+    const seq = ++permSeqRef.current;
     try {
-      await api.security.setPermission(origin, perm, decision);
-      const updated = await api.security.getPermissions(origin).catch((err) => {
+      await api.security.setPermission(reqOrigin, perm, decision);
+      const updated = await api.security.getPermissions(reqOrigin).catch((err) => {
         logIgnoredError('SiteInfoPopover.refreshPermissions', err);
         return null;
       });
+      if (!mountedRef.current || originRef.current !== reqOrigin || permSeqRef.current !== seq) {
+        return;
+      }
       if (updated) {
         setSitePerms(updated);
       } else {
         setSitePerms((prev) => {
           const base = prev ?? info?.permissions ?? [];
           const rest = base.filter((p) => p.permission !== perm);
-          return [...rest, { origin, permission: perm, decision, updatedAt: Date.now() }];
+          return [...rest, { origin: reqOrigin, permission: perm, decision, updatedAt: Date.now() }];
         });
       }
       await refreshSiteSecurity();
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
   const handleResetPermissions = async () => {
     if (isInternal || clearingPerms) return;
+    const reqOrigin = origin;
+    const seq = ++permSeqRef.current;
     setClearingPerms(true);
     try {
-      await api.security.clearPermissions(origin);
-      setSitePerms([]);
+      await api.security.clearPermissions(reqOrigin);
+      if (!mountedRef.current || originRef.current !== reqOrigin) return;
+      if (permSeqRef.current === seq) setSitePerms([]);
       await refreshSiteSecurity();
-      showToast(t('common.reset'), 'info');
+      if (mountedRef.current) showToast(t('common.reset'), 'info');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setClearingPerms(false);
+      if (mountedRef.current) setClearingPerms(false);
     }
   };
 
@@ -194,16 +213,17 @@ export const SiteInfoPopover: React.FC = () => {
       showToast(t('common.actionFailed'), 'error');
       return;
     }
+    const reqOrigin = origin;
     setClearingSiteData(true);
     setConfirmClearSiteData(false);
     try {
-      await api.security.clearSiteData(origin, activeWorkspace?.partition);
+      await api.security.clearSiteData(reqOrigin, activeWorkspace?.partition);
       await refreshSiteSecurity();
-      showToast(t('siteInfo.siteDataCleared'), 'shield');
+      if (mountedRef.current) showToast(t('siteInfo.siteDataCleared'), 'shield');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setClearingSiteData(false);
+      if (mountedRef.current) setClearingSiteData(false);
     }
   };
 
@@ -213,14 +233,16 @@ export const SiteInfoPopover: React.FC = () => {
     setTogglingForgetful(true);
     try {
       const res = await toggleForgetfulDomain(targetDomain);
-      showToast(
-        `${t('siteInfo.forgetfulLabel')}: ${res.domain || targetDomain}`,
-        res.enabled ? 'shield' : 'info'
-      );
+      if (mountedRef.current) {
+        showToast(
+          `${t('siteInfo.forgetfulLabel')}: ${res.domain || targetDomain}`,
+          res.enabled ? 'shield' : 'info'
+        );
+      }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setTogglingForgetful(false);
+      if (mountedRef.current) setTogglingForgetful(false);
     }
   };
 
@@ -305,7 +327,7 @@ export const SiteInfoPopover: React.FC = () => {
                   className="aether-btn-danger flex-1 py-1.5 text-micro"
                 >
                   {clearingSiteData ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
                   ) : (
                     <Trash2 className="w-3.5 h-3.5 shrink-0" />
                   )}
@@ -329,7 +351,7 @@ export const SiteInfoPopover: React.FC = () => {
               className="aether-btn-danger w-full py-1.5 text-micro"
             >
               {clearingSiteData ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
               ) : (
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
               )}

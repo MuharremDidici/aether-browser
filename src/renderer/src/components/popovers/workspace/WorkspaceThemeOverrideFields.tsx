@@ -14,6 +14,7 @@ interface WorkspaceThemeOverrideFieldsProps {
   onThemeOverrideChange: (val: ThemeMode | '') => void;
   accentOverride: string;
   onAccentOverrideChange: (val: string) => void;
+  onInvalidHexChange?: (invalid: boolean) => void;
 }
 
 export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> = ({
@@ -21,6 +22,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
   onThemeOverrideChange,
   accentOverride,
   onAccentOverrideChange,
+  onInvalidHexChange,
 }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(
@@ -33,13 +35,21 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
   useEffect(() => {
     const normalized = normalizeHexColor(accentOverride);
     setCustomHexInput(normalized ?? '');
-  }, [accentOverride]);
+    onInvalidHexChange?.(false);
+  }, [accentOverride, onInvalidHexChange]);
 
   const trimmedHex = customHexInput.trim();
   const normalizedHex = normalizeHexColor(trimmedHex);
   const isInvalidHex = trimmedHex.length > 0 && !normalizedHex;
-  const pickerValue = normalizedHex ?? '#6366f1';
+  const pickerValue = normalizedHex ?? ACCENT_PRESETS[0]!.hex;
   const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
+
+  useEffect(() => {
+    onInvalidHexChange?.(isInvalidHex);
+    return () => {
+      onInvalidHexChange?.(false);
+    };
+  }, [isInvalidHex, onInvalidHexChange]);
 
   return (
     <div className="rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] overflow-hidden">
@@ -115,7 +125,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                       setCustomHexInput('');
                       onAccentOverrideChange(p.id);
                     }}
-                    className={`w-4 h-4 rounded-full flex items-center justify-center transition-transform ${
+                    className={`w-6 h-6 min-w-6 min-h-6 rounded-full flex items-center justify-center transition-transform ${
                       selected
                         ? 'ring-2 ring-[var(--aether-text)] scale-110'
                         : 'opacity-85 hover:opacity-100'
@@ -151,15 +161,22 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                 <input
                   type="text"
                   aria-label={t('workspace.customAccent')}
+                  aria-invalid={isInvalidHex}
                   value={customHexInput}
                   onChange={(e) => {
                     const raw = e.target.value;
                     setCustomHexInput(raw);
+                    const trimmed = raw.trim();
                     const norm = normalizeHexColor(raw);
-                    if (norm && /^#?[0-9a-f]{6}$/i.test(raw.trim())) {
+                    if (norm && /^#?[0-9a-f]{6}$/i.test(trimmed)) {
                       onAccentOverrideChange(norm);
-                    } else if (!raw.trim()) {
+                      onInvalidHexChange?.(false);
+                    } else if (!trimmed) {
                       onAccentOverrideChange('');
+                      onInvalidHexChange?.(false);
+                    } else {
+                      // Avoid silently submitting the previous valid override when user typed invalid hex
+                      onInvalidHexChange?.(true);
                     }
                   }}
                   onBlur={() => {
@@ -167,6 +184,9 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                     if (norm) {
                       setCustomHexInput(norm);
                       onAccentOverrideChange(norm);
+                      onInvalidHexChange?.(false);
+                    } else if (customHexInput.trim()) {
+                      onInvalidHexChange?.(true);
                     }
                   }}
                   placeholder={t('workspace.customAccentPlaceholder')}

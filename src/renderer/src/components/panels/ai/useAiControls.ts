@@ -7,7 +7,10 @@ import type {
   PilotRunState,
   Workspace,
 } from '@shared/types';
-import { AI_PROVIDER_DEFAULTS } from './aiChatUtils';
+import { useLatestRef } from '../../../hooks/useLatestRef';
+import { AI_PROVIDER_DEFAULTS, isLocalAiEndpoint } from '../../../utils/aiDefaults';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import type { AiProviderId } from './AiModelSwitcher';
 import { isPilotRunActive } from './PilotRunTimeline';
 
@@ -58,8 +61,16 @@ export function useAiControls({
 
   const switcherRef = useRef<HTMLDivElement>(null);
   const modelsReqSeqRef = useRef(0);
-  const pilotRunRef = useRef<PilotRunState | null>(pilotRun);
-  pilotRunRef.current = pilotRun;
+  const memoriesReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const pilotRunRef = useLatestRef(pilotRun);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const unsub = api.on.pilotStepUpdated?.((state) => {
@@ -77,7 +88,7 @@ export function useAiControls({
     setModelsError(null);
     try {
       const res = await api.ai.listModels(settings.aiEndpoint?.trim() || undefined);
-      if (modelsReqSeqRef.current !== seq) return;
+      if (!mountedRef.current || modelsReqSeqRef.current !== seq) return;
       if (res.ok) {
         setOllamaModels(res.models ?? []);
       } else {
@@ -85,11 +96,11 @@ export function useAiControls({
         setModelsError(res.error || t('ai.connectionFailed'));
       }
     } catch (err) {
-      if (modelsReqSeqRef.current !== seq) return;
+      if (!mountedRef.current || modelsReqSeqRef.current !== seq) return;
       setOllamaModels([]);
       setModelsError(err instanceof Error ? err.message : t('ai.connectionFailed'));
     } finally {
-      if (modelsReqSeqRef.current === seq) setLoadingModels(false);
+      if (mountedRef.current && modelsReqSeqRef.current === seq) setLoadingModels(false);
     }
   }, [api, settings.aiEndpoint, t]);
 
@@ -127,8 +138,9 @@ export function useAiControls({
         Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.model && d.model === currentModel);
       if (preset) {
         if (nextProvider === 'ollama' || nextProvider === 'lmstudio' || nextProvider === 'llamacpp') {
-          const isLocalEp = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(currentEndpoint);
-          if (isKnownDefaultEndpoint || !isLocalEp) patch.aiEndpoint = preset.endpoint;
+          if (isKnownDefaultEndpoint || !isLocalAiEndpoint(currentEndpoint)) {
+            patch.aiEndpoint = preset.endpoint;
+          }
         } else if (isKnownDefaultEndpoint) {
           patch.aiEndpoint = preset.endpoint;
         }
@@ -137,11 +149,11 @@ export function useAiControls({
       setUpdatingModel(true);
       try {
         await api.settings.update(patch);
-        if (nextProvider !== 'ollama') setSwitcherOpen(false);
+        if (mountedRef.current && nextProvider !== 'ollama') setSwitcherOpen(false);
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
       } finally {
-        setUpdatingModel(false);
+        if (mountedRef.current) setUpdatingModel(false);
       }
     },
     [api, settings.aiEndpoint, settings.aiModel, updatingModel, showToast, t]
@@ -156,11 +168,11 @@ export function useAiControls({
           ...(nextProvider ? { aiProvider: nextProvider } : {}),
           aiModel: nextModel,
         });
-        setSwitcherOpen(false);
+        if (mountedRef.current) setSwitcherOpen(false);
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
       } finally {
-        setUpdatingModel(false);
+        if (mountedRef.current) setUpdatingModel(false);
       }
     },
     [api, updatingModel, showToast, t]
@@ -169,9 +181,12 @@ export function useAiControls({
   const handleTogglePosture = useCallback(
     async (nextPosture: 'assist' | 'pilot') => {
       if (updatingPosture || nextPosture === activePosture) return;
+      const prevPosture = activePosture;
+      let postureChanged = false;
       setUpdatingPosture(true);
       try {
         await api.pilot?.setPosture(nextPosture);
+        postureChanged = true;
         await api.settings.update({
           aiPosture: nextPosture,
           featureCapabilitiesOverride: {
@@ -180,9 +195,14 @@ export function useAiControls({
           },
         });
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (postureChanged) {
+          fireAndForgetIpc(api.pilot?.setPosture(prevPosture), {
+            label: 'useAiControls.rollbackPosture',
+          });
+        }
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
       } finally {
-        setUpdatingPosture(false);
+        if (mountedRef.current) setUpdatingPosture(false);
       }
     },
     [api, activePosture, settings.featureCapabilitiesOverride, updatingPosture, showToast, t]
@@ -193,6 +213,7 @@ export function useAiControls({
     setTidyingTabs(true);
     try {
       const res = await api.pilot.tidyTabs(activeWorkspace?.id);
+      if (!mountedRef.current) return;
       if (res.ok && res.groups.length > 0) {
         if (!res.applied) {
           for (const group of res.groups) {
@@ -202,31 +223,36 @@ export function useAiControls({
             }
           }
         }
-        showToast(`${t('pilot.tidyTabs')}: ${res.groups.length}`, 'success');
+        if (mountedRef.current) showToast(`${t('pilot.tidyTabs')}: ${res.groups.length}`, 'success');
       } else if (!res.ok) {
         showToast(res.error || t('common.actionFailed'), 'error');
       } else {
         showToast(t('pilot.tidyTabs'), 'info');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setTidyingTabs(false);
+      if (mountedRef.current) setTidyingTabs(false);
     }
   }, [api, activeWorkspace?.id, tidyingTabs, showToast, t]);
 
   const loadMemories = useCallback(async () => {
     if (typeof api.pilot?.memoryList !== 'function') return;
+    const seq = ++memoriesReqSeqRef.current;
     setLoadingMemories(true);
     try {
       const list = await api.pilot.memoryList();
+      if (!mountedRef.current || memoriesReqSeqRef.current !== seq) return;
       setMemories(Array.isArray(list) ? list : []);
-    } catch {
+    } catch (err) {
+      logIgnoredError('useAiControls.loadMemories', err);
+      if (!mountedRef.current || memoriesReqSeqRef.current !== seq) return;
       setMemories([]);
+      showToast(t('common.actionFailed'), 'error');
     } finally {
-      setLoadingMemories(false);
+      if (mountedRef.current && memoriesReqSeqRef.current === seq) setLoadingMemories(false);
     }
-  }, [api]);
+  }, [api, showToast, t]);
 
   useEffect(() => {
     if (memoryOpen) void loadMemories();
@@ -248,6 +274,7 @@ export function useAiControls({
           tags: fact.tags ?? [],
           userVerified: true,
         });
+        if (!mountedRef.current) return true;
         if (saved && saved.id) {
           setMemories((prev) => {
             const existingIdx = prev.findIndex((m) => m.id === saved.id || (fact.id && m.id === fact.id));
@@ -263,10 +290,10 @@ export function useAiControls({
         }
         return true;
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
         return false;
       } finally {
-        setSavingMemory(false);
+        if (mountedRef.current) setSavingMemory(false);
       }
     },
     [api, loadMemories, showToast, t]
@@ -276,11 +303,11 @@ export function useAiControls({
     async (id: string) => {
       if (typeof api.pilot?.memoryDelete !== 'function') return;
       try {
-        if (await api.pilot.memoryDelete(id)) {
+        if ((await api.pilot.memoryDelete(id)) && mountedRef.current) {
           setMemories((prev) => prev.filter((m) => m.id !== id));
         }
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
       }
     },
     [api, showToast, t]
@@ -302,6 +329,7 @@ export function useAiControls({
           tabId: tabId || undefined,
           maxSteps: pilotMaxSteps,
         });
+        if (!mountedRef.current) return false;
         if (isPilotRunState(res)) {
           setPilotRun(res);
           return true;
@@ -319,10 +347,12 @@ export function useAiControls({
         }
         return false;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        if (mountedRef.current) {
+          showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        }
         return false;
       } finally {
-        setStartingPilotRun(false);
+        if (mountedRef.current) setStartingPilotRun(false);
       }
     },
     [api, pilotMaxSteps, startingPilotRun, showToast, t]
@@ -335,6 +365,7 @@ export function useAiControls({
     if (typeof runCancel !== 'function') return;
     try {
       const res = await runCancel(current.runId);
+      if (!mountedRef.current) return;
       if (isPilotRunState(res)) {
         setPilotRun(res);
         return;
@@ -357,7 +388,7 @@ export function useAiControls({
         }
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   }, [api, showToast, t]);
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { AetherAPI } from '@shared/ipc';
 import type { AiChatMessage, AiImageAttachment, Tab, Workspace } from '@shared/types';
 import { isInternalUrl } from '../../../utils/format';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
 import {
   AI_MAX_CONTEXT_TABS,
@@ -197,17 +198,37 @@ export function useAiStreams({
     if (msgs.length > 0) hasPersistedOnceRef.current = true;
   }, []);
 
-  // Hydrate normal chat lazily when switching back from Private Mode
+  // Hydrate normal chat lazily when switching back from Private Mode, preserving any unseen pilot/in-memory messages
   useEffect(() => {
     setErrorBanner(null);
     setStoppedNotice(false);
     autoScrollPausedRef.current = false;
-    if (!isPrivateMode && !normalHydratedRef.current) {
+    if (isPrivateMode) {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      return;
+    }
+    if (!normalHydratedRef.current) {
       normalHydratedRef.current = true;
       const saved = loadSavedMessages();
-      if (saved.length > 0) {
-        normalMessagesRef.current = saved;
-        setNormalMessages(saved);
+      const inMemory = normalMessagesRef.current;
+      if (saved.length > 0 || inMemory.length > 0) {
+        const seenReqIds = new Set(
+          saved.map((m) => m.requestId).filter((id): id is string => Boolean(id))
+        );
+        const unseen = inMemory.filter(
+          (m) => m.requestId?.startsWith('pilot:') && !seenReqIds.has(m.requestId)
+        );
+        const merged = capMessages(
+          unseen.length > 0 ? [...saved, ...unseen] : saved.length > 0 ? saved : inMemory
+        );
+        if (unseen.length > 0) {
+          forcePersistNextRef.current = true;
+        }
+        normalMessagesRef.current = merged;
+        setNormalMessages(merged);
       }
     }
   }, [sessionKey, isPrivateMode]);
@@ -378,6 +399,14 @@ export function useAiStreams({
       const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
       requestSeqBySessionRef.current[targetSessionKey] = seq;
       const requestId = `${requestIdPrefix}-${Date.now()}-${seq}`;
+      const previousRequestId = activeRequestIdBySessionRef.current[targetSessionKey];
+      if (previousRequestId && previousRequestId !== requestId) {
+        delete streamMetaByRequestIdRef.current[previousRequestId];
+        pendingStreamChunksRef.current.delete(previousRequestId);
+        fireAndForgetIpc(api.ai.cancel?.(previousRequestId), {
+          label: 'useAiStreams.cancelReplaced',
+        });
+      }
       activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
       autoScrollPausedRef.current = false;
       if (mountedRef.current) {
@@ -639,9 +668,7 @@ export function useAiStreams({
         if (showNotice) setStoppedNotice(true);
       }
       if (activeRequestId) {
-        void api.ai
-          .cancel?.(activeRequestId)
-          ?.catch((err) => logIgnoredError('useAiStreams.cancel', err));
+        fireAndForgetIpc(api.ai.cancel?.(activeRequestId), { label: 'useAiStreams.cancel' });
       }
     },
     [api, flushPendingStreamChunks, setSessionMessages]

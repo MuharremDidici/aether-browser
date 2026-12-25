@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Layers, Plus } from 'lucide-react';
 import { createDefaultSpaceRoutingRule, normalizeWorkspaceRouteMode } from '@shared/constants';
 import type {
@@ -12,6 +12,7 @@ import type {
 import { useApi, usePopoverState, useSettingsCore, useTabsList, useToast } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
 import { formatTime } from '../../utils/format';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../utils/workspace';
 import { AnchoredPopover } from '../AnchoredPopover';
@@ -50,6 +51,14 @@ export const WorkspacePopover: React.FC = () => {
   } = state;
 
   const isOpen = activePopover === 'workspace';
+  const inFlightOpsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const anchorRect = usePopoverAnchorRect(isOpen, [
     popoverTriggerSelector('workspace'),
     ariaLabelButtonSelector(t('workspace.title')),
@@ -108,7 +117,10 @@ export const WorkspacePopover: React.FC = () => {
     },
   ];
 
-  const hasConfiguredCustomProxy = () => Boolean(settings.tunnel?.customProxyUrl?.trim());
+  const hasConfiguredCustomProxy = () => {
+    const raw = settings.tunnel?.customProxyUrl?.trim();
+    return Boolean(raw && raw !== '***');
+  };
 
   const showCustomProxyMissingToast = () => {
     showToast(
@@ -160,7 +172,7 @@ export const WorkspacePopover: React.FC = () => {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editDraft.id) return;
+    if (!editDraft.id || inFlightOpsRef.current.has('save-edit')) return;
     const trimmed = editDraft.name.trim();
     if (!trimmed) return;
     const nextRouteMode: WorkspaceRouteMode =
@@ -169,8 +181,13 @@ export const WorkspacePopover: React.FC = () => {
       showCustomProxyMissingToast();
       return;
     }
+    const existingWs = workspaces.find((w) => w.id === editDraft.id);
+    const prevRouteMode = existingWs ? resolveEffectiveRouteMode(existingWs) : 'direct';
+    const targetId = editDraft.id;
+    inFlightOpsRef.current.add('save-edit');
+    let updatedWorkspace = false;
     try {
-      await api.workspaces.update(editDraft.id, {
+      await api.workspaces.update(targetId, {
         name: trimmed,
         color: editDraft.color,
         icon: editDraft.icon,
@@ -181,19 +198,30 @@ export const WorkspacePopover: React.FC = () => {
         biometricLockOnBlur: editDraft.biometricLockOnBlur,
         biometricAutoLockMinutes: editDraft.biometricAutoLockMinutes,
       });
-      await syncWorkspaceLane(editDraft.id, nextRouteMode);
+      updatedWorkspace = true;
+      await syncWorkspaceLane(targetId, nextRouteMode);
+      if (!mountedRef.current) return;
       dispatch({ type: 'closeEdit' });
       showToast(t('workspace.savedToast', { name: trimmed }), 'success');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (updatedWorkspace && prevRouteMode !== nextRouteMode) {
+        fireAndForgetIpc(api.workspaces.update(targetId, { routeMode: prevRouteMode }), {
+          label: 'WorkspacePopover.rollbackRouteMode',
+        });
+      }
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete('save-edit');
     }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightOpsRef.current.has('create')) return;
     const label =
       createDraft.name.trim() ||
       (createDraft.isPrivate ? t('containers.private') : t('workspace.new'));
+    inFlightOpsRef.current.add('create');
     try {
       const created = await api.workspaces.create(
         label,
@@ -205,28 +233,40 @@ export const WorkspacePopover: React.FC = () => {
         createDraft.accentOverride || undefined
       );
       await api.workspaces.switch(created.id);
+      if (!mountedRef.current) return;
       dispatch({ type: 'resetCreate' });
       setActivePopover('none');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete('create');
     }
   };
 
   const handleSwitchWorkspace = async (workspaceId: string) => {
+    if (inFlightOpsRef.current.has('switch')) return;
+    inFlightOpsRef.current.add('switch');
     try {
       await api.workspaces.switch(workspaceId);
-      setActivePopover('none');
+      if (mountedRef.current) setActivePopover('none');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete('switch');
     }
   };
 
   const handleDeleteWorkspace = async (workspaceId: string) => {
+    const key = `delete-ws:${workspaceId}`;
+    if (inFlightOpsRef.current.has(key)) return;
+    inFlightOpsRef.current.add(key);
     try {
       await api.workspaces.delete(workspaceId);
-      dispatch({ type: 'setConfirmDeleteWsId', value: null });
+      if (mountedRef.current) dispatch({ type: 'setConfirmDeleteWsId', value: null });
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete(key);
     }
   };
 
@@ -244,16 +284,22 @@ export const WorkspacePopover: React.FC = () => {
   );
 
   const handleToggleBiometricLock = async (ws: Workspace) => {
+    const key = `lock:${ws.id}`;
+    if (inFlightOpsRef.current.has(key)) return;
+    inFlightOpsRef.current.add(key);
     try {
       if (ws.lockedByBiometric) await api.workspaces.unlock?.(ws.id);
       else await api.workspaces.lock?.(ws.id);
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete(key);
     }
   };
 
   const handleAddRoutingRule = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightOpsRef.current.has('add-rule')) return;
     const pattern = routing.pattern.trim();
     if (!pattern) return;
     const targetWs = workspaces.find((w) => w.id === effectiveRuleWsId);
@@ -265,20 +311,26 @@ export const WorkspacePopover: React.FC = () => {
       routing.behavior
     );
     const nextRules = [...(targetWs.routingRules ?? []), newRule];
+    inFlightOpsRef.current.add('add-rule');
     try {
       if (api.workspaces.setRoutingRules) {
         await api.workspaces.setRoutingRules(targetWs.id, nextRules);
       } else {
         await api.workspaces.update(targetWs.id, { routingRules: nextRules });
       }
-      dispatch({ type: 'patchRouting', patch: { pattern: '' } });
+      if (mountedRef.current) dispatch({ type: 'patchRouting', patch: { pattern: '' } });
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete('add-rule');
     }
   };
 
   const handleRemoveRoutingRule = async (ws: Workspace, ruleId: string) => {
+    const key = `remove-rule:${ruleId}`;
+    if (inFlightOpsRef.current.has(key)) return;
     const nextRules = (ws.routingRules ?? []).filter((r) => r.id !== ruleId);
+    inFlightOpsRef.current.add(key);
     try {
       if (api.workspaces.setRoutingRules) {
         await api.workspaces.setRoutingRules(ws.id, nextRules);
@@ -286,7 +338,9 @@ export const WorkspacePopover: React.FC = () => {
         await api.workspaces.update(ws.id, { routingRules: nextRules });
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      inFlightOpsRef.current.delete(key);
     }
   };
 
@@ -564,7 +618,13 @@ export const WorkspacePopover: React.FC = () => {
                   <button
                     type="button"
                     aria-pressed={currentStripScope === 'workspace'}
-                    onClick={() => void api.settings.update({ tabStripScope: 'workspace' })}
+                    onClick={() =>
+                      fireAndForgetIpc(api.settings.update({ tabStripScope: 'workspace' }), {
+                        label: 'WorkspacePopover.setStripScopeWorkspace',
+                        notify: showToast,
+                        errorMessage: t('common.actionFailed'),
+                      })
+                    }
                     className={`px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors ${
                       currentStripScope === 'workspace'
                         ? 'bg-accent-soft text-accent font-semibold'
@@ -576,7 +636,13 @@ export const WorkspacePopover: React.FC = () => {
                   <button
                     type="button"
                     aria-pressed={currentStripScope === 'unified'}
-                    onClick={() => void api.settings.update({ tabStripScope: 'unified' })}
+                    onClick={() =>
+                      fireAndForgetIpc(api.settings.update({ tabStripScope: 'unified' }), {
+                        label: 'WorkspacePopover.setStripScopeUnified',
+                        notify: showToast,
+                        errorMessage: t('common.actionFailed'),
+                      })
+                    }
                     className={`px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors ${
                       currentStripScope === 'unified'
                         ? 'bg-accent-soft text-accent font-semibold'
@@ -609,37 +675,66 @@ export const WorkspacePopover: React.FC = () => {
               testRouteResult={routing.testResult}
               onChangeRouteMode={(nextMode) => {
                 if (!activeWorkspace || nextMode === 'wire-guard') return;
+                const opKey = `route:${activeWorkspace.id}`;
+                if (inFlightOpsRef.current.has(opKey)) return;
                 if (nextMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
                   showCustomProxyMissingToast();
                   return;
                 }
+                const prevMode = resolveEffectiveRouteMode(activeWorkspace);
+                const wsId = activeWorkspace.id;
+                inFlightOpsRef.current.add(opKey);
                 void (async () => {
+                  let updated = false;
                   try {
-                    await api.workspaces.update(activeWorkspace.id, { routeMode: nextMode });
-                    await syncWorkspaceLane(activeWorkspace.id, nextMode);
+                    await api.workspaces.update(wsId, { routeMode: nextMode });
+                    updated = true;
+                    await syncWorkspaceLane(wsId, nextMode);
                   } catch {
-                    showToast(t('common.actionFailed'), 'error');
+                    if (updated && prevMode !== nextMode) {
+                      fireAndForgetIpc(api.workspaces.update(wsId, { routeMode: prevMode }), {
+                        label: 'WorkspacePopover.rollbackRouteMode',
+                      });
+                    }
+                    if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+                  } finally {
+                    inFlightOpsRef.current.delete(opKey);
                   }
                 })();
               }}
               onChangeAgentPolicy={(policy) => {
                 if (!activeWorkspace) return;
-                void api.workspaces
-                  .update(activeWorkspace.id, { externalAgentPolicy: policy })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+                fireAndForgetIpc(
+                  api.workspaces.update(activeWorkspace.id, { externalAgentPolicy: policy }),
+                  {
+                    label: 'WorkspacePopover.setAgentPolicy',
+                    notify: showToast,
+                    errorMessage: t('common.actionFailed'),
+                  }
+                );
               }}
               onToggleBiometricLock={(ws) => void handleToggleBiometricLock(ws)}
               onChangeLockOnBlur={(checked) => {
                 if (!activeWorkspace) return;
-                void api.workspaces
-                  .update(activeWorkspace.id, { biometricLockOnBlur: checked })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+                fireAndForgetIpc(
+                  api.workspaces.update(activeWorkspace.id, { biometricLockOnBlur: checked }),
+                  {
+                    label: 'WorkspacePopover.setLockOnBlur',
+                    notify: showToast,
+                    errorMessage: t('common.actionFailed'),
+                  }
+                );
               }}
               onChangeAutoLockMinutes={(mins) => {
                 if (!activeWorkspace) return;
-                void api.workspaces
-                  .update(activeWorkspace.id, { biometricAutoLockMinutes: mins })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+                fireAndForgetIpc(
+                  api.workspaces.update(activeWorkspace.id, { biometricAutoLockMinutes: mins }),
+                  {
+                    label: 'WorkspacePopover.setAutoLockMinutes',
+                    notify: showToast,
+                    errorMessage: t('common.actionFailed'),
+                  }
+                );
               }}
               onToggleRouterExpanded={() => dispatch({ type: 'toggleRouterExpanded' })}
               onRuleTargetWsChange={(id) =>

@@ -98,7 +98,7 @@ export function usePopoverAnchorRect(
   isOpen: boolean,
   selectors: readonly string[]
 ): AnchorRectLike | null {
-  const selectorKey = selectors.join('|');
+  const selectorKey = JSON.stringify(selectors);
   const [state, setState] = useState<{ key: string; rect: AnchorRectLike | null }>(() => {
     if (!isOpen || typeof document === 'undefined') {
       return { key: '', rect: null };

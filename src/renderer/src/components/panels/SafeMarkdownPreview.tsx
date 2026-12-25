@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
 import { useOptionalI18n } from '../../i18n';
 import { translateCached } from '../../i18n/localeCache';
+import { useLatestRef } from '../../hooks/useLatestRef';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { isSafeHttpUrl as normalizeSafeHttpUrl } from '../../utils/navigation';
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
@@ -235,11 +237,15 @@ const FencedCodeBlock: React.FC<{
 }> = ({ language, code, copyLabel, copiedLabel }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
     };
   }, []);
@@ -248,15 +254,16 @@ const FencedCodeBlock: React.FC<{
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(code);
+        if (!mountedRef.current) return;
         setCopied(true);
         if (timerRef.current !== null) window.clearTimeout(timerRef.current);
         timerRef.current = window.setTimeout(() => {
           timerRef.current = null;
-          setCopied(false);
+          if (mountedRef.current) setCopied(false);
         }, 1600);
       }
-    } catch {
-      // ignore clipboard errors
+    } catch (err) {
+      logIgnoredError('SafeMarkdownPreview.copyCode', err);
     }
   };
 
@@ -389,22 +396,17 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
   const resolvedCopiedLabel =
     copiedLabel ?? i18n?.t('markdown.copied') ?? translateCached('en', 'markdown.copied');
 
-  const onOpenLinkRef = useRef(onOpenLink);
-  onOpenLinkRef.current = onOpenLink;
-  const copyLabelRef = useRef(resolvedCopyLabel);
-  copyLabelRef.current = resolvedCopyLabel;
-  const copiedLabelRef = useRef(resolvedCopiedLabel);
-  copiedLabelRef.current = resolvedCopiedLabel;
+  const onOpenLinkRef = useLatestRef(onOpenLink);
 
   const hasOpenLink = Boolean(onOpenLink);
   const stableOpenLink = useCallback((url: string) => {
     onOpenLinkRef.current?.(url);
-  }, []);
+  }, [onOpenLinkRef]);
 
   const blocks = useMemo(() => {
     const linkHandler = hasOpenLink ? stableOpenLink : undefined;
-    const activeCopyLabel = copyLabelRef.current;
-    const activeCopiedLabel = copiedLabelRef.current;
+    const activeCopyLabel = resolvedCopyLabel;
+    const activeCopiedLabel = resolvedCopiedLabel;
     const lines = content.replace(/\r\n/g, '\n').split('\n');
     const out: React.ReactNode[] = [];
     let i = 0;
@@ -649,7 +651,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
     }
 
     return out;
-  }, [content, hasOpenLink, stableOpenLink]);
+  }, [content, hasOpenLink, stableOpenLink, resolvedCopyLabel, resolvedCopiedLabel]);
 
   if (!content.trim()) {
     return (

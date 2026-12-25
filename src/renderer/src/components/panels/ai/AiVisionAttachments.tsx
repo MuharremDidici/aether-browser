@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, Loader2, Lock, X } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
 import type { AiImageAttachment } from '@shared/types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 
 const MAX_AI_VISION_ATTACHMENTS = 4;
 const MAX_AI_VISION_FILE_BYTES = 4 * 1024 * 1024;
@@ -100,10 +101,16 @@ export function useAiVisionAttachments({
 }: UseAiVisionAttachmentsOptions) {
   const [attachments, setAttachments] = useState<AiImageAttachment[]>([]);
   const [capturing, setCapturing] = useState(false);
-  const attachmentsRef = useRef<AiImageAttachment[]>(attachments);
-  attachmentsRef.current = attachments;
-  const sessionKeyRef = useRef(sessionKey);
-  sessionKeyRef.current = sessionKey;
+  const attachmentsRef = useLatestRef(attachments);
+  const sessionKeyRef = useLatestRef(sessionKey);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setAttachments((prev) => (prev.length === 0 ? prev : []));
@@ -130,10 +137,12 @@ export function useAiVisionAttachments({
           showToast(formatVisionError(err, tl), 'error');
         }
       }
-      if (converted.length === 0 || sessionKeyRef.current !== targetSession) return;
+      if (converted.length === 0 || !mountedRef.current || sessionKeyRef.current !== targetSession) {
+        return;
+      }
       setAttachments((prev) => [...prev, ...converted].slice(0, MAX_AI_VISION_ATTACHMENTS));
     },
-    [showToast, tl]
+    [showToast, tl, attachmentsRef, sessionKeyRef]
   );
 
   const captureActiveTab = useCallback(async () => {
@@ -151,7 +160,7 @@ export function useAiVisionAttachments({
     setCapturing(true);
     try {
       const res = await captureTabScreenshot(activeTabId ?? undefined);
-      if (sessionKeyRef.current !== targetSession) return;
+      if (!mountedRef.current || sessionKeyRef.current !== targetSession) return;
       if (!res?.ok || !res.attachment) {
         showToast(
           res?.error || tl('ai.visionCaptureFailed', 'Could not capture page screenshot.'),
@@ -159,24 +168,24 @@ export function useAiVisionAttachments({
         );
         return;
       }
-      setAttachments((prev) => {
-        if (prev.length >= MAX_AI_VISION_ATTACHMENTS) {
-          showToast(tl('ai.visionMaxExceeded', 'Maximum 4 images per message.'), 'error');
-          return prev;
-        }
-        return [...prev, res.attachment!];
-      });
+      if (attachmentsRef.current.length >= MAX_AI_VISION_ATTACHMENTS) {
+        showToast(tl('ai.visionMaxExceeded', 'Maximum 4 images per message.'), 'error');
+        return;
+      }
+      setAttachments((prev) =>
+        prev.length >= MAX_AI_VISION_ATTACHMENTS ? prev : [...prev, res.attachment!]
+      );
     } catch (err) {
-      if (sessionKeyRef.current !== targetSession) return;
+      if (!mountedRef.current || sessionKeyRef.current !== targetSession) return;
       const msg =
         err instanceof Error && err.message.trim()
           ? err.message
           : tl('ai.visionCaptureFailed', 'Could not capture page screenshot.');
       showToast(msg, 'error');
     } finally {
-      setCapturing(false);
+      if (mountedRef.current) setCapturing(false);
     }
-  }, [api, activeTabId, capturing, showToast, tl]);
+  }, [api, activeTabId, capturing, showToast, tl, attachmentsRef, sessionKeyRef]);
 
   const removeAttachment = useCallback((index: number) => {
     setAttachments((prev) => prev.filter((_, idx) => idx !== index));

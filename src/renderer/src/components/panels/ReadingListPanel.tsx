@@ -31,6 +31,7 @@ import {
   isSafeNavigationUrl,
 } from '../../utils/format';
 import { openUrlInBrowser } from '../../utils/navigation';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { EmptyState } from '../ui/EmptyState';
 
@@ -83,11 +84,13 @@ export const ReadingListPanel: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletedUndo, setDeletedUndo] = useState<ReadingListItem | null>(null);
   const mountedRef = useRef(true);
-  const activeTabIdRef = useRef(activeTabId);
-  activeTabIdRef.current = activeTabId;
+  const activeTabIdRef = useLatestRef(activeTabId);
   const undoTimerRef = useRef<number | null>(null);
+  const readerWaitTimerRef = useRef<number | null>(null);
   const readerInFlightRef = useRef(false);
   const readerSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const undoInFlightRef = useRef(false);
   const mutatingIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -96,6 +99,11 @@ export const ReadingListPanel: React.FC = () => {
       mountedRef.current = false;
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      if (readerWaitTimerRef.current !== null) {
+        window.clearTimeout(readerWaitTimerRef.current);
+        readerWaitTimerRef.current = null;
       }
     };
   }, []);
@@ -132,18 +140,19 @@ export const ReadingListPanel: React.FC = () => {
   );
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadError(false);
     try {
       const list = await api.readingList.list();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setItems(list);
       setLoadError(false);
     } catch {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setLoadError(true);
       showToast(t('common.actionFailed'), 'error');
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && loadSeqRef.current === seq) {
         setLoading(false);
       }
     }
@@ -204,7 +213,15 @@ export const ReadingListPanel: React.FC = () => {
       if (!created?.id || !mountedRef.current || readerSeqRef.current !== seq) return;
       let sawTargetActive = activeTabIdRef.current === created.id;
       for (let attempt = 0; attempt < 8; attempt++) {
-        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        await new Promise<void>((resolve) => {
+          if (readerWaitTimerRef.current !== null) {
+            window.clearTimeout(readerWaitTimerRef.current);
+          }
+          readerWaitTimerRef.current = window.setTimeout(() => {
+            readerWaitTimerRef.current = null;
+            resolve();
+          }, 450);
+        });
         if (!mountedRef.current || readerSeqRef.current !== seq) return;
         if (activeTabIdRef.current === created.id) {
           sawTargetActive = true;
@@ -278,8 +295,10 @@ export const ReadingListPanel: React.FC = () => {
   };
 
   const handleUndoDelete = async () => {
+    if (undoInFlightRef.current) return;
     const item = deletedUndo;
     if (!item) return;
+    undoInFlightRef.current = true;
     setDeletedUndo(null);
     if (undoTimerRef.current !== null) {
       window.clearTimeout(undoTimerRef.current);
@@ -299,6 +318,8 @@ export const ReadingListPanel: React.FC = () => {
       if (mountedRef.current) {
         showToast(t('common.actionFailed'), 'error');
       }
+    } finally {
+      undoInFlightRef.current = false;
     }
   };
 
@@ -526,7 +547,7 @@ export const ReadingListPanel: React.FC = () => {
                           className="w-7 h-7 rounded-ae-sm flex items-center justify-center opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted hover:text-tonal-indigo hover:bg-tonal-surface disabled:opacity-70"
                         >
                           {openingReaderId === item.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-indigo" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-tonal-indigo" />
                           ) : (
                             <BookOpen className="w-3.5 h-3.5" />
                           )}

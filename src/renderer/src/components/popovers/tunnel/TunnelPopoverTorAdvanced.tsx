@@ -7,14 +7,14 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
-import type { TunnelConfig } from '@shared/security-types';
-import { tl } from '../../i18n';
-import { ToggleSwitch } from '../ToggleSwitch';
+import { tl } from '../../../i18n';
+import { ToggleSwitch } from '../../ToggleSwitch';
+import type { ExtendedTunnelConfig, TunnelTranslateFn } from './types';
 
 interface TunnelPopoverTorAdvancedProps {
   torAdvancedOpen: boolean;
   onToggleOpen: () => void;
-  tunnelConfig: TunnelConfig & { torBridges?: string[]; torEphemeralPrivate?: boolean };
+  tunnelConfig: ExtendedTunnelConfig;
   torEphemeralFallback?: boolean;
   onionSupported?: boolean;
   regionNames: Intl.DisplayNames | null;
@@ -24,7 +24,7 @@ interface TunnelPopoverTorAdvancedProps {
   onSaveBridges: () => void;
   onChangeExitCountry: (country: string) => void;
   onToggleEphemeralPrivate: (enabled: boolean) => void;
-  t: (key: string, vars?: Record<string, string | number>) => string;
+  t: TunnelTranslateFn;
 }
 
 export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> = ({
@@ -62,7 +62,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
         <div className="space-y-1.5">
           <label
             htmlFor="tunnel-tor-exit-country"
-            className="block text-micro font-semibold text-chrome"
+            className="block text-caption font-semibold text-chrome"
           >
             {t('tunnel.exitCountry')}
           </label>
@@ -90,20 +90,20 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
               );
             })}
           </select>
-          <p className="text-micro text-chrome-muted leading-snug">
+          <p className="text-caption text-chrome-muted leading-snug">
             {t('tunnel.exitCountryHint')}
           </p>
-          <p className="text-micro text-[var(--aether-warning-fg)] leading-snug">
+          <p className="text-caption text-[var(--aether-warning-fg)] leading-snug">
             {t('tunnel.torCloudflareHint')}
           </p>
         </div>
 
         <div className="pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-micro font-semibold text-chrome">
+            <div className="text-caption font-semibold text-chrome">
               {t('tunnel.torEphemeralPrivate')}
             </div>
-            <p className="text-micro text-chrome-muted leading-snug">
+            <p className="text-caption text-chrome-muted leading-snug">
               {tl(
                 t,
                 'tunnel.torEphemeralPrivateDesc',
@@ -123,7 +123,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="tunnel-tor-bridges"
-              className="text-micro font-semibold text-chrome"
+              className="text-caption font-semibold text-chrome"
             >
               {t('tunnel.torBridgesLabel')}
             </label>
@@ -131,7 +131,7 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
               type="button"
               disabled={savingBridges}
               onClick={onSaveBridges}
-              className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-micro shrink-0"
+              className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-caption shrink-0"
             >
               <Check className="w-3 h-3" />
               {t('common.save')}
@@ -144,17 +144,17 @@ export const TunnelPopoverTorAdvanced: React.FC<TunnelPopoverTorAdvancedProps> =
             value={bridgesDraft}
             onChange={(e) => onBridgesDraftChange(e.target.value)}
             placeholder={t('tunnel.torBridgesPlaceholder')}
-            className="aether-input w-full px-2.5 py-1.5 text-micro font-mono resize-y"
+            className="aether-input w-full px-2.5 py-1.5 text-caption font-mono resize-y"
           />
-          <p className="text-micro text-chrome-muted leading-snug">
+          <p className="text-caption text-chrome-muted leading-snug">
             {t('tunnel.torBridgesHint')}
           </p>
         </div>
 
-        <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] text-micro text-chrome-muted leading-snug">
+        <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)] text-caption text-chrome-muted leading-snug">
           <p>{t('tunnel.torNotice')}</p>
           {onionSupported ? (
-            <p className="text-[var(--aether-tonal-teal)] flex items-center gap-1 font-medium">
+            <p className="text-tonal-teal flex items-center gap-1 font-medium">
               <CheckCircle2 className="w-3 h-3 shrink-0" />
               <span>{t('tunnel.onionSupportedBadge')}</span>
             </p>

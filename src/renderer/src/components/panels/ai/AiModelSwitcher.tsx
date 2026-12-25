@@ -42,6 +42,33 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
     t,
     tl,
   }) => {
+    const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing || e.key === 'Process') return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+        return;
+      }
+      const items = Array.from(
+        e.currentTarget.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])'
+        )
+      );
+      if (items.length === 0) return;
+      e.preventDefault();
+      const activeEl = document.activeElement as HTMLElement | null;
+      const currentIdx = activeEl ? items.indexOf(activeEl as HTMLButtonElement) : -1;
+      let nextIdx = 0;
+      if (e.key === 'ArrowDown') {
+        nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
+      } else if (e.key === 'ArrowUp') {
+        nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
+      } else if (e.key === 'Home') {
+        nextIdx = 0;
+      } else if (e.key === 'End') {
+        nextIdx = items.length - 1;
+      }
+      items[nextIdx]?.focus();
+    };
+
     return (
       <div ref={switcherRef} className="relative min-w-0">
         <button
@@ -65,6 +92,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
           <div
             role="menu"
             aria-label={tl('ai.switchModel', 'Switch model')}
+            onKeyDown={handleMenuKeyDown}
             className="absolute start-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-[var(--aether-border)] shadow-ae-flyout p-2.5 space-y-2 text-micro"
           >
             <div className="space-y-1">
@@ -119,7 +147,9 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                     onClick={onRefreshModels}
                     className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-45"
                   >
-                    <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                    <RefreshCw
+                      className={`w-3 h-3 ${loadingModels ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                    />
                   </button>
                 </div>
                 {ollamaModels.length > 0 ? (

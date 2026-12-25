@@ -19,6 +19,7 @@ import {
   useTabsActions,
   useToast,
 } from '../../store/useBrowserStore';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useI18n } from '../../i18n';
 import { formatMB } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
@@ -85,8 +86,15 @@ export const EcoPopover: React.FC = () => {
   const ramTimerRef = useRef<number | null>(null);
   const pendingCpuRef = useRef<number | null>(null);
   const pendingRamRef = useRef<number | null>(null);
-  const apiRef = useRef(api);
-  apiRef.current = api;
+  const apiRef = useLatestRef(api);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isOpen = activePopover === 'eco';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -97,10 +105,12 @@ export const EcoPopover: React.FC = () => {
   ]);
 
   useEffect(() => {
+    if (pendingCpuRef.current !== null) return;
     setCpuDraft(limiter.cpuLimitPercent);
   }, [limiter.cpuLimitPercent]);
 
   useEffect(() => {
+    if (pendingRamRef.current !== null) return;
     setRamDraft(Math.min(16384, Math.max(256, limiter.ramLimitMb)));
   }, [limiter.ramLimitMb]);
 
@@ -145,7 +155,7 @@ export const EcoPopover: React.FC = () => {
     try {
       await api.performance.updateLimiter(patch);
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -175,7 +185,7 @@ export const EcoPopover: React.FC = () => {
     try {
       await api.performance.setEcoMode(mode);
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -183,22 +193,24 @@ export const EcoPopover: React.FC = () => {
     setTrimming(true);
     try {
       const res = await api.performance.trimMemory();
+      if (!mountedRef.current) return;
       const mb = Math.max(0, Math.round(res?.freedMB ?? 0));
       showToast(t('limiter.memoryTrimmed', { mb }), 'success');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setTrimming(false);
+      if (mountedRef.current) setTrimming(false);
     }
   };
 
   const handleHibernateInactive = async () => {
     try {
       const count = await api.tabs.hibernateInactive();
+      if (!mountedRef.current) return;
       showToast(`${count} ${t('tabs.hibernated')}`, count > 0 ? 'success' : 'info');
       setActivePopover('none');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -268,19 +280,19 @@ export const EcoPopover: React.FC = () => {
             <div className="text-body font-mono font-bold text-chrome tabular-nums">
               {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
             </div>
-            <div className="text-micro text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
+            <div className="text-caption text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
           </div>
           <div className="py-2.5 px-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
             <div className="text-body font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
               {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
-            <div className="text-micro text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
+            <div className="text-caption text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
           </div>
           <div className="py-2.5 px-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
             <div className="text-body font-mono font-bold text-chrome tabular-nums">
               {metrics?.hibernatedTabCount ?? 0}
             </div>
-            <div className="text-micro text-chrome-muted truncate mt-0.5">{t('eco.sleeping')}</div>
+            <div className="text-caption text-chrome-muted truncate mt-0.5">{t('eco.sleeping')}</div>
           </div>
         </div>
 
@@ -305,7 +317,7 @@ export const EcoPopover: React.FC = () => {
                   <div className="text-caption font-semibold truncate text-chrome">
                     {ecoLabels[p.mode].label}
                   </div>
-                  <div className="text-micro text-chrome-muted line-clamp-2 leading-snug mt-0.5">
+                  <div className="text-caption text-chrome-muted line-clamp-2 leading-snug mt-0.5">
                     {ecoLabels[p.mode].desc}
                   </div>
                 </div>
@@ -415,7 +427,7 @@ export const EcoPopover: React.FC = () => {
 
           {/* Network Throttle Presets */}
           <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-            <div className="flex items-center gap-1.5 text-micro font-medium text-chrome-secondary">
+            <div className="flex items-center gap-1.5 text-caption font-medium text-chrome-secondary">
               <Wifi className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               <span>{t('limiter.networkLimit')}</span>
             </div>

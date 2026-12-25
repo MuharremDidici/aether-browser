@@ -81,7 +81,7 @@ export const TunnelModeSection: React.FC<TunnelModeSectionProps> = ({
               onClick={() => onSelectMode('tor')}
               className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile text-[var(--aether-danger-fg)] text-micro font-semibold shadow-ae-rest hover:opacity-90 disabled:opacity-50"
             >
-              <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               {t('tunnel.torRetry')}
             </button>
           )}

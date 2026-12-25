@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, ExternalLink, FileText, Loader2, Search, Shield, X } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
 import type { RagQueryResult } from '@shared/types';
@@ -21,6 +21,15 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
     const [results, setResults] = useState<RagQueryResult[]>([]);
     const [loading, setLoading] = useState(false);
     const [hasSearched, setHasSearched] = useState(false);
+    const mountedRef = useRef(true);
+    const searchSeqRef = useRef(0);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
 
     const handleSearch = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -30,10 +39,12 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
         showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error');
         return;
       }
+      const seq = ++searchSeqRef.current;
       setLoading(true);
       setHasSearched(true);
       try {
         const res = await api.rag.search({ query: q, limit: 8 });
+        if (!mountedRef.current || searchSeqRef.current !== seq) return;
         if (!res?.ok) {
           setResults([]);
           showToast(res?.error || tl('rag.searchFailed', 'Local RAG search failed.'), 'error');
@@ -41,10 +52,11 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
         }
         setResults(Array.isArray(res.results) ? res.results : []);
       } catch {
+        if (!mountedRef.current || searchSeqRef.current !== seq) return;
         setResults([]);
         showToast(tl('rag.searchFailed', 'Local RAG search failed.'), 'error');
       } finally {
-        setLoading(false);
+        if (mountedRef.current && searchSeqRef.current === seq) setLoading(false);
       }
     };
 
@@ -120,7 +132,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
             className="inline-flex items-center justify-center gap-1 min-w-6 min-h-6 px-2 py-1 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45 shrink-0"
           >
             {loading ? (
-              <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />
+              <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />
             ) : (
               <Search aria-hidden="true" className="w-3 h-3" />
             )}
@@ -129,7 +141,7 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
 
         {loading ? (
           <div className="py-3 flex items-center justify-center text-chrome-muted">
-            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           </div>
         ) : results.length === 0 ? (
           <p className="text-micro text-chrome-muted py-1">

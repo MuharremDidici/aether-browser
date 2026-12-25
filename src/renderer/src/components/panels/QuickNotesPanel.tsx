@@ -13,8 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { useActiveTab, useApi, useToast } from '../../store/useBrowserStore';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useI18n } from '../../i18n';
 import { isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import {
   createEmptyNote,
@@ -57,20 +59,25 @@ export const QuickNotesPanel: React.FC = () => {
     placeholderId: string | null;
   } | null>(null);
 
-  const apiRef = useRef(api);
-  apiRef.current = api;
-  const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
-  const tRef = useRef(t);
-  tRef.current = t;
+  const apiRef = useLatestRef(api);
+  const showToastRef = useLatestRef(showToast);
+  const tRef = useLatestRef(t);
   const notesRef = useRef(notes);
-  notesRef.current = notes;
   const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
   const notesLoadedRef = useRef(notesLoaded);
-  notesLoadedRef.current = notesLoaded;
+  const mountedRef = useRef(true);
   const undoTimerRef = useRef<number | null>(null);
   const instanceIdRef = useRef(`panel-${Math.random().toString(36).slice(2)}`);
+
+  useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
+  useEffect(() => {
+    notesLoadedRef.current = notesLoaded;
+  }, [notesLoaded]);
 
   const saveControllerRef = useRef(
     createNotesSaveController(
@@ -93,18 +100,24 @@ export const QuickNotesPanel: React.FC = () => {
     setLoadError(false);
     try {
       const raw = await api.notes.get();
+      if (!mountedRef.current) return;
       const parsed = parseNotesPayload(raw);
+      notesRef.current = parsed.notes;
+      activeIdRef.current = parsed.activeId;
+      notesLoadedRef.current = true;
       setNotes(parsed.notes);
       setActiveId(parsed.activeId);
       setNotesLoaded(true);
       setLoadError(false);
     } catch {
+      if (!mountedRef.current) return;
       setLoadError(true);
       showToastRef.current(tRef.current('common.actionFailed'), 'error');
     }
-  }, [api]);
+  }, [api, showToastRef, tRef]);
 
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     const controller = saveControllerRef.current;
     api.notes
@@ -112,6 +125,9 @@ export const QuickNotesPanel: React.FC = () => {
       .then((raw) => {
         if (!active) return;
         const parsed = parseNotesPayload(raw);
+        notesRef.current = parsed.notes;
+        activeIdRef.current = parsed.activeId;
+        notesLoadedRef.current = true;
         setNotes(parsed.notes);
         setActiveId(parsed.activeId);
         setNotesLoaded(true);
@@ -130,6 +146,9 @@ export const QuickNotesPanel: React.FC = () => {
       controller.cancel();
       if (typeof detail.serialized === 'string') {
         const parsed = parseNotesPayload(detail.serialized);
+        notesRef.current = parsed.notes;
+        activeIdRef.current = parsed.activeId;
+        notesLoadedRef.current = true;
         setNotes(parsed.notes);
         setActiveId(parsed.activeId);
         setNotesLoaded(true);
@@ -140,6 +159,9 @@ export const QuickNotesPanel: React.FC = () => {
         .then((raw) => {
           if (!active) return;
           const parsed = parseNotesPayload(raw);
+          notesRef.current = parsed.notes;
+          activeIdRef.current = parsed.activeId;
+          notesLoadedRef.current = true;
           setNotes(parsed.notes);
           setActiveId(parsed.activeId);
           setNotesLoaded(true);
@@ -150,6 +172,7 @@ export const QuickNotesPanel: React.FC = () => {
     window.addEventListener('aether:notes-updated', onNotesUpdated);
     return () => {
       active = false;
+      mountedRef.current = false;
       window.removeEventListener('aether:notes-updated', onNotesUpdated);
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
@@ -160,7 +183,7 @@ export const QuickNotesPanel: React.FC = () => {
         controller.cancel();
       }
     };
-  }, [api]);
+  }, [api, apiRef, showToastRef, tRef]);
 
   const scheduleSave = useCallback((nextNotes: QuickNoteItem[], nextActiveId: string) => {
     if (!notesLoadedRef.current) return;
@@ -196,12 +219,14 @@ export const QuickNotesPanel: React.FC = () => {
     const nextNotes = notesRef.current.map((n) =>
       n.id === activeNote.id ? { ...n, ...patch, updatedAt: Date.now() } : n
     );
+    notesRef.current = nextNotes;
     setNotes(nextNotes);
     scheduleSave(nextNotes, activeNote.id);
   };
 
   const handleSelectNote = (id: string) => {
     if (!notesLoaded) return;
+    activeIdRef.current = id;
     setActiveId(id);
     setConfirmDeleteId(null);
     scheduleSave(notesRef.current, id);
@@ -211,6 +236,8 @@ export const QuickNotesPanel: React.FC = () => {
     if (!notesLoaded) return;
     const created = createEmptyNote();
     const nextNotes = [created, ...notesRef.current];
+    notesRef.current = nextNotes;
+    activeIdRef.current = created.id;
     setNotes(nextNotes);
     setActiveId(created.id);
     setSearchQuery('');
@@ -231,6 +258,8 @@ export const QuickNotesPanel: React.FC = () => {
     const nextActiveId = nextNotes.some((n) => n.id === currentActiveId)
       ? currentActiveId
       : (nextNotes[0]?.id ?? 'note-1');
+    notesRef.current = nextNotes;
+    activeIdRef.current = nextActiveId;
     setNotes(nextNotes);
     setActiveId(nextActiveId);
     setConfirmDeleteId(null);
@@ -246,7 +275,7 @@ export const QuickNotesPanel: React.FC = () => {
         window.clearTimeout(undoTimerRef.current);
       }
       undoTimerRef.current = window.setTimeout(() => {
-        setDeletedUndo(null);
+        if (mountedRef.current) setDeletedUndo(null);
       }, 6000);
     }
   };
@@ -268,6 +297,8 @@ export const QuickNotesPanel: React.FC = () => {
       const insertAt = Math.min(deletedUndo.index, nextNotes.length);
       nextNotes.splice(insertAt, 0, deletedUndo.note);
     }
+    notesRef.current = nextNotes;
+    activeIdRef.current = deletedUndo.note.id;
     setNotes(nextNotes);
     setActiveId(deletedUndo.note.id);
     setSearchQuery('');
@@ -350,10 +381,11 @@ export const QuickNotesPanel: React.FC = () => {
           )}
           <button
             type="button"
+            disabled={!notesLoaded}
             aria-label={t('notes.exportMd')}
             title={t('notes.exportMd')}
             onClick={handleExportMd}
-            className="w-7 h-7 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface flex items-center justify-center transition-colors"
+            className="w-7 h-7 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface flex items-center justify-center transition-colors disabled:opacity-45"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -555,9 +587,11 @@ export const QuickNotesPanel: React.FC = () => {
               copiedLabel={t('markdown.copied')}
               onOpenLink={(url) => {
                 if (!isSafeNavigationUrl(url)) return;
-                void api.tabs
-                  .create({ url, activate: true })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+                fireAndForgetIpc(api.tabs.create({ url, activate: true }), {
+                  label: 'QuickNotesPanel.openLink',
+                  notify: showToast,
+                  errorMessage: t('common.actionFailed'),
+                });
               }}
             />
           </div>

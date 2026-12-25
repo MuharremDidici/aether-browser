@@ -272,7 +272,7 @@ export const PasswordPopover: React.FC = () => {
                   className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
                 >
                   {s.busy && s.isSeamlessSaveDefault ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Check className="w-3.5 h-3.5" />
                   )}

@@ -195,7 +195,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                 disabled={!canSubmit}
                 className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
               >
-                {savingMemory && <Loader2 className="w-3 h-3 animate-spin" />}
+                {savingMemory && <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />}
                 <span>{t('common.save')}</span>
               </button>
             </div>
@@ -204,7 +204,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
 
         {loadingMemories ? (
           <div className="py-2 flex items-center justify-center text-chrome-muted">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           </div>
         ) : memories.length === 0 ? (
           <p className="text-micro text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
