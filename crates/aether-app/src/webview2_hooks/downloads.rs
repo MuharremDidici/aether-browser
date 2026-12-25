@@ -44,6 +44,12 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
     ".chm",
     ".scf",
     ".svg",
+    ".svgz",
+    ".html",
+    ".htm",
+    ".xhtml",
+    ".mht",
+    ".mhtml",
     ".sh",
     ".appref-ms",
     ".diagcab",
@@ -403,6 +409,30 @@ mod imp {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn verify_motw_present(path: &Path) -> bool {
+        let mut ads_path = std::ffi::OsString::from(path.as_os_str());
+        ads_path.push(":Zone.Identifier");
+        std::fs::read_to_string(&ads_path)
+            .map(|body| body.contains("ZoneId=3"))
+            .unwrap_or(false)
+    }
+
+    fn apply_motw_sync_and_flag(item: &mut DownloadItem, path: &Path, url: &str) {
+        limiter::write_motw(path, url);
+        #[cfg(target_os = "windows")]
+        if !verify_motw_present(path) {
+            eprintln!(
+                "[aether-webview2] MOTW verification failed for {}",
+                path.display()
+            );
+            item.is_dangerous = true;
+            item.danger_reason = Some(match item.danger_reason.take() {
+                Some(existing) => format!("{existing}; Mark-of-the-Web verification failed"),
+                None => "Mark-of-the-Web verification failed".to_string(),
+            });
+        }
+    }
     /// Attaches the WebView2 `DownloadStarting` handler to `core`.
     ///
     /// # Safety
@@ -557,7 +587,9 @@ mod imp {
                     Ok(())
                 }));
             let mut token = 0i64;
-            let _ = core4.add_DownloadStarting(&dl_handler, &mut token);
+            if let Err(err) = core4.add_DownloadStarting(&dl_handler, &mut token) {
+                eprintln!("[aether-webview2] add_DownloadStarting failed: {err}");
+            }
         }
     }
 
@@ -701,7 +733,9 @@ mod imp {
             Ok(())
         }));
         let mut token = 0i64;
-        let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
+        if let Err(err) = op.add_BytesReceivedChanged(&bytes_handler, &mut token) {
+            eprintln!("[aether-webview2] add_BytesReceivedChanged failed: {err}");
+        }
 
         let item_state = item.clone();
         let proxy_state = proxy.clone();
@@ -721,22 +755,21 @@ mod imp {
                         g.completed_at = Some(now_millis());
                         let path_for_hash = PathBuf::from(&g.save_path);
                         let url_for_motw = g.url.clone();
+                        // Apply and verify Zone.Identifier MOTW synchronously before marking the
+                        // download completed/openable so there is zero async TOCTOU window.
+                        apply_motw_sync_and_flag(&mut g, &path_for_hash, &url_for_motw);
                         let snapshot = g.clone();
                         let proxy_hash = proxy_state.clone();
                         let tab_id_hash = tab_id_state.clone();
                         DOWNLOAD_OPS.with(|m| {
                             m.borrow_mut().remove(&id_state);
                         });
-                        // Write Zone.Identifier MOTW off the UI STA thread BEFORE emitting "completed"
-                        // so Windows SmartScreen marks the file even if opened immediately, then hash
-                        // SHA-256 on the same bounded worker thread.
+                        let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
+                            item: snapshot.clone(),
+                            tab_id: tab_id_hash.clone(),
+                            is_private,
+                        });
                         crate::webview2_hooks::capture::spawn_bg_task(move || {
-                            limiter::write_motw(&path_for_hash, &url_for_motw);
-                            let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
-                                item: snapshot.clone(),
-                                tab_id: tab_id_hash.clone(),
-                                is_private,
-                            });
                             let mut done_item = snapshot;
                             done_item.sha256 = compute_file_sha256(&path_for_hash);
                             let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
@@ -779,7 +812,9 @@ mod imp {
             Ok(())
         }));
         let mut token = 0i64;
-        let _ = op.add_StateChanged(&state_handler, &mut token);
+        if let Err(err) = op.add_StateChanged(&state_handler, &mut token) {
+            eprintln!("[aether-webview2] add_StateChanged failed: {err}");
+        }
     }
 }
 
@@ -834,6 +869,12 @@ mod tests {
             "disk2.vhdx",
             "explorer.scf",
             "vector.svg",
+            "vector.svgz",
+            "page.html",
+            "page.htm",
+            "page.xhtml",
+            "archive.mht",
+            "archive.mhtml",
             "script.jse",
             "script2.vbe",
             "  PAYLOAD.EXE  ",

@@ -10,8 +10,9 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use policy::{
-    can_enqueue_pending_permission, is_blocked_external_scheme, open_external_permission_key,
-    resolve_external_uri_action, resolve_external_uri_action_with_fallback,
+    apply_top_frame_origin_guard, can_enqueue_pending_permission, is_blocked_external_scheme,
+    open_external_permission_key, resolve_external_uri_action,
+    resolve_external_uri_action_with_fallback, resolve_external_uri_action_with_gesture,
     resolve_permission_decision, ExternalUriAction, MAX_EXTERNAL_URI_LEN,
     MAX_PENDING_PERMISSIONS_PER_TAB,
 };
@@ -25,9 +26,7 @@ pub use handler::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
 };
 #[cfg(target_os = "windows")]
-pub(in crate::webview2_hooks) use handler::{
-    handle_external_uri_from_new_window, register_tab_context, unregister_tab_context,
-};
+pub(in crate::webview2_hooks) use handler::{register_tab_context, unregister_tab_context};
 
 #[cfg(not(target_os = "windows"))]
 pub use stub::{

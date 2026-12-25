@@ -490,7 +490,6 @@ mod nav_controls {
 
     /// Returns `true` if DevTools is currently tracked as open for `webview` (verifying any
     /// resolved DevTools HWND is still a live window).
-    #[allow(dead_code)]
     pub fn is_devtools_open<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         let Some(core) = webview.wv_core() else {
             return false;
@@ -538,7 +537,6 @@ mod nav_controls {
 
     /// Closes an open DevTools window for `webview` via Win32 `WM_CLOSE` (with
     /// `SetAreDevToolsEnabled(false/true)` fallback if the DevTools HWND is not enumerable).
-    #[allow(dead_code)]
     pub fn close_devtools<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         let Some(core) = webview.wv_core() else {
             return false;

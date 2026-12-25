@@ -88,9 +88,6 @@ impl SharedTabEnvManager {
         false
     }
     pub fn invalidate_tunneled_env(&mut self) {}
-    pub fn shutdown_chrome_env_and_wait(&mut self, _timeout: Duration) -> bool {
-        true
-    }
     pub fn shutdown_direct_env_and_wait(&mut self, _timeout: Duration) -> bool {
         true
     }
@@ -98,24 +95,7 @@ impl SharedTabEnvManager {
         true
     }
     pub fn shutdown_all_and_wait(&mut self, _timeout: Duration) {}
-    pub fn warm_spare_if_idle(
-        &mut self,
-        _parent_hwnd: isize,
-        _workspace_id: &str,
-        _is_private: bool,
-        _use_tunneled_env: bool,
-        _proxy_port: u16,
-    ) -> bool {
-        false
-    }
     pub fn create_tab_webview(
-        &mut self,
-        _parent_hwnd: isize,
-        _spec: TabWebViewSpec,
-    ) -> Result<AetherWebView, String> {
-        Err("WebView2 unsupported on non-Windows".to_string())
-    }
-    pub fn take_or_create_tab_webview(
         &mut self,
         _parent_hwnd: isize,
         _spec: TabWebViewSpec,

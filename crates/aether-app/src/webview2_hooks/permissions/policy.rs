@@ -99,8 +99,8 @@ pub(super) fn extract_valid_external_scheme(raw_uri: &str) -> Option<String> {
 }
 
 /// Strict allowlist of benign user-facing external URI schemes permitted for prompted launch.
-/// Blocks all Office/WebDAV/remote-shell/OS-abuse schemes (`ms-word`, `ms-excel`, `ms-outlook`,
-/// `dav`, `davs`, `rdp`, `ssh`, `ftp`, `ms-msdt`, `search-ms`, `file`, etc.) by default.
+/// Blocks all Office/WebDAV/remote-shell/IDE/OS-abuse schemes (`vscode`, `ms-word`, `ms-excel`,
+/// `ms-outlook`, `dav`, `davs`, `rdp`, `ssh`, `ftp`, `ms-msdt`, `search-ms`, `file`, etc.) by default.
 pub(crate) fn is_allowed_external_scheme(scheme: &str) -> bool {
     matches!(
         scheme,
@@ -114,7 +114,6 @@ pub(crate) fn is_allowed_external_scheme(scheme: &str) -> bool {
             | "slack"
             | "discord"
             | "spotify"
-            | "vscode"
             | "steam"
             | "tg"
             | "whatsapp"
@@ -133,7 +132,7 @@ pub(crate) fn is_blocked_external_scheme(raw_uri: &str) -> bool {
 }
 
 /// Returns `true` when `raw_uri` is a syntactically valid URI whose scheme is in the strict
-/// external protocol allowlist (e.g. `mailto:`, `zoommtg://`, `slack://`, `vscode://`).
+/// external protocol allowlist (e.g. `mailto:`, `zoommtg://`, `slack://`).
 pub(crate) fn is_launchable_external_protocol_uri(raw_uri: &str) -> bool {
     let Some(scheme) = extract_valid_external_scheme(raw_uri) else {
         return false;
@@ -229,7 +228,53 @@ pub(crate) fn resolve_external_uri_action(
     }
 }
 
-/// Evaluates whether an external URI scheme launch should be allowed, denied, or prompted.
+/// Enforces top-frame origin matching for pre-granted `"allow"` decisions on sensitive
+/// capabilities so cross-origin iframes cannot silently reuse another origin's grant.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn apply_top_frame_origin_guard(
+    decision: Option<String>,
+    sensitive: bool,
+    request_origin: &str,
+    top_frame_url: &str,
+) -> Option<String> {
+    if !sensitive || decision.as_deref() != Some("allow") {
+        return decision;
+    }
+    let Some(req_canon) = canonical_permission_origin(request_origin) else {
+        return Some("deny".to_string());
+    };
+    let Some(top_canon) = canonical_permission_origin(top_frame_url) else {
+        return Some("deny".to_string());
+    };
+    if req_canon != top_canon {
+        Some("deny".to_string())
+    } else {
+        decision
+    }
+}
+
+/// Evaluates whether an external URI scheme launch event may proceed based on
+/// `args.IsUserInitiated()` before delegating to origin and scheme policy checks.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn resolve_external_uri_action_with_gesture(
+    permissions: &HashMap<(String, String), String>,
+    is_private: bool,
+    is_user_initiated: bool,
+    initiating_origin: &str,
+    tab_top_url: &str,
+    uri: &str,
+) -> ExternalUriAction {
+    if !is_user_initiated {
+        return ExternalUriAction::Deny;
+    }
+    resolve_external_uri_action_with_fallback(
+        permissions,
+        is_private,
+        initiating_origin,
+        tab_top_url,
+        uri,
+    )
+}
 /// Fails closed (`Deny`) on empty, `about:blank`, opaque `"null"`, non-http(s), or cross-origin
 /// subframe initiators that do not match `tab_top_url`. Persisted `"allow"` grants are strictly
 /// scoped per scheme (`openExternal:<scheme>`); coarse `"openExternal"` grants never auto-allow.

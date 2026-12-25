@@ -8,7 +8,7 @@ use crate::app_runtime::LocaleStrings;
 use crate::events::UserEvent;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
@@ -127,6 +127,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
     core: &ICoreWebView2,
     tab_id: &str,
     window_id: WindowId,
+    current_top_url: Arc<Mutex<String>>,
     locale: &LocaleStrings,
     proxy: EventLoopProxy<UserEvent>,
 ) {
@@ -146,7 +147,15 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         );
     }
     let combined_js = build_combined_page_bridge_js(&auth_token, &outbound_nonce, locale);
-    let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(combined_js), None);
+    if let Err(err) = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(combined_js), None) {
+        eprintln!("[aether-webview2] AddScriptToExecuteOnDocumentCreated (bridge) failed: {err}");
+    }
+    let link_js = super::super::tab_hooks::link_click_tracker_js(&auth_token);
+    if let Err(err) = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(link_js), None) {
+        eprintln!(
+            "[aether-webview2] AddScriptToExecuteOnDocumentCreated (link_click) failed: {err}"
+        );
+    }
 
     let tab_id_msg = tab_id.to_string();
     let expected_token = auth_token;
@@ -184,6 +193,22 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                         return Ok(());
                     }
                     BridgeMessageAuth::FullBridge => {}
+                }
+                if let Some(click) =
+                    super::super::tab_hooks::parse_authenticated_link_click_value(&val)
+                {
+                    let top_url = current_top_url
+                        .lock()
+                        .ok()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
+                    if verify_webmessage_origin(&source_url, &top_url).is_some() {
+                        super::super::navigation_gate::record_recent_background_link_click(
+                            &tab_id_msg,
+                            click.shift,
+                        );
+                    }
+                    return Ok(());
                 }
                 if let Some(inline_req) = parse_inline_autofill_request(&val) {
                     let Some(verified_origin) =
@@ -325,5 +350,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         Ok(())
     }));
     let mut token = 0i64;
-    let _ = core.add_WebMessageReceived(&msg_handler, &mut token);
+    if let Err(err) = core.add_WebMessageReceived(&msg_handler, &mut token) {
+        eprintln!("[aether-webview2] add_WebMessageReceived (bridge) failed: {err}");
+    }
 }

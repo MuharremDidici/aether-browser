@@ -2,23 +2,72 @@
 //!
 //! # Security Trust Boundary (WebView2 Main-World `ExecuteScript`)
 //! WebView2 `ExecuteScript` runs in the page's main JavaScript world rather than an isolated
-//! extension world. Storing find state under a non-enumerable per-session CSPRNG key avoids
-//! `window.__aether*` collisions and casual scraping, while all returned match counts are
-//! validated as bounded integers in Rust and no privileged capabilities are exposed to page JS.
+//! extension world. Storing find state under a non-enumerable per-tab ephemeral CSPRNG key
+//! (rotated on `stop_find` and evicted on tab close) avoids `window.__aether*` collisions and
+//! cross-tab/cross-origin correlation, while all returned match counts are validated as bounded
+//! integers in Rust and no privileged capabilities are exposed to page JS.
 
 #[cfg(any(target_os = "windows", test))]
-fn find_store_key_json() -> String {
-    use std::sync::LazyLock;
-    static FIND_STORE_NONCE_KEY: LazyLock<String> = LazyLock::new(|| {
-        let tok = aether_vault::generate_hex_token_256();
-        format!("_{}", *tok)
-    });
-    serde_json::to_string(FIND_STORE_NONCE_KEY.as_str()).unwrap_or_else(|_| "\"\"".into())
+const MAX_FIND_KEY_ENTRIES: usize = 128;
+
+#[cfg(any(target_os = "windows", test))]
+fn fresh_find_store_key() -> String {
+    let tok = aether_vault::generate_hex_token_256();
+    format!("_{}", *tok)
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn build_stop_find_script() -> String {
-    let store_key_json = find_store_key_json();
+fn tab_find_keys(
+) -> &'static std::sync::Mutex<std::collections::HashMap<usize, (String, String)>> {
+    use std::sync::{LazyLock, Mutex};
+    static TAB_FIND_KEYS: LazyLock<Mutex<std::collections::HashMap<usize, (String, String)>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    &TAB_FIND_KEYS
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn get_or_create_find_store_key(core_key: usize, tab_id: &str) -> String {
+    if let Ok(mut map) = tab_find_keys().lock() {
+        if let Some((stored_tab, key)) = map.get(&core_key) {
+            if stored_tab == tab_id {
+                return key.clone();
+            }
+        }
+        if map.len() >= MAX_FIND_KEY_ENTRIES && !map.contains_key(&core_key) {
+            if let Some(evict_k) = map.keys().next().copied() {
+                map.remove(&evict_k);
+            }
+        }
+        let key = fresh_find_store_key();
+        map.insert(core_key, (tab_id.to_string(), key.clone()));
+        return key;
+    }
+    fresh_find_store_key()
+}
+
+#[cfg(target_os = "windows")]
+fn take_find_store_key(core_key: usize) -> Option<String> {
+    tab_find_keys()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&core_key).map(|(_, key)| key))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn cleanup_find_store_key(tab_id: &str) {
+    if let Ok(mut map) = tab_find_keys().lock() {
+        map.retain(|_, (stored_tab, _)| stored_tab != tab_id);
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn encode_find_store_key_json(store_key: &str) -> String {
+    serde_json::to_string(store_key).unwrap_or_else(|_| "\"\"".into())
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn build_stop_find_script_with_key(store_key: &str) -> String {
+    let store_key_json = encode_find_store_key_json(store_key);
     format!(
         r#"(() => {{
   const FIND_KEY = {store_key_json};
@@ -41,15 +90,21 @@ pub(crate) fn build_stop_find_script() -> String {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn build_stop_find_script() -> String {
+    build_stop_find_script_with_key(&fresh_find_store_key())
+}
+
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn build_find_in_page_script(
+pub(crate) fn build_find_in_page_script_with_key(
+    store_key: &str,
     query: &str,
     forward: bool,
     match_case: bool,
     find_next: bool,
 ) -> String {
     let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
-    let store_key_json = find_store_key_json();
+    let store_key_json = encode_find_store_key_json(store_key);
     // Non-destructive CSS Custom Highlight API + Unicode-safe UTF-16 offset mapping
     // (avoids mutating React/Vue DOM with <mark> elements, handles Turkish İ -> i\u0307 expansion,
     // and traverses open shadowRoot + accessible same-origin iframe.contentDocument trees up to 5,000 matches).
@@ -241,15 +296,28 @@ pub(crate) fn build_find_in_page_script(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn build_find_in_page_script(
+    query: &str,
+    forward: bool,
+    match_case: bool,
+    find_next: bool,
+) -> String {
+    build_find_in_page_script_with_key(&fresh_find_store_key(), query, forward, match_case, find_next)
+}
+
 #[cfg(target_os = "windows")]
 mod win {
     use super::super::super::AsWebViewRef;
-    use super::build_find_in_page_script;
+    use super::{
+        build_find_in_page_script_with_key, build_stop_find_script_with_key,
+        get_or_create_find_store_key, take_find_store_key,
+    };
     use crate::events::UserEvent;
     use serde_json::Value;
     use tao::event_loop::EventLoopProxy;
     use webview2_com::ExecuteScriptCompletedHandler;
-    use windows::core::HSTRING;
+    use windows::core::{Interface, HSTRING};
 
     pub fn find_in_page<W: AsWebViewRef + ?Sized>(
         webview: &W,
@@ -260,11 +328,14 @@ mod win {
         find_next: bool,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        let script = build_find_in_page_script(query, forward, match_case, find_next);
-
         // SAFETY: Runs find-in-page script on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
+                let core_key = core.as_raw() as usize;
+                let store_key = get_or_create_find_store_key(core_key, &tab_id);
+                let script = build_find_in_page_script_with_key(
+                    &store_key, query, forward, match_case, find_next,
+                );
                 let script_h = HSTRING::from(script);
                 let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
                     let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
@@ -287,7 +358,14 @@ mod win {
     }
 
     pub fn stop_find<W: AsWebViewRef + ?Sized>(webview: &W) {
-        let script = super::build_stop_find_script();
+        let Some(core) = webview.wv_core() else {
+            return;
+        };
+        let core_key = core.as_raw() as usize;
+        let Some(store_key) = take_find_store_key(core_key) else {
+            return;
+        };
+        let script = build_stop_find_script_with_key(&store_key);
         let _ = webview.wv_eval(&script);
     }
 }

@@ -185,6 +185,20 @@ fn merge_mandatory_webview2_args_strips_all_dangerous_external_flags() {
         "--renderer-cmd-prefix=cmd.exe ",
         "--gpu-launcher=cmd.exe ",
         "--utility-cmd-prefix=cmd.exe ",
+        "--enable-quic ",
+        "--allow-insecure-localhost ",
+        "--use-fake-ui-for-media-stream ",
+        "--ssl-key-log-file C:\\keys.log ",
+        "--ssl-key-log-file=C:\\keys2.log ",
+        "--log-net-log C:\\net.json ",
+        "--net-log-capture-mode IncludeSensitive ",
+        "--disable-site-isolation-for-policy ",
+        "--disable-isolate-origins https://evil.example ",
+        "--disable-win32k-lockdown ",
+        "--single-process ",
+        "--in-process-gpu ",
+        "--disable-popup-blocking ",
+        "--enable-blink-features ShadowDOMV0 ",
         "--enable-logging"
     );
     let merged = merge_mandatory_webview2_args(aether, Some(dangerous));

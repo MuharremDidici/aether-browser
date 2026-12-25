@@ -225,21 +225,42 @@ pub(crate) fn sweep_expired_cert_bypass_epoch_at(now: Instant) -> Option<u64> {
     let mut guard = TEMP_CERT_BYPASSES.lock().ok()?;
     let expired_any = guard.prune_expired(now);
     let epoch = guard.clear_epoch;
-    if !expired_any {
+    let prev = LAST_SWEPT_EPOCH.load(Ordering::Acquire);
+    if !expired_any && epoch == prev {
         return None;
     }
-    let prev = LAST_SWEPT_EPOCH.swap(epoch, Ordering::AcqRel);
+    LAST_SWEPT_EPOCH.store(epoch, Ordering::Release);
     (epoch != prev).then_some(epoch)
 }
 
-/// Prunes expired temporary TLS certificate bypasses and returns `Some(new_epoch)` only when
-/// at least one entry expired and advanced the clear epoch since the previous sweep.
+/// Prunes expired temporary TLS certificate bypasses and returns `Some(new_epoch)` whenever
+/// at least one entry expired or an explicit scope/global clear advanced `clear_epoch`
+/// since the previous sweep.
 pub fn sweep_expired_cert_bypass_epoch() -> Option<u64> {
     sweep_expired_cert_bypass_epoch_at(Instant::now())
 }
 
-/// Checks whether a temporary TLS certificate bypass is active for `(scope, raw_url, cert_fingerprint)`.
+/// Sweeps expired or explicitly cleared temporary TLS certificate bypasses and clears cached
+/// `ALWAYS_ALLOW` server certificate error actions on every supplied live WebView2 controller.
+/// Returns `true` when controllers were swept.
+///
+/// Exposed for callers that hold live WebView2 controllers directly (`user_event_ops.rs`
+/// currently pairs `sweep_expired_cert_bypass_epoch()` with `clear_expired_cert_error_actions()`).
 #[allow(dead_code)]
+pub fn sweep_expired_cert_bypasses<'a, W: super::AsWebViewRef + 'a>(
+    webviews: impl IntoIterator<Item = &'a W>,
+) -> bool {
+    if sweep_expired_cert_bypass_epoch().is_none() {
+        return false;
+    }
+    for wv in webviews {
+        clear_server_certificate_error_actions(wv);
+    }
+    true
+}
+
+/// Checks whether a temporary TLS certificate bypass is active for `(scope, raw_url, cert_fingerprint)`.
+#[cfg(test)]
 pub fn is_temp_cert_bypass_allowed_scoped(
     scope: &str,
     raw_url: &str,
@@ -248,6 +269,7 @@ pub fn is_temp_cert_bypass_allowed_scoped(
     is_temp_cert_bypass_allowed_scoped_at(scope, raw_url, cert_fingerprint, Instant::now())
 }
 
+#[cfg(test)]
 pub(crate) fn is_temp_cert_bypass_allowed_scoped_at(
     scope: &str,
     raw_url: &str,
@@ -464,7 +486,7 @@ pub(super) unsafe fn attach_certificate_handlers(
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_14, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
-        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
     };
     use webview2_com::{
         take_pwstr, DevToolsProtocolEventReceivedEventHandler, NavigationCompletedEventHandler,
@@ -589,6 +611,8 @@ pub(super) unsafe fn attach_certificate_handlers(
                     return Ok(());
                 }
 
+                // Explicitly cancel unmatched TLS certificate errors rather than relying on DEFAULT.
+                let _ = args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
                 let summary = CertificateSummary {
                     subject_name,
                     issuer_name,
@@ -990,6 +1014,7 @@ mod tests {
     fn closed_tab_expiry_clears_on_attach_and_live_sweep_bumps_epoch_once() {
         let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_all_temp_cert_bypasses();
+        let _ = sweep_expired_cert_bypass_epoch_at(Instant::now());
         let fp = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
         let t0 = Instant::now();
 
@@ -1013,6 +1038,19 @@ mod tests {
         )
         .is_none());
 
+        // Explicit scope clear must also advance sweep epoch so live SPA controllers clear.
+        assert!(allow_temp_cert_bypass_scoped_at(
+            "ws:work",
+            "https://explicit-clear.example.test/",
+            fp,
+            t0
+        ));
+        clear_temp_cert_bypasses_for_scope("ws:work");
+        let explicit_epoch = sweep_expired_cert_bypass_epoch_at(t0 + Duration::from_secs(1))
+            .expect("explicit scope clear must trigger live controller sweep");
+        assert!(explicit_epoch > swept_epoch);
+        assert!(sweep_expired_cert_bypass_epoch_at(t0 + Duration::from_secs(2)).is_none());
+
         // Closed-tab expiry pruned on next attach triggers immediate clear (initial_epoch > 0).
         let t1 = t0 + Duration::from_secs(5);
         assert!(allow_temp_cert_bypass_scoped_at(
@@ -1021,9 +1059,14 @@ mod tests {
             fp,
             t1
         ));
-        let attach_epoch = prune_expired_and_epoch_at(t1 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
-        assert!(attach_epoch > swept_epoch);
+        let attach_epoch =
+            prune_expired_and_epoch_at(t1 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
+        assert!(attach_epoch > explicit_epoch);
         assert!(should_clear_on_attach(attach_epoch));
+
+        // Public sweep helper returns true once when an epoch change is pending and false after.
+        assert!(sweep_expired_cert_bypasses::<crate::webview2_hooks::AetherWebView>(&[]));
+        assert!(!sweep_expired_cert_bypasses::<crate::webview2_hooks::AetherWebView>(&[]));
 
         clear_all_temp_cert_bypasses();
     }

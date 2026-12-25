@@ -145,7 +145,6 @@ fn canonical_expected_origin(raw: &str) -> Result<String, String> {
 /// Injects saved credentials into the active page's visible login form (top frame only),
 /// asserting `window.location.origin === expected_origin` and zeroizing all secret JS
 /// buffers immediately after evaluation.
-#[allow(dead_code)]
 pub fn fill_credentials_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
     webview: &W,
     username: &str,
@@ -159,7 +158,6 @@ pub fn fill_credentials_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
 /// Injects a freshly generated password into the active/new-password input(s) (top frame only),
 /// asserting `window.location.origin === expected_origin` and zeroizing all secret JS
 /// buffers immediately after evaluation.
-#[allow(dead_code)]
 pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
     webview: &W,
     password: &str,
@@ -167,18 +165,6 @@ pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
 ) -> Result<(), String> {
     let script = build_generated_password_fill_script(password, Some(expected_origin))?;
     webview.wv_eval(&script)
-}
-
-/// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
-#[allow(dead_code)]
-pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
-    webview: &W,
-    username: &str,
-    password: &str,
-) {
-    if let Ok(script) = build_credentials_fill_script(username, password, None, true) {
-        let _ = webview.wv_eval(&script);
-    }
 }
 
 pub(super) fn build_credentials_fill_script(
@@ -439,20 +425,61 @@ pub(super) fn build_generated_password_fill_script(
 /// Defense-in-depth document-start WebRTC guard for proxied/Tor lanes: wraps
 /// `RTCPeerConnection` and `webkitRTCPeerConnection` to force `iceTransportPolicy: 'relay'`
 /// and strip non-proxied STUN servers so UDP ICE probes never leak the host IP.
+/// Uses `Object.create(Orig.prototype)` with a non-writable/non-configurable `constructor`
+/// and a null-prototype `safe` config populated via `Object.defineProperty` so page code
+/// cannot reach `Orig` via `Wrapped.prototype.constructor` or intercept keys via `Object.prototype`.
 pub(in crate::webview2_hooks) fn build_webrtc_guard_js() -> &'static str {
     r#"(() => {
   try {
+    const defineProperty = Object.defineProperty;
+    const objectCreate = Object.create;
+    const objectKeys = Object.keys;
     const patch = (name) => {
       const Orig = window[name];
       if (typeof Orig !== 'function') return;
       const Wrapped = function (config, constraints) {
-        const safe = config && typeof config === 'object' ? Object.assign({}, config) : {};
-        safe.iceTransportPolicy = 'relay';
-        safe.iceServers = [];
+        const safe = objectCreate(null);
+        if (config && typeof config === 'object') {
+          const keys = objectKeys(config);
+          for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (k === 'iceTransportPolicy' || k === 'iceServers') continue;
+            defineProperty(safe, k, {
+              value: config[k],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+        }
+        defineProperty(safe, 'iceTransportPolicy', {
+          value: 'relay',
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+        defineProperty(safe, 'iceServers', {
+          value: [],
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
         return arguments.length > 1 ? new Orig(safe, constraints) : new Orig(safe);
       };
-      Wrapped.prototype = Orig.prototype;
-      Object.defineProperty(window, name, {
+      const wrappedProto = objectCreate(Orig.prototype);
+      defineProperty(wrappedProto, 'constructor', {
+        value: Wrapped,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+      defineProperty(Wrapped, 'prototype', {
+        value: wrappedProto,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+      defineProperty(window, name, {
         value: Wrapped,
         configurable: false,
         writable: false,

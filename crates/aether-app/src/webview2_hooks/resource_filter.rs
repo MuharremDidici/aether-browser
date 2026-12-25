@@ -110,7 +110,12 @@ impl CnameCache {
 }
 
 /// Tracks hosts tagged `should_strip_set_cookie` by CNAME uncloaking so outgoing `Cookie`
-/// headers are stripped on requests to those hosts (WebView2 COM response headers are read-only).
+/// headers are stripped on subsequent requests to those hosts.
+///
+/// # WebView2 COM Limitation
+/// `ICoreWebView2::WebResourceResponseReceived` exposes read-only response headers, so inbound
+/// `Set-Cookie` headers cannot be stripped from CNAME-cloaked tracker responses via COM. In
+/// addition, the first request to a newly seen host precedes async DoH completion.
 #[derive(Debug, Default)]
 pub(crate) struct CloakedCookieHostSet {
     hosts: RwLock<HashMap<String, Instant>>,
@@ -155,6 +160,7 @@ static CLOAKED_COOKIE_HOSTS: LazyLock<CloakedCookieHostSet> =
 
 struct CnameLookupJob {
     host: String,
+    doh_enabled: bool,
     doh_provider: String,
     doh_custom_url: String,
 }
@@ -391,13 +397,14 @@ pub(crate) fn should_skip_cname_doh_for_proxy() -> bool {
 
 fn resolve_cname_chain_via_doh(
     host: &str,
+    doh_enabled: bool,
     doh_provider: &str,
     doh_custom_url: &str,
 ) -> Option<Vec<String>> {
     use std::io::Read;
 
-    // Never leak visited hostnames over clearnet DNS when Tor or any custom proxy is active.
-    if should_skip_cname_doh_for_proxy() {
+    // Never issue CNAME DoH lookups when DoH is disabled or when Tor/custom proxy is active.
+    if !doh_enabled || should_skip_cname_doh_for_proxy() {
         return None;
     }
 
@@ -475,6 +482,7 @@ fn spawn_cname_worker() -> SyncSender<CnameLookupJob> {
                 if CNAME_CACHE.lookup_at(&job.host, now).is_none() {
                     match resolve_cname_chain_via_doh(
                         &job.host,
+                        job.doh_enabled,
                         &job.doh_provider,
                         &job.doh_custom_url,
                     ) {
@@ -496,8 +504,14 @@ fn spawn_cname_worker() -> SyncSender<CnameLookupJob> {
 }
 
 #[cfg(target_os = "windows")]
-fn enqueue_cname_lookup(host: &str, doh_provider: String, doh_custom_url: String) {
-    if should_skip_cname_doh_for_proxy()
+fn enqueue_cname_lookup(
+    host: &str,
+    doh_enabled: bool,
+    doh_provider: String,
+    doh_custom_url: String,
+) {
+    if !doh_enabled
+        || should_skip_cname_doh_for_proxy()
         || should_skip_cname_lookup(host)
         || !CNAME_CACHE.try_mark_in_flight(host)
     {
@@ -507,6 +521,7 @@ fn enqueue_cname_lookup(host: &str, doh_provider: String, doh_custom_url: String
     if tx
         .try_send(CnameLookupJob {
             host: host.to_string(),
+            doh_enabled,
             doh_provider,
             doh_custom_url,
         })
@@ -518,6 +533,12 @@ fn enqueue_cname_lookup(host: &str, doh_provider: String, doh_custom_url: String
 
 /// Narrow `WebResourceRequested` URI filters so `data:`, `blob:`, and `about:` subresources
 /// never cross the Chromium-to-Rust COM STA boundary.
+///
+/// # WebView2 COM Limitation
+/// `ICoreWebView2::AddWebResourceRequestedFilter` only reliably intercepts `http://`, `https://`,
+/// and registered custom schemes; `ws://` / `wss://` WebSocket upgrade traffic is not exposed
+/// across all WebView2 runtimes and cannot be reliably filtered or stripped here. WebSocket
+/// leak/exfiltration protection on tunneled lanes relies on the local proxy layer and CSP rules.
 pub(crate) const WEB_RESOURCE_FILTER_PATTERNS: &[&str] =
     &["http://*", "https://*", "aether-chrome://*"];
 
@@ -1274,7 +1295,7 @@ mod imp {
                     .unwrap_or((false, ReqAction::Allow));
 
                 if let Some((host, provider, custom_url)) = cname_miss_doh {
-                    enqueue_cname_lookup(&host, provider, custom_url);
+                    enqueue_cname_lookup(&host, true, provider, custom_url);
                 }
 
                 if send_gpc || strip_cookie_hdr {
@@ -1654,13 +1675,15 @@ mod tests {
         let ids: std::collections::HashSet<u16> = (0..16).map(|_| random_dns_tx_id()).collect();
         assert!(ids.len() > 1);
 
+        assert!(resolve_cname_chain_via_doh("tracker.example", false, "cloudflare", "").is_none());
+
         crate::translator::set_active_proxy_mode(Some("http://127.0.0.1:9999".into()), true);
         assert!(should_skip_cname_doh_for_proxy());
-        assert!(resolve_cname_chain_via_doh("tracker.example", "cloudflare", "").is_none());
+        assert!(resolve_cname_chain_via_doh("tracker.example", true, "cloudflare", "").is_none());
 
         crate::translator::set_active_proxy_mode(Some("http://127.0.0.1:8888".into()), false);
         assert!(should_skip_cname_doh_for_proxy());
-        assert!(resolve_cname_chain_via_doh("tracker.example", "google", "").is_none());
+        assert!(resolve_cname_chain_via_doh("tracker.example", true, "google", "").is_none());
 
         crate::translator::set_active_proxy_mode(None, false);
         assert!(!should_skip_cname_doh_for_proxy());
@@ -1700,7 +1723,7 @@ mod tests {
             .set_workspace_mode("ws-research", WorkspaceRouteMode::Tor)
             .unwrap();
         assert!(should_skip_cname_doh_for_proxy());
-        assert!(resolve_cname_chain_via_doh("tracker.example", "cloudflare", "").is_none());
+        assert!(resolve_cname_chain_via_doh("tracker.example", true, "cloudflare", "").is_none());
 
         router.unbind_workspace("ws-research");
         assert!(!should_skip_cname_doh_for_proxy());

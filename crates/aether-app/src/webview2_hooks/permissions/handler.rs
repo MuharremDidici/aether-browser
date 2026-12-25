@@ -1,9 +1,9 @@
 use super::super::AsWebViewRef;
 use super::policy::{
-    can_enqueue_pending_permission, canonical_permission_origin, extract_valid_external_scheme,
-    is_launchable_external_protocol_uri, open_external_permission_key,
-    resolve_external_uri_action_with_fallback, resolve_permission_decision, ExternalUriAction,
-    PermissionsStore, ResolvedPermissionInfo,
+    apply_top_frame_origin_guard, can_enqueue_pending_permission, canonical_permission_origin,
+    extract_valid_external_scheme, is_launchable_external_protocol_uri,
+    open_external_permission_key, resolve_external_uri_action_with_gesture,
+    resolve_permission_decision, ExternalUriAction, PermissionsStore, ResolvedPermissionInfo,
 };
 use super::protocol::{launch_external_uri_safely, lookup_registered_protocol_app};
 use crate::events::UserEvent;
@@ -20,7 +20,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
     COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
 use webview2_com::{
     take_pwstr, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
@@ -97,10 +97,14 @@ fn handle_external_uri_launch(
     tab_ctx: Option<&TabEventContext>,
     perms_store: &PermissionsStore,
     is_private: bool,
+    is_user_initiated: bool,
     initiating_origin: &str,
     top_frame_url: &str,
     uri: &str,
 ) {
+    if !is_user_initiated {
+        return;
+    }
     let Some(scheme) = extract_valid_external_scheme(uri) else {
         return;
     };
@@ -114,9 +118,10 @@ fn handle_external_uri_launch(
         .lock()
         .ok()
         .map(|map| {
-            resolve_external_uri_action_with_fallback(
+            resolve_external_uri_action_with_gesture(
                 &map,
                 is_private,
+                is_user_initiated,
                 initiating_origin,
                 top_frame_url,
                 uri,
@@ -181,38 +186,6 @@ fn handle_external_uri_launch(
             {
                 let _ = resolve_pending_permission(&request_id, false);
             }
-        }
-    }
-}
-
-pub(in crate::webview2_hooks) fn handle_external_uri_from_new_window(
-    core_ptr: usize,
-    initiator_source_url: &str,
-    raw_uri: &str,
-    is_private: bool,
-) {
-    let tab_ctx = tab_context_registry()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&core_ptr).cloned());
-    if let Some(ref ctx) = tab_ctx {
-        if let Some(ref perms_store) = ctx.permissions_store {
-            // Pass the tracked top-frame URL separately from the `NewWindowRequested` sender
-            // source so a cross-origin or empty top-frame state never passes self-comparison.
-            let tracked_top_url = ctx
-                .current_top_url
-                .lock()
-                .ok()
-                .map(|s| s.clone())
-                .unwrap_or_default();
-            handle_external_uri_launch(
-                Some(ctx),
-                perms_store,
-                is_private,
-                initiator_source_url,
-                &tracked_top_url,
-                raw_uri,
-            );
         }
     }
 }
@@ -348,7 +321,7 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
         let tab_ctx_ext = tab_ctx.clone();
         let tab_ctx_nav = tab_ctx.clone();
         let perms_req = permissions_store.clone();
-        let handler = PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
+        let handler = PermissionRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else {
                 return Ok(());
             };
@@ -367,7 +340,22 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                 return Ok(());
             };
 
-            let decision = if is_private {
+            let sender_source = sender
+                .and_then(|s| {
+                    let mut src_raw = PWSTR::null();
+                    s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
+                })
+                .unwrap_or_default();
+            let top_frame_url = if canonical_permission_origin(&sender_source).is_some() {
+                sender_source
+            } else {
+                tab_ctx
+                    .as_ref()
+                    .and_then(|c| c.current_top_url.lock().ok().map(|s| s.clone()))
+                    .unwrap_or_default()
+            };
+
+            let raw_decision = if is_private {
                 resolve_permission_decision(
                     &HashMap::new(),
                     &origin,
@@ -386,6 +374,12 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                     )
                 })
             };
+            let decision = apply_top_frame_origin_guard(
+                raw_decision,
+                sensitive_in_private,
+                &origin,
+                &top_frame_url,
+            );
 
             match decision.as_deref() {
                 Some("allow") => {
@@ -484,7 +478,7 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                             return Ok(());
                         }
                     }
-                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 }
             }
             Ok(())
@@ -528,10 +522,14 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                             .and_then(|c| c.current_top_url.lock().ok().map(|s| s.clone()))
                             .unwrap_or_default()
                     };
+                    let mut user_initiated = windows::core::BOOL(0);
+                    let _ = args.IsUserInitiated(&mut user_initiated);
+                    let is_user_initiated = user_initiated.as_bool();
                     handle_external_uri_launch(
                         tab_ctx_ext.as_ref(),
                         &perms_ext,
                         is_private,
+                        is_user_initiated,
                         &initiating,
                         &top_frame_url,
                         &uri,

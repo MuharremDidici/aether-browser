@@ -49,7 +49,7 @@ where
 pub const MAX_PREVIEW_PNG_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum raw pre-downscale PNG size read from WebView2 `CapturePreview` (16 MB for 4K viewports).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-const MAX_RAW_CAPTURE_PNG_BYTES: usize = 16 * 1024 * 1024;
+pub(in crate::webview2_hooks) const MAX_RAW_CAPTURE_PNG_BYTES: usize = 16 * 1024 * 1024;
 /// Target maximum thumbnail width in pixels.
 pub const THUMBNAIL_MAX_WIDTH: u32 = 320;
 /// Target maximum thumbnail height in pixels.
@@ -373,7 +373,7 @@ mod imp {
     ///
     /// # Safety
     /// Caller must invoke on a COM-initialized thread owning a valid `IStream` reference.
-    pub(super) unsafe fn read_bounded_istream_bytes(
+    pub(in crate::webview2_hooks) unsafe fn read_bounded_istream_bytes(
         stream: &IStream,
         max_bytes: usize,
     ) -> Result<Vec<u8>, String> {
@@ -540,6 +540,8 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(in crate::webview2_hooks) use imp::read_bounded_istream_bytes;
 pub use imp::capture_tab_preview_png;
 
 #[cfg(test)]

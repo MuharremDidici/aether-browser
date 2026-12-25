@@ -64,13 +64,6 @@ pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
 ) -> Result<(), String> {
     Err("Password autofill is only supported on Windows".to_string())
 }
-#[allow(dead_code)]
-pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
-    _webview: &W,
-    _username: &str,
-    _password: &str,
-) {
-}
 pub fn cleanup_tab_bridge_token(_tab_id: &str) {}
 pub fn start_element_zapper<W: AsWebViewRef + ?Sized>(_webview: &W, _tab_id: &str) -> bool {
     false

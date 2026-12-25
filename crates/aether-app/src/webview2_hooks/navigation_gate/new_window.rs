@@ -1,4 +1,4 @@
-use super::super::{accelerators, permissions, resource_filter};
+use super::super::{accelerators, resource_filter};
 use super::oauth_popups::{complete_oauth_popup, store_pending_oauth_popup};
 use super::policy::{
     decide_new_window_policy, is_chrome_scheme_uri, should_open_new_window_in_background,
@@ -14,7 +14,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2NewWindowRequestedEventArgs,
 };
 use webview2_com::{take_pwstr, NewWindowRequestedEventHandler};
-use windows::core::{Interface, PWSTR};
+use windows::core::PWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MBUTTON, VK_SHIFT};
 
 pub(super) struct NewWindowCtx {
@@ -136,7 +136,7 @@ unsafe fn dispatch_new_window_policy(
 /// # Safety
 /// Must be called on the UI STA thread owning `core` while `core` is a valid `ICoreWebView2`.
 pub(super) unsafe fn attach_new_window_handler(core: &ICoreWebView2, ctx: NewWindowCtx) {
-    let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+    let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -150,21 +150,12 @@ pub(super) unsafe fn attach_new_window_handler(core: &ICoreWebView2, ctx: NewWin
             return Ok(());
         }
         if should_passthrough_external_navigation(&raw_url) {
+            // Do NOT launch external schemes from `NewWindowRequested` using `core_sender.Source()`
+            // because `Source()` is always the top-frame URL (allowing cross-origin iframes to
+            // spoof the top-frame origin and bypass user-gesture checks). Deny here so external
+            // protocol launches must go through `LaunchingExternalUriScheme`, which supplies the
+            // real `args.InitiatingOrigin()` and `args.IsUserInitiated()`.
             let _ = args.SetHandled(true);
-            if let Some(ref core_sender) = sender {
-                let mut src_raw = PWSTR::null();
-                let source_url = if core_sender.Source(&mut src_raw).is_ok() {
-                    take_pwstr(src_raw)
-                } else {
-                    String::new()
-                };
-                permissions::handle_external_uri_from_new_window(
-                    core_sender.as_raw() as usize,
-                    &source_url,
-                    &raw_url,
-                    ctx.is_private,
-                );
-            }
             return Ok(());
         }
 
