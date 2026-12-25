@@ -1,12 +1,8 @@
 //! Proxy discovery record, detached window/live-tab payloads, and temp private-profile helpers.
 
-use crate::app_runtime::AppRuntime;
-#[cfg(test)]
-use crate::limiter;
 use aether_core::models::{CertificateSummary, ChromeLayoutInsets, Tab, Workspace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 pub const ACTIVE_PROXY_FILE: &str = "active-proxy.json";
@@ -72,9 +68,9 @@ pub struct DetachedWindowPayload {
     pub title: Option<String>,
     pub workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partition: Option<String>,
+    pub pwa_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_profile_dir: Option<String>,
+    pub partition: Option<String>,
     pub is_private: Option<bool>,
     pub is_muted: Option<bool>,
     pub zoom_factor: Option<f64>,
@@ -87,17 +83,6 @@ pub struct DetachedWindowPayload {
     pub size_is_logical: bool,
 }
 
-pub(crate) struct PrivateProfileHold {
-    pub(crate) dir: PathBuf,
-    pub(crate) runtime: Arc<AppRuntime>,
-}
-
-impl Drop for PrivateProfileHold {
-    fn drop(&mut self) {
-        self.runtime.release_private_profile_dir(&self.dir);
-    }
-}
-
 pub struct DetachedLiveTab {
     pub tab: Tab,
     pub webview: Option<super::TabWebView>,
@@ -106,31 +91,6 @@ pub struct DetachedLiveTab {
     pub has_password_form: bool,
     pub workspaces: Vec<Workspace>,
     pub insets: ChromeLayoutInsets,
-    #[allow(dead_code)]
-    pub private_profile_dir: Option<PathBuf>,
-    pub(crate) private_profile_hold: Option<PrivateProfileHold>,
-}
-
-/// Validates that a handed-off private WebView2 profile path stays strictly inside
-/// the OS temp directory and matches the `AetherBrowserPrivate-` folder naming contract.
-#[cfg(test)]
-pub(super) fn validate_reusable_private_profile_dir(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    let temp = std::env::temp_dir();
-    let canon_temp = std::fs::canonicalize(&temp).unwrap_or(temp);
-    let canon_path = std::fs::canonicalize(&path).ok()?;
-    if !canon_path.is_dir() || canon_path.parent() != Some(canon_temp.as_path()) {
-        return None;
-    }
-    let name = canon_path.file_name()?.to_str()?;
-    if !name.starts_with(limiter::PRIVATE_PROFILE_PREFIX) {
-        return None;
-    }
-    Some(canon_path)
 }
 
 pub fn remove_dir_with_retry(dir: PathBuf) {
@@ -147,25 +107,11 @@ pub fn remove_dir_with_retry(dir: PathBuf) {
     });
 }
 
-/// Bounded synchronous retry removal for shutdown paths where `ControlFlow::Exit`
-/// would terminate a detached cleanup thread before WebView2 releases file locks.
-pub fn remove_dir_with_retry_sync(dir: &Path) {
-    if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
-        return;
-    }
-    for delay_ms in [50u64, 100, 200, 300] {
-        std::thread::sleep(Duration::from_millis(delay_ms));
-        if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
-            break;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_active_proxy_file_if_owned, read_active_proxy_record,
-        validate_reusable_private_profile_dir, write_active_proxy_record, DetachedWindowPayload,
+        clear_active_proxy_file_if_owned, read_active_proxy_record, write_active_proxy_record,
+        DetachedWindowPayload,
     };
 
     #[test]
@@ -192,13 +138,13 @@ mod tests {
     }
 
     #[test]
-    fn detached_window_payload_round_trips_and_validates_private_dir() {
+    fn detached_window_payload_round_trips_with_pwa_id() {
         let payload = DetachedWindowPayload {
             url: Some("https://example.com".into()),
             title: Some("Example".into()),
             workspace_id: Some("ws-work".into()),
+            pwa_id: Some("pwa-123".into()),
             partition: Some("persist:work".into()),
-            private_profile_dir: Some("C:\\Temp\\AetherBrowserPrivate-123".into()),
             is_private: Some(false),
             is_muted: Some(true),
             zoom_factor: Some(1.25),
@@ -213,20 +159,8 @@ mod tests {
         let decoded: DetachedWindowPayload = serde_json::from_str(&json_str).unwrap();
         assert_eq!(decoded.url.as_deref(), Some("https://example.com"));
         assert_eq!(decoded.partition.as_deref(), Some("persist:work"));
+        assert_eq!(decoded.pwa_id.as_deref(), Some("pwa-123"));
         assert_eq!(decoded.scroll_y, Some(420));
         assert_eq!(decoded.is_muted, Some(true));
-
-        let valid_priv = std::env::temp_dir().join(format!(
-            "AetherBrowserPrivate-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&valid_priv).unwrap();
-        assert!(validate_reusable_private_profile_dir(&valid_priv.to_string_lossy()).is_some());
-        let _ = std::fs::remove_dir_all(&valid_priv);
-
-        assert!(validate_reusable_private_profile_dir("").is_none());
-        assert!(validate_reusable_private_profile_dir("..").is_none());
-        assert!(validate_reusable_private_profile_dir("C:\\Windows\\System32").is_none());
     }
 }

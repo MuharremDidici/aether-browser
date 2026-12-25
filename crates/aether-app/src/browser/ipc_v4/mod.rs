@@ -13,8 +13,8 @@ mod tests;
 
 pub use mcp_classify::{DeferredMcpAction, DeferredMcpCommand};
 
-pub(super) use boost_pwa_mods::load_installed_pwas;
-pub(super) use folders_archive::load_tab_folders;
+pub(crate) use boost_pwa_mods::load_installed_pwas;
+pub(crate) use folders_archive::load_tab_folders;
 pub(super) use mcp_classify::{
     cache_ax_snapshot, get_cached_ax_snapshot, parse_mcp_external_policy,
 };
@@ -122,6 +122,8 @@ impl BrowserEngine {
     pub(super) fn handle_ipc_v4_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
         match msg.channel.as_str() {
             "pilot:generate-boost" => Some(self.handle_pilot_generate_boost_deferred(msg)),
+            "pwa:inspect-manifest" => Some(self.handle_pwa_inspect_manifest_deferred(msg)),
+            "folders:refresh-live" => Some(self.handle_folders_refresh_live_deferred(msg)),
             _ => None,
         }
     }
@@ -167,7 +169,12 @@ impl BrowserEngine {
             "work:canvas-export-md" => Ok(self.handle_work_canvas_export_md(args)),
 
             // --- PWA ---
-            "pwa:list" => Ok(json!(self.installed_pwas)),
+            "pwa:list" => Ok(json!(self
+                .runtime
+                .installed_pwas
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_default())),
             "pwa:inspect-manifest" => self.handle_pwa_inspect_manifest(args),
             "pwa:install-app" => self.handle_pwa_install_app(args),
             "pwa:launch-app" => self.handle_pwa_launch_app(args),
@@ -185,6 +192,7 @@ impl BrowserEngine {
             // --- Tab Folders & Today ---
             "folders:upsert" => self.handle_folders_upsert(args),
             "folders:delete" => self.handle_folders_delete(args),
+            "folders:refresh-live" => Ok(self.runtime.folders_with_live_items_json()),
             "tabs:archive-today" => self.handle_tabs_archive_today(args, window),
             _ => return None,
         };

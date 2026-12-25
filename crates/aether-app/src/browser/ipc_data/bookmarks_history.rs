@@ -100,10 +100,17 @@ impl BrowserEngine {
         if origin_is_private {
             self.session.private_download_ids.insert(item.id.clone());
         }
-        if let Some(existing) = self.session.downloads.iter_mut().find(|d| d.id == item.id) {
-            *existing = item.clone();
-        } else {
-            self.session.downloads.insert(0, item.clone());
+        {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = dls.iter_mut().find(|d| d.id == item.id) {
+                *existing = item.clone();
+            } else {
+                dls.insert(0, item.clone());
+            }
         }
         if !origin_is_private && (is_terminal || item.received_bytes == 0) {
             self.storage_lock().upsert_download(item);
@@ -111,7 +118,7 @@ impl BrowserEngine {
         if is_terminal {
             self.session.coalesce.downloads_dirty = false;
             self.session.coalesce.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         } else {
             self.emit_downloads_throttled();
         }
@@ -123,12 +130,20 @@ impl BrowserEngine {
         }
         let ids = std::mem::take(&mut self.session.private_download_ids);
         mark_downloads_deleted(ids.iter().cloned());
-        let before = self.session.downloads.len();
-        self.session.downloads.retain(|d| !ids.contains(&d.id));
-        if self.session.downloads.len() != before {
+        let changed = {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = dls.len();
+            dls.retain(|d| !ids.contains(&d.id));
+            dls.len() != before
+        };
+        if changed {
             self.session.coalesce.downloads_dirty = false;
             self.session.coalesce.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         }
     }
 
@@ -401,14 +416,17 @@ impl BrowserEngine {
                     .workspaces
                     .iter()
                     .find(|w| w.id == self.tab_state.active_workspace_id);
-                if active_ws.map(|w| w.is_private).unwrap_or(false) {
+                if active_ws
+                    .map(|w| w.is_private || w.locked_by_biometric)
+                    .unwrap_or(false)
+                {
                     return Some(Ok(json!(Vec::<HistoryEntry>::new())));
                 }
                 let isolated_workspace_ids: HashSet<String> = self
                     .tab_state
                     .workspaces
                     .iter()
-                    .filter(|w| w.strict_isolation || w.is_private)
+                    .filter(|w| w.strict_isolation || w.is_private || w.locked_by_biometric)
                     .map(|w| w.id.clone())
                     .collect();
                 let effective_ws = if active_ws.map(|w| w.strict_isolation).unwrap_or(false) {
@@ -466,7 +484,12 @@ impl BrowserEngine {
         args: &[Value],
     ) -> Option<Result<Value, String>> {
         let res = match channel {
-            "downloads:list" => Ok(json!(self.session.downloads)),
+            "downloads:list" => Ok(json!(self
+                .runtime
+                .shared_downloads
+                .lock()
+                .map(|d| d.clone())
+                .unwrap_or_default())),
             "downloads:pause" => Ok(json!(
                 self.set_download_paused_state(&arg_str(args, 0), true)
             )),
@@ -479,31 +502,35 @@ impl BrowserEngine {
             "downloads:show-in-folder" => {
                 let id = arg_str(args, 0);
                 let ok = self
-                    .session
-                    .downloads
-                    .iter()
-                    .find(|d| d.id == id)
-                    .map(|d| limiter::reveal_in_explorer(Path::new(&d.save_path)).is_ok())
+                    .runtime
+                    .shared_downloads
+                    .lock()
+                    .ok()
+                    .and_then(|dls| dls.iter().find(|d| d.id == id).map(|d| d.save_path.clone()))
+                    .map(|p| limiter::reveal_in_explorer(Path::new(&p)).is_ok())
                     .unwrap_or(false);
                 Ok(json!(ok))
             }
             "shell:show-file-in-folder" => Ok(json!(self.reveal_allowed_file(&arg_str(args, 0)))),
             "downloads:clear-completed" => {
-                mark_downloads_deleted(
+                {
+                    let mut dls = self
+                        .runtime
+                        .shared_downloads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    mark_downloads_deleted(
+                        dls.iter()
+                            .filter(|d| d.state != "progressing" && d.state != "paused")
+                            .map(|d| d.id.clone()),
+                    );
+                    dls.retain(|d| d.state == "progressing" || d.state == "paused");
                     self.session
-                        .downloads
-                        .iter()
-                        .filter(|d| d.state != "progressing" && d.state != "paused")
-                        .map(|d| d.id.clone()),
-                );
-                self.session
-                    .downloads
-                    .retain(|d| d.state == "progressing" || d.state == "paused");
-                self.session
-                    .private_download_ids
-                    .retain(|pid| self.session.downloads.iter().any(|d| &d.id == pid));
+                        .private_download_ids
+                        .retain(|pid| dls.iter().any(|d| &d.id == pid));
+                }
                 self.storage_lock().clear_completed_downloads();
-                self.emit("event:downloads-updated", json!(self.session.downloads));
+                self.emit_and_broadcast_downloads_updated();
                 Ok(Value::Null)
             }
             _ => return None,
@@ -520,67 +547,82 @@ impl BrowserEngine {
         if !ok {
             return false;
         }
-        let mut to_persist = None;
-        if let Some(d) = self.session.downloads.iter_mut().find(|d| d.id == id) {
-            d.state = if pause { "paused" } else { "progressing" }.into();
-            if pause {
-                d.speed_bytes_per_sec = 0;
-            }
-            if !self.session.private_download_ids.contains(id) {
-                to_persist = Some(d.clone());
-            }
-        }
+        let to_persist = {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            dls.iter_mut().find(|d| d.id == id).and_then(|d| {
+                d.state = if pause { "paused" } else { "progressing" }.into();
+                if pause {
+                    d.speed_bytes_per_sec = 0;
+                }
+                (!self.session.private_download_ids.contains(id)).then(|| d.clone())
+            })
+        };
         if let Some(item) = to_persist {
             self.storage_lock().upsert_download(item);
         }
-        self.emit("event:downloads-updated", json!(self.session.downloads));
+        self.emit_and_broadcast_downloads_updated();
         true
     }
 
     fn cancel_download_entry(&mut self, id: &str) -> bool {
         let ok = webview2_hooks::cancel_download(id);
         let mut cancelled_local = false;
-        let mut to_persist = None;
-        if let Some(d) = self.session.downloads.iter_mut().find(|d| d.id == id) {
-            if ok || d.state == "progressing" || d.state == "paused" {
-                d.state = "cancelled".into();
-                d.speed_bytes_per_sec = 0;
-                d.completed_at = Some(now_millis());
-                cancelled_local = true;
-                if !self.session.private_download_ids.contains(id) {
-                    to_persist = Some(d.clone());
+        let to_persist = {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            dls.iter_mut().find(|d| d.id == id).and_then(|d| {
+                if ok || d.state == "progressing" || d.state == "paused" {
+                    d.state = "cancelled".into();
+                    d.speed_bytes_per_sec = 0;
+                    d.completed_at = Some(now_millis());
+                    cancelled_local = true;
+                    (!self.session.private_download_ids.contains(id)).then(|| d.clone())
+                } else {
+                    None
                 }
-            }
-        }
+            })
+        };
         if let Some(item) = to_persist {
             self.storage_lock().upsert_download(item);
         }
         if ok || cancelled_local {
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         }
         ok || cancelled_local
     }
 
     fn delete_download_entry(&mut self, id: &str) -> bool {
-        let is_active = self
-            .session
-            .downloads
-            .iter()
-            .any(|d| d.id == id && (d.state == "progressing" || d.state == "paused"));
+        let (is_active, removed_mem) = {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let is_active = dls
+                .iter()
+                .any(|d| d.id == id && (d.state == "progressing" || d.state == "paused"));
+            let before_len = dls.len();
+            dls.retain(|d| d.id != id);
+            (is_active, dls.len() < before_len)
+        };
         if is_active {
             let _ = webview2_hooks::cancel_download(id);
         }
         mark_downloads_deleted([id.to_string()]);
-        let before_len = self.session.downloads.len();
-        self.session.downloads.retain(|d| d.id != id);
         self.session.private_download_ids.remove(id);
-        let removed_mem = self.session.downloads.len() < before_len;
         let removed_disk = self.storage_lock().delete_download(id);
         let deleted = removed_mem || removed_disk;
         if deleted {
             self.session.coalesce.downloads_dirty = false;
             self.session.coalesce.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         }
         deleted
     }
@@ -607,14 +649,20 @@ impl BrowserEngine {
                     .unwrap_or(false),
             )
         };
-        if let Some(d) = self.session.downloads.iter().find(|d| d.id == id) {
-            if d.is_dangerous && !confirm_dangerous {
+        let found = self
+            .runtime
+            .shared_downloads
+            .lock()
+            .ok()
+            .and_then(|dls| dls.iter().find(|d| d.id == id).map(|d| (d.is_dangerous, d.save_path.clone())));
+        if let Some((is_dangerous, save_path)) = found {
+            if is_dangerous && !confirm_dangerous {
                 return Err(
                     "Opening dangerous executable requires confirmDangerous: true".to_string(),
                 );
             }
             Ok(json!(
-                limiter::open_file_safely(Path::new(&d.save_path)).is_ok()
+                limiter::open_file_safely(Path::new(&save_path)).is_ok()
             ))
         } else {
             Ok(json!(false))

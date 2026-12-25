@@ -15,7 +15,7 @@ pub fn wipe_vault_device_key_state(profile_dir: &Path) {
     crate::vault_hello::wipe_device_key_state(profile_dir);
 }
 
-pub(super) fn is_vault_device_seamless(
+pub(in crate::browser) fn is_vault_device_seamless(
     profile_dir: &Path,
     vault: &aether_vault::PasswordVault,
 ) -> bool {

@@ -8,9 +8,7 @@ use crate::mcp_bridge::{
     BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED,
 };
 use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
-use aether_pilot::{
-    canonical_origin, ActionKind, ExternalAgentPolicy, NodeBinding, SanitizedAxTree,
-};
+use aether_pilot::{canonical_origin, ActionKind, NodeBinding, SanitizedAxTree};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
@@ -51,25 +49,10 @@ pub struct DeferredMcpAction {
     pub mcp_responder: McpBridgeResponder,
 }
 
-pub(in crate::browser) fn parse_mcp_external_policy(raw: &str) -> ExternalAgentPolicy {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "blocked" => ExternalAgentPolicy::Blocked,
-        "interactive" | "interactive-with-checkpoints" | "interactive_with_checkpoints" => {
-            ExternalAgentPolicy::InteractiveWithCheckpoints
-        }
-        "autonomous-localhost" | "autonomous_localhost" | "localhost" => {
-            ExternalAgentPolicy::AutonomousLocalhost
-        }
-        _ => ExternalAgentPolicy::ReadOnly,
-    }
-}
+pub(in crate::browser) use aether_pilot::parse_external_agent_policy as parse_mcp_external_policy;
 
 pub(super) fn compute_mcp_target_hash(target: &str) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"aether-cli:target:v1:");
-    hasher.update(target.as_bytes());
-    hasher.finalize().into()
+    aether_pilot::compute_action_target_hash(target)
 }
 
 struct CachedAxSnapshot {

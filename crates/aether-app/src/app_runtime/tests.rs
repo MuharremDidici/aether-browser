@@ -1,7 +1,6 @@
 use super::helpers::{
-    acquire_shared_private_profile_in, active_http_proxy_url_for, load_shield_engine_from_disk,
-    mount_partition_in, release_shared_private_profile_in, try_load_fresh_shield_snapshot,
-    unmount_partition_in,
+    active_http_proxy_url_for, load_shield_engine_from_disk, mount_partition_in,
+    try_load_fresh_shield_snapshot, unmount_partition_in,
 };
 use super::{
     build_launch_profile_args, default_chrome_custom_schemes, sanitize_profile_id, AppRuntime,
@@ -71,21 +70,6 @@ fn async_shield_loader_builds_and_reuses_disk_snapshot() {
     assert_eq!(sync_snap.filter_lists_status().0, count_first);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn private_profile_dir_is_refcounted_and_cleaned_up_on_last_release() {
-    let slot = std::sync::Mutex::new(None);
-    let p1 = acquire_shared_private_profile_in(&slot);
-    let p2 = acquire_shared_private_profile_in(&slot);
-    assert_eq!(p1, p2);
-    assert!(p1.exists());
-
-    release_shared_private_profile_in(&slot, &p1, true);
-    assert!(p1.exists(), "must stay alive while ref_count == 1");
-
-    release_shared_private_profile_in(&slot, &p2, true);
-    assert!(!p1.exists(), "must be deleted once ref_count reaches 0");
 }
 
 #[test]

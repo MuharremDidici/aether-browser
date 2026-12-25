@@ -132,6 +132,49 @@ impl BrowserEngine {
         }
     }
 
+    pub(in crate::browser) fn teardown_tab_resources(&mut self, tab_id: &str) {
+        webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
+        self.on_tab_closed_cancel_translate(tab_id);
+        super::super::ipc_tabs::clear_selection_cancel_flag(tab_id);
+        if let Ok(mut sh) = self.shield.lock() {
+            sh.prune_tab(tab_id);
+        }
+        crate::webview2_hooks::navigation_gate::prune_bounce_tab(tab_id);
+        self.tab_state.tab_nav_history.remove(tab_id);
+        self.security.pending_allowed_local_files.remove(tab_id);
+        self.vault_ui.password_form_tabs.remove(tab_id);
+        self.security.tab_certificates.remove(tab_id);
+        self.tab_state.tab_media_states.remove(tab_id);
+        let stale_ai_jobs: Vec<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> = self
+            .session
+            .pending_ai_jobs
+            .iter()
+            .filter(|(_, job)| job.tab_id == tab_id)
+            .map(|(k, job)| (k.clone(), std::sync::Arc::clone(&job.cancel_flag)))
+            .collect();
+        for (req_id, cancel_flag) in stale_ai_jobs {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(job) = self.session.pending_ai_jobs.remove(&req_id) {
+                super::super::ipc_media_ai::clear_ai_attachments(&job.ipc_id);
+                let _ = self.proxy.send_event(crate::events::UserEvent::ResolveIpc {
+                    id: job.ipc_id,
+                    ok: false,
+                    payload: json!("Tab closed before AI request completed"),
+                });
+            }
+        }
+        if self
+            .vault_ui
+            .pending_password_prompt
+            .as_ref()
+            .is_some_and(|p| p.tab_id == tab_id)
+        {
+            self.clear_pending_password_prompt();
+        }
+        crate::assets::remove_tab_thumbnail(tab_id);
+        self.remove_tab_webview(tab_id);
+    }
+
     pub fn close_tab(&mut self, tab_id: &str, window: &Window) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
@@ -169,15 +212,7 @@ impl BrowserEngine {
             INTERNAL_NEW_TAB_URL,
             true,
         );
-        webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
-        self.on_tab_closed_cancel_translate(tab_id);
-        if let Ok(mut sh) = self.shield.lock() {
-            sh.prune_tab(tab_id);
-        }
-        crate::webview2_hooks::navigation_gate::prune_bounce_tab(tab_id);
-        self.tab_state.tab_nav_history.remove(tab_id);
-        crate::assets::remove_tab_thumbnail(tab_id);
-        self.remove_tab_webview(tab_id);
+        self.teardown_tab_resources(tab_id);
         self.tabs.remove(idx);
         prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
 
@@ -280,13 +315,7 @@ impl BrowserEngine {
                     },
                 );
             }
-            webview2_hooks::cancel_pending_permissions_for_tab(&tab.id);
-            if let Ok(mut sh) = self.shield.lock() {
-                sh.prune_tab(&tab.id);
-            }
-            self.tab_state.tab_nav_history.remove(&tab.id);
-            crate::assets::remove_tab_thumbnail(&tab.id);
-            self.remove_tab_webview(&tab.id);
+            self.teardown_tab_resources(&tab.id);
         }
         self.tab_state.closed_tabs.truncate(MAX_CLOSED_TABS);
         if active_removed {
@@ -393,8 +422,72 @@ impl BrowserEngine {
                 behavior,
                 aether_core::models::SpaceRouteBehavior::SwitchAndOpen
                     | aether_core::models::SpaceRouteBehavior::OpenInBackground
-            ) {
-                tab.workspace_id = target_ws.clone();
+            ) && tab.workspace_id != *target_ws
+            {
+                let old_target = target_ws.clone();
+                let _ = tab;
+                let _ = self.move_tab_to_workspace_container(tab_id, &old_target, window);
+                let Some(moved_tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return;
+                };
+                if moved_tab.url != target {
+                    moved_tab.scroll_y = None;
+                }
+                moved_tab.url = target.clone();
+                moved_tab.is_hibernated = false;
+                moved_tab.is_suspended = false;
+                moved_tab.last_active_at = now_ts;
+                moved_tab.last_touched_at = now_ts;
+                if let Some(z) = zoom_override {
+                    moved_tab.zoom_factor = z;
+                }
+                if matches!(
+                    behavior,
+                    aether_core::models::SpaceRouteBehavior::SwitchAndOpen
+                ) {
+                    self.tab_state.active_workspace_id = old_target.clone();
+                    self.sync_scheduled_themes_if_changed();
+                }
+                if !target.starts_with(INTERNAL_PROTOCOL)
+                    && self.tab_state.active_workspace_id == old_target
+                {
+                    self.ensure_tab_webview(tab_id, &target, window);
+                }
+                if let Some((rule_id, source_ws, tws, target_name, beh)) = route_event {
+                    let payload = build_space_route_event_payload(
+                        tab_id,
+                        &target,
+                        &rule_id,
+                        &source_ws,
+                        &tws,
+                        &target_name,
+                    );
+                    match beh {
+                        aether_core::models::SpaceRouteBehavior::SwitchAndOpen => {
+                            self.tab_state.active_tab_id = Some(tab_id.to_string());
+                            self.emit_workspaces_updated();
+                            self.emit("event:space-routed", payload);
+                        }
+                        aether_core::models::SpaceRouteBehavior::OpenInBackground => {
+                            self.emit("event:space-routed", payload);
+                        }
+                        aether_core::models::SpaceRouteBehavior::Ask => {
+                            self.emit("event:space-route-prompt", payload);
+                        }
+                    }
+                }
+                self.layout_webviews(window);
+                self.sync_window_title(window);
+                self.sync_telemetry_active();
+                self.emit_tabs_now();
+                self.emit_autofill_state_for_active_tab(false);
+                self.persist_session();
+                if self.tab_state.active_tab_id.as_deref() == Some(tab_id)
+                    && !target.starts_with(INTERNAL_PROTOCOL)
+                {
+                    self.focus_active_tab();
+                }
+                return;
             }
         }
         if let Some(z) = zoom_override {

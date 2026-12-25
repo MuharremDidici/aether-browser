@@ -163,6 +163,7 @@ impl BrowserEngine {
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:disable" => {
@@ -177,6 +178,7 @@ impl BrowserEngine {
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:set-ratio" => {
@@ -184,6 +186,7 @@ impl BrowserEngine {
                 self.tab_state.split_view.ratio = r.clamp(0.2, 0.8);
                 self.layout_webviews(window);
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:swap" => {
@@ -194,6 +197,7 @@ impl BrowserEngine {
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:set-active-pane" => {
@@ -260,6 +264,7 @@ impl BrowserEngine {
                         self.emit_autofill_state_for_active_tab(false);
                     }
                     self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                    self.persist_session();
                     if self.tab_state.split_view.enabled {
                         if let Some(is_internal) = focus_is_internal {
                             if !is_internal {
@@ -286,6 +291,7 @@ impl BrowserEngine {
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:set-panes" => {
@@ -405,6 +411,7 @@ impl BrowserEngine {
                     self.focus_active_tab();
                 }
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             "split:set-ratios" => {
@@ -429,6 +436,7 @@ impl BrowserEngine {
                 }
                 self.layout_webviews(window);
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
                 Ok(json!(self.tab_state.split_view))
             }
             _ => return None,
@@ -504,6 +512,7 @@ impl BrowserEngine {
                 };
         }
         self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+        self.persist_session();
     }
 
     /// Preserves valid cross-workspace splits during `workspace:switch`, tearing down
@@ -523,5 +532,6 @@ impl BrowserEngine {
         self.tab_state.split_view.active_pane = "left".into();
         self.tab_state.split_view.active_pane_index = 0;
         self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+        self.persist_session();
     }
 }

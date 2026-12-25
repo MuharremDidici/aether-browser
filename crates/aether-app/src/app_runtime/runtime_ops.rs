@@ -1,6 +1,6 @@
 use super::helpers::{
     active_http_proxy_url_for, mount_partition_in, notify_ticker_pair,
-    release_shared_private_profile_in, schedule_coalesced_origin_zoom_save, unmount_partition_in,
+    schedule_coalesced_origin_zoom_save, unmount_partition_in,
 };
 use super::AppRuntime;
 use crate::browser;
@@ -132,8 +132,44 @@ impl AppRuntime {
         let _ = write_json_atomic(&self.data_dir.join("zoom-levels.json"), &snapshot);
     }
 
-    pub fn release_private_profile_dir(&self, dir: &Path) {
-        release_shared_private_profile_in(&self.private_profile, dir, false);
+    pub fn folders_with_live_items_json(&self) -> serde_json::Value {
+        let folders = self
+            .tab_folders
+            .lock()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        let items_map = self
+            .live_folder_items
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let arr: Vec<serde_json::Value> = folders
+            .into_iter()
+            .map(|f| {
+                let id = f.id.clone();
+                let mut val = serde_json::to_value(f).unwrap_or(serde_json::Value::Null);
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(items) = items_map.get(&id) {
+                        obj.insert("liveItems".to_string(), serde_json::json!(items));
+                    }
+                }
+                val
+            })
+            .collect();
+        serde_json::Value::Array(arr)
+    }
+
+    pub fn clear_tunnel_startup_error(&self) {
+        if let Ok(mut err) = self.tunnel_startup_error.lock() {
+            *err = None;
+        }
+    }
+
+    pub fn tunnel_startup_error(&self) -> Option<String> {
+        self.tunnel_startup_error
+            .lock()
+            .ok()
+            .and_then(|err| err.clone())
     }
 
     pub fn mount_partition(&self, partition: &str) {

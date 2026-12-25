@@ -140,10 +140,22 @@ impl BrowserEngine {
                             blocked_count: None,
                             island_id: st.island_id,
                             thumbnail_url: None,
-                            pin_tier: "none".into(),
-                            essential_container_id: None,
-                            folder_id: None,
-                            last_touched_at: now_millis(),
+                            pin_tier: if st.pin_tier.trim().is_empty() {
+                                if st.is_pinned {
+                                    "workspace".into()
+                                } else {
+                                    "none".into()
+                                }
+                            } else {
+                                st.pin_tier
+                            },
+                            essential_container_id: st.essential_container_id,
+                            folder_id: st.folder_id,
+                            last_touched_at: if st.last_touched_at > 0 {
+                                st.last_touched_at
+                            } else {
+                                now_millis()
+                            },
                         });
                     }
 
@@ -163,14 +175,7 @@ impl BrowserEngine {
                                 &self.tabs,
                             );
                         if self.tab_state.split_view.enabled {
-                            let split_ids: Vec<String> = self
-                                .tab_state
-                                .split_view
-                                .left_tab_id
-                                .iter()
-                                .chain(self.tab_state.split_view.right_tab_id.iter())
-                                .cloned()
-                                .collect();
+                            let split_ids = self.split_pane_tab_ids();
                             for id in split_ids {
                                 let url_opt =
                                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -221,9 +226,20 @@ impl BrowserEngine {
     }
 
     pub fn init_detached_window_tab(&mut self, payload: &DetachedWindowPayload, window: &Window) {
-        if let Some(ref ws_id) = payload.workspace_id {
-            if self.tab_state.workspaces.iter().any(|w| &w.id == ws_id) {
-                self.tab_state.active_workspace_id = ws_id.clone();
+        let pwa_match = payload.pwa_id.as_deref().and_then(|pid| {
+            self.runtime
+                .installed_pwas
+                .lock()
+                .ok()
+                .and_then(|apps| apps.iter().find(|a| a.app_id == pid).cloned())
+        });
+        let preferred_ws = payload
+            .workspace_id
+            .as_deref()
+            .or_else(|| pwa_match.as_ref().map(|a| a.workspace_id.as_str()));
+        if let Some(ws_id) = preferred_ws {
+            if self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
+                self.tab_state.active_workspace_id = ws_id.to_string();
                 self.sync_scheduled_themes_if_changed();
             }
         }
@@ -231,6 +247,7 @@ impl BrowserEngine {
             .url
             .clone()
             .filter(|u| !u.trim().is_empty())
+            .or_else(|| pwa_match.as_ref().map(|a| a.start_url.clone()))
             .unwrap_or_else(|| INTERNAL_NEW_TAB_URL.to_string());
         let tab = self.create_tab(
             Some(target_url),
@@ -243,9 +260,13 @@ impl BrowserEngine {
             window,
         );
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab.id) {
-            if let Some(ref title) = payload.title {
+            if let Some(title) = payload
+                .title
+                .as_deref()
+                .or_else(|| pwa_match.as_ref().map(|a| a.name.as_str()))
+            {
                 if !title.trim().is_empty() {
-                    t.title = title.clone();
+                    t.title = title.to_string();
                 }
             }
             if let Some(muted) = payload.is_muted {

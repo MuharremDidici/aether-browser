@@ -95,14 +95,7 @@ impl BrowserEngine {
                 }
                 self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
                 for tid in &doomed_ids {
-                    webview2_hooks::cancel_pending_permissions_for_tab(tid);
-                    self.remove_tab_webview(tid);
-                    self.vault_ui.password_form_tabs.remove(tid);
-                    self.tab_state.tab_nav_history.remove(tid);
-                    self.security.pending_allowed_local_files.remove(tid);
-                    if let Ok(mut sh) = self.shield.lock() {
-                        sh.prune_tab(tid);
-                    }
+                    self.teardown_tab_resources(tid);
                 }
                 if self.tab_state.split_view.enabled
                     && (self
@@ -267,7 +260,7 @@ impl BrowserEngine {
         cleared_partitions
     }
 
-    pub(super) fn move_tab_to_workspace_container(
+    pub(in crate::browser) fn move_tab_to_workspace_container(
         &mut self,
         tab_id: &str,
         ws_id: &str,

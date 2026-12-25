@@ -468,12 +468,23 @@ impl BrowserEngine {
                     None,
                 )
             })?;
-        let ws_id = params
+        let little = params
+            .get("little")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let requested_ws_id = params
             .get("workspace_id")
             .or_else(|| params.get("workspaceId"))
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let ws_id = match self.evaluate_space_route_for_url(&clean_url, &requested_ws_id, None) {
+            aether_core::space_router::SpaceRouteDecision::Route {
+                target_workspace_id,
+                ..
+            } => target_workspace_id,
+            _ => requested_ws_id,
+        };
         let grant = params
             .get("checkpoint_grant")
             .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
@@ -506,6 +517,15 @@ impl BrowserEngine {
             AuthorizeOutcome::Deferred
         ) {
             return Ok(None);
+        }
+        if little {
+            let glance_res = self
+                .handle_glance_open(&[json!({
+                    "url": clean_url,
+                    "workspaceId": ws_id,
+                })])
+                .map_err(|e| (ERR_INTERNAL, e, None))?;
+            return Ok(Some(glance_res));
         }
         let tab = self.create_tab(
             Some(clean_url),

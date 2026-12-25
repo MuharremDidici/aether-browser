@@ -1,6 +1,7 @@
 //! Tab Folders CRUD persistence and `tabs:archive-today` handler.
 
-use crate::browser::{arg_str, BrowserEngine};
+use crate::browser::{arg_str, BrowserEngine, IpcMessage, IpcReply};
+use crate::events::UserEvent;
 use aether_core::models::{now_millis, Tab, TabFolder};
 use aether_core::storage::write_bytes_atomic;
 use serde_json::{json, Map, Value};
@@ -15,7 +16,7 @@ fn folders_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("folders.json")
 }
 
-pub(in crate::browser) fn load_tab_folders(data_dir: &Path) -> Vec<TabFolder> {
+pub(crate) fn load_tab_folders(data_dir: &Path) -> Vec<TabFolder> {
     let path = folders_file_path(data_dir);
     std::fs::read_to_string(path)
         .ok()
@@ -87,6 +88,123 @@ pub fn select_archivable_today_tab_ids(
 }
 
 impl BrowserEngine {
+    pub(super) fn handle_folders_refresh_live_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let target_folder_id = msg
+            .args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("folderId").or_else(|| v.get("id")).and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let folders = self
+            .runtime
+            .tab_folders
+            .lock()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("aether-live-folders".into())
+            .spawn(move || {
+                let (items_by_folder, polled_at_by_folder) =
+                    crate::browser::live_folders::poll_live_folders(
+                        &folders,
+                        target_folder_id.as_deref(),
+                    );
+                let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
+                    items_by_folder,
+                    polled_at_by_folder,
+                    ipc_id: Some(ipc_id),
+                });
+            });
+        if spawned.is_ok() {
+            IpcReply::Deferred
+        } else {
+            IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Failed to spawn live folder poller thread"),
+            )
+        }
+    }
+
+    fn emit_and_broadcast_folders_updated(&self) -> Value {
+        let payload = self.runtime.folders_with_live_items_json();
+        self.emit("event:folders-updated", payload.clone());
+        let _ = self.proxy.send_event(UserEvent::BroadcastEvent {
+            source_window_id: self.window_id,
+            channel: "event:folders-updated".to_string(),
+            payload: payload.clone(),
+        });
+        payload
+    }
+
+    pub(in crate::browser) fn prune_folders_for_workspace(&mut self, ws_id: &str) {
+        let removed_ids: Vec<String> = {
+            let mut folders = self
+                .runtime
+                .tab_folders
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut removed = Vec::new();
+            folders.retain(|f| {
+                if f.workspace_id == ws_id {
+                    removed.push(f.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if !removed.is_empty() {
+                if let Err(err) = save_tab_folders(&self.runtime.data_dir, &folders) {
+                    eprintln!("[aether-folders] warning: failed saving pruned folders: {err}");
+                }
+            }
+            removed
+        };
+        if !removed_ids.is_empty() {
+            if let Ok(mut items) = self.runtime.live_folder_items.lock() {
+                for id in &removed_ids {
+                    items.remove(id);
+                }
+            }
+            for tab in &mut self.tabs {
+                if tab
+                    .folder_id
+                    .as_deref()
+                    .is_some_and(|fid| removed_ids.iter().any(|r| r == fid))
+                {
+                    tab.folder_id = None;
+                }
+            }
+            self.emit_and_broadcast_folders_updated();
+        }
+    }
+
+    pub(crate) fn sweep_expired_today_tabs(&mut self, window: &Window) {
+        let hours = self.storage_lock().settings_ref().today_auto_archive_hours;
+        if hours == 0 {
+            return;
+        }
+        let max_age_ms = u64::from(hours).saturating_mul(MS_PER_HOUR);
+        let cutoff = now_millis().saturating_sub(max_age_ms);
+        let split_ids = self.split_pane_tab_ids();
+        let to_archive = select_archivable_today_tab_ids(
+            &self.tabs,
+            self.tab_state.active_tab_id.as_deref(),
+            &split_ids,
+            cutoff,
+            None,
+        );
+        for tid in to_archive {
+            self.close_tab(&tid, window);
+        }
+    }
+
     pub(super) fn handle_folders_upsert(&mut self, args: &[Value]) -> Result<Value, String> {
         let raw = args
             .first()
@@ -100,14 +218,43 @@ impl BrowserEngine {
         if folder.workspace_id.trim().is_empty() {
             folder.workspace_id = self.tab_state.active_workspace_id.clone();
         }
-        if let Some(pos) = self.tab_folders.iter().position(|f| f.id == folder.id) {
-            self.tab_folders[pos] = folder;
-        } else {
-            self.tab_folders.push(folder);
+        let is_live = folder.live_config.as_ref().is_some_and(|c| c.enabled);
+        let folder_id = folder.id.clone();
+        let snapshot = {
+            let mut folders = self
+                .runtime
+                .tab_folders
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = folders.iter().position(|f| f.id == folder.id) {
+                folders[pos] = folder;
+            } else {
+                folders.push(folder);
+            }
+            save_tab_folders(&self.runtime.data_dir, &folders)?;
+            folders.clone()
+        };
+        let payload = self.emit_and_broadcast_folders_updated();
+        if is_live {
+            let proxy = self.proxy.clone();
+            let _ = std::thread::Builder::new()
+                .name("aether-live-folder-sync".into())
+                .spawn(move || {
+                    let (items_by_folder, polled_at_by_folder) =
+                        crate::browser::live_folders::poll_live_folders(
+                            &snapshot,
+                            Some(&folder_id),
+                        );
+                    if !items_by_folder.is_empty() {
+                        let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
+                            items_by_folder,
+                            polled_at_by_folder,
+                            ipc_id: None,
+                        });
+                    }
+                });
         }
-        save_tab_folders(&self.runtime.data_dir, &self.tab_folders)?;
-        self.emit("event:folders-updated", json!(&self.tab_folders));
-        Ok(json!(self.tab_folders))
+        Ok(payload)
     }
 
     pub(super) fn handle_folders_delete(&mut self, args: &[Value]) -> Result<Value, String> {
@@ -116,10 +263,21 @@ impl BrowserEngine {
             .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
             .map(String::from)
             .unwrap_or_else(|| arg_str(args, 0));
-        let before = self.tab_folders.len();
-        self.tab_folders.retain(|f| f.id != id);
-        if self.tab_folders.len() == before {
-            return Err(format!("Folder not found: {id}"));
+        {
+            let mut folders = self
+                .runtime
+                .tab_folders
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = folders.len();
+            folders.retain(|f| f.id != id);
+            if folders.len() == before {
+                return Err(format!("Folder not found: {id}"));
+            }
+            save_tab_folders(&self.runtime.data_dir, &folders)?;
+        }
+        if let Ok(mut items) = self.runtime.live_folder_items.lock() {
+            items.remove(&id);
         }
         let mut cleared_tabs = false;
         for tab in &mut self.tabs {
@@ -128,13 +286,12 @@ impl BrowserEngine {
                 cleared_tabs = true;
             }
         }
-        save_tab_folders(&self.runtime.data_dir, &self.tab_folders)?;
-        self.emit("event:folders-updated", json!(&self.tab_folders));
+        let payload = self.emit_and_broadcast_folders_updated();
         if cleared_tabs {
             self.emit_tabs_now();
             self.persist_session();
         }
-        Ok(json!(self.tab_folders))
+        Ok(payload)
     }
 
     pub(super) fn handle_tabs_archive_today(

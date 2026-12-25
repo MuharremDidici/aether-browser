@@ -15,8 +15,9 @@ use super::mcp_classify::{
 };
 use super::pilot_core::{
     load_pilot_memory_from_disk, pilot_memory_file_path, save_pilot_memory_to_disk,
-    tidy_group_color, tidy_group_display_name, TIDY_GROUP_COLORS,
+    tidy_group_color, tidy_group_display_name,
 };
+use aether_pilot::TIDY_GROUP_COLORS;
 use super::*;
 use crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED;
 use aether_core::models::{AiPosture, Tab};

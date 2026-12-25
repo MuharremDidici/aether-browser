@@ -1,4 +1,3 @@
-use base64::Engine as _;
 use http::{header, Response, StatusCode};
 use rust_embed::RustEmbed;
 use sha2::{Digest, Sha256};
@@ -302,28 +301,6 @@ fn is_valid_image_mime(mime: &str) -> bool {
     )
 }
 
-fn parse_image_data_uri(data_uri: &str) -> Option<(String, Vec<u8>)> {
-    if data_uri.len() < 5 || !data_uri[..5].eq_ignore_ascii_case("data:") {
-        return None;
-    }
-    let (meta, payload) = data_uri[5..].split_once(',')?;
-    let mut parts = meta.split(';');
-    let mime = parts.next()?.trim().to_ascii_lowercase();
-    if !is_valid_image_mime(&mime) {
-        return None;
-    }
-    if !parts.any(|p| p.trim().eq_ignore_ascii_case("base64")) {
-        return None;
-    }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(payload.trim())
-        .ok()?;
-    if decoded.is_empty() || decoded.len() > MAX_FAVICON_BYTES {
-        return None;
-    }
-    Some((mime, decoded))
-}
-
 fn sha256_hex_for_favicon(mime: &str, bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut hasher = Sha256::new();
@@ -369,17 +346,6 @@ pub fn register_favicon_bytes(mime: &str, bytes: Vec<u8>) -> Option<String> {
         .map(|mut cache| cache.insert(hash.clone(), norm_mime, bytes))
         .unwrap_or(false);
     inserted.then(|| format!("aether-chrome://localhost/favicon/{hash}"))
-}
-
-/// Decodes a `data:image/...;base64,...` favicon URI into the bounded LRU cache
-/// and returns `"aether-chrome://localhost/favicon/<sha256>"`. Returns the original string
-/// unchanged if `data_uri` is not a valid base64 `data:image/` URI.
-#[allow(dead_code)]
-pub fn register_favicon_data_uri(data_uri: &str) -> String {
-    let Some((mime, bytes)) = parse_image_data_uri(data_uri) else {
-        return data_uri.to_string();
-    };
-    register_favicon_bytes(&mime, bytes).unwrap_or_else(|| data_uri.to_string())
 }
 
 fn get_cached_favicon(hash: &str) -> Option<(String, Arc<[u8]>)> {
@@ -813,15 +779,15 @@ mod tests {
     }
 
     #[test]
-    fn favicon_cache_registers_serves_and_rejects_invalid_uris() {
-        use base64::Engine as _;
+    fn favicon_cache_registers_serves_and_rejects_invalid_mime() {
         let png_bytes = b"\x89PNG\r\n\x1a\nfakepng";
-        let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-        let data_uri = format!("data:image/png;base64,{b64}");
-
-        let url = super::register_favicon_data_uri(&data_uri);
+        let url =
+            super::register_favicon_bytes("image/png", png_bytes.to_vec()).expect("valid png");
         assert!(url.starts_with("aether-chrome://localhost/favicon/"));
-        assert_eq!(super::register_favicon_data_uri(&data_uri), url);
+        assert_eq!(
+            super::register_favicon_bytes("image/png", png_bytes.to_vec()).as_deref(),
+            Some(url.as_str())
+        );
 
         let resp = handle_aether_protocol(&url);
         assert_eq!(resp.status(), StatusCode::OK);
@@ -858,19 +824,6 @@ mod tests {
         assert!(super::register_favicon_bytes("image/svg+xml", b"<svg/>".to_vec()).is_none());
         super::clear_favicon_cache();
         assert_eq!(handle_aether_protocol(&url).status(), StatusCode::NOT_FOUND);
-
-        assert_eq!(
-            super::register_favicon_data_uri("https://example.com/favicon.ico"),
-            "https://example.com/favicon.ico"
-        );
-        assert_eq!(
-            super::register_favicon_data_uri("data:text/html;base64,PGgxPkZha2U8L2gxPg=="),
-            "data:text/html;base64,PGgxPkZha2U8L2gxPg=="
-        );
-        assert_eq!(
-            super::register_favicon_data_uri("data:image/png;base64,!!!invalid!!!"),
-            "data:image/png;base64,!!!invalid!!!"
-        );
     }
 
     #[test]

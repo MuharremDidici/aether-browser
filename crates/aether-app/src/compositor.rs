@@ -183,14 +183,8 @@ pub fn system_prefers_dark_theme() -> bool {
     apps_use_light_theme_is_dark(query_apps_use_light_theme_dword())
 }
 
-/// Minimum Windows 11 OS build number (`22000`) supporting `DWMWA_SYSTEMBACKDROP_TYPE` Mica.
-pub const WINDOWS_11_MIN_BUILD: u32 = 22_000;
-
-/// Pure helper checking whether `(major_version, build_number)` represents Windows 11 or newer.
-#[inline]
-pub const fn is_windows_11_build_or_newer(major_version: u32, build_number: u32) -> bool {
-    major_version > 10 || (major_version == 10 && build_number >= WINDOWS_11_MIN_BUILD)
-}
+#[cfg(target_os = "windows")]
+pub use aether_platform_win::backdrop::is_windows_11_build_or_newer;
 
 /// Returns `true` when running on Windows 11 (build >= 22000) via `RtlGetVersion`.
 pub fn is_windows_11_or_newer() -> bool {

@@ -292,7 +292,13 @@ impl BrowserEngine {
         let all_tab_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         let low_mem_bg = self.hibernation_lock().policy().memory_usage_target_low;
 
-        if self.overlay_visible {
+        let active_ws_locked = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.tab_state.active_workspace_id)
+            .is_some_and(|w| w.locked_by_biometric);
+        if self.overlay_visible || active_ws_locked {
             for id in &all_tab_ids {
                 self.hide_tab_webview(id, false);
             }

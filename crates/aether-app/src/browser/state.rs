@@ -9,7 +9,7 @@ use super::telemetry_worker::TelemetryJob;
 use super::{PendingAiJob, PendingPasswordPrompt, TabNavStack, WebViewVisualState};
 use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore};
 use aether_core::models::{
-    AppUpdateState, CertificateSummary, ClosedTabEntry, DownloadItem, EcoMode, SavedTab,
+    AppUpdateState, CertificateSummary, ClosedTabEntry, EcoMode, SavedTab,
     SplitViewState, SystemMetrics, TabGroup, WindowState, Workspace, APP_VERSION,
 };
 use std::cell::Cell;
@@ -247,7 +247,6 @@ impl CoalesceState {
 
 /// Downloads, updater, crash-recovery/shutdown, active AI jobs, and coalesced flush state.
 pub(super) struct SessionAndUpdatesState {
-    pub downloads: Vec<DownloadItem>,
     pub private_download_ids: HashSet<String>,
     pub download_settings: Arc<Mutex<DownloadSettings>>,
     pub unclean_shutdown: bool,
@@ -263,13 +262,11 @@ pub(super) struct SessionAndUpdatesState {
 
 impl SessionAndUpdatesState {
     pub fn new(
-        downloads: Vec<DownloadItem>,
         runtime: &crate::app_runtime::AppRuntime,
         is_secondary_window: bool,
         now: Instant,
     ) -> Self {
         Self {
-            downloads,
             private_download_ids: HashSet::new(),
             download_settings: runtime.download_settings.clone(),
             unclean_shutdown: !is_secondary_window && runtime.unclean_shutdown_at_start,

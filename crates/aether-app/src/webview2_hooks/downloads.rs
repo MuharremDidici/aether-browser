@@ -278,12 +278,6 @@ mod imp {
         });
     }
 
-    /// Opens a native Win32 folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
-    #[allow(dead_code)]
-    pub fn pick_folder_dialog(initial_dir: Option<&str>) -> Option<String> {
-        pick_folder_dialog_with_owner(initial_dir, None)
-    }
-
     /// Opens a native Win32 folder picker owned by an optional parent HWND (safe on a dedicated STA thread).
     pub fn pick_folder_dialog_with_owner(
         initial_dir: Option<&str>,
@@ -802,9 +796,6 @@ mod imp {
         false
     }
     pub fn cancel_all_downloads() {}
-    pub fn pick_folder_dialog(_initial_dir: Option<&str>) -> Option<String> {
-        None
-    }
     pub fn pick_folder_dialog_with_owner(
         _initial_dir: Option<&str>,
         _owner_hwnd_raw: Option<isize>,

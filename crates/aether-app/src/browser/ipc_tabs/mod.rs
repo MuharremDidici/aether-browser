@@ -9,6 +9,7 @@ mod helpers;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::browser) use handlers_context::clear_selection_cancel_flag;
 pub(super) use helpers::clear_pending_history_tab;
 #[cfg(test)]
 pub(crate) use helpers::{build_cdp_screenshot_payload, parse_screenshot_request};

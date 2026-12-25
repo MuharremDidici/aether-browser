@@ -31,13 +31,18 @@ impl BrowserEngine {
         opener_tab_id: Option<String>,
         window: &Window,
     ) -> Tab {
-        let (default_engine, custom_engines, auto_tab_islands) = {
+        let (default_engine, custom_engines, auto_tab_islands, default_zoom) = {
             let storage = self.storage_lock();
             let s = storage.settings_ref();
             (
                 s.default_search_engine_id.clone(),
                 s.custom_search_engines.clone(),
                 s.auto_tab_islands,
+                if s.default_zoom_factor.is_finite() {
+                    s.default_zoom_factor.clamp(0.25, 3.0)
+                } else {
+                    1.0
+                },
             )
         };
         let raw_url = match url {
@@ -105,9 +110,13 @@ impl BrowserEngine {
         } else {
             clean_url.clone()
         };
-        let zoom_factor = ipc_vault::extract_origin_strict(&clean_url)
-            .and_then(|o| self.runtime.get_origin_zoom(&o))
-            .unwrap_or(1.0);
+        let zoom_factor = if is_internal {
+            1.0
+        } else {
+            ipc_vault::extract_origin_strict(&clean_url)
+                .and_then(|o| self.runtime.get_origin_zoom(&o))
+                .unwrap_or(default_zoom)
+        };
 
         let tab = Tab {
             id: id.clone(),
@@ -251,14 +260,25 @@ impl BrowserEngine {
             return;
         }
 
-        let auto_tab_islands = self.storage_lock().settings_ref().auto_tab_islands;
+        let (auto_tab_islands, default_zoom) = {
+            let storage = self.storage_lock();
+            let s = storage.settings_ref();
+            (
+                s.auto_tab_islands,
+                if s.default_zoom_factor.is_finite() {
+                    s.default_zoom_factor.clamp(0.25, 3.0)
+                } else {
+                    1.0
+                },
+            )
+        };
         let island_id =
             assign_tab_island_on_create(&mut self.tabs, auto_tab_islands, Some(source_tab_id));
         let id = Uuid::new_v4().to_string();
         webview2_hooks::set_allowed_local_file_for_tab(&id, None);
         let zoom_factor = ipc_vault::extract_origin_strict(&clean_url)
             .and_then(|o| self.runtime.get_origin_zoom(&o))
-            .unwrap_or(1.0);
+            .unwrap_or(default_zoom);
         let tab = Tab {
             id: id.clone(),
             title: clean_url.clone(),

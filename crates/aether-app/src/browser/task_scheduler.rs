@@ -5,12 +5,13 @@ use aether_core::models::now_millis;
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
 use aether_pilot::{
     classify_action, effective_skill_risk_tier, ActionKind, AgentActor, ExternalAgentPolicy,
-    PilotPosture, RiskTier, ScheduledPilotTask, ScheduledTaskStatus, TabPrivacyContext,
-    TaintTracker, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
-    WorkspacePolicyContext,
+    PilotPosture, PilotSkillManifest, RiskTier, ScheduledPilotTask, ScheduledTaskStatus,
+    TabPrivacyContext, TaintTracker, UnifiedActionPolicy, UnifiedActionRequest,
+    UnifiedPolicyDecision, WorkspacePolicyContext,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use tao::window::Window;
 
 const TASKS_FILE_NAME: &str = "pilot_tasks.json";
 const DEFAULT_MAX_STEPS: u32 = 6;
@@ -240,6 +241,12 @@ impl BrowserEngine {
                 path.display()
             );
         }
+        let _ = self
+            .proxy
+            .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
+                source_window_id: self.window_id,
+                kind: "tasks".to_string(),
+            });
         Ok(())
     }
 
@@ -424,9 +431,9 @@ impl BrowserEngine {
         json!({ "ok": true, "task": updated, "tasks": tasks_val })
     }
 
-    /// Evaluates due scheduled tasks under [`UnifiedActionPolicy`] in headless mode,
-    /// auto-pausing any Tier-2/Tier-3 step and emitting `event:pilot-task-event`.
-    pub(crate) fn tick_scheduled_pilot_tasks(&mut self) {
+    /// Evaluates due scheduled tasks under [`UnifiedActionPolicy`], executing policy-allowed
+    /// low-risk skills through the bounded skill runner and auto-pausing any Tier-2/Tier-3 step.
+    pub(crate) fn tick_scheduled_pilot_tasks(&mut self, window: &Window) {
         let posture = self.pilot.posture();
         if posture != PilotPosture::Pilot {
             return;
@@ -441,6 +448,7 @@ impl BrowserEngine {
         }
 
         let mut events_to_emit = Vec::new();
+        let mut allowed_runs: Vec<(String, ScheduledPilotTask, PilotSkillManifest)> = Vec::new();
         for task in due_tasks {
             let ws_ctx = self.workspace_policy_context(&task.workspace_id);
             let tab_privacy = TabPrivacyContext {
@@ -506,18 +514,61 @@ impl BrowserEngine {
                     events_to_emit.push((action, updated, Some(decision)));
                 }
             } else {
-                // Zero tools actually run during headless scheduler ticks; never report Completed.
-                let decision = UnifiedPolicyDecision::PauseForCheckpoint {
-                    tier: RiskTier::Tier1LowRisk,
-                    reason:
-                        "Headless background skill execution requires an active Aether Work session"
-                            .to_string(),
-                };
-                let _ = rt
-                    .scheduler
-                    .apply_headless_policy_decision(&task.id, &decision);
-                if let Some(updated) = rt.scheduler.get(&task.id).cloned() {
-                    events_to_emit.push(("paused-checkpoint", updated, Some(decision)));
+                allowed_runs.push((task.id.clone(), task, skill));
+            }
+        }
+
+        for (task_id, task, skill) in allowed_runs {
+            if self.pilot.is_dormant() {
+                break;
+            }
+            let goal = format!(
+                "Scheduled run for task '{}' ({})",
+                task.name, skill.name
+            );
+            let run_res = self.handle_pilot_skills_run(
+                &[json!({
+                    "id": skill.id,
+                    "goal": goal,
+                    "workspaceId": task.workspace_id,
+                    "allowedOrigins": task.allowed_origins,
+                    "maxSteps": task.max_steps,
+                    "maxDurationSecs": task.max_duration_secs,
+                })],
+                Some(window),
+            );
+            let run_ok = run_res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let finished_unix = now_millis() / 1000;
+            let err_msg = run_res
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(rt) = self.pilot.runtime_mut() {
+                if run_ok {
+                    let _ = rt.scheduler.finish_run(
+                        &task_id,
+                        ScheduledTaskStatus::Completed,
+                        finished_unix,
+                    );
+                } else {
+                    let decision = UnifiedPolicyDecision::PauseForCheckpoint {
+                        tier: RiskTier::Tier1LowRisk,
+                        reason: err_msg.unwrap_or_else(|| {
+                            "Headless background skill execution requires an active Aether Work session"
+                                .to_string()
+                        }),
+                    };
+                    let _ = rt
+                        .scheduler
+                        .apply_headless_policy_decision(&task_id, &decision);
+                }
+                if let Some(updated) = rt.scheduler.get(&task_id).cloned() {
+                    let ev_name = if run_ok {
+                        "completed"
+                    } else {
+                        "paused-checkpoint"
+                    };
+                    events_to_emit.push((ev_name, updated, None));
                 }
             }
         }
@@ -593,7 +644,11 @@ mod tests {
         assert!(pilot_tasks_file_path(&dir).is_file());
 
         // Headless tick must auto-pause form-helper (Tier-2+) instead of silently approving.
-        engine.tick_scheduled_pilot_tasks();
+        let window = tao::window::WindowBuilder::new()
+            .with_visible(false)
+            .build(&_el)
+            .unwrap();
+        engine.tick_scheduled_pilot_tasks(&window);
         let listed = engine.handle_pilot_tasks_list();
         assert_eq!(listed["ok"], json!(true));
         let task = &listed["tasks"][0];
@@ -727,15 +782,16 @@ mod tests {
         })]);
         assert_eq!(upsert["ok"], json!(true));
 
-        engine.tick_scheduled_pilot_tasks();
+        let window = tao::window::WindowBuilder::new()
+            .with_visible(false)
+            .build(&_el)
+            .unwrap();
+        engine.tick_scheduled_pilot_tasks(&window);
         let listed = engine.handle_pilot_tasks_list();
         assert_eq!(listed["ok"], json!(true));
         let task = &listed["tasks"][0];
         assert_eq!(task["lastRunStatus"], json!("paused-checkpoint"));
-        assert_eq!(
-            task["pendingCheckpointReason"],
-            json!("Headless background skill execution requires an active Aether Work session")
-        );
+        assert!(task["pendingCheckpointReason"].is_string());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

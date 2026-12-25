@@ -447,7 +447,11 @@ impl BrowserEngine {
 
     fn handle_tab_set_zoom(&mut self, args: &[Value]) -> Value {
         let id = arg_str(args, 0);
-        let factor = args.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let default_zoom = {
+            let z = self.storage_lock().settings_ref().default_zoom_factor;
+            if z.is_finite() { z.clamp(0.25, 3.0) } else { 1.0 }
+        };
+        let factor = args.get(1).and_then(|v| v.as_f64()).unwrap_or(default_zoom);
         let applied = self.apply_explicit_tab_zoom(&id, factor);
         self.persist_session();
         json!(applied)

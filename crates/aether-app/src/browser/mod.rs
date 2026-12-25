@@ -18,6 +18,7 @@ mod ipc_v4;
 mod ipc_vault;
 mod ipc_workspaces;
 mod layout_chrome;
+mod live_folders;
 mod pilot_runner;
 mod process_attribution;
 mod proxy_record;
@@ -37,6 +38,7 @@ mod tab_webview_factory;
 mod task_scheduler;
 mod telemetry_worker;
 mod window_bounds;
+mod work_json_recovery;
 mod work_orchestrator;
 
 #[cfg(test)]
@@ -88,16 +90,14 @@ pub use ipc_security::{apply_downloaded_filters_and_notify, spawn_unmounted_part
 pub(crate) use ipc_sync::mark_sync_dirty;
 #[cfg(test)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
+pub(crate) use ipc_v4::{load_installed_pwas, load_tab_folders};
 pub use ipc_vault::extract_origin_strict;
 #[cfg(test)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
 pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
-#[cfg(test)]
-use proxy_record::validate_reusable_private_profile_dir;
 use proxy_record::{clear_active_proxy_file_if_owned, TabMediaState};
 pub use proxy_record::{
-    remove_dir_with_retry, remove_dir_with_retry_sync, write_active_proxy_record, DetachedLiveTab,
-    DetachedWindowPayload,
+    remove_dir_with_retry, write_active_proxy_record, DetachedLiveTab, DetachedWindowPayload,
 };
 #[cfg(test)]
 pub use tab_ops::{
@@ -116,8 +116,6 @@ pub use window_bounds::{
 pub(super) const COALESCE_WINDOW: Duration = Duration::from_millis(250);
 pub(super) const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 pub(super) const SELECTION_OPEN_COOLDOWN: Duration = Duration::from_millis(450);
-#[allow(dead_code)]
-pub(super) const MAX_SELECTION_TEXT_LEN: usize = 8192;
 pub const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 
@@ -361,8 +359,6 @@ pub struct BrowserEngine {
     // v4 feature & extension-sync fields.
     pub(super) synced_extension_profiles: HashSet<String>,
     pub(super) glance: Option<ipc_v4::GlanceState>,
-    pub(super) tab_folders: Vec<aether_core::models::TabFolder>,
-    pub(super) installed_pwas: Vec<aether_core::pwa::InstalledWebApp>,
     pub(super) pilot: aether_pilot::PilotSlot,
     pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
     pub(super) work_state: work_orchestrator::WorkOrchestratorState,
@@ -376,7 +372,7 @@ impl BrowserEngine {
         is_secondary_window: bool,
         window_id: Option<WindowId>,
     ) -> Self {
-        let (downloads, mut workspaces, active_workspace_id, tab_groups, ai_posture, data_dir) = {
+        let (mut workspaces, active_workspace_id, tab_groups, ai_posture) = {
             let storage = runtime.storage.lock().unwrap_or_else(|e| e.into_inner());
             let mut ws = storage.workspaces();
             if ws.is_empty() {
@@ -387,15 +383,7 @@ impl BrowserEngine {
                 .map(|w| w.id.clone())
                 .unwrap_or_else(|| "ws-default".to_string());
             let ai_posture = storage.settings_ref().ai_posture;
-            let data_dir = storage.data_dir().to_path_buf();
-            (
-                storage.list_downloads(),
-                ws,
-                act_ws,
-                storage.tab_groups(),
-                ai_posture,
-                data_dir,
-            )
+            (ws, act_ws, storage.tab_groups(), ai_posture)
         };
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -420,7 +408,7 @@ impl BrowserEngine {
             runtime.shared_telemetry_active.clone(),
             now,
         );
-        let session = SessionAndUpdatesState::new(downloads, &runtime, is_secondary_window, now);
+        let session = SessionAndUpdatesState::new(&runtime, is_secondary_window, now);
 
         let mut engine = Self {
             shield: runtime.shield.clone(),
@@ -450,8 +438,6 @@ impl BrowserEngine {
             last_selection_target_lang: None,
             synced_extension_profiles: HashSet::new(),
             glance: None,
-            tab_folders: ipc_v4::load_tab_folders(&data_dir),
-            installed_pwas: ipc_v4::load_installed_pwas(&data_dir),
             pilot: {
                 let mut slot = aether_pilot::PilotSlot::Dormant;
                 slot.transition(ipc_v4::ai_posture_to_pilot(ai_posture));
@@ -512,18 +498,6 @@ impl BrowserEngine {
         layout_chrome::reset_chrome_layout_cache(self.window_id);
     }
 
-    #[cfg(feature = "cef")]
-    #[allow(dead_code)]
-    pub fn is_cef_backend_available(&self) -> bool {
-        aether_engine_cef::discover_cef_runtime(
-            None,
-            None,
-            aether_engine_cef::DEFAULT_CEF_VERSION,
-            aether_engine_cef::current_cef_os_arch(),
-        )
-        .is_ok()
-    }
-
     pub fn is_coalesced_dirty(&self) -> bool {
         self.session.coalesce.local_dirty
     }
@@ -565,12 +539,24 @@ impl BrowserEngine {
         }
     }
 
+    pub fn has_background_tabs(&self) -> bool {
+        self.tabs.len() > 1
+            || self
+                .tabs
+                .iter()
+                .any(|t| Some(t.id.as_str()) != self.tab_state.active_tab_id.as_deref())
+    }
+
+    pub fn is_telemetry_active(&self) -> bool {
+        self.telemetry.renderer_active
+            || self
+                .tabs
+                .iter()
+                .any(|t| t.is_loading && !t.url.starts_with(INTERNAL_PROTOCOL))
+    }
+
     pub(super) fn sync_telemetry_active(&self) {
-        let has_loading_web = self
-            .tabs
-            .iter()
-            .any(|t| t.is_loading && !t.url.starts_with(INTERNAL_PROTOCOL));
-        let active = self.telemetry.renderer_active || has_loading_web;
+        let active = self.is_telemetry_active();
         let prev = self.telemetry.active_flag.swap(active, Ordering::AcqRel);
         if active && !prev {
             self.runtime.notify_ticker();
@@ -608,6 +594,9 @@ impl BrowserEngine {
         self.runtime
             .effective_proxy_port
             .store(port, Ordering::Relaxed);
+        if port > 0 {
+            self.runtime.clear_tunnel_startup_error();
+        }
         self.runtime.sync_translator_proxy();
     }
 
@@ -682,6 +671,10 @@ impl BrowserEngine {
         self.sync_tab_env_config_from_settings(settings);
         let (mode, port) = self.current_tunnel_mode_and_port();
         self.reconcile_tunnel_tab_migration(mode, port, window);
+        let next_pilot = ipc_v4::ai_posture_to_pilot(settings.ai_posture);
+        if self.pilot.posture() != next_pilot {
+            self.apply_ai_posture_transition(settings.ai_posture, false, false);
+        }
         self.emit("event:settings-updated", json!(settings));
     }
 

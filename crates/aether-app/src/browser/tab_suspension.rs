@@ -591,7 +591,8 @@ fn is_non_suspendable_url(url: &str) -> bool {
 }
 
 pub(super) fn should_sweep_delayed_suspend(policy: &EcoPolicy) -> bool {
-    policy.try_suspend_delay_secs > 0 || matches!(policy.mode, EcoMode::UltraEco)
+    (policy.throttle_background_tabs && policy.try_suspend_delay_secs > 0)
+        || matches!(policy.mode, EcoMode::UltraEco)
 }
 
 pub(super) fn is_tab_eligible_for_delayed_suspend(

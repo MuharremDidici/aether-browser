@@ -41,6 +41,9 @@ pub enum UserEvent {
         urls: Vec<String>,
         new_window: bool,
         focus: bool,
+        #[allow(dead_code)]
+        pwa_id: Option<String>,
+        workspace_id: Option<String>,
     },
     StartWindowDrag {
         window_id: WindowId,
@@ -272,6 +275,36 @@ pub enum UserEvent {
         source_window_id: Option<WindowId>,
         tab_groups: Vec<aether_core::models::TabGroup>,
         deleted_group_id: Option<String>,
+    },
+    BroadcastEvent {
+        source_window_id: Option<WindowId>,
+        channel: String,
+        payload: Value,
+    },
+    ExtensionsUpdatedBroadcast {
+        source_window_id: Option<WindowId>,
+        manifest: ExtensionsManifest,
+        action: String,
+        ext_id: Option<String>,
+        enabled: Option<bool>,
+    },
+    PilotStateReloadBroadcast {
+        source_window_id: Option<WindowId>,
+        kind: String,
+    },
+    LiveFoldersUpdated {
+        items_by_folder: std::collections::HashMap<String, Vec<aether_core::models::LiveFolderItem>>,
+        polled_at_by_folder: std::collections::HashMap<String, u64>,
+        ipc_id: Option<String>,
+    },
+    VoiceEvent {
+        channel: String,
+        payload: Value,
+    },
+    WorkspaceUnlockCompleted {
+        ipc_id: String,
+        workspace_id: String,
+        result: Result<String, String>,
     },
     ClearBrowsingDataBroadcast {
         source_window_id: Option<WindowId>,

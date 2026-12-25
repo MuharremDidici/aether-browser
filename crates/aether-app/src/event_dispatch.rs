@@ -109,7 +109,7 @@ pub(crate) fn handle_window_event(
                         .send_event(UserEvent::RestoreWindowFocus(window_id));
                 }
             } else if let Some(bw) = state.windows.get_mut(&window_id) {
-                bw.engine.on_window_blur_biometric_lock();
+                bw.engine.on_window_blur_biometric_lock(&bw.window);
             }
             if let Some(bw) = state.windows.get_mut(&window_id) {
                 let st = bw.engine.window_state(&bw.window);
