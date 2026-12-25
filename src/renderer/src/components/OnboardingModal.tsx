@@ -62,6 +62,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowser[]>([]);
   const [detectingBrowsers, setDetectingBrowsers] = useState(false);
   const [detectAttempted, setDetectAttempted] = useState(false);
+  const [detectError, setDetectError] = useState(false);
   const [importingBrowserId, setImportingBrowserId] = useState<string | null>(null);
   const [importedCounts, setImportedCounts] = useState<Record<string, number>>({});
   const [importErrors, setImportErrors] = useState<Record<string, string>>({});
@@ -102,15 +103,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     if (!open || step !== 2 || detectAttempted) return;
     let active = true;
     setDetectingBrowsers(true);
+    setDetectError(false);
     api.importer
       .detect()
       .then((list) => {
         if (!active) return;
         setDetectedBrowsers(Array.isArray(list) ? list : []);
+        setDetectError(false);
       })
       .catch(() => {
         if (!active) return;
         setDetectedBrowsers([]);
+        setDetectError(true);
       })
       .finally(() => {
         if (!active) return;
@@ -662,6 +666,25 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               <div className="py-8 flex items-center justify-center gap-2 text-caption text-chrome-muted">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--aether-tonal-indigo)]" />
                 <span>{t('importer.detectBtn')}</span>
+              </div>
+            ) : detectError ? (
+              <div
+                role="alert"
+                className="py-6 px-4 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-center space-y-3 shadow-ae-rest"
+              >
+                <p className="text-caption font-medium text-[var(--aether-danger-fg)]">
+                  {t('common.actionFailed')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetectError(false);
+                    setDetectAttempted(false);
+                  }}
+                  className="aether-btn-secondary px-3.5 py-1.5 text-caption"
+                >
+                  {t('onboarding.importRetry')}
+                </button>
               </div>
             ) : detectedBrowsers.length === 0 ? (
               <div className="py-8 text-center rounded-ae-lg bg-tonal-tile px-4 text-caption text-chrome-muted shadow-ae-rest">

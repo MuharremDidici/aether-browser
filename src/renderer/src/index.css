@@ -120,7 +120,7 @@
   --aether-private-border: rgba(124, 58, 237, 0.34);
   --aether-private-badge-bg: rgba(124, 58, 237, 0.16);
   --aether-private-accent: #7c3aed;
-  --aether-switch-track-off: #768298;
+  --aether-switch-track-off: #67748b;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #ffffff;
   --reader-fg: #111827;
@@ -234,7 +234,7 @@
   --aether-private-border: rgba(124, 58, 237, 0.34);
   --aether-private-badge-bg: rgba(124, 58, 237, 0.16);
   --aether-private-accent: #7c3aed;
-  --aether-switch-track-off: #7b7162;
+  --aether-switch-track-off: #6f6556;
   --aether-switch-thumb-off: #fdfaf3;
   --reader-bg: #fbf6eb;
   --reader-fg: #262017;
@@ -323,8 +323,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #65718b;
-  --aether-switch-thumb-off: #f8fafc;
+  --aether-switch-track-off: #7d8aa4;
+  --aether-switch-thumb-off: #0f172a;
   --reader-bg: #13161f;
   --reader-fg: #e6ebf4;
   --reader-border: rgba(255, 255, 255, 0.09);
@@ -412,8 +412,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #566078;
-  --aether-switch-thumb-off: #f8fafc;
+  --aether-switch-track-off: #74809b;
+  --aether-switch-thumb-off: #0f172a;
   --reader-bg: #050609;
   --reader-fg: #f1f5f9;
   --reader-border: rgba(255, 255, 255, 0.1);
@@ -501,8 +501,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #7885a1;
-  --aether-switch-thumb-off: #ffffff;
+  --aether-switch-track-off: #9aa6bf;
+  --aether-switch-thumb-off: #171c26;
   --reader-bg: #272c36;
   --reader-fg: #eceff4;
   --reader-border: rgba(216, 222, 233, 0.12);
@@ -590,8 +590,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #6f6894;
-  --aether-switch-thumb-off: #e0def4;
+  --aether-switch-track-off: #8e86b8;
+  --aether-switch-thumb-off: #171522;
   --reader-bg: #1b1929;
   --reader-fg: #e0def4;
   --reader-border: rgba(224, 222, 244, 0.11);
@@ -679,8 +679,8 @@
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.22);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #4c735f;
-  --aether-switch-thumb-off: #ecfdf5;
+  --aether-switch-track-off: #709d86;
+  --aether-switch-thumb-off: #0c1511;
   --reader-bg: #101c16;
   --reader-fg: #ecfdf5;
   --reader-border: rgba(209, 250, 229, 0.11);
@@ -768,8 +768,8 @@ html.aether-private-mode {
   --aether-private-border: rgba(167, 139, 250, 0.36);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.24);
   --aether-private-accent: #a78bfa;
-  --aether-switch-track-off: #6b5e8f;
-  --aether-switch-thumb-off: #f3f1f8;
+  --aether-switch-track-off: #8c7db8;
+  --aether-switch-thumb-off: #131118;
   --reader-bg: #15121d;
   --reader-fg: #f3f1f8;
   --reader-border: rgba(216, 204, 245, 0.16);
@@ -946,8 +946,8 @@ html.aether-private-mode {
   --aether-private-border: rgba(221, 214, 254, 0.75);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.32);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #6b7a91;
-  --aether-switch-thumb-off: #ffffff;
+  --aether-switch-track-off: #8394ae;
+  --aether-switch-thumb-off: #000000;
   --reader-bg: #000000;
   --reader-fg: #ffffff;
   --reader-border: rgba(255, 255, 255, 0.75);
@@ -1035,8 +1035,8 @@ html.aether-private-mode.high-contrast {
   --aether-private-border: rgba(221, 214, 254, 0.82);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.34);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #73629e;
-  --aether-switch-thumb-off: #ffffff;
+  --aether-switch-track-off: #8d7abf;
+  --aether-switch-thumb-off: #000000;
   --reader-bg: #0c0914;
   --reader-fg: #ffffff;
   --reader-border: rgba(221, 214, 254, 0.75);

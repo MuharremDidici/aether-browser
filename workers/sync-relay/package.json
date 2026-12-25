@@ -2,7 +2,7 @@
   "name": "@aether-browser/sync-relay",
   "version": "2.0.0",
   "private": true,
-  "description": "Zero-knowledge E2EE Sync v2 + scrypt + AES-256-GCM pairing code-room relay for Cloudflare Workers (Free/Paid tier + R2 + D1)",
+  "description": "Zero-knowledge X25519 + scrypt/AES-256-GCM pairing relay and encrypted delta sync server for Cloudflare Workers (Free/Paid tier + R2 + D1)",
   "type": "module",
   "main": "src/index.ts",
   "scripts": {

@@ -453,7 +453,7 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
   - **#6 (Footer, aktif sekme & tekil sayfalar):** `VerticalRailFooter.tsx` `totalBlocked` + `shield.blockedShort` ve kısa `tabs.sleepShort` etiketine geçti; `TabItem.tsx` aktif sekme `w-[3px]` şeridi ve `--aether-tonal-surface-highest` yüzeyi aldı; `SINGLETON_INTERNAL_HOSTS` (9 dahili sayfa) mevcut sekmeye odaklanır.
   - **#7 (Fitts, `#dc2626` & İngilizce kaçakları):** `AuraCaptionBar.tsx` sağa yaslı (`pe-0`) `WindowControls` yüksek kontrastlı çizgiyle güncellendi; `VerticalQuickLinks` ve `VerticalTodayArchive` aksiyon hedefleri `24×24px` (`w-6 h-6`) oldu; `ShieldPopover.tsx` `#dc2626` yerine `.aether-btn-danger` / `--aether-danger-*` kullanır; `ExtensionsPage.tsx` ve `AiAssistantPanel.tsx` i18n anahtarlarına taşındı.
 - **Tamamlanan P1 maddeleri (5/6 tam):**
-  - **#8 (Token codegen):** `scripts/sync-design-tokens.mjs` + `src/shared/generatedTokens.ts` devreye alındı; `verticalRailCollapsedWidth` `56px` (`w-14`) olarak eşitlendi (`npm run tokens:check` çıkış `0`).
+  - **#8 (Token codegen):** `scripts/sync-design-tokens.mjs` + `src/shared/generatedTokens.ts` devreye alındı; `verticalRailCollapsedWidth` `56px` (`w-14`) olarak eşitlendi (`pnpm run tokens:check` çıkış `0`).
   - **#9 (Sözlük & radius birliği):** `tailwind.config.js` `textColor.accent` gölgelemesi düzeltildi; `rounded-r-*` çakışması `rounded-ae-*` önekine taşındı; `VerticalTabBar.tsx` tonal tokenlara geçti; ölü `--bg-app` / `--bg-chrome` / `--text-primary` / `--border-subtle` alias'ları temizlendi.
   - **#11 (`PageHeader` / `EmptyState` & 4 dönem):** `src/renderer/src/components/ui/PageHeader.tsx` ve `EmptyState.tsx` iç sayfalara yayıldı (`Bookmarks`, `Downloads`, `Extensions`, `History`, `Performance`, `Settings` `h1`, `WorkCanvas` kenarlıksız tonal kartlar, `Vault*`); `HistoryPage`/`DownloadsPage` filtre pill rengi ve `GlanceOverlay` radius/border dili eşitlendi.
   - **#12 (Tipografi, buton & modal):** `text-[Npx]` kullanımı `1.981` → **`9`** (8 dosyada bilinçli display/diyalog boyutları); `.aether-btn-primary` `6` → **`62`** kullanıma çıktı; kalan özel tam-ekran katmanlar (`CommandPalette`, `RegionCaptureOverlay`, `VisualTabSwitcher`) semantik `z-modal` kullanır.
@@ -498,8 +498,8 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
 | `motion-reduce:animate-none` eksik `animate-pulse` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | `<Sparkles>` / `<Brain>` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | Yerel dışı renderer dosya boyutu | `src/renderer/src/` (`locales/` hariç) | **maks. `892` satır** (`AiAssistantPanel.tsx`) |
-| `npm run tokens:check` | Tasarım token senkronizasyonu | **exit `0`** |
-| `npm run typecheck` (4 tsconfig) | Web, Test, Node, `workers/sync-relay` | **exit `0`** |
+| `pnpm run tokens:check` | Tasarım token senkronizasyonu | **exit `0`** |
+| `pnpm run typecheck` (4 tsconfig) | Web, Test, Node, `workers/sync-relay` | **exit `0`** |
 | Vite üretim derlemesi (`build:renderer`) | Renderer paketi | **`0` uyarı** |
 | Test paketi (`pnpm run test`) | Tüm Vitest dosyaları | **`68/68` dosya · `529` geçti, `2` atlandı** *(v4.6.1 Wave 3 QA)* |
 

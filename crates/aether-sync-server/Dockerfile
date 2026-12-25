@@ -63,7 +63,9 @@ opt-level = 3
 opt-level = 3
 EOF
 
-# Build only the self-hosted sync server binary in release mode
+# Build only the self-hosted sync server binary in release mode.
+# Root Cargo.lock pins all resolved third-party crate versions, while `--locked` is
+# omitted because the pruned 2-member workspace excludes the other 12 workspace crates.
 RUN cargo build --release -p aether-sync-server --bin aether-sync-server
 
 FROM debian:bookworm-slim AS runtime

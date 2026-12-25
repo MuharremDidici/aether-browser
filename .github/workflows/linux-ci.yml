@@ -70,7 +70,7 @@ jobs:
         run: cargo audit
 
       - name: Check fuzz targets compile
-        run: cargo check --manifest-path fuzz/Cargo.toml
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
 
       - name: Run Linux-portable workspace crate tests
         run: >

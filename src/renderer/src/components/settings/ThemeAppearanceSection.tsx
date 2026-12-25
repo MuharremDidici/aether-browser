@@ -98,6 +98,9 @@ export const ThemeAppearanceSection: React.FC<{
   const colorPickerRafRef = useRef<number | null>(null);
   const studioPaletteTimerRef = useRef<number | null>(null);
   const studioPaletteLatestRef = useRef<StudioPaletteConfig | null>(null);
+  const updateSettingsRef = useRef<
+    (patch: Partial<BrowserSettings>, onRollback?: () => void) => void
+  >(() => {});
 
   useEffect(() => {
     setHexInput(globalAccent.hex);
@@ -128,6 +131,10 @@ export const ThemeAppearanceSection: React.FC<{
       if (studioPaletteTimerRef.current !== null) {
         window.clearTimeout(studioPaletteTimerRef.current);
         studioPaletteTimerRef.current = null;
+        const latest = studioPaletteLatestRef.current;
+        if (latest) {
+          void updateSettingsRef.current({ studioPalette: latest });
+        }
       }
     };
   }, []);
@@ -182,6 +189,7 @@ export const ThemeAppearanceSection: React.FC<{
         showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
       });
   };
+  updateSettingsRef.current = updateSetting;
 
   const handleSelectPresetAccent = (id: string) => {
     if (colorPickerTimerRef.current !== null) {
