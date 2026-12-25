@@ -21,7 +21,7 @@ pub use governor::{
 };
 pub use secure_store::{
     InMemorySecretServiceBackend, LinuxSecureStore, PosixPermissionPlan, SecretServiceBackend,
-    POSIX_PRIVATE_DIR_MODE, POSIX_PRIVATE_FILE_MODE,
+    UnsupportedSecretServiceBackend, POSIX_PRIVATE_DIR_MODE, POSIX_PRIVATE_FILE_MODE,
 };
 pub use telemetry::{
     compute_drm_gpu_busy_percent, parse_drm_fdinfo, parse_os_release_version, parse_proc_meminfo,
@@ -61,50 +61,55 @@ mod tests {
             BackdropMaterial::WaylandExtBackground
         );
         let handle = NativeWindowHandle::WaylandSurface(0xCAFE);
-        wayland_kde
-            .apply_backdrop(
+        assert_eq!(
+            wayland_kde
+                .plan_backdrop(BackdropMaterial::WaylandExtBackground, AppearanceMode::Dark)
+                .unwrap(),
+            LinuxBackdropPlan::WaylandExtBackgroundEffectV1 {
+                appearance: AppearanceMode::Dark,
+                blur_enabled: true,
+            }
+        );
+        assert!(matches!(
+            wayland_kde.apply_backdrop(
                 handle,
                 BackdropMaterial::WaylandExtBackground,
                 AppearanceMode::Dark,
-            )
-            .unwrap();
-        assert_eq!(
-            wayland_kde.applied_plan_for(handle),
-            Some(LinuxBackdropPlan::WaylandExtBackgroundEffectV1 {
-                appearance: AppearanceMode::Dark,
-                blur_enabled: true,
-            })
-        );
-        wayland_kde
-            .set_corner_policy(handle, WindowCornerPolicy::Rounded)
-            .unwrap();
-        assert_eq!(
-            wayland_kde.corner_policy_for(handle),
-            Some(WindowCornerPolicy::Rounded)
-        );
+            ),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            wayland_kde.set_corner_policy(handle, WindowCornerPolicy::Rounded),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert_eq!(wayland_kde.applied_plan_for(handle), None);
+        assert_eq!(wayland_kde.corner_policy_for(handle), None);
 
-        // X11 session degrades WaylandExtBackground cleanly to zero-blur TonalFallback.
+        // X11 session degrades WaylandExtBackground cleanly to zero-blur TonalFallback in planner.
         let x11 = LinuxBackdrop::with_session(
             LinuxDisplaySession::X11,
             LinuxCompositorKind::Generic,
             false,
         );
         let x11_handle = NativeWindowHandle::X11Window(0x42);
-        x11.apply_backdrop(
-            x11_handle,
-            BackdropMaterial::WaylandExtBackground,
-            AppearanceMode::Light,
-        )
-        .unwrap();
         assert_eq!(
-            x11.applied_plan_for(x11_handle),
-            Some(LinuxBackdropPlan::TonalFallback {
+            x11.plan_backdrop(BackdropMaterial::WaylandExtBackground, AppearanceMode::Light)
+                .unwrap(),
+            LinuxBackdropPlan::TonalFallback {
                 appearance: AppearanceMode::Light,
-            })
+            }
         );
         assert!(matches!(
             x11.apply_backdrop(x11_handle, BackdropMaterial::Mica, AppearanceMode::Dark),
             Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            x11.apply_backdrop(
+                NativeWindowHandle::X11Window(0),
+                BackdropMaterial::Tonal,
+                AppearanceMode::Dark,
+            ),
+            Err(PlatformError::InvalidInput(_))
         ));
     }
 
@@ -165,10 +170,39 @@ mod tests {
     }
 
     #[test]
+    fn default_linux_secure_store_fails_closed_without_real_backend() {
+        let store = LinuxSecureStore::default();
+        assert!(matches!(
+            store.set_secret("aether-vault", "main", b"secret"),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            store.get_secret("aether-vault", "main"),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            store.delete_secret("aether-vault", "main"),
+            Err(PlatformError::Unsupported(_))
+        ));
+    }
+
+    #[test]
     fn systemd_scope_builder_and_proc_pressure_memory_psi_parser() {
         let gov = LinuxResourceGovernor::new();
-        gov.set_process_qos(4242, ProcessQosTier::Eco).unwrap();
-        gov.apply_memory_limit_mb(4242, 512).unwrap();
+        assert!(matches!(
+            gov.set_process_qos(4242, ProcessQosTier::Eco),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            gov.trim_working_set(4242),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            gov.apply_memory_limit_mb(4242, 512),
+            Err(PlatformError::Unsupported(_))
+        ));
+        gov.record_planned_qos(4242, ProcessQosTier::Eco).unwrap();
+        gov.record_planned_memory_limit_mb(4242, 512).unwrap();
 
         let args = gov
             .planned_systemd_scope_args(4242, vec!["aether-renderer".into(), "--type=tab".into()])
@@ -221,7 +255,8 @@ full avg10=6.75 avg60=3.10 avg300=1.25 total=2222222
         assert!(parse_proc_pressure_memory("some avg10=NaN avg60=0 avg300=0 total=0").is_err());
 
         // Large memory limits must saturate cleanly without multiplying overflow before dividing.
-        gov.apply_memory_limit_mb(9999, u64::MAX / 2).unwrap();
+        gov.record_planned_memory_limit_mb(9999, u64::MAX / 2)
+            .unwrap();
         let huge_args = gov
             .planned_systemd_scope_args(9999, vec!["aether-renderer".into()])
             .unwrap();

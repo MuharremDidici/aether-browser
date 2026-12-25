@@ -222,6 +222,40 @@ impl LinuxResourceGovernor {
         }
     }
 
+    /// Records a desired QoS tier for `systemd-run --user --scope` argument planning.
+    /// Does not modify any live process.
+    pub fn record_planned_qos(&self, pid: u32, tier: ProcessQosTier) -> Result<(), PlatformError> {
+        if pid == 0 {
+            return Err(PlatformError::InvalidInput("pid cannot be 0".to_string()));
+        }
+        let mut guard = self
+            .qos_tiers
+            .lock()
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        guard.insert(pid, tier);
+        Ok(())
+    }
+
+    /// Records a desired memory limit (MiB) for `systemd-run --user --scope` argument planning.
+    /// Does not modify any live process.
+    pub fn record_planned_memory_limit_mb(
+        &self,
+        pid: u32,
+        limit_mb: u64,
+    ) -> Result<(), PlatformError> {
+        if pid == 0 || limit_mb == 0 {
+            return Err(PlatformError::InvalidInput(
+                "pid and limit_mb must be positive".to_string(),
+            ));
+        }
+        let mut guard = self
+            .memory_limits_mb
+            .lock()
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        guard.insert(pid, limit_mb);
+        Ok(())
+    }
+
     /// Returns the planned `systemd-run --user --scope` arguments for `pid` using the
     /// currently assigned QoS tier and memory limit.
     pub fn planned_systemd_scope_args(
@@ -257,25 +291,22 @@ impl LinuxResourceGovernor {
 }
 
 impl PlatformResourceGovernor for LinuxResourceGovernor {
-    fn set_process_qos(&self, pid: u32, tier: ProcessQosTier) -> Result<(), PlatformError> {
+    fn set_process_qos(&self, pid: u32, _tier: ProcessQosTier) -> Result<(), PlatformError> {
         if pid == 0 {
             return Err(PlatformError::InvalidInput("pid cannot be 0".to_string()));
         }
-        let mut guard = self
-            .qos_tiers
-            .lock()
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        guard.insert(pid, tier);
-        Ok(())
+        Err(PlatformError::Unsupported(
+            "live Linux cgroups v2/systemd QoS enforcement is not implemented; use record_planned_qos() and planned_systemd_scope_args() for planning".to_string(),
+        ))
     }
 
     fn trim_working_set(&self, pid: u32) -> Result<(), PlatformError> {
         if pid == 0 {
             return Err(PlatformError::InvalidInput("pid cannot be 0".to_string()));
         }
-        // Linux reclaims anonymous/file pages automatically via cgroup MemoryHigh / madvise;
-        // recording a trim pass succeeds cleanly for cross-platform eco ticker compatibility.
-        Ok(())
+        Err(PlatformError::Unsupported(
+            "cross-process Linux working-set trim is not implemented; apply cgroup MemoryHigh instead".to_string(),
+        ))
     }
 
     fn apply_memory_limit_mb(&self, pid: u32, limit_mb: u64) -> Result<(), PlatformError> {
@@ -284,12 +315,9 @@ impl PlatformResourceGovernor for LinuxResourceGovernor {
                 "pid and limit_mb must be positive".to_string(),
             ));
         }
-        let mut guard = self
-            .memory_limits_mb
-            .lock()
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        guard.insert(pid, limit_mb);
-        Ok(())
+        Err(PlatformError::Unsupported(
+            "live Linux cgroups v2 MemoryHigh/MemoryMax enforcement is not implemented; use record_planned_memory_limit_mb() and planned_systemd_scope_args() for planning".to_string(),
+        ))
     }
 
     fn memory_pressure(&self) -> Result<MemoryPressure, PlatformError> {
@@ -321,7 +349,9 @@ impl PlatformResourceGovernor for LinuxResourceGovernor {
                     });
                 }
             }
-            Ok(MemoryPressure::Normal)
+            Err(PlatformError::Unsupported(
+                "neither /proc/pressure/memory nor /proc/meminfo is readable".to_string(),
+            ))
         }
         #[cfg(not(target_os = "linux"))]
         {

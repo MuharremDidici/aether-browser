@@ -6,7 +6,8 @@ use super::{
 };
 use crate::cws::{
     chromium_id_from_manifest_key, is_valid_chromium_id, parse_manifest_json,
-    AetherExtensionBridge, BridgeTabSnapshot, ExtensionActionPopupHost, Mv2Policy, SidePanelRouter,
+    validate_extension_surface_path, AetherExtensionBridge, BridgeTabSnapshot,
+    ExtensionActionPopupHost, Mv2Policy, SidePanelRouter,
 };
 use aether_engine_api::{
     BrowserEngineBackend, ContainerId, ContainerSpec, EngineCapabilities, EngineError, EngineKind,
@@ -69,6 +70,24 @@ impl CefChromeBackend {
         self.config.build_cef_settings()
     }
 
+    /// Validates container `proxy_policy` and builds CEF command-line arguments.
+    pub fn try_build_command_line_args(
+        &self,
+        container_id: Option<&ContainerId>,
+    ) -> Result<Vec<String>, EngineError> {
+        let spec = match container_id {
+            Some(cid) => {
+                let guard = self
+                    .containers
+                    .read()
+                    .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
+                guard.get(cid).map(|(s, _)| s.clone())
+            }
+            None => None,
+        };
+        self.config.try_build_command_line_args(spec.as_ref())
+    }
+
     /// Builds CEF command-line arguments optionally scoped to a container's proxy/WebRTC policy.
     pub fn build_command_line_args(&self, container_id: Option<&ContainerId>) -> Vec<String> {
         let spec = container_id.and_then(|cid| {
@@ -104,12 +123,15 @@ impl CefChromeBackend {
     }
 
     /// Evaluates an outbound network request using the installed [`NetworkInterceptor`].
+    /// Fails closed if the interceptor `RwLock` is poisoned.
     pub fn evaluate_network_request(
         &self,
         request: &NetworkRequestContext,
     ) -> NetworkInterceptDecision {
         let Ok(guard) = self.interceptor.read() else {
-            return NetworkInterceptDecision::Allow;
+            return NetworkInterceptDecision::Block {
+                rule: Some("interceptor-lock-poisoned".to_string()),
+            };
         };
         match guard.as_ref() {
             Some(interceptor) => interceptor.evaluate(request),
@@ -174,8 +196,8 @@ impl CefChromeBackend {
         self.side_panel_router
             .lock()
             .map_err(|e| EngineError::BackendFailure(e.to_string()))?
-            .set_options(container_id, chromium_id, tab_id, path, enabled);
-        Ok(())
+            .set_options(container_id, chromium_id, tab_id, path, enabled)
+            .map_err(EngineError::from)
     }
 
     /// Executes a `chrome.tabs.query` via [`AetherExtensionBridge`], filtering out
@@ -292,14 +314,23 @@ impl ExtensionHostBackend for CefChromeBackend {
                 .map_err(EngineError::from)?;
         }
 
+        let popup_path = match parsed.default_popup {
+            Some(p) => Some(validate_extension_surface_path(&p).map_err(EngineError::from)?),
+            None => None,
+        };
+        let side_panel_path = match parsed.side_panel_path {
+            Some(p) => Some(validate_extension_surface_path(&p).map_err(EngineError::from)?),
+            None => None,
+        };
+
         let ext = InstalledEngineExtension {
             chromium_id: chromium_id.clone(),
             name: parsed.name,
             version: parsed.version,
             manifest_version: parsed.manifest_version,
             enabled: true,
-            popup_path: parsed.default_popup,
-            side_panel_path: parsed.side_panel_path,
+            popup_path,
+            side_panel_path,
         };
 
         let mut guard = self
@@ -331,6 +362,11 @@ impl ExtensionHostBackend for CefChromeBackend {
                 "extension '{chromium_id}' not found"
             )));
         }
+        drop(guard);
+        self.side_panel_router
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
+            .remove_extension(container_id, chromium_id);
         Ok(())
     }
 
@@ -450,6 +486,10 @@ impl BrowserEngineBackend for CefChromeBackend {
             .lock()
             .map_err(|e| EngineError::BackendFailure(e.to_string()))?
             .remove(container_id);
+        self.side_panel_router
+            .lock()
+            .map_err(|e| EngineError::BackendFailure(e.to_string()))?
+            .remove_container(container_id);
         self.tabs
             .lock()
             .map_err(|e| EngineError::BackendFailure(e.to_string()))?
@@ -638,7 +678,9 @@ impl BrowserEngineBackend for CefChromeBackend {
                 "preview dimensions must be non-zero".to_string(),
             ));
         }
-        Ok(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        Err(EngineError::Unsupported(
+            "CEF off-screen preview capture is not implemented in this runtime backend".to_string(),
+        ))
     }
 
     fn tab_state(&self, tab_id: &str) -> Result<TabLifecycleState, EngineError> {

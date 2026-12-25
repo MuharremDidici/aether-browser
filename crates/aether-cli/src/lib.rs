@@ -187,12 +187,14 @@ impl CliRuntime {
             .ok_or_else(|| CliError::NotFound(format!("workspace '{workspace_id}' not found")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn authorize_workspace_command(
         &mut self,
         workspace_id: &str,
         cmd: &AetherCliCommand,
         grant: Option<&CheckpointGrant>,
         expected_tab_id: &str,
+        expected_origin: &str,
         expected_action: ActionKind,
         target_hash: &[u8; 32],
     ) -> Result<ExternalAgentPolicy, CliError> {
@@ -227,7 +229,14 @@ impl CliRuntime {
                 };
                 let now = self.now_unix();
                 self.checkpoint_authority
-                    .verify_and_consume(grant, expected_tab_id, expected_action, target_hash, now)
+                    .verify_and_consume_for_origin(
+                        grant,
+                        expected_tab_id,
+                        expected_origin,
+                        expected_action,
+                        target_hash,
+                        now,
+                    )
                     .map_err(CliError::CheckpointInvalid)?;
                 Ok(effective)
             }
@@ -241,6 +250,7 @@ impl CliRuntime {
                 ws_id,
                 &AetherCliCommand::TabsList,
                 None,
+                "",
                 "",
                 ActionKind::ReadDom,
                 &[0u8; 32],
@@ -340,6 +350,7 @@ impl CliRuntime {
             &cmd,
             checkpoint_grant,
             &scope_tab_id,
+            &canonical_url,
             effective_action,
             &target_hash,
         )?;
@@ -386,6 +397,7 @@ impl CliRuntime {
             },
             None,
             &tab.id,
+            &tab.url,
             ActionKind::ReadDom,
             &[0u8; 32],
         )?;
@@ -468,6 +480,7 @@ impl CliRuntime {
                 },
                 checkpoint_grant,
                 &scope_id,
+                "https://aether.local/tidy",
                 effective_action,
                 &target_hash,
             )?;
@@ -544,7 +557,7 @@ impl CliRuntime {
         })
     }
 
-    /// Captures a screenshot metadata stub in offline mode (live CDP capture happens over bridge).
+    /// Validates policy for `screenshot` and reports that live CDP capture requires `--bridge`.
     pub fn screenshot(&mut self, tab_id: &str) -> Result<Value, CliError> {
         let tab = self
             .state
@@ -565,15 +578,14 @@ impl CliRuntime {
             },
             None,
             &tab.id,
+            &tab.url,
             ActionKind::ReadDom,
             &[0u8; 32],
         )?;
-        Ok(serde_json::json!({
-            "ok": true,
-            "tabId": tab.id,
-            "format": "png",
-            "offline": true,
-        }))
+        Err(CliError::MethodNotFound(
+            "screenshot requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode does not capture rendered pixels"
+                .to_string(),
+        ))
     }
 
     /// Navigates `tab_id` to `raw_url` in offline state mode, enforcing policy and checkpoints.
@@ -612,6 +624,7 @@ impl CliRuntime {
             },
             checkpoint_grant,
             &tab.id,
+            &canonical,
             eff_action,
             &hash,
         )?;
@@ -647,7 +660,7 @@ impl CliRuntime {
             || binding.role.trim().eq_ignore_ascii_case("password")
         {
             return Err(CliError::PolicyDenied(
-                "typing into password inputs via external agents is hard-blocked".to_string(),
+                "clicking password inputs via external agents is hard-blocked".to_string(),
             ));
         }
         let tab = self
@@ -689,15 +702,14 @@ impl CliRuntime {
             },
             checkpoint_grant,
             &tab.id,
+            &tab.url,
             eff_action,
             &binding.dom_node_hash,
         )?;
-        Ok(serde_json::json!({
-            "ok": true,
-            "action": "click",
-            "tabId": tab.id,
-            "handle": handle,
-        }))
+        Err(CliError::MethodNotFound(
+            "click requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode validated policy and AX handle only"
+                .to_string(),
+        ))
     }
 
     /// Types text into an ephemeral AX handle in offline state mode with policy/checkpoint checks.
@@ -742,16 +754,14 @@ impl CliRuntime {
             },
             checkpoint_grant,
             &tab.id,
+            &tab.url,
             ActionKind::FormInput,
             &binding.dom_node_hash,
         )?;
-        Ok(serde_json::json!({
-            "ok": true,
-            "action": "type",
-            "tabId": tab.id,
-            "handle": handle,
-            "textLength": text.len(),
-        }))
+        Err(CliError::MethodNotFound(
+            "type requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode validated policy and AX handle only"
+                .to_string(),
+        ))
     }
 
     /// Tests Space Router URL routing rules with OAuth/SSO loop protection.

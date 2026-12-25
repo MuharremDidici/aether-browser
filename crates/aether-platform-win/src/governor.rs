@@ -57,12 +57,16 @@ impl PlatformResourceGovernor for WinResourceGovernor {
         }
         #[cfg(windows)]
         {
-            let job = win_gov::apply_job_memory_limit(pid, limit_mb)?;
             let mut guard = self
                 .jobs
                 .lock()
                 .map_err(|e| PlatformError::Internal(e.to_string()))?;
             guard.retain(|&existing_pid, _| win_gov::is_pid_alive(existing_pid));
+            if let Some(existing_job) = guard.get(&pid) {
+                // Reuse the existing Job Object instead of stacking unnamed Job Objects on repeated calls.
+                return win_gov::update_job_memory_limit(existing_job, limit_mb);
+            }
+            let job = win_gov::apply_job_memory_limit(pid, limit_mb)?;
             guard.insert(pid, job);
             Ok(())
         }
@@ -375,6 +379,11 @@ mod win_gov {
                 None => format!("SetPriorityClass failed with error {err}"),
             }));
         }
+        if let Some(qe) = qos_err {
+            return Err(PlatformError::Internal(format!(
+                "SetProcessInformation(ProcessPowerThrottling) failed with error {qe} (priority class updated)"
+            )));
+        }
         Ok(())
     }
 
@@ -408,32 +417,21 @@ mod win_gov {
         Ok(())
     }
 
-    pub fn apply_job_memory_limit(pid: u32, limit_mb: u64) -> Result<SendJobHandle, PlatformError> {
+    pub fn update_job_memory_limit(job: &SendJobHandle, limit_mb: u64) -> Result<(), PlatformError> {
         let limit_bytes_u64 = limit_mb.saturating_mul(1024 * 1024);
         let limit_bytes = usize::try_from(limit_bytes_u64).map_err(|_| {
             PlatformError::InvalidInput("memory limit exceeds platform pointer size".to_string())
         })?;
-
-        // SAFETY: Creates an unnamed Win32 Job Object owned exclusively by `SendJobHandle`.
-        let job_h = unsafe { CreateJobObjectW(null(), null()) };
-        if job_h.is_null() {
-            // SAFETY: Reads the calling thread's last Win32 error immediately after `CreateJobObjectW` failed.
-            let err = unsafe { GetLastError() };
-            return Err(PlatformError::Internal(format!(
-                "CreateJobObjectW failed with error {err}"
-            )));
-        }
-        let job_guard = SendJobHandle(job_h);
 
         // SAFETY: `JobObjectExtendedLimitInformation` is a plain-old-data `#[repr(C)]` struct where zero is valid.
         let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
         info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
         info.process_memory_limit = limit_bytes;
 
-        // SAFETY: `job_guard.0` is a valid Job Object handle and `info` matches the supplied byte length.
+        // SAFETY: `job.0` is a valid Job Object handle and `info` matches the supplied byte length.
         let ok = unsafe {
             SetInformationJobObject(
-                job_guard.0,
+                job.0,
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
                 (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
                 std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
@@ -446,6 +444,21 @@ mod win_gov {
                 "SetInformationJobObject failed with error {err}"
             )));
         }
+        Ok(())
+    }
+
+    pub fn apply_job_memory_limit(pid: u32, limit_mb: u64) -> Result<SendJobHandle, PlatformError> {
+        // SAFETY: Creates an unnamed Win32 Job Object owned exclusively by `SendJobHandle`.
+        let job_h = unsafe { CreateJobObjectW(null(), null()) };
+        if job_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `CreateJobObjectW` failed.
+            let err = unsafe { GetLastError() };
+            return Err(PlatformError::Internal(format!(
+                "CreateJobObjectW failed with error {err}"
+            )));
+        }
+        let job_guard = SendJobHandle(job_h);
+        update_job_memory_limit(&job_guard, limit_mb)?;
 
         // SAFETY: Requests quota + terminate rights for `pid`; non-null handle is closed by `HandleGuard`.
         let proc_h = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };

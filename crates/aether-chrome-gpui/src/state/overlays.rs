@@ -117,15 +117,16 @@ impl CheckpointModalState {
         self.dom_node_hash = dom_node_hash;
     }
 
-    /// Issues a single-use HMAC [`CheckpointGrant`] and closes the modal.
+    /// Issues a single-use origin-bound HMAC [`CheckpointGrant`] and closes the modal.
     pub fn approve(
         &mut self,
         authority: &CheckpointAuthority,
         now_unix: u64,
         ttl_secs: u64,
     ) -> CheckpointGrant {
-        let grant = authority.issue_grant(
+        let grant = authority.issue_grant_for_origin(
             &self.tab_id,
+            &self.origin,
             self.action_kind,
             self.dom_node_hash,
             now_unix,

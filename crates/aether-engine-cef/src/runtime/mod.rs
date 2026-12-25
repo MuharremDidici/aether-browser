@@ -133,7 +133,7 @@ impl CefRuntimeConfig {
     pub fn build_cef_settings(&self) -> Result<CefSettingsSpec, EngineError> {
         let profile = sanitize_path_segment(&self.profile_name, "profile_name")?;
         let profile_root = self.data_dir.join("profiles").join(profile);
-        let command_line_switches = self.build_command_line_args(None);
+        let command_line_switches = self.try_build_command_line_args(None)?;
         Ok(CefSettingsSpec {
             runtime_style: self.runtime_style,
             root_cache_path: profile_root.clone(),
@@ -151,8 +151,30 @@ impl CefRuntimeConfig {
         })
     }
 
-    /// Builds Chromium/CEF command-line arguments for `OnBeforeCommandLineProcessing`.
+    /// Validates container `proxy_policy` and builds Chromium/CEF command-line arguments
+    /// for `OnBeforeCommandLineProcessing`.
+    pub fn try_build_command_line_args(
+        &self,
+        container: Option<&ContainerSpec>,
+    ) -> Result<Vec<String>, EngineError> {
+        if let Some(spec) = container {
+            spec.proxy_policy.validate()?;
+        }
+        Ok(self.build_command_line_args_inner(container, true))
+    }
+
+    /// Builds Chromium/CEF command-line arguments for `OnBeforeCommandLineProcessing`,
+    /// omitting proxy flags if `container.proxy_policy.validate()` fails.
     pub fn build_command_line_args(&self, container: Option<&ContainerSpec>) -> Vec<String> {
+        let proxy_valid = container.is_none_or(|spec| spec.proxy_policy.validate().is_ok());
+        self.build_command_line_args_inner(container, proxy_valid)
+    }
+
+    fn build_command_line_args_inner(
+        &self,
+        container: Option<&ContainerSpec>,
+        emit_proxy: bool,
+    ) -> Vec<String> {
         let mut args = Vec::new();
         match self.runtime_style {
             CefRuntimeStyle::Chrome => {
@@ -186,20 +208,22 @@ impl CefRuntimeConfig {
                 args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
                 args.push("--enforce-webrtc-ip-permission-check".to_string());
             }
-            if let ContainerProxyPolicy::LoopbackHttp {
-                host,
-                port,
-                bypass_list,
-            } = &spec.proxy_policy
-            {
-                let formatted_host = if host.contains(':') && !host.starts_with('[') {
-                    format!("[{host}]")
-                } else {
-                    host.clone()
-                };
-                args.push(format!("--proxy-server=http://{formatted_host}:{port}"));
-                if !bypass_list.is_empty() {
-                    args.push(format!("--proxy-bypass-list={}", bypass_list.join(";")));
+            if emit_proxy {
+                if let ContainerProxyPolicy::LoopbackHttp {
+                    host,
+                    port,
+                    bypass_list,
+                } = &spec.proxy_policy
+                {
+                    let formatted_host = if host.contains(':') && !host.starts_with('[') {
+                        format!("[{host}]")
+                    } else {
+                        host.clone()
+                    };
+                    args.push(format!("--proxy-server=http://{formatted_host}:{port}"));
+                    if !bypass_list.is_empty() {
+                        args.push(format!("--proxy-bypass-list={}", bypass_list.join(";")));
+                    }
                 }
             }
         }

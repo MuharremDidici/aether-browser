@@ -55,11 +55,14 @@ impl CefNetworkInterceptor {
     }
 
     /// Evaluates a request and also returns any `$redirect` surrogate payload for CEF `ResourceHandler`.
+    /// Fails closed if the shield `RwLock` is poisoned.
     pub fn evaluate_cef(&self, request: &NetworkRequestContext) -> CefInterceptOutcome {
         let Ok(shield) = self.current_engine() else {
             return CefInterceptOutcome {
-                decision: NetworkInterceptDecision::Allow,
-                category: None,
+                decision: NetworkInterceptDecision::Block {
+                    rule: Some("shield-lock-poisoned".to_string()),
+                },
+                category: Some("internal-error".to_string()),
                 surrogate_mime: None,
                 surrogate_bytes: None,
             };
@@ -140,7 +143,7 @@ pub struct AntiFingerprintInjectionDescriptor {
 }
 
 /// Builds the anti-fingerprinting injection descriptor for `OnContextCreated`,
-/// returning `None` for privileged `aether://` or `chrome-extension://` frames.
+/// returning `None` for privileged internal schemes and `view-source:` frames.
 pub fn build_anti_fingerprint_payload(
     session_seed: u64,
     excluded_hosts: &[String],
@@ -150,8 +153,12 @@ pub fn build_anti_fingerprint_payload(
     let trimmed = frame_url.trim();
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("aether://")
+        || lower.starts_with("aether-chrome://")
+        || lower.starts_with("chrome://")
         || lower.starts_with("chrome-extension://")
+        || lower.starts_with("edge://")
         || lower.starts_with("devtools://")
+        || lower.starts_with("view-source:")
     {
         return None;
     }

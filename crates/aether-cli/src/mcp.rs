@@ -556,6 +556,32 @@ fn cli_error_to_jsonrpc(id: Value, err: CliError) -> JsonRpcResponse {
     }
 }
 
+/// Maximum permitted byte length for a single line-delimited JSON-RPC request on stdio (8 MiB).
+pub const MAX_MCP_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+
+fn read_bounded_stdio_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, CliError> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let n = reader
+        .take((max_bytes.saturating_add(1)) as u64)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| CliError::Io(e.to_string()))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(CliError::Io(format!(
+            "MCP JSON-RPC request exceeded maximum line size ({max_bytes} bytes)"
+        )));
+    }
+    let line = String::from_utf8(buf)
+        .map_err(|e| CliError::Io(format!("MCP JSON-RPC request is not valid UTF-8: {e}")))?;
+    Ok(Some(line))
+}
+
 /// Runs the line-delimited JSON-RPC 2.0 MCP server loop in offline mode.
 pub fn serve_stdio<R: BufRead, W: Write>(
     runtime: &mut CliRuntime,
@@ -570,11 +596,10 @@ pub fn serve_stdio<R: BufRead, W: Write>(
 pub fn serve_stdio_with_bridge<R: BufRead, W: Write>(
     runtime: &mut CliRuntime,
     bridge: Option<&BridgeClient>,
-    reader: R,
+    mut reader: R,
     mut writer: W,
 ) -> Result<(), CliError> {
-    for line_res in reader.lines() {
-        let line = line_res.map_err(|e| CliError::Io(e.to_string()))?;
+    while let Some(line) = read_bounded_stdio_line(&mut reader, MAX_MCP_REQUEST_BYTES)? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -593,11 +618,10 @@ pub fn serve_stdio_with_bridge<R: BufRead, W: Write>(
 pub fn serve_stdio_with_reloading_bridge<R: BufRead, W: Write>(
     runtime: &mut CliRuntime,
     mut bridge: Option<&mut BridgeClient>,
-    reader: R,
+    mut reader: R,
     mut writer: W,
 ) -> Result<(), CliError> {
-    for line_res in reader.lines() {
-        let line = line_res.map_err(|e| CliError::Io(e.to_string()))?;
+    while let Some(line) = read_bounded_stdio_line(&mut reader, MAX_MCP_REQUEST_BYTES)? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

@@ -344,11 +344,13 @@ impl PlatformTelemetry for LinuxTelemetry {
                             let candidate = GpuTelemetry {
                                 adapter_name: format!("DRM ({driver})"),
                                 vendor_id,
+                                // DRM fdinfo reports per-client VRAM allocation, not adapter total.
                                 vram_used_mb: parsed.vram_bytes / (1024 * 1024),
                                 vram_total_mb: 0,
-                                hardware_accelerated: true,
+                                hardware_accelerated: vendor_id != 0,
                                 zero_copy_scanout_active: false,
-                                driver_version: Some(driver),
+                                // DRM fdinfo reports the driver name, not a driver version string.
+                                driver_version: None,
                             };
                             let replace = best.as_ref().is_none_or(|prev| {
                                 candidate.vram_used_mb > prev.vram_used_mb
@@ -366,15 +368,9 @@ impl PlatformTelemetry for LinuxTelemetry {
             if let Some(found) = best {
                 return Ok(found);
             }
-            Ok(GpuTelemetry {
-                adapter_name: "Linux DRM/Mesa".to_string(),
-                vendor_id: 0,
-                vram_used_mb: 0,
-                vram_total_mb: 0,
-                hardware_accelerated: false,
-                zero_copy_scanout_active: false,
-                driver_version: None,
-            })
+            Err(PlatformError::Unsupported(
+                "no DRM fdinfo entries found for current process".to_string(),
+            ))
         }
         #[cfg(not(target_os = "linux"))]
         {

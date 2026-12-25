@@ -190,12 +190,19 @@ impl Win32DwmCompositor {
     }
 
     /// Applies a complete [`DwmWindowPolicy`] and returns an explicit error on invalid `HWND` or Win32 failure.
+    ///
+    /// Never caches `last_policy` or `last_margins` on failure. When blur/backdrop is disabled
+    /// after previously extending frame margins, resets margins to `(0, 0, 0, 0)` cleanly.
     pub fn apply_policy_checked(
         &mut self,
         hwnd_raw: isize,
         policy: DwmWindowPolicy,
     ) -> Result<(), NativeShellError> {
         win32_dwm::apply_policy(hwnd_raw, policy)?;
+        if !policy.blur_enabled && self.last_margins.is_some_and(|m| m != (0, 0, 0, 0)) {
+            win32_dwm::extend_frame(hwnd_raw, 0, 0, 0, 0)?;
+            self.last_margins = Some((0, 0, 0, 0));
+        }
         self.last_policy = Some(policy);
         self.applied_count += 1;
         Ok(())
@@ -248,7 +255,17 @@ mod win32_dwm {
 
     pub fn apply_policy(hwnd_raw: isize, policy: DwmWindowPolicy) -> Result<(), NativeShellError> {
         apply_dark_mode(hwnd_raw, policy.use_dark_mode)?;
-        let _ = apply_corner_style(hwnd_raw, policy.corner_style);
+        if let Err(err) = apply_corner_style(hwnd_raw, policy.corner_style) {
+            // Windows 10 returns E_INVALIDARG (0x80070057) for DWMWA_WINDOW_CORNER_PREFERENCE.
+            const E_INVALIDARG: i32 = -2147024809_i32;
+            match err {
+                NativeShellError::Win32CallFailed {
+                    hresult: E_INVALIDARG,
+                    ..
+                } => {}
+                other => return Err(other),
+            }
+        }
         apply_backdrop(hwnd_raw, policy.backdrop)?;
         Ok(())
     }
