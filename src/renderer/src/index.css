@@ -1861,6 +1861,15 @@ html.aether-private-mode .aether-stage-frame {
   border-color: var(--aether-border-strong);
 }
 
+.aether-group-card .aether-tab-row-active:not(.aether-tab-row-private) {
+  background-color: var(--aether-tonal-tile);
+  border-color: color-mix(in srgb, var(--aether-border-strong) 70%, transparent);
+}
+
+.aether-group-card .aether-tab-row-active:not(.aether-tab-row-private) .aether-tab-actions-fade {
+  --aether-tab-fade-bg: var(--aether-tonal-tile);
+}
+
 .aether-tab-row-private.aether-tab-row-active {
   background-color: var(--aether-private-bg-active);
   border-color: var(--aether-private-border);

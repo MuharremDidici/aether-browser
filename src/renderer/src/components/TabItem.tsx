@@ -557,7 +557,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     // Vertical variant
     const showGroupRail = Boolean(groupColorHex) && !inGroupContainer;
     const hasAccentPip = inGroupContainer
-      ? Boolean(isInSplit || isActive)
+      ? Boolean(isInSplit || (isActive && collapsed))
       : Boolean(
           showGroupRail ||
             islandColorHex ||

@@ -61,20 +61,18 @@ export function buildVerticalUnpinnedEntries(
   ungroupedDomains: string[]
 ): VerticalUnpinnedEntry[] {
   const entries: VerticalUnpinnedEntry[] = [];
-  const groupCounts = new Map<string, number>();
-  const groupPreviews = new Map<string, Tab[]>();
+  const groupMembersMap = new Map<string, Tab[]>();
   for (const tab of unpinnedTabs) {
     if (tab.groupId && groupMap.has(tab.groupId)) {
-      groupCounts.set(tab.groupId, (groupCounts.get(tab.groupId) ?? 0) + 1);
-      const preview = groupPreviews.get(tab.groupId);
-      if (!preview) {
-        groupPreviews.set(tab.groupId, [tab]);
-      } else if (preview.length < 3) {
-        preview.push(tab);
+      const members = groupMembersMap.get(tab.groupId);
+      if (members) {
+        members.push(tab);
+      } else {
+        groupMembersMap.set(tab.groupId, [tab]);
       }
     }
   }
-  const seenCollapsedGroups = new Set<string>();
+  const emittedGroupIds = new Set<string>();
   const hasFilter = Boolean(filter.trim());
 
   let i = 0;
@@ -83,37 +81,21 @@ export function buildVerticalUnpinnedEntries(
     if (!tab) break;
     if (tab.groupId && groupMap.has(tab.groupId)) {
       const grp = groupMap.get(tab.groupId)!;
-      let j = i + 1;
-      while (j < unpinnedTabs.length && unpinnedTabs[j]?.groupId === grp.id) {
-        j++;
-      }
-      const segmentTabs = unpinnedTabs.slice(i, j);
-      const totalCount = groupCounts.get(grp.id) ?? segmentTabs.length;
-      const isGroupCollapsed = grp.collapsed && !hasFilter;
-      if (isGroupCollapsed) {
-        if (!seenCollapsedGroups.has(grp.id)) {
-          seenCollapsedGroups.add(grp.id);
-          entries.push({
-            kind: 'group',
-            key: `v-grp-${grp.id}-${i}`,
-            group: grp,
-            tabs: segmentTabs,
-            previewTabs: groupPreviews.get(grp.id) ?? segmentTabs.slice(0, 3),
-            totalCount,
-            collapsed: true,
-          });
-        }
-      } else {
+      if (!emittedGroupIds.has(grp.id)) {
+        emittedGroupIds.add(grp.id);
+        const allMembersOfGroup = groupMembersMap.get(grp.id) ?? [tab];
+        const isGroupCollapsed = grp.collapsed && !hasFilter;
         entries.push({
           kind: 'group',
-          key: `v-grp-${grp.id}-${i}`,
+          key: `v-grp-${grp.id}`,
           group: grp,
-          tabs: segmentTabs,
-          totalCount,
-          collapsed: false,
+          tabs: allMembersOfGroup,
+          previewTabs: allMembersOfGroup.slice(0, 3),
+          totalCount: allMembersOfGroup.length,
+          collapsed: isGroupCollapsed,
         });
       }
-      i = j;
+      i++;
       continue;
     }
 
