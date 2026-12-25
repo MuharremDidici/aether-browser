@@ -71,10 +71,23 @@ where
     let mut cleanup_dir: Option<PathBuf> = None;
     let mut startup_urls = Vec::new();
 
+    let mut end_of_options = false;
     let mut i = 0usize;
     while i < raw_vec.len() {
         let arg = raw_vec[i].as_str();
         if arg.is_empty() {
+            i += 1;
+            continue;
+        }
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            i += 1;
+            continue;
+        }
+        if end_of_options {
+            if let Some(url) = resolve_startup_arg_to_url(arg) {
+                startup_urls.push(url);
+            }
             i += 1;
             continue;
         }
@@ -132,7 +145,7 @@ where
                     data_dir = Some(PathBuf::from(val));
                 }
             }
-            "--app" | "--pwa" | "--workspace" => {
+            "--profile" | "--user-data-dir" | "--app" | "--pwa" | "--workspace" => {
                 let _ = take_flag_value(&raw_vec, &mut i);
             }
             _ if lower.starts_with("--data-dir=") => {
@@ -197,17 +210,7 @@ fn is_safe_local_file_ext(path: &Path) -> bool {
         .unwrap_or_default();
     matches!(
         ext.as_str(),
-        "htm"
-            | "html"
-            | "shtml"
-            | "xhtml"
-            | "pdf"
-            | "svg"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "txt"
+        "htm" | "html" | "shtml" | "xhtml" | "pdf" | "png" | "jpg" | "jpeg" | "webp" | "txt"
     )
 }
 
@@ -279,12 +282,12 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
                     if !silent {
                         #[cfg(target_os = "windows")]
                         show_info_box(
-                            "Aether Browser Kurulumu Tamamlandı",
+                            "Aether Browser Installation Complete",
                             &format!(
-                                "Aether Browser Windows'a başarıyla kuruldu:\n{}\n\n\
-                                 • Başlat Menüsü ve Windows Arama'ya eklendi\n\
-                                 • Programlar (Kaldır) listesine kaydedildi\n\
-                                 • Varsayılan Web Tarayıcısı olarak seçilebilir",
+                                "Aether Browser has been installed on Windows:\n{}\n\n\
+                                 • Added to Start Menu and Windows Search\n\
+                                 • Registered in Installed Apps (Uninstall)\n\
+                                 • Available as a Default Web Browser",
                                 status.install_path
                             ),
                             false,
@@ -310,9 +313,9 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
                     if !silent {
                         #[cfg(target_os = "windows")]
                         show_info_box(
-                            "Aether Browser Kaldırıldı",
-                            "Aether Browser kısayolları ve Windows kayıtları kaldırıldı.\n\
-                             (Profil/yer imi verileriniz güvenlik için AppData içinde korunur.)",
+                            "Aether Browser Uninstalled",
+                            "Aether Browser shortcuts and Windows registry entries have been removed.\n\
+                             (Your profile and bookmark data remain preserved in AppData.)",
                             false,
                         );
                     }

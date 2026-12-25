@@ -86,6 +86,11 @@ fuzz_target!(|data: &[u8]| {
             is_suspended: false,
             media_paused: false,
             is_pip: false,
+            thumbnail_url: None,
+            pin_tier: "none".to_string(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
         Tab {
             id: "tab-priv".to_string(),
@@ -113,6 +118,11 @@ fuzz_target!(|data: &[u8]| {
             is_suspended: false,
             media_paused: false,
             is_pip: false,
+            thumbnail_url: None,
+            pin_tier: "none".to_string(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         },
     ];
     let bookmarks = vec![Bookmark {

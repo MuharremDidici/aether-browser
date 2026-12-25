@@ -23,6 +23,7 @@ param(
     [double]$MaxTotalWsMb = 475,
     [double]$MaxTotalPrivMb = 0,
     [switch]$KeepTempProfile,
+    [switch]$SkipSidebarProbe,
     [switch]$DryRun
 )
 
@@ -852,55 +853,110 @@ try {
     }
     Add-Check -Name 'window_resize_stability' -Passed $resizeOk -Detail "SetWindowPos(${targetResizeW}x${targetResizeH}) -> actual ${resizedW}x${resizedH}, visible=$stillVisible" -Metrics $Report.resize
 
-    # 3b. Optional UIA Sidebar bounds probe (Ctrl+B toggle)
+    # 3b. UIA Sidebar bounds probe (Ctrl+B toggle; fails closed unless -SkipSidebarProbe is passed)
     $sidebarResult = [ordered]@{
         probed = $false
+        skipped = [bool]$SkipSidebarProbe
         opened = $false
         widthPx = $null
         withinBounds = $null
         closedCleanly = $false
+        error = $null
+    }
+    if (-not $SkipSidebarProbe) {
+        try {
+            [void][AetherUiE2E.Win32]::BringToFront($Hwnd)
+            Start-Sleep -Milliseconds 150
+            [void][AetherUiE2E.Win32]::SendCtrlB()
+            Start-Sleep -Milliseconds 600
+            $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+            if ($null -ne $rootEl) {
+                $curRect = New-Object AetherUiE2E.RECT
+                [void][AetherUiE2E.Win32]::GetWindowRect($Hwnd, [ref]$curRect)
+                $allEls = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                $sidebarResult.probed = $true
+                foreach ($el in $allEls) {
+                    $sr = $el.Current.BoundingRectangle
+                    if ([double]::IsInfinity($sr.Width) -or [double]::IsInfinity($sr.Height) -or $sr.Width -le 0 -or $sr.Height -le 0) {
+                        continue
+                    }
+                    $swLogical = [math]::Round($sr.Width / $dpiScale, 1)
+                    $shLogical = [math]::Round($sr.Height / $dpiScale, 1)
+                    if ($sr.Top -gt ($curRect.Top + [int](45 * $dpiScale)) -and
+                        $swLogical -ge 200 -and $swLogical -le 700 -and
+                        $shLogical -ge 300 -and
+                        $sr.Right -ge ($curRect.Right - [int](100 * $dpiScale))) {
+                        $sidebarResult.opened = $true
+                        $sidebarResult.widthPx = $swLogical
+                        $sidebarResult.withinBounds = ($swLogical -ge 280 -and $swLogical -le 560)
+                        break
+                    }
+                }
+            }
+            [void][AetherUiE2E.Win32]::SendCtrlB()
+            Start-Sleep -Milliseconds 350
+            $sidebarResult.closedCleanly = [AetherUiE2E.Win32]::IsWindowVisible($Hwnd)
+        } catch {
+            $sidebarResult.error = $_.Exception.Message
+        }
+    }
+    $Report.sidebar = $sidebarResult
+    if ($SkipSidebarProbe) {
+        Add-Check -Name 'sidebar_bounds' -Passed $true -Detail "Sidebar probe explicitly skipped via -SkipSidebarProbe" -Metrics $sidebarResult
+    } elseif ($sidebarResult.opened) {
+        Add-Check -Name 'sidebar_bounds' -Passed ([bool]$sidebarResult.withinBounds -and $sidebarResult.closedCleanly) -Detail "Sidebar width=$($sidebarResult.widthPx)px (expected 280..560)" -Metrics $sidebarResult
+    } else {
+        $errSuffix = if ($sidebarResult.error) { " (error: $($sidebarResult.error))" } else { "" }
+        Add-Check -Name 'sidebar_bounds' -Passed $false -Detail "Ctrl+B sidebar did not open or UIA landmark was not exposed$errSuffix (pass -SkipSidebarProbe to opt out)" -Metrics $sidebarResult
+    }
+
+    # 3c. UIA Omnibox and Tab Creation control probe
+    $chromeControlsResult = [ordered]@{
+        probed = $false
+        omniboxFound = $false
+        omniboxName = $null
+        newTabFound = $false
+        newTabName = $null
+        error = $null
     }
     try {
-        [void][AetherUiE2E.Win32]::BringToFront($Hwnd)
-        Start-Sleep -Milliseconds 150
-        [void][AetherUiE2E.Win32]::SendCtrlB()
-        Start-Sleep -Milliseconds 600
-        $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
-        if ($null -ne $rootEl) {
-            $curRect = New-Object AetherUiE2E.RECT
-            [void][AetherUiE2E.Win32]::GetWindowRect($Hwnd, [ref]$curRect)
-            $allEls = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-            $sidebarResult.probed = $true
-            foreach ($el in $allEls) {
-                $sr = $el.Current.BoundingRectangle
-                if ([double]::IsInfinity($sr.Width) -or [double]::IsInfinity($sr.Height) -or $sr.Width -le 0 -or $sr.Height -le 0) {
+        $rootElControls = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+        if ($null -ne $rootElControls) {
+            $chromeRect = New-Object AetherUiE2E.RECT
+            [void][AetherUiE2E.Win32]::GetWindowRect($Hwnd, [ref]$chromeRect)
+            $chromeBandBottom = $chromeRect.Top + [int][math]::Round(140 * $dpiScale)
+            $elsControls = $rootElControls.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            $chromeControlsResult.probed = $true
+            foreach ($el in $elsControls) {
+                $er = $el.Current.BoundingRectangle
+                if ([double]::IsInfinity($er.Width) -or [double]::IsInfinity($er.Height) -or $er.Width -le 0 -or $er.Height -le 0) {
                     continue
                 }
-                $swLogical = [math]::Round($sr.Width / $dpiScale, 1)
-                $shLogical = [math]::Round($sr.Height / $dpiScale, 1)
-                if ($sr.Top -gt ($curRect.Top + [int](45 * $dpiScale)) -and
-                    $swLogical -ge 200 -and $swLogical -le 700 -and
-                    $shLogical -ge 300 -and
-                    $sr.Right -ge ($curRect.Right - [int](100 * $dpiScale))) {
-                    $sidebarResult.opened = $true
-                    $sidebarResult.widthPx = $swLogical
-                    $sidebarResult.withinBounds = ($swLogical -ge 280 -and $swLogical -le 560)
-                    break
+                if ($er.Top -gt $chromeBandBottom) {
+                    continue
+                }
+                $ct = $el.Current.ControlType
+                $nm = [string]$el.Current.Name
+                if (-not $chromeControlsResult.omniboxFound -and
+                    ($ct -eq [System.Windows.Automation.ControlType]::Edit -or $ct -eq [System.Windows.Automation.ControlType]::ComboBox) -and
+                    $nm -match '(?i)(search|url|omnibox|address|ara|suchen|rechercher|buscar)') {
+                    $chromeControlsResult.omniboxFound = $true
+                    $chromeControlsResult.omniboxName = $nm
+                }
+                if (-not $chromeControlsResult.newTabFound -and
+                    $ct -eq [System.Windows.Automation.ControlType]::Button -and
+                    $nm -match '(?i)(new\s*tab|yeni\s*sekme|neuer\s*tab|nouvel\s*onglet|nueva\s*pesta)') {
+                    $chromeControlsResult.newTabFound = $true
+                    $chromeControlsResult.newTabName = $nm
                 }
             }
         }
-        [void][AetherUiE2E.Win32]::SendCtrlB()
-        Start-Sleep -Milliseconds 350
-        $sidebarResult.closedCleanly = [AetherUiE2E.Win32]::IsWindowVisible($Hwnd)
     } catch {
-        # Sidebar UIA probe is non-fatal if UIA tree isn't exposed by WebView2 in environment
+        $chromeControlsResult.error = $_.Exception.Message
     }
-    $Report.sidebar = $sidebarResult
-    if ($sidebarResult.opened) {
-        Add-Check -Name 'sidebar_bounds' -Passed ([bool]$sidebarResult.withinBounds -and $sidebarResult.closedCleanly) -Detail "Sidebar width=$($sidebarResult.widthPx)px (expected 280..560)" -Metrics $sidebarResult
-    } else {
-        Add-Check -Name 'sidebar_bounds' -Passed $true -Detail "Sidebar UIA landmark not expanded/exposed; HWND remained responsive" -Metrics $sidebarResult
-    }
+    $Report.chromeControls = $chromeControlsResult
+    $controlsOk = $chromeControlsResult.omniboxFound -and $chromeControlsResult.newTabFound
+    Add-Check -Name 'chrome_omnibox_and_newtab_controls' -Passed $controlsOk -Detail "omniboxFound=$($chromeControlsResult.omniboxFound) ('$($chromeControlsResult.omniboxName)'), newTabFound=$($chromeControlsResult.newTabFound) ('$($chromeControlsResult.newTabName)')" -Metrics $chromeControlsResult
 
     # 4. Settled idle total working set & process count across parent + child WebView2 PIDs
     Start-Sleep -Milliseconds $SettleMs

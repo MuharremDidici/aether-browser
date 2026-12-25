@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.6.8). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
+        description: 'Release tag (e.g. v4.6.1). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
         required: false
         type: string
 
@@ -57,7 +57,12 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Verify version parity across package.json, Cargo.toml, constants.ts, aether-setup.iss, and tag
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-audit
+
+      - name: Verify version parity across package.json, Cargo.toml, constants.ts, aether-setup.iss, metainfo.xml, and tag
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -78,9 +83,14 @@ jobs:
             throw "Could not parse AppVersion in installer/aether-setup.iss"
           }
           $issVer = $Matches[1].Trim()
+          $metainfo = Get-Content installer/linux/org.aetherbrowser.Aether.metainfo.xml -Raw
+          if ($metainfo -notmatch '<release\s+version="([^"]+)"') {
+            throw "Could not parse release version in installer/linux/org.aetherbrowser.Aether.metainfo.xml"
+          }
+          $metaVer = $Matches[1].Trim()
 
-          if ($pkg -ne $cargoVer -or $pkg -ne $constVer -or $pkg -ne $issVer) {
-            throw "Version mismatch: package.json=$pkg, Cargo.toml=$cargoVer, constants.ts=$constVer, aether-setup.iss=$issVer"
+          if ($pkg -ne $cargoVer -or $pkg -ne $constVer -or $pkg -ne $issVer -or $pkg -ne $metaVer) {
+            throw "Version mismatch: package.json=$pkg, Cargo.toml=$cargoVer, constants.ts=$constVer, aether-setup.iss=$issVer, metainfo.xml=$metaVer"
           }
 
           $effectiveTag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
@@ -102,6 +112,13 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Audit production frontend dependencies
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Audit all frontend dependencies (advisory)
+        continue-on-error: true
+        run: pnpm audit --audit-level=high
+
       - name: Typecheck frontend & tests
         run: pnpm typecheck
 
@@ -114,13 +131,22 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
+      - name: Audit Rust dependencies
+        run: cargo audit
+
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
       - name: Run Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Derive Ed25519 release public key (optional)
+      - name: Require Ed25519 release signing seed for tagged releases
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && env.AETHER_RELEASE_ED25519_SEED == ''
+        shell: pwsh
+        run: |
+          throw "AETHER_RELEASE_ED25519_SEED secret is required for tagged releases (refusing to publish unsigned release)"
+
+      - name: Derive Ed25519 release public key
         if: env.AETHER_RELEASE_ED25519_SEED != ''
         shell: pwsh
         run: |
@@ -132,10 +158,11 @@ jobs:
           Write-Output "Embedded compile-time Ed25519 release public key: $pubkey"
 
       - name: Build native release binary
-        run: cargo build --release -p aether-app
+        run: cargo build --release -p aether-app --features require-release-signing
 
       - name: Azure Artifact Sign native binary (optional)
         if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        # TODO(release): Pin to verified 40-char commit SHA (repo renamed to azure/artifact-signing-action in v1/v2; verify input names before migrating).
         uses: azure/trusted-signing-action@v0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -243,9 +270,11 @@ jobs:
           )
 
           $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
-          $signWrapper = Join-Path $env:RUNNER_TEMP "aether-sign.cmd"
+          $azureMetaPath = Join-Path $env:RUNNER_TEMP "aether-azure-signing-metadata.json"
+          $useAzure = (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT))
+          $usePfx = (-not $useAzure) -and (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX))
           try {
-            if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX)) {
+            if ($useAzure -or $usePfx) {
               $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
                 Sort-Object FullName -Descending |
                 Select-Object -First 1
@@ -254,21 +283,48 @@ jobs:
                 if ($cmd) { $signtool = Get-Item $cmd.Source }
               }
               if (-not $signtool) {
-                throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
+                throw "signtool.exe not found on runner while signing is configured"
               }
+              $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
+            }
+
+            if ($useAzure) {
+              # Configure Inno SignTool via scripts/sign-azure.ps1 so SignedUninstaller=yes signs unins000.exe.
+              $dlibCandidates = @(
+                "$env:LOCALAPPDATA\Microsoft\MicrosoftTrustedSigningClientTools",
+                "$env:USERPROFILE\.nuget",
+                "$env:RUNNER_TEMP",
+                "$env:ProgramFiles\Microsoft"
+              ) | Where-Object { $_ -and (Test-Path $_) }
+              $dlib = $null
+              foreach ($root in $dlibCandidates) {
+                $dlib = Get-ChildItem -Path $root -Filter "Azure.CodeSigning.Dlib.dll" -Recurse -ErrorAction SilentlyContinue |
+                  Where-Object { $_.FullName -match '\\x64\\' } |
+                  Sort-Object FullName -Descending |
+                  Select-Object -First 1
+                if ($dlib) { break }
+              }
+              if (-not $dlib) {
+                throw "Azure.CodeSigning.Dlib.dll (x64) not found; cannot sign Inno Setup uninstaller via Azure Trusted Signing"
+              }
+              $meta = @{
+                Endpoint = $env:AZURE_TRUSTED_SIGNING_ENDPOINT
+                CodeSigningAccountName = $env:AZURE_TRUSTED_SIGNING_ACCOUNT
+                CertificateProfileName = $env:AZURE_TRUSTED_SIGNING_PROFILE
+              } | ConvertTo-Json
+              [IO.File]::WriteAllText($azureMetaPath, $meta, [Text.UTF8Encoding]::new($false))
+              $env:AETHER_AZURE_DLIB_PATH = $dlib.FullName
+              $env:AETHER_AZURE_METADATA_PATH = $azureMetaPath
+              $signScript = (Resolve-Path "scripts/sign-azure.ps1").Path
+              $isccArgs += "/DSignToolCmd=1"
+              $isccArgs += "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f"
+            } elseif ($usePfx) {
               $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
               [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-              $wrapperLines = @(
-                '@echo off',
-                'if defined WINDOWS_SIGN_PASSWORD (',
-                "  `"$($signtool.FullName)`" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f `"$pfxPath`" /p `"%WINDOWS_SIGN_PASSWORD%`" %1",
-                ') else (',
-                "  `"$($signtool.FullName)`" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f `"$pfxPath`" %1",
-                ')'
-              )
-              [IO.File]::WriteAllLines($signWrapper, $wrapperLines, [Text.UTF8Encoding]::new($false))
+              $env:AETHER_SIGN_PFX_PATH = $pfxPath
+              $signScript = (Resolve-Path "scripts/sign-pfx.ps1").Path
               $isccArgs += "/DSignToolCmd=1"
-              $isccArgs += "/Saether_sign=`"$signWrapper`" `$f"
+              $isccArgs += "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f"
             }
 
             $isccArgs += "installer\aether-setup.iss"
@@ -278,7 +334,11 @@ jobs:
             }
           } finally {
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
-            Remove-Item $signWrapper -Force -ErrorAction SilentlyContinue
+            Remove-Item $azureMetaPath -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_SIGN_PFX_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_AZURE_DLIB_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_AZURE_METADATA_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_SIGNTOOL_PATH -ErrorAction SilentlyContinue
           }
 
           foreach ($artifact in @($portablePath, $setupPath)) {
@@ -298,6 +358,7 @@ jobs:
 
       - name: Azure Artifact Sign release executables (optional)
         if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        # TODO(release): Pin to verified 40-char commit SHA (repo renamed to azure/artifact-signing-action in v1/v2; verify input names before migrating).
         uses: azure/trusted-signing-action@v0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}

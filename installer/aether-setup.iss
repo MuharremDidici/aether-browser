@@ -111,15 +111,15 @@ Root: HKA; Subkey: "Software\Clients\StartMenuInternet\AetherBrowser\Capabilitie
 ; Split ProgIDs for http/https/HTML, PDF, and WebP
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocHTML}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppAssocHTMLDesc}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocHTML}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKA; Subkey: "Software\Classes\{#MyAppAssocHTML}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#MyAppAssocHTML}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" -- ""%1"""
 
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocPDF}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppAssocPDFDesc}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocPDF}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKA; Subkey: "Software\Classes\{#MyAppAssocPDF}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#MyAppAssocPDF}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" -- ""%1"""
 
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocWEBP}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppAssocWEBPDesc}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyAppAssocWEBP}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKA; Subkey: "Software\Classes\{#MyAppAssocWEBP}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#MyAppAssocWEBP}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" -- ""%1"""
 
 ; OpenWithProgids registration for "Open with" menu integration
 Root: HKA; Subkey: "Software\Classes\.htm\OpenWithProgids"; ValueType: none; ValueName: "{#MyAppAssocHTML}"; Flags: uninsdeletevalue

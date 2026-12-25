@@ -9,6 +9,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const TOKENS_PATH = path.join(REPO_ROOT, 'src/shared/design-tokens.json');
 const INDEX_CSS_PATH = path.join(REPO_ROOT, 'src/renderer/src/index.css');
 const GENERATED_TS_PATH = path.join(REPO_ROOT, 'src/shared/generatedTokens.ts');
+const SHELL_LAYOUT_RS_PATH = path.join(REPO_ROOT, 'crates/aether-shell-native/src/layout/mod.rs');
 
 const START_MARKER = '/* @aether-tokens:start */';
 const END_MARKER = '/* @aether-tokens:end */';
@@ -270,8 +271,19 @@ function main() {
     const stale = [];
     if (currentCss !== expectedCss) stale.push('src/renderer/src/index.css');
     if (currentTs !== expectedTs) stale.push('src/shared/generatedTokens.ts');
+    const shellLayoutRs = normalizeEol(fs.readFileSync(SHELL_LAYOUT_RS_PATH, 'utf8'));
+    const compactTitlebarMatch = shellLayoutRs.match(
+      /pub\s+const\s+CLASSIC_COMPACT_TITLEBAR_HEIGHT\s*:\s*f32\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;/
+    );
+    if (!compactTitlebarMatch) {
+      stale.push('crates/aether-shell-native/src/layout/mod.rs (missing CLASSIC_COMPACT_TITLEBAR_HEIGHT)');
+    } else if (Number(compactTitlebarMatch[1]) !== Number(tokens.layout.classicCompactTitlebarHeight)) {
+      stale.push(
+        `crates/aether-shell-native/src/layout/mod.rs (CLASSIC_COMPACT_TITLEBAR_HEIGHT=${compactTitlebarMatch[1]} != design-tokens.json classicCompactTitlebarHeight=${tokens.layout.classicCompactTitlebarHeight})`
+      );
+    }
     if (stale.length > 0) {
-      console.error(`Design token artifacts are out of sync: ${stale.join(', ')}. Run \`npm run tokens:sync\`.`);
+      console.error(`Design token artifacts are out of sync: ${stale.join(', ')}. Run \`pnpm run tokens:sync\`.`);
       process.exit(1);
     }
     console.log('Design tokens are in sync.');

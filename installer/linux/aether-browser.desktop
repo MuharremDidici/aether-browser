@@ -1,22 +1,11 @@
 [Desktop Entry]
 Version=1.0
-Name=Aether Browser
-GenericName=Web Browser
-Comment=Zero-bloat modular Rust browser with Spaces, Shield, Tor/DPI Tunnel, and Pilot AI
-Exec=aether-browser %U
-Terminal=false
+Name=Aether CLI
+GenericName=Browser Companion CLI
+Comment=Headless automation and inspection CLI for Aether Browser (Linux GUI binary not yet packaged)
+Exec=aether %U
+Terminal=true
 Type=Application
 Icon=org.aetherbrowser.Aether
-Categories=Network;WebBrowser;
-MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
-StartupNotify=true
-StartupWMClass=aether-browser
-Actions=new-window;new-private-window;
-
-[Desktop Action new-window]
-Name=New Window
-Exec=aether-browser --new-window
-
-[Desktop Action new-private-window]
-Name=New Private Window
-Exec=aether-browser --private
+Categories=Network;Utility;
+StartupNotify=false

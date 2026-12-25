@@ -1,43 +1,55 @@
+# Flatpak manifest for the Linux `aether` CLI binary (`aether-cli`).
+# Note: The desktop GUI binary (`aether-browser`) currently targets Windows x64; this
+# manifest packages `aether` honestly without creating a misleading `aether-browser` symlink.
+#
+# Offline Cargo builds inside flatpak-builder require vendored crates placed at
+# `vendor/` plus a `.cargo/config.toml` pointing `CARGO_HOME` to `/run/build/aether/cargo`:
+#   cargo vendor --locked vendor
+#   mkdir -p .cargo && cargo vendor --locked vendor > .cargo/config.toml
+# Or generate `cargo-sources.json` via `flatpak-cargo-generator.py Cargo.lock` and add it to `sources`.
 app-id: org.aetherbrowser.Aether
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: aether-browser
+command: aether
 separate-locales: false
 
 finish-args:
-  - --share=ipc
   - --share=network
-  - --socket=wayland
-  - --socket=fallback-x11
-  - --socket=pulseaudio
-  - --device=dri
-  - --talk-name=org.freedesktop.secrets
-  - --talk-name=org.freedesktop.Notifications
-  - --talk-name=org.freedesktop.ScreenSaver
   - --filesystem=xdg-download
   - --env=PATH=/app/bin:/usr/bin:/usr/lib/sdk/rust-stable/bin
 
 modules:
+  # zypak is only required when packaging a Chromium/CEF GUI binary on Linux; kept pinned for future CEF builds.
   - name: zypak
     sources:
       - type: git
         url: https://github.com/refi64/zypak.git
         tag: v2024.01.17
+        # Verify commit SHA against upstream tag before release builds (web-sourced).
+        commit: ded79a2f8a509adc21834b95a9892073d4a91fdc
 
-  - name: aether-browser
+  - name: aether-cli
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
-        CARGO_HOME: /run/build/aether-browser/cargo
+        CARGO_HOME: /run/build/aether-cli/cargo
     build-commands:
-      - cargo build --release --offline -p aether-cli
+      - |
+        if [ -f cargo/config.toml ] && [ -z "${CARGO_NET_OFFLINE:-}" ]; then
+          export CARGO_HOME=/run/build/aether-cli/cargo
+        fi
+        cargo build --release --offline -p aether-cli
       - install -Dm755 target/release/aether /app/bin/aether
+      - install -Dm644 assets/aether-icon.png /app/share/icons/hicolor/512x512/apps/org.aetherbrowser.Aether.png
       - install -Dm644 installer/linux/aether-browser.desktop /app/share/applications/org.aetherbrowser.Aether.desktop
       - install -Dm644 installer/linux/org.aetherbrowser.Aether.metainfo.xml /app/share/metainfo/org.aetherbrowser.Aether.metainfo.xml
     sources:
       - type: dir
         path: ../..
+      # To build completely offline without a pre-populated `vendor/` directory,
+      # generate cargo-sources.json with flatpak-cargo-generator.py and uncomment:
+      # - cargo-sources.json
