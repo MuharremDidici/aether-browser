@@ -118,12 +118,12 @@ aether-browser/
 │   └── aether-chrome-gpui/                   # [EXCLUDED, edition 2024] Standalone experimental GPUI outer chrome prototype
 ├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER)
 ├── installer/linux/                          # Experimental AppImage/Flatpak packaging scripts & desktop/metainfo
-├── fuzz/                                     # 4 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope)
+├── fuzz/                                     # 8 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
 ├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
 ├── src/
 │   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.1)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
-├── tests/                                    # 68 Vitest test files (529 passed, 2 skipped)
+├── tests/                                    # 68 Vitest test files (532 passed, 2 skipped)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
 

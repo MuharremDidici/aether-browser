@@ -429,9 +429,14 @@ impl BrowserEngine {
                             }
                         }
                         if changed {
-                            let _ = self
+                            if let Err(err) = self
                                 .storage_lock()
-                                .save_workspaces(self.tab_state.workspaces.clone());
+                                .save_workspaces(self.tab_state.workspaces.clone())
+                            {
+                                eprintln!(
+                                    "[aether-workspaces] warning: failed to persist workspaces: {err}"
+                                );
+                            }
                             self.emit_workspaces_updated();
                             let _ = self
                                 .proxy
@@ -478,9 +483,14 @@ impl BrowserEngine {
                             }
                         }
                         if changed {
-                            let _ = self
+                            if let Err(err) = self
                                 .storage_lock()
-                                .save_workspaces(self.tab_state.workspaces.clone());
+                                .save_workspaces(self.tab_state.workspaces.clone())
+                            {
+                                eprintln!(
+                                    "[aether-workspaces] warning: failed to persist workspaces: {err}"
+                                );
+                            }
                             self.emit_workspaces_updated();
                             let _ = self
                                 .proxy

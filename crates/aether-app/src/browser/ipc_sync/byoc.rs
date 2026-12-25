@@ -266,6 +266,11 @@ fn validate_byoc_folder_path(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn byoc_dpapi_entropy(data_dir: &Path, namespace_id: &str) -> Vec<u8> {
+    let dir_norm = data_dir.to_string_lossy().to_ascii_lowercase();
+    format!("aether-sync:byoc-replica-v2:{dir_norm}:{namespace_id}").into_bytes()
+}
+
 pub(super) fn load_or_init_byoc_replica(
     data_dir: &Path,
     namespace_id: &str,
@@ -277,6 +282,20 @@ pub(super) fn load_or_init_byoc_replica(
         if let Some(b64_payload) = trimmed.strip_prefix(SYNC_BYOC_MAGIC_PREFIX) {
             if let Ok(sealed_bytes) = B64.decode(b64_payload.trim()) {
                 if let Ok(sealed_str) = std::str::from_utf8(&sealed_bytes) {
+                    let scoped_entropy = byoc_dpapi_entropy(data_dir, namespace_id);
+                    if let Ok(plain_bytes) =
+                        decrypt_secret_bytes_with_entropy(sealed_str, &scoped_entropy)
+                            .map(Zeroizing::new)
+                    {
+                        if let Ok(existing) =
+                            serde_json::from_slice::<SyncV2ReplicaState>(&plain_bytes)
+                        {
+                            if existing.namespace_id == namespace_id {
+                                return Ok(existing);
+                            }
+                        }
+                    }
+                    // Transparent migration from legacy static-entropy DPAPI envelope.
                     if let Ok(plain_bytes) =
                         decrypt_secret_bytes_with_entropy(sealed_str, SYNC_BYOC_DPAPI_ENTROPY)
                             .map(Zeroizing::new)
@@ -285,6 +304,7 @@ pub(super) fn load_or_init_byoc_replica(
                             serde_json::from_slice::<SyncV2ReplicaState>(&plain_bytes)
                         {
                             if existing.namespace_id == namespace_id {
+                                let _ = save_byoc_replica(data_dir, &existing);
                                 return Ok(existing);
                             }
                         }
@@ -313,10 +333,8 @@ pub(super) fn save_byoc_replica(
         serde_json::to_vec_pretty(replica)
             .map_err(|e| format!("Failed to serialize BYOC replica state: {e}"))?,
     );
-    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(
-        &json_bytes,
-        SYNC_BYOC_DPAPI_ENTROPY,
-    )?);
+    let entropy = byoc_dpapi_entropy(data_dir, &replica.namespace_id);
+    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(&json_bytes, &entropy)?);
     let payload = Zeroizing::new(format!(
         "{SYNC_BYOC_MAGIC_PREFIX}{}",
         B64.encode(sealed.as_bytes())

@@ -501,7 +501,7 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
 | `pnpm run tokens:check` | Tasarım token senkronizasyonu | **exit `0`** |
 | `pnpm run typecheck` (4 tsconfig) | Web, Test, Node, `workers/sync-relay` | **exit `0`** |
 | Vite üretim derlemesi (`build:renderer`) | Renderer paketi | **`0` uyarı** |
-| Test paketi (`pnpm run test`) | Tüm Vitest dosyaları | **`68/68` dosya · `529` geçti, `2` atlandı** *(v4.6.1 Wave 3 QA)* |
+| Test paketi (`pnpm run test`) | Tüm Vitest dosyaları | **`68/68` dosya · `532` geçti, `2` atlandı** *(v4.6.1 master)* |
 
 ### 9.4 Görsel Doğrulama ve Ortam Notları
 

@@ -29,7 +29,7 @@
 | **Frontend Test Suite (`pnpm run test` / `test:build`)** | **532 passed**, `2` skipped across **68** Vitest files · **`test:build`: `3/3` passed (`0` skipped)** |
 | **Sync-Relay Worker (`sync_relay.test.mjs`)** | **9 passed**, `0` failed |
 | **Static Checks** | `pnpm run tokens:check`, `pnpm run build:renderer`, `pnpm run typecheck` (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) — exit `0` |
-| **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`542` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
+| **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`543` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
 | **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` (118 pruned dead keys absent) |
 
 *(For historical Windows 11 single-engine profiling methodology and resource governance notes, see [PERFORMANCE.md](PERFORMANCE.md).)*

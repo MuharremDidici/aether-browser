@@ -906,7 +906,9 @@ pub(crate) fn switch_mode_off_lock(
                 Ok(())
             }
             crate::vault_hello::PROTECTION_MODE_DEVICE_HELLO => {
-                let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                let verify = verify_os_opt
+                    .take()
+                    .ok_or_else(|| "Identity verification callback is unavailable.".to_string())?;
                 if verify() != crate::vault_hello::HelloVerificationOutcome::Verified {
                     return Err("Windows Hello verification failed or is unavailable.".to_string());
                 }
@@ -945,7 +947,9 @@ pub(crate) fn switch_mode_off_lock(
                 );
                 let mut verified_once = false;
                 if must_verify_leave {
-                    let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                    let verify = verify_os_opt.take().ok_or_else(|| {
+                        "Identity verification callback is unavailable.".to_string()
+                    })?;
                     if verify() != crate::vault_hello::HelloVerificationOutcome::Verified {
                         return Err(
                             "Identity verification required to switch away from device-seamless mode."
@@ -965,7 +969,9 @@ pub(crate) fn switch_mode_off_lock(
                     if verified_once {
                         true
                     } else {
-                        let verify = verify_os_opt.take().expect("verify_os unused in arm");
+                        let verify = verify_os_opt.take().ok_or_else(|| {
+                            "Identity verification callback is unavailable.".to_string()
+                        })?;
                         verify() == crate::vault_hello::HelloVerificationOutcome::Verified
                     }
                 } else {

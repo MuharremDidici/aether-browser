@@ -37,7 +37,7 @@ impl BrowserEngine {
             "vault:change-master-password" => Some(self.handle_vault_change_password_deferred(msg)),
             "vault:hello-status" => Some(self.handle_vault_hello_status_deferred(msg)),
             "vault:hello-enable" => Some(self.handle_vault_hello_enable_deferred(msg)),
-            "vault:unlock-hello" | "vault:unlock-with-hello" => {
+            "vault:unlock-hello" => {
                 Some(self.handle_vault_unlock_hello_deferred(msg))
             }
             "vault:check-breaches" => Some(self.handle_vault_check_breaches_deferred(msg)),

@@ -353,9 +353,12 @@ impl BrowserEngine {
         ws.locked_by_biometric = false;
         record_biometric_unlocked_at(self.window_id, ws_id, Instant::now());
         let updated = ws.clone();
-        let _ = self
+        if let Err(err) = self
             .storage_lock()
-            .save_workspaces(self.tab_state.workspaces.clone());
+            .save_workspaces(self.tab_state.workspaces.clone())
+        {
+            eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+        }
         self.layout_webviews(window);
         self.emit_and_broadcast_workspaces_updated(None);
         self.emit_tabs_now();
@@ -425,9 +428,14 @@ impl BrowserEngine {
                             ws.route_mode = mode.as_str().to_string();
                         }
                         let updated = ws.clone();
-                        let _ = self
+                        if let Err(err) = self
                             .storage_lock()
-                            .save_workspaces(self.tab_state.workspaces.clone());
+                            .save_workspaces(self.tab_state.workspaces.clone())
+                        {
+                            eprintln!(
+                                "[aether-workspaces] warning: failed to persist workspaces: {err}"
+                            );
+                        }
                         if route_mode.is_some() {
                             let (mode, port) = self.current_tunnel_mode_and_port();
                             self.set_effective_proxy_port(port);
@@ -469,9 +477,12 @@ impl BrowserEngine {
                 ws.locked_by_biometric = true;
                 clear_biometric_unlock_time(&ws_id);
                 let updated = ws.clone();
-                let _ = self
+                if let Err(err) = self
                     .storage_lock()
-                    .save_workspaces(self.tab_state.workspaces.clone());
+                    .save_workspaces(self.tab_state.workspaces.clone())
+                {
+                    eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+                }
                 self.layout_webviews(window);
                 self.emit_and_broadcast_workspaces_updated(None);
                 self.emit_tabs_now();
@@ -538,9 +549,12 @@ impl BrowserEngine {
             }
         }
         if locked_any {
-            let _ = self
+            if let Err(err) = self
                 .storage_lock()
-                .save_workspaces(self.tab_state.workspaces.clone());
+                .save_workspaces(self.tab_state.workspaces.clone())
+            {
+                eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+            }
             self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();
@@ -572,9 +586,12 @@ impl BrowserEngine {
             }
         }
         if locked_any {
-            let _ = self
+            if let Err(err) = self
                 .storage_lock()
-                .save_workspaces(self.tab_state.workspaces.clone());
+                .save_workspaces(self.tab_state.workspaces.clone())
+            {
+                eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+            }
             self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();

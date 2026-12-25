@@ -428,8 +428,12 @@ impl StorageManager {
                 }
             }
             next_ws.sort_by(|a, b| a.id.cmp(&b.id));
-            counts.workspaces = next_ws.len();
-            let _ = self.save_workspaces(next_ws);
+            let saved_len = next_ws.len();
+            if let Err(err) = self.save_workspaces(next_ws) {
+                eprintln!("[aether-sync] warning: failed to persist reconciled workspaces: {err}");
+            } else {
+                counts.workspaces = saved_len;
+            }
         }
 
         if collections.settings {

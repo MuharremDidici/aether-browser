@@ -611,7 +611,7 @@ impl BrowserEngine {
                 }
                 Ok(Value::Null)
             }
-            "window:fullscreen-toggle" | "window:toggle-fullscreen" => {
+            "window:fullscreen-toggle" => {
                 self.toggle_fullscreen(window);
                 Ok(json!(self.window_state(window)))
             }

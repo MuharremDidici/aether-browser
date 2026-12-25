@@ -86,12 +86,7 @@ const NATIVE_TRANSPORT_PATH = path.resolve(
 
 const ALLOWED_RUST_INVOKE_ALIASES = new Set([
   'window:maximize',
-  'window:toggle-fullscreen',
   'vault:fill',
-  'vault:update',
-  'vault:unlock-with-hello',
-  'tab:reopen-in-workspace',
-  'security:clear-browsing-data',
 ]);
 
 const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>();

@@ -64,7 +64,7 @@ impl BrowserEngine {
         window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
-            "tab:move-to-workspace" | "tab:reopen-in-workspace" => {
+            "tab:move-to-workspace" => {
                 let (id, ws_id) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                     (
                         obj.get("tabId")
@@ -130,7 +130,10 @@ impl BrowserEngine {
                 self.tab_state.workspaces.push(ws.clone());
                 let _ = self
                     .storage_lock()
-                    .save_workspaces(self.tab_state.workspaces.clone());
+                    .save_workspaces(self.tab_state.workspaces.clone())
+                    .map_err(|err| {
+                        eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+                    });
                 self.emit_and_broadcast_workspaces_updated(None);
                 Ok(json!(ws))
             }
@@ -249,7 +252,10 @@ impl BrowserEngine {
                 if updated.is_some() {
                     let _ = self
                         .storage_lock()
-                        .save_workspaces(self.tab_state.workspaces.clone());
+                        .save_workspaces(self.tab_state.workspaces.clone())
+                        .map_err(|err| {
+                            eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+                        });
                     let effective = self.effective_theme_for_workspace(&id);
                     for tab in &self.tabs {
                         if tab.workspace_id == id {
@@ -410,8 +416,12 @@ impl BrowserEngine {
         self.purge_private_downloads_if_empty();
         {
             let mut storage = self.storage_lock();
-            let _ = storage.save_workspaces(self.tab_state.workspaces.clone());
-            let _ = storage.save_tab_groups(self.tab_state.tab_groups.clone());
+            if let Err(err) = storage.save_workspaces(self.tab_state.workspaces.clone()) {
+                eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+            }
+            if let Err(err) = storage.save_tab_groups(self.tab_state.tab_groups.clone()) {
+                eprintln!("[aether-workspaces] warning: failed to persist tab groups: {err}");
+            }
         }
 
         if self.tab_state.active_workspace_id == ws_id {

@@ -2,7 +2,7 @@
 
 **A privacy-focused, low-overhead native desktop web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / Fast-DPI / Arti Tor `.onion` v3 & per-workspace lanes)**, **pure-Rust Vault v4 (Passwords, TOTP, Cards, Addresses, Passkeys, SSH Keys & Workspace API/Env Secrets + TPM-CNG Windows Hello)**, **multi-tier E2EE Sync**, **dual-posture Aether Pilot + local Named Pipe MCP Bridge**, and a **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **Verified on `master` (Wave 4.5 Closure, `v4.6.1`):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`, edition 2024) · **`cargo check --offline --workspace --tests` & `cargo clippy --offline --workspace --all-targets -- -W clippy::all`: `0` errors, `0` warnings** · **`cargo test --offline --workspace`: `1,010` passed, `0` failed, `3` ignored (`45` suites; `aether-app` bin: `542` passed, `3` ignored)** · **`pnpm run tokens:check` & `pnpm run typecheck` clean** (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) · **`pnpm run test`: `532` passed, `2` skipped (`534` total across `68` Vitest files)** · **`pnpm run test:build`: `3/3` passed (`0` skipped)** · **`node --test workers/sync-relay/tests/sync_relay.test.mjs`: `9/9` passed** · **`8` locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity verified by `tests/i18n-parity.test.ts` · **`8` fuzz targets** (`fuzz/Cargo.lock`, 542 packages; compiles on Linux/clang libFuzzer — host MinGW `g++.exe` cannot compile `libfuzzer-sys@0.4.13` `FuzzerExtFunctionsWindows.cpp`).
+> **Verified on `master` (Wave 4.5 Closure, `v4.6.1`):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`, edition 2024) · **`cargo check --offline --workspace --tests` & `cargo clippy --offline --workspace --all-targets -- -W clippy::all`: `0` errors, `0` warnings** · **`cargo test --offline --workspace`: `1,010` passed, `0` failed, `3` ignored (`45` suites; `aether-app` bin: `542` passed, `3` ignored)** · **`pnpm run tokens:check` & `pnpm run typecheck` clean** (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) · **`pnpm run test`: `532` passed, `2` skipped (`534` total across `68` Vitest files)** · **`pnpm run test:build`: `3/3` passed (`0` skipped)** · **`node --test workers/sync-relay/tests/sync_relay.test.mjs`: `9/9` passed** · **`8` locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity verified by `tests/i18n-parity.test.ts` · **`8` fuzz targets** (`fuzz/Cargo.lock`, 543 packages; compiles on Linux/clang libFuzzer — host MinGW `g++.exe` cannot compile `libfuzzer-sys@0.4.13` `FuzzerExtFunctionsWindows.cpp`).
 
 ---
 
@@ -126,10 +126,10 @@ aether-browser/
 │   └── aether-chrome-gpui/              # [EXCLUDED from default workspace, edition 2024] Standalone experimental GPUI chrome prototype
 ├── workers/sync-relay/                  # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER fail-closed secret)
 ├── installer/linux/                     # Experimental AppImage build script, Flatpak manifest, desktop & metainfo files
-├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope)
+├── fuzz/                                # 8 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
 ├── scripts/                             # ui-e2e-gate.ps1 & sign-release-ed25519.mjs
 ├── src/                                 # Shared TS/IPC contracts + React 19 + Vite 6 + Tailwind Chrome UI (8 locales)
-├── tests/                               # 68 Vitest test files (529 passed, 2 skipped build-audit tests)
+├── tests/                               # 68 Vitest test files (532 passed, 2 skipped build-audit tests)
 └── docs/                                # PRD, Architecture, Security, Performance & milestone PRDs
 ```
 
@@ -146,11 +146,11 @@ aether-browser/
 pnpm install
 pnpm build:renderer
 
-# 2. Typecheck & run Vitest (68 files / 529 passed, 2 build-audit skipped opt-in via test:build)
+# 2. Typecheck & run Vitest (68 files / 532 passed, 2 build-audit skipped opt-in via test:build)
 pnpm run typecheck
 pnpm test
 
-# 3. Format, strict Clippy & Rust workspace tests (14 active crates; run post-merge for full counts)
+# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 1,010 passed, 0 failed, 3 ignored)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

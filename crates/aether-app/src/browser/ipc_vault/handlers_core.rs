@@ -414,7 +414,7 @@ impl BrowserEngine {
                 let vault = self.runtime.vault.clone();
                 get_entry_with_verifier(&vault, &profile_dir, &id, || default_os_verify(true))
             }
-            "vault:save" | "vault:update" => self.handle_vault_save_entry_ipc(args),
+            "vault:save" => self.handle_vault_save_entry_ipc(args),
             "vault:delete" => {
                 self.check_vault_auto_lock();
                 let id = arg_str(args, 0);
