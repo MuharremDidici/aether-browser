@@ -1,12 +1,13 @@
 [advisories]
-# Transitive upstream advisories without compatible non-breaking upgrades on Windows:
+# Transitive upstream advisories without compatible non-breaking upgrades:
 ignore = [
-    # rsa 0.9.10 (Marvin Attack timing sidechannel) via arti-client 0.49.0 -> tor-llcrypto / ssh-key-fork-arti; no >= 0.10 release compatible with arti 0.49.
+    # rsa 0.9.10 (Marvin Attack timing sidechannel) pulled by aether-core optional feature `extensions-pkg`,
+    # aether-engine-cef (direct dep), and arti-client 0.49.0 -> tor-llcrypto / tor-key-forge / ssh-key-fork-arti.
+    # No >= 0.10 release is currently compatible with upstream crates.
     "RUSTSEC-2023-0071",
-    # crypto-bigint 0.5.5 via elliptic-curve 0.13.8 (arti-client 0.49.0); non-Windows/upstream dependency without compatible 0.7 upgrade.
+    # crypto-bigint 0.5.5 via elliptic-curve 0.13.8 (p256 0.13 / arti-client 0.49.0);
+    # upstream dependency without compatible 0.7 upgrade.
     "RUSTSEC-2026-0387",
-    # glib 0.18.5 Linux-only GTK/WebKit2GTK transitive dependency via wry 0.50.5 / tao 0.32.8; unused on Windows x64 builds.
+    # glib 0.18.5 Linux-only GTK transitive dependency via tao 0.32.8; unused on Windows x64 builds.
     "RUSTSEC-2024-0429",
-    # rand 0.7.3 Linux-only / proc-macro build-time dependency via wry 0.50.5 -> kuchikiki -> selectors 0.22.0 -> phf 0.8.0.
-    "RUSTSEC-2026-0097",
 ]

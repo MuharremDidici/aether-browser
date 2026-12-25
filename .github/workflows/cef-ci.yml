@@ -55,14 +55,16 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Cache CEF binary distribution
-        uses: actions/cache@v4
+        # Verify pinned SHA against upstream tag before push (web-sourced).
+        uses: actions/cache@d4323d4df104b026c6a166049fb557cb5d0bedfc # v4.2.0
         with:
           path: ${{ runner.temp }}/aether-cef-cache
           key: cef-158.0.7-${{ matrix.os }}
 
       - name: Setup MSVC & Ninja (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        # Verify pinned SHA against upstream tag before push (web-sourced).
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: Install Ninja, CMake & CEF system libraries (Ubuntu)
         if: runner.os == 'Linux'

@@ -17,6 +17,7 @@ concurrency:
 jobs:
   verify:
     name: Build, Typecheck, Test & Clippy (Windows x64)
+    # Note: crates/aether-chrome-gpui is archived and excluded via Cargo.toml `[workspace].exclude`.
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -56,20 +57,32 @@ jobs:
         continue-on-error: true
         run: pnpm audit --audit-level=high
 
+      - name: Check design token sync
+        run: pnpm run tokens:check
+
       - name: Typecheck frontend & tests
         run: pnpm typecheck
 
       - name: Build renderer bundle
         run: pnpm build:renderer
 
+      - name: Run build & CSS audit tests
+        run: pnpm run test:build
+
       - name: Run frontend unit tests
         run: pnpm test
+
+      - name: Run sync-relay Worker unit tests
+        run: node --test workers/sync-relay/tests/sync_relay.test.mjs
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
       - name: Audit Rust dependencies
         run: cargo audit
+
+      - name: Check fuzz targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml
 
       - name: Run Rust workspace tests
         run: cargo test --workspace

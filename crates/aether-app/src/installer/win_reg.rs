@@ -195,7 +195,7 @@ pub(super) fn register_windows_integration(
     let dir_str = install_dir.to_string_lossy().to_string();
     let icon_loc = format!("{exe_str},0");
     let open_cmd = format!("\"{exe_str}\"");
-    let open_url_cmd = format!("\"{exe_str}\" \"%1\"");
+    let open_url_cmd = format!("\"{exe_str}\" -- \"%1\"");
     let uninstall_cmd = format!("\"{exe_str}\" --uninstall");
     let quiet_uninstall_cmd = format!("\"{exe_str}\" --uninstall-silent");
     let size_kb = std::fs::metadata(exe_path)

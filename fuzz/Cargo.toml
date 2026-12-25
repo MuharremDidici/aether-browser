@@ -13,9 +13,12 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1"
 aether-core = { path = "../crates/aether-core" }
+aether-pilot = { path = "../crates/aether-pilot" }
 aether-shield = { path = "../crates/aether-shield" }
+aether-sync-server = { path = "../crates/aether-sync-server" }
 aether-tunnel = { path = "../crates/aether-tunnel" }
 aether-vault = { path = "../crates/aether-vault" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [[bin]]
 name = "fuzz_omnibox"
@@ -41,6 +44,34 @@ bench = false
 [[bin]]
 name = "fuzz_vault_envelope"
 path = "fuzz_targets/fuzz_vault_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sync_http_proto"
+path = "fuzz_targets/fuzz_sync_http_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_webdav_hrefs"
+path = "fuzz_targets/fuzz_webdav_hrefs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sync_delta_checkpoint"
+path = "fuzz_targets/fuzz_sync_delta_checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pilot_parsers"
+path = "fuzz_targets/fuzz_pilot_parsers.rs"
 test = false
 doc = false
 bench = false
