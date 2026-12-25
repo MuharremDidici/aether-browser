@@ -12,7 +12,16 @@ const SCAN_ROOTS = [
 ];
 const INCLUDED_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css']);
 const SKIP_FILES = new Set(['src/shared/generatedTokens.ts']);
-const BASELINE_RULES = new Set(['tw-dropped-var-opacity', 'try-use-i18n']);
+const BASELINE_RULES = new Set([
+  'tw-dropped-var-opacity',
+  'try-use-i18n',
+  'no-raw-tonal-var-bg',
+  'no-raw-border-var',
+]);
+const BASELINE_CAPS = {
+  'no-raw-tonal-var-bg': 677,
+  'no-raw-border-var': 102,
+};
 
 function collectFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -215,6 +224,20 @@ const RULES = [
     codeOnly: false,
     pattern: /\[var\(--[^)]+\)\]\/\d+/g,
   },
+  {
+    id: 'no-raw-tonal-var-bg',
+    description: 'Prefer `bg-tonal-*` Tailwind utilities over verbose `bg-[var(--aether-tonal-*)]`',
+    scanRaw: false,
+    codeOnly: false,
+    pattern: /\bbg-\[var\(--aether-tonal-[^\]\s]+\)\]/g,
+  },
+  {
+    id: 'no-raw-border-var',
+    description: 'Prefer `border-chrome` Tailwind utility over verbose `border-[var(--aether-border)]`',
+    scanRaw: false,
+    codeOnly: false,
+    pattern: /\bborder-\[var\(--aether-border\)\]/g,
+  },
 ];
 
 function main() {
@@ -223,6 +246,7 @@ function main() {
 
   const violations = [];
   const baselineViolations = [];
+  const cappedBuckets = new Map();
 
   for (const { full, rel } of files) {
     const ext = path.extname(full);
@@ -245,10 +269,26 @@ function main() {
         };
         if (allowBaseline && BASELINE_RULES.has(rule.id)) {
           baselineViolations.push(entry);
+        } else if (Object.prototype.hasOwnProperty.call(BASELINE_CAPS, rule.id)) {
+          const bucket = cappedBuckets.get(rule.id) ?? [];
+          bucket.push(entry);
+          cappedBuckets.set(rule.id, bucket);
         } else {
           violations.push(entry);
         }
       }
+    }
+  }
+
+  for (const [ruleId, entries] of cappedBuckets.entries()) {
+    const cap = BASELINE_CAPS[ruleId];
+    if (entries.length <= cap) {
+      baselineViolations.push(...entries);
+    } else {
+      console.error(
+        `lint-frontend: baseline regression for [${ruleId}] (${entries.length} > cap ${cap}). Use semantic Tailwind utilities instead.`
+      );
+      violations.push(...entries);
     }
   }
 
@@ -257,8 +297,11 @@ function main() {
     for (const v of baselineViolations) {
       counts.set(v.rule, (counts.get(v.rule) ?? 0) + 1);
     }
-    const summary = [...counts.entries()].map(([k, n]) => `${k}=${n}`).join(', ');
-    console.warn(`lint-frontend: allowed ${baselineViolations.length} baseline hit(s) (${summary}) via --allow-baseline.`);
+    const summary = [...counts.entries()]
+      .map(([k, n]) => (Object.prototype.hasOwnProperty.call(BASELINE_CAPS, k) ? `${k}=${n}/${BASELINE_CAPS[k]}` : `${k}=${n}`))
+      .join(', ');
+    const mode = allowBaseline ? ' via --allow-baseline' : ' within baseline caps';
+    console.warn(`lint-frontend: allowed ${baselineViolations.length} baseline hit(s) (${summary})${mode}.`);
   }
 
   if (violations.length > 0) {

@@ -1701,9 +1701,9 @@ html.aether-private-mode .aether-stage-frame {
     border-radius: var(--r-md, 8px);
     font-size: 12.5px;
     color: var(--aether-text);
-    text-align: left;
-    transition: background-color 120ms var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
-      color 120ms var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+    text-align: start;
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   :where(.aether-menu-item):hover:where(:not(:disabled)) {
@@ -1818,7 +1818,7 @@ html.aether-private-mode .aether-stage-frame {
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    border-radius: 8px;
+    border-radius: var(--r-md, 8px);
     border: 1px solid transparent;
     background-color: transparent;
     box-shadow: none;
@@ -1839,14 +1839,14 @@ html.aether-private-mode .aether-stage-frame {
   }
 
   .aether-split-card {
-    border-radius: 12px;
+    border-radius: var(--r-lg, 12px);
     border: 1px solid var(--aether-border);
     background-color: var(--aether-tonal-surface);
     box-shadow: var(--aether-specular), var(--aether-shadow-rest);
   }
 
   .aether-group-card {
-    border-radius: 12px;
+    border-radius: var(--r-lg, 12px);
     border: 1px solid var(--aether-border);
     background-color: var(--aether-tonal-surface-low);
     transition: border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
@@ -1864,7 +1864,7 @@ html.aether-private-mode .aether-stage-frame {
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 12px;
+    border-radius: var(--r-lg, 12px);
     border: 1px solid var(--aether-border);
     background-color: color-mix(in srgb, var(--aether-tonal-tile) 72%, var(--aether-tonal-surface-low));
     transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
@@ -2353,10 +2353,6 @@ html.aether-eco .aether-grain-surface::before {
 /* RTL Logical Layout Mirroring Hooks (full 8-locale LTR+RTL support: tr, en, de, fr, es, ar, he, fa) */
 html[dir="rtl"] {
   direction: rtl;
-}
-
-html[dir="rtl"] .aether-menu-item {
-  text-align: start;
 }
 
 html[dir="rtl"] .aether-tab-actions-fade {
