@@ -83,6 +83,10 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
         pattern: /border-\[var\(--aether-border-strong\)\]\/45/,
       },
       {
+        name: 'tailwind v3 dropped var() opacity',
+        pattern: /\[var\(--[^)]+\)\]\/\d+/,
+      },
+      {
         name: 'invalid rgba(var(--aether-surface-rgb), ...)',
         pattern: /rgba\(\s*var\(--aether-surface-rgb\)\s*,/,
       },
@@ -151,15 +155,15 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     expect(popInRuleMatch?.[0]).toBeTruthy();
     expect(popInRuleMatch?.[0]).not.toContain('transform');
 
-    // WCP-03: Tailwind accent text utilities use WCAG contrast-adjusted --aether-accent-text
+    // WCP-03 / DES-07: Tailwind accent text utilities use WCAG contrast-adjusted --aether-accent-text-rgb with <alpha-value>
     expect(css).toMatch(
-      /\.text-accent\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+      /\.text-accent\{--tw-text-opacity:\s*1;color:rgb\(var\(--aether-accent-text-rgb\)\s*\/\s*var\(--tw-text-opacity,\s*1\)\)\}/
     );
     expect(css).toMatch(
-      /\.hover\\:text-accent:hover\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+      /\.hover\\:text-accent:hover\{--tw-text-opacity:\s*1;color:rgb\(var\(--aether-accent-text-rgb\)\s*\/\s*var\(--tw-text-opacity,\s*1\)\)\}/
     );
     expect(css).toMatch(
-      /\.group:hover \.group-hover\\:text-accent\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+      /\.group:hover \.group-hover\\:text-accent\{--tw-text-opacity:\s*1;color:rgb\(var\(--aether-accent-text-rgb\)\s*\/\s*var\(--tw-text-opacity,\s*1\)\)\}/
     );
     expect(css.match(/\.border-chrome\{border-color:var\(--aether-border\)\}/g)).toHaveLength(1);
 

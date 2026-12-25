@@ -254,7 +254,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
   });
 
-  it('supports CommandPalette category filter chips and Tab cycling', async () => {
+  it('supports CommandPalette category filter chips without hijacking Tab navigation', async () => {
     const api = createPreviewFallbackAPI();
     const tabsValue = makeTabsCoreValue([makeTab({ id: 't1', url: 'https://example.com', title: 'Example' })]);
     const OpenTrigger: React.FC = () => {
@@ -293,8 +293,15 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(allChip.getAttribute('aria-selected')).toBe('true');
 
     const input = screen.getByPlaceholderText(tEn('palette.placeholder'));
+    // UX-19: Tab must not hijack filter selection from the search input.
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Tab' });
+    });
+    expect(allChip.getAttribute('aria-selected')).toBe('true');
+    expect(aiChip.getAttribute('aria-selected')).toBe('false');
+
+    await act(async () => {
+      fireEvent.click(aiChip);
     });
     expect(aiChip.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText(tEn('palette.aiSynthesizeTabs'))).toBeTruthy();

@@ -84,10 +84,7 @@ const NATIVE_TRANSPORT_PATH = path.resolve(
   '../src/renderer/src/services/nativeTransport.ts'
 );
 
-const ALLOWED_RUST_INVOKE_ALIASES = new Set([
-  'window:maximize',
-  'vault:fill',
-]);
+const ALLOWED_RUST_INVOKE_ALIASES = new Set<string>();
 
 const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>();
 

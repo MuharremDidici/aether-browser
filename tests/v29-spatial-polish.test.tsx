@@ -94,7 +94,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     });
     expect(horizontalClose.getAttribute('tabindex')).toBe('-1');
     expect(horizontalClose.className).toContain('w-6 h-6');
-    expect(horizontalClose.className).toContain('min-w-[24px] min-h-[24px]');
+    expect(horizontalClose.className).toContain('min-w-6 min-h-6');
     expect(horizontalClose.className).toContain('focus-visible:ring-2');
     expect(horizontalClose.className).toContain('focus-visible:ring-[var(--aether-accent)]');
 
@@ -123,7 +123,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     });
     expect(verticalClose.getAttribute('tabindex')).toBe('-1');
     expect(verticalClose.className).toContain('w-6 h-6');
-    expect(verticalClose.className).toContain('min-w-[24px] min-h-[24px]');
+    expect(verticalClose.className).toContain('min-w-6 min-h-6');
     expect(verticalClose.className).toContain('focus-visible:ring-2');
     expect(verticalClose.className).toContain('focus-visible:ring-[var(--aether-accent)]');
 

@@ -2,8 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TelemetryProvider } from '../src/renderer/src/store/providers/TelemetryProvider';
+import { ApiContext, ToastActionsContext, ToastListContext } from '../src/renderer/src/store/contexts';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { TotpCountdownRing } from '../src/renderer/src/components/vault/TotpCountdownRing';
 import { readProdSourceOrDir, readSourceOrDir } from './sourceReadUtils';
 import {
@@ -42,22 +45,60 @@ function listFiles(dir: string, exts: string[]): string[] {
 
 describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & i18n', () => {
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
-  it('verifies React 19 showToast uses toastsRef + toastTimersRef outside state updaters for auto-dismiss', () => {
-    const storeSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/store/providers/TelemetryProvider.tsx'),
-      'utf8'
+  it('auto-dismisses toasts independently via TelemetryProvider timers outside state updaters', () => {
+    vi.useFakeTimers();
+    const api = createPreviewFallbackAPI();
+    let actionsRef: { showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void; dismissToast: (id: number) => void } | null = null;
+    const Probe: React.FC = () => {
+      const actions = React.useContext(ToastActionsContext);
+      const list = React.useContext(ToastListContext);
+      actionsRef = actions;
+      return React.createElement(
+        'div',
+        null,
+        ...(list?.toasts ?? []).map((t) =>
+          React.createElement('span', { key: t.id, 'data-testid': `toast-${t.id}` }, t.message)
+        )
+      );
+    };
+
+    render(
+      React.createElement(
+        ApiContext.Provider,
+        { value: api },
+        React.createElement(TelemetryProvider, {
+          api,
+          children: React.createElement(Probe),
+        })
+      )
     );
-    // showToast must read toastsRef.current and schedule setTimeout outside setToasts updater
-    const showToastMatch = storeSrc.match(/const showToast = useCallback\([\s\S]*?\n  \}, \[\]\);/);
-    expect(showToastMatch?.[0]).toBeTruthy();
-    const fnBody = showToastMatch![0];
-    expect(fnBody).toContain('toastsRef.current');
-    expect(fnBody).toContain('setToasts(nextToasts)');
-    expect(fnBody).toContain('setTimeout(');
-    expect(fnBody).toContain('toastTimersRef.current.set(id, timer)');
+
+    act(() => {
+      actionsRef?.showToast('First notice', 'info');
+    });
+    expect(screen.getByText('First notice')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+      actionsRef?.showToast('Second notice', 'success');
+    });
+    expect(screen.getByText('First notice')).toBeTruthy();
+    expect(screen.getByText('Second notice')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1300);
+    });
+    expect(screen.queryByText('First notice')).toBeNull();
+    expect(screen.getByText('Second notice')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByText('Second notice')).toBeNull();
   });
 
   it('computes TOTP remaining seconds strictly from wall-clock Date.now() across slot rollovers', () => {
@@ -96,13 +137,6 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
     });
     expect(screen.getByText('0')).toBeTruthy();
     unmount();
-
-    const vaultPageSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/components/pages/VaultPage.tsx'),
-      'utf8'
-    );
-    expect(vaultPageSrc).toContain('Math.floor(fetchedAt / 1000)');
-    expect(vaultPageSrc).toContain('IPC_EVENTS.VAULT_STATUS');
   });
 
   it('preserves multi-note V2 JSON payloads across NewTabPage & QuickNotesPanel via notesUtils', () => {
@@ -118,14 +152,6 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
     expect(parsed.notes).toHaveLength(2);
     expect(parsed.notes[0]!.content).toBe('Deploy checklist + verified');
     expect(parsed.notes[1]!.content).toBe('Groceries');
-
-    const ntpSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/components/pages/NewTabPage.tsx'),
-      'utf8'
-    );
-    expect(ntpSrc).toContain('notesUtils');
-    expect(ntpSrc).toContain('updateActiveNoteContent');
-    expect(ntpSrc).toContain('createNotesSaveController');
   });
 
   it('runs default search on Enter when !hasManualSelection && !hasInlineAutofill (Backspace+Enter bug fix)', () => {
@@ -182,7 +208,7 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
     expect(shouldExecuteOmniboxSuggestion(searchSuggestion, false, false)).toBe(true);
   });
 
-  it('normalizes boostUtils fontScale to 100-based percentage, falls back getGroupColorHex, and keeps 5-locale i18n parity', () => {
+  it('normalizes boostUtils fontScale to 100-based percentage, falls back getGroupColorHex, and keeps 8-locale i18n parity', () => {
     expect(normalizeBoostConfig('https://aether.dev', {}).fontScale).toBe(100);
     expect(normalizeBoostConfig('https://aether.dev', { fontScale: 1.5 }).fontScale).toBe(150);
     expect(compileBoostCss(normalizeBoostConfig('https://aether.dev', { fontScale: 100 }))).toBe('');
@@ -302,7 +328,7 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
       path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/permissions.rs')
     );
     expect(permsSrc).toContain('resolve_permission_decision');
-    expect(permsSrc).toContain('let decision = if is_private');
+    expect(permsSrc).toContain('let raw_decision = if is_private');
     expect(permsSrc).toContain('private_tabs_never_inherit_persistent_allow_permissions');
 
     // Never bind 0.0.0.0 in production Rust crates

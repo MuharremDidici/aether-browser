@@ -22,18 +22,29 @@ import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFa
 import { ApiContext, BrowserProvider } from '../src/renderer/src/store/useBrowserStore';
 import {
   AppUpdateContext,
+  AutofillOverlayContext,
   BookmarksContext,
+  BoostsContext,
   DEFAULT_APP_UPDATE_STATE,
+  DEFAULT_SHIELD_STATS,
+  DEFAULT_TUNNEL_CONFIG,
+  DEFAULT_TUNNEL_STATUS,
+  DownloadsContext,
+  FocusTimerContext,
   OmniboxOverlayContext,
   OverlayCoreContext,
   PermissionPromptContext,
   SettingsCoreContext,
+  ShieldStatsContext,
+  SiteSecurityContext,
   StatusBarContext,
   TabsCoreContext,
   ToastActionsContext,
   ToastListContext,
+  TranslateStatesContext,
   TunnelContext,
   VaultAutofillContext,
+  WindowStateContext,
 } from '../src/renderer/src/store/contexts';
 import type { ToastItem } from '../src/renderer/src/store/types';
 import { areTabsShallowEqual } from '../src/renderer/src/store/tabSharing';
@@ -198,7 +209,7 @@ function TestShell({
           }}
         >
           <BookmarksContext.Provider value={{ bookmarks: [], refreshBookmarks: vi.fn(async () => {}) }}>
-            <OmniboxOverlayContext.Provider value={{ omniboxDropdownOpen: false } as never}>
+            <OmniboxOverlayContext.Provider value={{ omniboxDropdownOpen: false, setOmniboxDropdownOpen: vi.fn() } as never}>
               <AppUpdateContext.Provider
                 value={{
                   updateState: DEFAULT_APP_UPDATE_STATE,
@@ -212,13 +223,52 @@ function TestShell({
                 <PermissionPromptContext.Provider value={{ currentPrompt: null } as never}>
                   <StatusBarContext.Provider value={{ statusBarText: '' }}>
                     <VaultAutofillContext.Provider value={{ inlineAutofillPrompt: null } as never}>
-                      <OverlayCoreContext.Provider value={makeOverlayValue(overlay) as never}>
-                        <ToastListContext.Provider value={{ toasts }}>
-                          <ToastActionsContext.Provider value={{ showToast, dismissToast }}>
-                            <I18nProvider>{children}</I18nProvider>
-                          </ToastActionsContext.Provider>
-                        </ToastListContext.Provider>
-                      </OverlayCoreContext.Provider>
+                      <TunnelContext.Provider
+                        value={{
+                          tunnelStatus: DEFAULT_TUNNEL_STATUS,
+                          tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+                          tunnelTesting: false,
+                          lastTestResult: null,
+                          setTunnelMode: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+                          quickToggleTunnel: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+                          updateTunnelConfig: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+                          newTorCircuit: vi.fn(async () => true),
+                          testTunnelConnection: vi.fn(async () => ({
+                            ok: true,
+                            mode: 'off' as const,
+                            dohOk: true,
+                            message: '',
+                          })),
+                        }}
+                      >
+                        <DownloadsContext.Provider value={{ downloads: [], refreshDownloads: vi.fn(async () => {}) } as never}>
+                          <FocusTimerContext.Provider value={{ focusTimer: { active: false, phase: 'focus', remainingSecs: 1500, totalSecs: 1500, completedCount: 0 } } as never}>
+                            <ShieldStatsContext.Provider value={{ shieldStats: DEFAULT_SHIELD_STATS, recentBlocked: [] } as never}>
+                              <WindowStateContext.Provider value={{ windowState: { isMaximized: false, isFullScreen: true, isFocused: true } } as never}>
+                                <SiteSecurityContext.Provider
+                                  value={{ activeSiteSecurity: null, refreshSiteSecurity: vi.fn(async () => {}) } as never}
+                                >
+                                  <BoostsContext.Provider
+                                    value={{ boosts: {}, updateSiteBoost: vi.fn(async () => {}), resetSiteBoost: vi.fn(async () => {}) }}
+                                  >
+                                    <TranslateStatesContext.Provider value={{ translateStates: {} } as never}>
+                                      <AutofillOverlayContext.Provider value={{ passwordPrompt: null, autofillState: null } as never}>
+                                        <OverlayCoreContext.Provider value={makeOverlayValue(overlay) as never}>
+                                          <ToastListContext.Provider value={{ toasts }}>
+                                            <ToastActionsContext.Provider value={{ showToast, dismissToast }}>
+                                              <I18nProvider>{children}</I18nProvider>
+                                            </ToastActionsContext.Provider>
+                                          </ToastListContext.Provider>
+                                        </OverlayCoreContext.Provider>
+                                      </AutofillOverlayContext.Provider>
+                                    </TranslateStatesContext.Provider>
+                                  </BoostsContext.Provider>
+                                </SiteSecurityContext.Provider>
+                              </WindowStateContext.Provider>
+                            </ShieldStatsContext.Provider>
+                          </FocusTimerContext.Provider>
+                        </DownloadsContext.Provider>
+                      </TunnelContext.Provider>
                     </VaultAutofillContext.Provider>
                   </StatusBarContext.Provider>
                 </PermissionPromptContext.Provider>
@@ -264,101 +314,120 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
     expect(css).not.toContain('.btn-ghost:hover:not(:disabled)');
   });
 
-  it('3. FullscreenChromeOverlay pins when popover open & ShellOverlaysLayer allows overlays/toasts only when revealed', () => {
+  it('3. FullscreenChromeOverlay pins when popover open & ShellOverlaysLayer keeps ToastContainer mounted in F11 fullscreen', async () => {
     const setRevealed = vi.fn();
-    const { container, rerender } = render(
-      <TestShell>
-        <FullscreenChromeOverlay
-          isFullScreen
-          chromeRevealed
-          setChromeRevealed={setRevealed}
-          useVerticalAura
-          useIslandHeader={false}
-          pinned
-        />
-      </TestShell>
-    );
+    let container!: HTMLElement;
+    let rerender!: ReturnType<typeof render>['rerender'];
+    const webTabs = [makeTab('t1', 'https://example.com')];
+    await act(async () => {
+      const res = render(
+        <TestShell tabs={webTabs}>
+          <FullscreenChromeOverlay
+            isFullScreen
+            chromeRevealed
+            setChromeRevealed={setRevealed}
+            useVerticalAura
+            useIslandHeader={false}
+            pinned
+          />
+        </TestShell>
+      );
+      container = res.container;
+      rerender = res.rerender;
+      await Promise.resolve();
+    });
     const chrome = container.querySelector('[data-fullscreen-chrome="true"]')!;
     fireEvent.mouseLeave(chrome);
     expect(setRevealed).not.toHaveBeenCalled();
 
-    rerender(
-      <TestShell>
-        <FullscreenChromeOverlay
-          isFullScreen
-          chromeRevealed
-          setChromeRevealed={setRevealed}
-          useVerticalAura
-          useIslandHeader={false}
-          pinned={false}
-        />
-      </TestShell>
-    );
+    await act(async () => {
+      rerender(
+        <TestShell tabs={webTabs}>
+          <FullscreenChromeOverlay
+            isFullScreen
+            chromeRevealed
+            setChromeRevealed={setRevealed}
+            useVerticalAura
+            useIslandHeader={false}
+            pinned={false}
+          />
+        </TestShell>
+      );
+      await Promise.resolve();
+    });
     fireEvent.mouseLeave(container.querySelector('[data-fullscreen-chrome="true"]')!);
     expect(setRevealed).toHaveBeenCalledWith(false);
 
-    // ShellOverlaysLayer gates ToastContainer behind !isFullScreen || fullscreenChromeRevealed
+    // UX-01: ShellOverlaysLayer keeps ToastContainer mounted even during F11 fullscreen when chrome is hidden
     const overlayRef = React.createRef<HTMLDivElement>();
     const viewportRef = React.createRef<HTMLDivElement>();
     const toast: ToastItem = { id: 1, message: 'Hello fullscreen', tone: 'info' };
-    const { rerender: rerenderLayer } = render(
-      <TestShell toasts={[toast]}>
-        <ShellOverlaysLayer
-          overlayRegionRef={overlayRef}
-          viewportRef={viewportRef}
-          isFullScreen
-          fullscreenChromeRevealed={false}
-          setFullscreenChromeRevealed={vi.fn()}
-          useVerticalAura
-          useIslandHeader={false}
-          zenMode={false}
-          findBarOpen={false}
-          activePopover="none"
-          qrModalOpen={false}
-          regionCaptureOpen={false}
-          visualSwitcherOpen={false}
-          clearDataModalOpen={false}
-          commandPaletteOpen={false}
-          tabContextMenu={null}
-          showOnboarding={false}
-          mouseGesturesEnabled={false}
-          hasVisibleWebTab
-          hasBlockingOverlay={false}
-        />
-      </TestShell>
-    );
-    expect(screen.queryByText('Hello fullscreen')).toBeNull();
+    let rerenderLayer!: ReturnType<typeof render>['rerender'];
+    await act(async () => {
+      const mounted = render(
+        <TestShell toasts={[toast]}>
+          <ShellOverlaysLayer
+            overlayRegionRef={overlayRef}
+            viewportRef={viewportRef}
+            isFullScreen
+            fullscreenChromeRevealed={false}
+            setFullscreenChromeRevealed={vi.fn()}
+            useVerticalAura
+            useIslandHeader={false}
+            zenMode={false}
+            findBarOpen={false}
+            activePopover="none"
+            qrModalOpen={false}
+            regionCaptureOpen={false}
+            visualSwitcherOpen={false}
+            clearDataModalOpen={false}
+            commandPaletteOpen={false}
+            tabContextMenu={null}
+            showOnboarding={false}
+            mouseGesturesEnabled={false}
+            hasVisibleWebTab
+            hasBlockingOverlay={false}
+          />
+        </TestShell>
+      );
+      rerenderLayer = mounted.rerender;
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Hello fullscreen')).toBeTruthy();
 
-    rerenderLayer(
-      <TestShell toasts={[toast]}>
-        <ShellOverlaysLayer
-          overlayRegionRef={overlayRef}
-          viewportRef={viewportRef}
-          isFullScreen
-          fullscreenChromeRevealed
-          setFullscreenChromeRevealed={vi.fn()}
-          useVerticalAura
-          useIslandHeader={false}
-          zenMode={false}
-          findBarOpen={false}
-          activePopover="none"
-          qrModalOpen={false}
-          regionCaptureOpen={false}
-          visualSwitcherOpen={false}
-          clearDataModalOpen={false}
-          commandPaletteOpen={false}
-          tabContextMenu={null}
-          showOnboarding={false}
-          mouseGesturesEnabled={false}
-          hasVisibleWebTab
-          hasBlockingOverlay={false}
-        />
-      </TestShell>
-    );
+    await act(async () => {
+      rerenderLayer(
+        <TestShell toasts={[toast]}>
+          <ShellOverlaysLayer
+            overlayRegionRef={overlayRef}
+            viewportRef={viewportRef}
+            isFullScreen
+            fullscreenChromeRevealed
+            setFullscreenChromeRevealed={vi.fn()}
+            useVerticalAura
+            useIslandHeader={false}
+            zenMode={false}
+            findBarOpen={false}
+            activePopover="none"
+            qrModalOpen={false}
+            regionCaptureOpen={false}
+            visualSwitcherOpen={false}
+            clearDataModalOpen={false}
+            commandPaletteOpen={false}
+            tabContextMenu={null}
+            showOnboarding={false}
+            mouseGesturesEnabled={false}
+            hasVisibleWebTab
+            hasBlockingOverlay={false}
+          />
+        </TestShell>
+      );
+      await Promise.resolve();
+    });
     expect(screen.getByText('Hello fullscreen')).toBeTruthy();
   });
 
-  it('4. VaultRecoveryKeyModal keeps confirm disabled until copy, download, or acknowledge', async () => {
+  it('4. VaultRecoveryKeyModal keeps confirm disabled on Copy alone until Download or Acknowledge (UX-03)', async () => {
     const onConfirm = vi.fn();
     const { unmount } = render(
       <TestShell>
@@ -403,7 +472,7 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
     }
 
-    // Copy enables confirm
+    // UX-03: Copy alone must NOT enable confirm (clipboard warning + confirm hint shown)
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -421,7 +490,14 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'common.copy') }));
     });
-    await waitFor(() => expect(copyConfirm.disabled).toBe(false));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('AETHER-REC-COPY'));
+    expect(copyConfirm.disabled).toBe(true);
+    expect(
+      screen.getByText(translateCached('en', 'vault.recoveryKeyClipboardWarning'))
+    ).toBeTruthy();
+    expect(
+      screen.getByText(translateCached('en', 'vault.recoveryKeyConfirmHint'))
+    ).toBeTruthy();
   });
 
   it('5. ToastContainer keeps empty aria-live polite & assertive regions permanently mounted', () => {
@@ -438,7 +514,7 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
     expect(assertive.childElementCount).toBe(0);
   });
 
-  it('6. CommandPalette supports Shift+Tab backward filter traversal', async () => {
+  it('6. CommandPalette lets Tab/Shift+Tab traverse naturally without hijacking filter selection (UX-19)', async () => {
     render(
       <TestShell overlay={{ commandPaletteOpen: true }} aiPosture="assist">
         <CommandPalette />
@@ -455,22 +531,19 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
     });
-    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterActions'));
-
-    await act(async () => {
-      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
-    });
-    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterTabs'));
-
-    await act(async () => {
-      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
-    });
-    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterAi'));
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterAll'));
 
     await act(async () => {
       fireEvent.keyDown(input, { key: 'Tab', shiftKey: false });
     });
-    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterTabs'));
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterAll'));
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('tab', { name: translateCached('en', 'palette.filterActions') })
+      );
+    });
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterActions'));
   });
 
   it('7. AiMemoryDrawer requires 2-step inline delete confirm and Escape clears confirm before closing drawer', () => {
