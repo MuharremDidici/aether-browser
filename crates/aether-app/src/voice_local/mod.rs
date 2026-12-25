@@ -575,11 +575,6 @@ pub(super) fn run_local_whisper(
         return Err(err_msg);
     }
 
-    with_controller(|ctrl| {
-        if ctrl.active_run_id == Some(run_id) {
-            ctrl.active_run_id = None;
-        }
-    });
     let raw_text = String::from_utf8_lossy(&stdout_bytes);
     let cleaned: String = raw_text.trim().chars().take(MAX_TRANSCRIPT_CHARS).collect();
     zeroize::Zeroize::zeroize(&mut stdout_bytes);
@@ -588,6 +583,28 @@ pub(super) fn run_local_whisper(
     Ok(cleaned)
 }
 
+
+fn finalize_voice_success(
+    ctrl: &mut VoiceController,
+    data_dir: &Path,
+    spawned_run_id: Option<u64>,
+    expected_gen: u64,
+    text: &str,
+) -> (bool, VoiceSessionState) {
+    let owns_run = spawned_run_id.is_some_and(|run_id| ctrl.active_run_id == Some(run_id));
+    if owns_run && ctrl.enabled && ctrl.posture_gen == expected_gen {
+        ctrl.active_run_id = None;
+        ctrl.capturing = false;
+        ctrl.last_transcript = Some(text.to_string());
+        ctrl.error = None;
+        (true, ctrl.snapshot(data_dir, false))
+    } else {
+        if owns_run {
+            ctrl.active_run_id = None;
+        }
+        (false, ctrl.snapshot(data_dir, false))
+    }
+}
 
 /// Immediately kills any running local Whisper child process, zeroes and drops audio buffers,
 /// clears any retained transcript, and resets voice state to idle/default-off.
@@ -749,15 +766,10 @@ pub(crate) fn voice_start(
 
     match result {
         Ok(text) => {
-            let state = with_controller(|ctrl| {
-                if ctrl.enabled && ctrl.posture_gen == expected_gen {
-                    ctrl.capturing = false;
-                    ctrl.last_transcript = Some(text.clone());
-                    ctrl.error = None;
-                }
-                ctrl.snapshot(data_dir, false)
+            let (committed, state) = with_controller(|ctrl| {
+                finalize_voice_success(ctrl, data_dir, spawned_run_id, expected_gen, &text)
             });
-            if !state.enabled {
+            if !committed {
                 return (
                     json!({
                         "ok": false,
@@ -925,5 +937,70 @@ pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value
         "installed": true,
         "state": state,
     })
+}
+
+#[cfg(test)]
+mod ok_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn finalize_voice_success_requires_active_run_ownership_and_posture_gen() {
+        let dir = std::env::temp_dir().join(format!("aether-voice-own-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Stale run #1 finishing after run #2 started must not touch run #2 state.
+        let mut ctrl = VoiceController::default_idle();
+        ctrl.enabled = true;
+        ctrl.capturing = true;
+        ctrl.posture_gen = 5;
+        ctrl.active_run_id = Some(2);
+        ctrl.last_transcript = Some("run-2-transcript".to_string());
+        ctrl.error = Some("run-2-note".to_string());
+        let (committed, snap) =
+            finalize_voice_success(&mut ctrl, &dir, Some(1), 5, "stale-run-1-transcript");
+        assert!(!committed);
+        assert_eq!(ctrl.active_run_id, Some(2));
+        assert!(ctrl.capturing);
+        assert_eq!(snap.last_transcript.as_deref(), Some("run-2-transcript"));
+        assert_eq!(snap.error.as_deref(), Some("run-2-note"));
+
+        // 2. Owning run with mismatched posture_gen clears active_run_id only and refuses commit.
+        ctrl.active_run_id = Some(2);
+        let (committed, snap) =
+            finalize_voice_success(&mut ctrl, &dir, Some(2), 4, "stale-gen-transcript");
+        assert!(!committed);
+        assert_eq!(ctrl.active_run_id, None);
+        assert!(ctrl.capturing);
+        assert_eq!(snap.last_transcript.as_deref(), Some("run-2-transcript"));
+
+        // 3. Owning run with matching posture_gen and enabled commits and clears active_run_id.
+        ctrl.active_run_id = Some(3);
+        let (committed, snap) =
+            finalize_voice_success(&mut ctrl, &dir, Some(3), 5, "fresh-run-3-transcript");
+        assert!(committed);
+        assert_eq!(ctrl.active_run_id, None);
+        assert!(!ctrl.capturing);
+        assert_eq!(
+            snap.last_transcript.as_deref(),
+            Some("fresh-run-3-transcript")
+        );
+        assert!(snap.error.is_none());
+
+        // 4. Owning run when disabled clears active_run_id without overwriting transcript.
+        ctrl.enabled = false;
+        ctrl.capturing = true;
+        ctrl.active_run_id = Some(4);
+        let (committed, snap) =
+            finalize_voice_success(&mut ctrl, &dir, Some(4), 5, "disabled-run-4-transcript");
+        assert!(!committed);
+        assert_eq!(ctrl.active_run_id, None);
+        assert!(ctrl.capturing);
+        assert_eq!(
+            snap.last_transcript.as_deref(),
+            Some("fresh-run-3-transcript")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 

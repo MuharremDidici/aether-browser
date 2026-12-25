@@ -242,7 +242,6 @@ pub(super) fn sanitize_settings_value_for_key(
         return None;
     }
     match key {
-        "aiProvider" | "aiModel" | "aiEndpoint" => None,
         "homepageUrl" => {
             let s = val.as_str()?.trim();
             if s.is_empty() || is_safe_synced_url(s, true) {

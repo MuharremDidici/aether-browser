@@ -329,27 +329,26 @@ impl BrowserEngine {
                 }
                 Ok(Value::Null)
             }
-            "workspace:delete" => {
-                self.delete_workspace_by_id(&arg_str(args, 0), window);
-                Ok(Value::Null)
-            }
+            "workspace:delete" => self
+                .delete_workspace_by_id(&arg_str(args, 0), window)
+                .map(|()| Value::Null),
             _ => return None,
         };
         Some(res)
     }
 
-    fn delete_workspace_by_id(&mut self, ws_id: &str, window: &Window) {
+    fn delete_workspace_by_id(&mut self, ws_id: &str, window: &Window) -> Result<(), String> {
         if self.tab_state.workspaces.len() <= 1 {
-            return;
+            return Ok(());
         }
-        let Some((part, is_private)) = self
+        let Some((part, is_private, route_mode)) = self
             .tab_state
             .workspaces
             .iter()
             .find(|w| w.id == ws_id)
-            .map(|w| (w.partition.clone(), w.is_private))
+            .map(|w| (w.partition.clone(), w.is_private, w.route_mode.clone()))
         else {
-            return;
+            return Ok(());
         };
 
         let doomed_ids: Vec<String> = self
@@ -386,7 +385,16 @@ impl BrowserEngine {
         self.tab_state.workspaces.retain(|w| w.id != ws_id);
         super::handlers_lock_routing::clear_biometric_unlock_time(ws_id);
         if let Some(ref tunnel) = self.tunnel {
-            let _ = tunnel.remove_workspace_lane(ws_id);
+            let removed = tunnel.remove_workspace_lane(ws_id);
+            if !removed && route_mode != "direct" {
+                eprintln!(
+                    "[aether-workspaces] warning: no tunnel lane found to remove for deleted workspace {ws_id} (route_mode={route_mode})"
+                );
+            }
+        } else if route_mode != "direct" {
+            eprintln!(
+                "[aether-workspaces] warning: tunnel subsystem unavailable while deleting workspace {ws_id} (route_mode={route_mode})"
+            );
         }
         {
             let (mode, port) = self.current_tunnel_mode_and_port();
@@ -417,13 +425,18 @@ impl BrowserEngine {
         }
         self.wipe_private_context_if_empty();
         self.purge_private_downloads_if_empty();
+        let mut persist_err: Option<String> = None;
         {
             let mut storage = self.storage_lock();
             if let Err(err) = storage.save_workspaces(self.tab_state.workspaces.clone()) {
                 eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+                persist_err = Some(format!("Failed to persist workspaces: {err}"));
             }
             if let Err(err) = storage.save_tab_groups(self.tab_state.tab_groups.clone()) {
                 eprintln!("[aether-workspaces] warning: failed to persist tab groups: {err}");
+                if persist_err.is_none() {
+                    persist_err = Some(format!("Failed to persist tab groups: {err}"));
+                }
             }
         }
 
@@ -459,5 +472,10 @@ impl BrowserEngine {
         self.sync_telemetry_active();
         self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
         self.emit_and_broadcast_workspaces_updated(Some(ws_id.to_string()));
+        if let Some(err) = persist_err {
+            Err(err)
+        } else {
+            Ok(())
+        }
     }
 }

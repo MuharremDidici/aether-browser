@@ -362,6 +362,10 @@ jobs:
             if (-not $signtool) {
               throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
             }
+            $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+              throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
+            }
             & $signtool.FullName verify /pa /v $exePath
             if ($LASTEXITCODE -ne 0) {
               throw "signtool verify failed for aether-browser.exe with exit code $LASTEXITCODE"

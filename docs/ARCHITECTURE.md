@@ -119,7 +119,7 @@ aether-browser/
 ├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (6-module split: auth, index, namespaces, pairing, rateLimit, sendTab; requires SYNC_HMAC_PEPPER)
 ├── installer/linux/                          # Experimental AppImage/Flatpak packaging scripts & desktop/metainfo
 ├── fuzz/                                     # 8 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
-├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
+├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs, sign-azure.ps1, sign-pfx.ps1, lint-frontend.mjs
 ├── src/
 │   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.1)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)

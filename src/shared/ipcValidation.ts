@@ -74,6 +74,8 @@ export function validateIpcEnvelope(
   return null;
 }
 
+const MAX_IPC_ERROR_MESSAGE_CHARS = 4096;
+
 /**
  * Extracts a human-readable error message from a rejected native IPC payload.
  */
@@ -86,7 +88,11 @@ export function extractIpcErrorMessage(payload: unknown, fallback = 'Native IPC 
   }
   if (payload !== undefined) {
     try {
-      return JSON.stringify(payload) || fallback;
+      const serialized = JSON.stringify(payload);
+      if (!serialized || serialized.length > MAX_IPC_ERROR_MESSAGE_CHARS) {
+        return fallback;
+      }
+      return serialized;
     } catch {
       return fallback;
     }
