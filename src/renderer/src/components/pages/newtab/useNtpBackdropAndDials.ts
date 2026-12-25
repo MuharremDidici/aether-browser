@@ -60,8 +60,10 @@ export function useNtpBackdropAndDials({
 
   const updateWidgets = useCallback(
     (patch: Partial<NtpWidgetConfig>) => {
+      const nextWidgets = { ...widgetsRef.current, ...patch };
+      widgetsRef.current = nextWidgets;
       apiRef.current.settings
-        .update({ ntpWidgets: { ...widgetsRef.current, ...patch } })
+        .update({ ntpWidgets: nextWidgets })
         .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
     },
     [apiRef, widgetsRef, showToastRef, tRef]
@@ -69,22 +71,29 @@ export function useNtpBackdropAndDials({
 
   const handleApplyWallpaper = useCallback(
     (validUrl: string) => {
+      const nextWidgets = { ...widgetsRef.current, customWallpaperUrl: validUrl };
+      widgetsRef.current = nextWidgets;
+      newTabPageSettingRef.current = 'custom';
       apiRef.current.settings
         .update({
           newTabPage: 'custom',
-          ntpWidgets: { ...widgetsRef.current, customWallpaperUrl: validUrl },
+          ntpWidgets: nextWidgets,
         })
         .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
     },
-    [apiRef, widgetsRef, showToastRef, tRef]
+    [apiRef, newTabPageSettingRef, widgetsRef, showToastRef, tRef]
   );
 
   const handleClearWallpaper = useCallback(() => {
     const currentNewTabPage = newTabPageSettingRef.current;
+    const nextNewTabPage = currentNewTabPage === 'custom' ? 'aether' : currentNewTabPage;
+    const nextWidgets = { ...widgetsRef.current, customWallpaperUrl: '' };
+    widgetsRef.current = nextWidgets;
+    newTabPageSettingRef.current = nextNewTabPage;
     apiRef.current.settings
       .update({
-        newTabPage: currentNewTabPage === 'custom' ? 'aether' : currentNewTabPage,
-        ntpWidgets: { ...widgetsRef.current, customWallpaperUrl: '' },
+        newTabPage: nextNewTabPage,
+        ntpWidgets: nextWidgets,
       })
       .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
   }, [apiRef, newTabPageSettingRef, widgetsRef, showToastRef, tRef]);

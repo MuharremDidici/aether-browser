@@ -6,10 +6,11 @@ import { formatKB } from '../../../utils/format';
 export const CoreProcessRow: React.FC<{
   proc: { pid: number; name: string; type: string; cpuPercent: number; memoryKB: number };
   compact: boolean;
-}> = React.memo(({ proc, compact }) => {
+  rowRef?: (el: HTMLTableRowElement | null) => void;
+}> = React.memo(({ proc, compact, rowRef }) => {
   const { t } = useI18n();
   return (
-    <tr className="hover:bg-chrome-hover/50">
+    <tr ref={rowRef} className="hover:bg-chrome-hover/50">
       <td className="px-4 py-2.5 font-medium truncate max-w-[200px] sm:max-w-[260px]">
         {proc.name}{' '}
         <span className="text-micro text-chrome-muted font-mono">
@@ -47,6 +48,7 @@ export const TabTaskRow: React.FC<{
   onCancelKill: () => void;
   onConfirmKill: (tabId: string, title: string) => void;
   onCloseTab: (tabId: string) => void;
+  rowRef?: (el: HTMLTableRowElement | null) => void;
 }> = React.memo(
   ({
     tabId,
@@ -66,10 +68,11 @@ export const TabTaskRow: React.FC<{
     onCancelKill,
     onConfirmKill,
     onCloseTab,
+    rowRef,
   }) => {
     const { t } = useI18n();
     return (
-      <tr className="hover:bg-chrome-hover/50">
+      <tr ref={rowRef} className="hover:bg-chrome-hover/50">
         <td className="px-4 py-2.5 max-w-[200px] sm:max-w-[260px]">
           <button
             type="button"

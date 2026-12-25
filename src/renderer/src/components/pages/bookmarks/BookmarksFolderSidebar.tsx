@@ -175,7 +175,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                       aria-label={`${t('bookmarks.folderRename')}: ${f}`}
                       title={t('bookmarks.folderRename')}
                       onClick={() => onStartRename(f)}
-                      className="p-0.5 rounded-ae-xs hover:bg-chrome-elevated text-chrome-muted hover:text-chrome"
+                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-chrome-elevated text-chrome-muted hover:text-chrome"
                     >
                       <Edit2 className="w-3 h-3" />
                     </button>
@@ -184,7 +184,7 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                       aria-label={`${t('bookmarks.folderDelete')}: ${f}`}
                       title={t('bookmarks.folderDelete')}
                       onClick={() => onRequestDelete(f)}
-                      className="p-0.5 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
+                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

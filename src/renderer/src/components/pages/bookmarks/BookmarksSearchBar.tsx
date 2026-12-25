@@ -47,7 +47,7 @@ export const BookmarksSearchBar: React.FC<BookmarksSearchBarProps> = ({
             type="button"
             aria-label={t('common.clear')}
             onClick={() => onSearchChange('')}
-            className="p-0.5 rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
           >
             <X className="w-3.5 h-3.5" />
           </button>

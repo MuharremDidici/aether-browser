@@ -1,4 +1,15 @@
 import { isSafeChromeImageSrc } from '../../../utils/format';
+import { DEFAULT_DIAL_FALLBACK_COLOR, SHARED_DIAL_COLORS } from '../../../utils/theme';
+import {
+  isDirectUrlOrBang as isSharedDirectUrlOrBang,
+  normalizeHttpUrl,
+} from '../../../utils/urlValidation';
+
+export function isDirectUrlOrBang(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('!')) return false;
+  return isSharedDirectUrlOrBang(trimmed);
+}
 
 export interface QuickDial {
   id: string;
@@ -98,16 +109,7 @@ export function getBackdropLabel(
   return opt.labelKey ? t(opt.labelKey) : opt.label;
 }
 
-export const DIAL_COLORS = [
-  '#2563EB',
-  '#27272a',
-  '#dc2626',
-  '#059669',
-  '#ea580c',
-  '#0d9488',
-  '#4f46e5',
-  '#475569',
-];
+export const DIAL_COLORS: readonly string[] = SHARED_DIAL_COLORS;
 
 export const QUICK_DIALS_KEY = 'aether.quickDials.v2';
 export const BACKDROP_KEY = 'aether.newtab.backdrop';
@@ -143,7 +145,7 @@ export function loadQuickDials(): QuickDial[] {
       const rawColor = typeof candidate.color === 'string' ? candidate.color.trim() : '';
       const color = /^#[0-9a-f]{3,8}$/i.test(rawColor)
         ? rawColor
-        : (DIAL_COLORS[valid.length % DIAL_COLORS.length] ?? '#4f46e5');
+        : (DIAL_COLORS[valid.length % DIAL_COLORS.length] ?? DEFAULT_DIAL_FALLBACK_COLOR);
       const title = candidate.title.trim();
       const badge =
         typeof candidate.badge === 'string' && candidate.badge.trim()
@@ -189,43 +191,11 @@ export function loadBackdrop(): BackdropId {
   return 'minimal';
 }
 
-export function isDirectUrlOrBang(raw: string): boolean {
-  if (/^(https?|aether|about|view-source):/i.test(raw)) return true;
-  if (!raw.includes(' ') && /^[a-z0-9-]+(\.[a-z]{2,})(:[0-9]+)?(\/.*)?$/i.test(raw)) return true;
-  if (/^localhost(:[0-9]+)?(\/.*)?$/i.test(raw)) return true;
-  return false;
-}
-
 /**
  * Validates and normalizes Quick Dial URLs strictly (`http:`, `https:`, `aether:` only).
  */
 export function normalizeQuickDialUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.hostname ? parsed.toString() : null;
-      }
-      if (parsed.protocol === 'aether:') {
-        return parsed.toString();
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-  if (/\s/.test(trimmed)) return null;
-  try {
-    const candidate = new URL(`https://${trimmed}`);
-    if (!candidate.hostname || (!candidate.hostname.includes('.') && candidate.hostname !== 'localhost')) {
-      return null;
-    }
-    return candidate.toString();
-  } catch {
-    return null;
-  }
+  return normalizeHttpUrl(raw, { allowAether: true });
 }
 
 const SAFE_DATA_IMAGE_WALLPAPER_RE =

@@ -78,7 +78,7 @@ export const WorkExpeditionForm: React.FC<WorkExpeditionFormProps> = ({
           className="aether-btn-primary px-4 py-2 shrink-0"
         >
           {starting ? (
-            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           ) : (
             <Play aria-hidden="true" className="w-3.5 h-3.5 fill-current" />
           )}

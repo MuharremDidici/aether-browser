@@ -70,9 +70,13 @@ export const LiveMetricsSummary: React.FC<{
   );
 
   const extMetrics = metrics as ExtendedSystemMetrics | null;
-  const gpuProcessCpu = extMetrics
+  const rawGpuProcessCpu = extMetrics
     ? (extMetrics.gpuProcessCpuPercent ?? extMetrics.gpuCpuPercent)
-    : null;
+    : undefined;
+  const gpuProcessCpu =
+    typeof rawGpuProcessCpu === 'number' && Number.isFinite(rawGpuProcessCpu)
+      ? rawGpuProcessCpu
+      : null;
   const gpuVramMB =
     metrics && typeof metrics.gpuVramMB === 'number' && metrics.gpuVramMB > 0
       ? metrics.gpuVramMB

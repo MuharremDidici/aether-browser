@@ -316,14 +316,26 @@ export const ExtensionsPage: React.FC = () => {
   };
 
   const handlePinExtension = async (id: string, pinned: boolean) => {
+    if (typeof api.extensions?.pin !== 'function') {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     setPinOverrides((prev) => ({ ...prev, [id]: pinned }));
     try {
-      if (typeof api.extensions?.pin === 'function') {
-        await api.extensions.pin(id, pinned);
-        await refreshExtensions().catch((err) => logIgnoredError('ExtensionsPage.refreshExtensions', err));
-      }
+      await api.extensions.pin(id, pinned);
+      await refreshExtensions()
+        .then(() => {
+          setPinOverrides((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        })
+        .catch((err) => logIgnoredError('ExtensionsPage.refreshExtensions', err));
     } catch {
       setPinOverrides((prev) => {
+        if (!(id in prev)) return prev;
         const next = { ...prev };
         delete next[id];
         return next;
@@ -335,6 +347,12 @@ export const ExtensionsPage: React.FC = () => {
   const handleRemoveExtension = async (id: string) => {
     const ok = await removeExtension(id);
     if (ok) {
+      setPinOverrides((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       showToast(t('extensions.removedToast'), 'info');
     }
   };
@@ -487,7 +505,7 @@ export const ExtensionsPage: React.FC = () => {
         <div id="extensions-main-content" tabIndex={-1} className="focus:outline-none">
         {extensionsLoading && extensions.length === 0 ? (
           <div className="py-12 flex items-center justify-center">
-            <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
+            <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>
         ) : filtered.length === 0 ? (
           <div className="rounded-ae-2xl bg-tonal-surface-low">

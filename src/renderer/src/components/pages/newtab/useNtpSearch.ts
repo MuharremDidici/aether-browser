@@ -7,6 +7,7 @@ import type {
   Tab,
   Workspace,
 } from '@shared/types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import {
   buildOmniboxSuggestions,
   buildSearchUrlForEngine,
@@ -50,7 +51,21 @@ export function useNtpSearch({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const latestRemoteQueryRef = useRef<string>('');
   const remoteSuggestSeqRef = useRef<number>(0);
+  const submitSeqRef = useRef<number>(0);
   const hasManualSelectionRef = useRef(false);
+  const mountedRef = useRef(true);
+  const latestQueryRef = useLatestRef(query);
+  const latestTabIdRef = useLatestRef(resolvedTabId);
+  const latestWorkspaceIdRef = useLatestRef(activeWorkspaceId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      remoteSuggestSeqRef.current += 1;
+      submitSeqRef.current += 1;
+    };
+  }, []);
 
   const workspaceMap = useMemo(() => {
     const map = new Map<string, Workspace>();
@@ -60,27 +75,31 @@ export function useNtpSearch({
 
   useEffect(() => {
     const q = query.trim();
-    if (!searchFocused || !q || q.startsWith('?')) {
+    if (!searchFocused || !shouldFetchRemoteOmniboxSuggestions(q)) {
       remoteSuggestSeqRef.current += 1;
       latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
       return;
     }
+    let active = true;
     if (latestRemoteQueryRef.current !== q) setRemoteSuggestions([]);
     const seq = ++remoteSuggestSeqRef.current;
     const timer = window.setTimeout(async () => {
       try {
         const res = await api.omnibox.suggest(q);
-        if (remoteSuggestSeqRef.current !== seq) return;
+        if (!active || !mountedRef.current || remoteSuggestSeqRef.current !== seq) return;
         latestRemoteQueryRef.current = q;
         setRemoteSuggestions(res);
       } catch {
-        if (remoteSuggestSeqRef.current !== seq) return;
+        if (!active || !mountedRef.current || remoteSuggestSeqRef.current !== seq) return;
         latestRemoteQueryRef.current = q;
         setRemoteSuggestions([]);
       }
     }, 35);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [api, query, searchFocused, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
   const ntpSuggestions = useMemo(() => {
@@ -149,11 +168,23 @@ export function useNtpSearch({
     const q = query.trim();
     if (!q) return;
 
+    const submitSeq = ++submitSeqRef.current;
+    const startTabId = resolvedTabId;
+    const startWorkspaceId = activeWorkspaceId;
     let activeSuggestions = ntpSuggestions;
     if (latestRemoteQueryRef.current !== q && shouldFetchRemoteOmniboxSuggestions(q)) {
       const seq = ++remoteSuggestSeqRef.current;
       try {
         const freshRemote = await api.omnibox.suggest(q);
+        if (
+          !mountedRef.current ||
+          submitSeqRef.current !== submitSeq ||
+          latestQueryRef.current.trim() !== q ||
+          latestTabIdRef.current !== startTabId ||
+          latestWorkspaceIdRef.current !== startWorkspaceId
+        ) {
+          return;
+        }
         if (remoteSuggestSeqRef.current === seq) {
           latestRemoteQueryRef.current = q;
           setRemoteSuggestions(freshRemote);
@@ -171,6 +202,15 @@ export function useNtpSearch({
           customSearchEngines: allSearchEngines,
         });
       } catch {
+        if (
+          !mountedRef.current ||
+          submitSeqRef.current !== submitSeq ||
+          latestQueryRef.current.trim() !== q ||
+          latestTabIdRef.current !== startTabId ||
+          latestWorkspaceIdRef.current !== startWorkspaceId
+        ) {
+          return;
+        }
         // Fall back to local suggestions
       }
     }
