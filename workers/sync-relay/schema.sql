@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS pairing_rooms (
   locked INTEGER NOT NULL DEFAULT 0
 );
 
+-- Rate limit table for /v2/pair/* routes ONLY (isolated from /v2/ns/* so IPv6 rotation on pairing
+-- cannot saturate or rate-limit authenticated sync namespaces).
 CREATE TABLE IF NOT EXISTS pair_rate_limits (
   ip_hash TEXT PRIMARY KEY,
   window_start_ms INTEGER NOT NULL,
@@ -22,6 +24,17 @@ CREATE TABLE IF NOT EXISTS pair_rate_limits (
 
 CREATE INDEX IF NOT EXISTS idx_pair_rate_limits_window
   ON pair_rate_limits (window_start_ms);
+
+-- Rate limit table for /v2/ns/* routes ONLY.
+-- Existing DB migration: re-run this CREATE TABLE IF NOT EXISTS and CREATE INDEX IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS ns_rate_limits (
+  ip_hash TEXT PRIMARY KEY,
+  window_start_ms INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ns_rate_limits_window
+  ON ns_rate_limits (window_start_ms);
 
 CREATE INDEX IF NOT EXISTS idx_pairing_rooms_expires
   ON pairing_rooms (expires_at_ms);

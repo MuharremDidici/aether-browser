@@ -99,6 +99,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(v) = env_u64("AETHER_SYNC_PAIR_CREATE_RATE_WINDOW_SECS") {
         config.pair_create_rate_window_secs = v;
     }
+    if let Some(v) = env_usize("AETHER_SYNC_PAIR_OPS_PER_IP_LIMIT") {
+        config.pair_ops_per_ip_limit = v;
+    }
+    if let Some(v) = env_u64("AETHER_SYNC_PAIR_OPS_RATE_WINDOW_SECS") {
+        config.pair_ops_rate_window_secs = v;
+    }
     if let Some(v) = env_usize("AETHER_SYNC_MAX_NS_DELTAS") {
         config.max_ns_deltas = v;
     }
@@ -119,6 +125,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(v) = env_usize("AETHER_SYNC_MAX_CONNS_PER_IP") {
         config.max_conns_per_ip = v;
+    }
+    if let Ok(raw) = std::env::var("AETHER_SYNC_TRUSTED_PROXIES") {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let ip: std::net::IpAddr = part.parse().map_err(|e| {
+                format!("invalid IP in AETHER_SYNC_TRUSTED_PROXIES ('{part}'): {e}")
+            })?;
+            config.trusted_proxies.push(ip);
+        }
     }
 
     run_server(config).await

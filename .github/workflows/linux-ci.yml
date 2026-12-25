@@ -54,6 +54,9 @@ jobs:
       - name: Check design token sync
         run: pnpm run tokens:check
 
+      - name: Lint frontend sources
+        run: pnpm run lint
+
       - name: Build renderer bundle
         run: pnpm build:renderer
 
@@ -74,7 +77,7 @@ jobs:
 
       - name: Run Linux-portable workspace crate tests
         run: >
-          cargo test
+          cargo test --locked
           -p aether-core
           -p aether-shield
           -p aether-vault
@@ -90,7 +93,7 @@ jobs:
 
       - name: Run Clippy on Linux-portable crates
         run: >
-          cargo clippy
+          cargo clippy --locked
           -p aether-core
           -p aether-shield
           -p aether-vault

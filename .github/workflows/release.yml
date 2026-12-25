@@ -84,6 +84,8 @@ jobs:
       tag_name: ${{ steps.version.outputs.tag_name }}
       portable_name: ${{ steps.version.outputs.portable_name }}
       setup_name: ${{ steps.version.outputs.setup_name }}
+      exe_sha256: ${{ steps.unsigned_hash.outputs.exe_sha256 }}
+      loader_sha256: ${{ steps.unsigned_hash.outputs.loader_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -119,24 +121,27 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version.Trim()
+          if ($pkg -notmatch '^\d+\.\d+\.\d+$') {
+            throw "package.json version must be strict semver X.Y.Z, got: $pkg"
+          }
           $cargoToml = Get-Content Cargo.toml -Raw
-          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-            throw "Could not parse workspace version in Cargo.toml"
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "Could not parse strict semver [workspace.package].version in Cargo.toml"
           }
           $cargoVer = $Matches[1].Trim()
           $constants = Get-Content src/shared/constants.ts -Raw
-          if ($constants -notmatch "APP_VERSION\s*=\s*'([^']+)'") {
-            throw "Could not parse APP_VERSION in src/shared/constants.ts"
+          if ($constants -notmatch "(?m)^export\s+const\s+APP_VERSION\s*=\s*'(\d+\.\d+\.\d+)';\s*$") {
+            throw "Could not parse strict semver APP_VERSION in src/shared/constants.ts"
           }
           $constVer = $Matches[1].Trim()
           $iss = Get-Content installer/aether-setup.iss -Raw
-          if ($iss -notmatch '(?m)#define\s+AppVersion\s+"([^"]+)"') {
-            throw "Could not parse AppVersion in installer/aether-setup.iss"
+          if ($iss -notmatch '(?m)^\s*#define\s+AppVersion\s+"(\d+\.\d+\.\d+)"\s*$') {
+            throw "Could not parse strict semver AppVersion in installer/aether-setup.iss"
           }
           $issVer = $Matches[1].Trim()
           $metainfo = Get-Content installer/linux/org.aetherbrowser.Aether.metainfo.xml -Raw
-          if ($metainfo -notmatch '<release\s+version="([^"]+)"') {
-            throw "Could not parse release version in installer/linux/org.aetherbrowser.Aether.metainfo.xml"
+          if ($metainfo -notmatch '<release\s+version="(\d+\.\d+\.\d+)"') {
+            throw "Could not parse strict semver release version in installer/linux/org.aetherbrowser.Aether.metainfo.xml"
           }
           $metaVer = $Matches[1].Trim()
 
@@ -153,7 +158,10 @@ jobs:
           }
 
           if ($effectiveTag -ne "") {
-            $tagVer = $effectiveTag.TrimStart('v', 'V')
+            if ($effectiveTag -notmatch '^v\d+\.\d+\.\d+$') {
+              throw "Release tag must match strict ^vX.Y.Z$, got: $effectiveTag"
+            }
+            $tagVer = $effectiveTag.Substring(1)
             if ($tagVer -ne $pkg) {
               throw "Tag version ($tagVer from $effectiveTag) does not match package version ($pkg)"
             }
@@ -177,14 +185,26 @@ jobs:
         continue-on-error: true
         run: pnpm audit --audit-level=high
 
+      - name: Check design token sync
+        run: pnpm run tokens:check
+
+      - name: Lint frontend sources
+        run: pnpm run lint
+
       - name: Typecheck frontend & tests
         run: pnpm typecheck
 
       - name: Build renderer bundle
         run: pnpm build:renderer
 
+      - name: Run build & CSS audit tests
+        run: pnpm run test:build
+
       - name: Run frontend unit tests
         run: pnpm test
+
+      - name: Run sync-relay Worker unit tests
+        run: node --test workers/sync-relay/tests/sync_relay.test.mjs
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -193,16 +213,30 @@ jobs:
         run: cargo audit
 
       - name: Run Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run Rust clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build native release binary
         env:
           AETHER_RELEASE_ED25519_PUBKEY: ${{ needs.prepare-release-key.outputs.ed25519_pubkey }}
           AETHER_RELEASE_CERT_THUMBPRINT: ${{ needs.prepare-release-key.outputs.cert_thumbprint }}
-        run: cargo build --release -p aether-app --features require-release-signing
+        run: cargo build --locked --release -p aether-app --features require-release-signing
+
+      - name: Compute SHA-256 of unsigned release binaries
+        id: unsigned_hash
+        shell: pwsh
+        run: |
+          $exeHash = (Get-FileHash -LiteralPath "target/release/aether-browser.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $loaderHash = (Get-FileHash -LiteralPath "target/release/WebView2Loader.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($exeHash -notmatch '^[0-9a-f]{64}$' -or $loaderHash -notmatch '^[0-9a-f]{64}$') {
+            throw "Failed computing valid SHA-256 digests for unsigned release binaries"
+          }
+          "exe_sha256=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "loader_sha256=$loaderHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Unsigned aether-browser.exe SHA-256: $exeHash"
+          Write-Output "Unsigned WebView2Loader.dll SHA-256: $loaderHash"
 
       - name: Upload unsigned release binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -219,6 +253,8 @@ jobs:
   sign-release:
     name: Sign & Package Release (Windows x64)
     needs: [prepare-release-key, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    environment: release
     runs-on: windows-latest
     permissions:
       contents: read
@@ -247,6 +283,25 @@ jobs:
         with:
           name: unsigned-aether-browser-${{ needs.build-windows.outputs.tag_name }}-windows-x64
           path: target/release
+
+      - name: Verify SHA-256 of downloaded unsigned binaries
+        shell: pwsh
+        env:
+          EXPECTED_EXE_SHA256: ${{ needs.build-windows.outputs.exe_sha256 }}
+          EXPECTED_LOADER_SHA256: ${{ needs.build-windows.outputs.loader_sha256 }}
+        run: |
+          if ($env:EXPECTED_EXE_SHA256 -notmatch '^[0-9a-f]{64}$' -or $env:EXPECTED_LOADER_SHA256 -notmatch '^[0-9a-f]{64}$') {
+            throw "Missing or invalid expected SHA-256 digests from build-windows"
+          }
+          $actualExe = (Get-FileHash -LiteralPath "target/release/aether-browser.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $actualLoader = (Get-FileHash -LiteralPath "target/release/WebView2Loader.dll" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualExe -ne $env:EXPECTED_EXE_SHA256) {
+            throw "SHA-256 mismatch for downloaded aether-browser.exe: expected=$($env:EXPECTED_EXE_SHA256) actual=$actualExe"
+          }
+          if ($actualLoader -ne $env:EXPECTED_LOADER_SHA256) {
+            throw "SHA-256 mismatch for downloaded WebView2Loader.dll: expected=$($env:EXPECTED_LOADER_SHA256) actual=$actualLoader"
+          }
+          Write-Output "Verified downloaded unsigned binary SHA-256 digests."
 
       - name: Detect configured Authenticode signing mode
         id: sign_mode
@@ -411,6 +466,10 @@ jobs:
               if ($cmd) { $signtool = Get-Item $cmd.Source }
             }
             if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
+            $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+              throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
+            }
             $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
 
             $dlibCandidates = @(
@@ -430,6 +489,11 @@ jobs:
             if (-not $dlib) {
               throw "Azure.CodeSigning.Dlib.dll (x64) not found; cannot sign Inno Setup uninstaller via Azure Trusted Signing"
             }
+            $dlibSig = Get-AuthenticodeSignature -LiteralPath $dlib.FullName
+            if ($dlibSig.Status -ne 'Valid' -or -not $dlibSig.SignerCertificate -or $dlibSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+              throw "Refusing to load Azure.CodeSigning.Dlib.dll with invalid Authenticode signature (status=$($dlibSig.Status), signer=$($dlibSig.SignerCertificate.Subject)): $($dlib.FullName)"
+            }
+            Write-Output "Verified Azure.CodeSigning.Dlib.dll: $($dlib.FullName) (signer=$($dlibSig.SignerCertificate.Subject))"
             $meta = @{
               Endpoint = $env:AZURE_TRUSTED_SIGNING_ENDPOINT
               CodeSigningAccountName = $env:AZURE_TRUSTED_SIGNING_ACCOUNT
@@ -490,6 +554,10 @@ jobs:
               if ($cmd) { $signtool = Get-Item $cmd.Source }
             }
             if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
+            $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+              throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
+            }
             $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
 
             $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
@@ -518,22 +586,9 @@ jobs:
             Write-Output "Verified artifact: $artifact ($size bytes)"
           }
 
-      - name: Azure Artifact Sign release executables (optional)
-        if: steps.sign_mode.outputs.mode == 'azure'
-        uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
-          files-folder: release-assets
-          files-folder-filter: "*.exe"
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-
+      # Note: Azure path signs target/release/aether-browser.exe once before packaging,
+      # and ISCC.exe signs the uninstaller and setup .exe once via scripts/sign-azure.ps1,
+      # avoiding double-signing release-assets/*.exe.
       - name: Verify Authenticode signatures and signer thumbprint
         id: verify_sig
         if: steps.sign_mode.outputs.mode != 'none'
@@ -623,6 +678,9 @@ jobs:
             }
             $expectedDigest = $Matches[1].ToLowerInvariant()
             $fileName = $Matches[2].Trim()
+            if ($fileName -match '[/\\]' -or $fileName.Contains('..')) {
+              throw "Unsafe file path in SHA256SUMS.txt: $fileName"
+            }
             $targetPath = Join-Path "release-assets" $fileName
             if (-not (Test-Path $targetPath)) {
               throw "File listed in SHA256SUMS.txt does not exist: $fileName"
@@ -671,6 +729,7 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare-release-key, sign-release]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -733,18 +792,28 @@ jobs:
               fi
             done < SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
+            if [[ ! "$PORTABLE_NAME" =~ ^aether-browser-v[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.exe$ ]]; then
+              echo "Unexpected PORTABLE_NAME format: $PORTABLE_NAME" >&2
+              exit 1
+            fi
+            if [[ ! "$SETUP_NAME" =~ ^aether-browser-v[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe$ ]]; then
+              echo "Unexpected SETUP_NAME format: $SETUP_NAME" >&2
+              exit 1
+            fi
             for req in "$PORTABLE_NAME" "$SETUP_NAME"; do
               if [[ ! -f "$req" ]]; then
                 echo "Missing required release executable: $req" >&2
                 exit 1
               fi
-              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${req//./\\.}$" SHA256SUMS.txt; then
+              req_re="$(printf '%s' "$req" | sed -e 's/[][\.+*?^$(){}|]/\\&/g')"
+              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${req_re}$" SHA256SUMS.txt; then
                 echo "SHA256SUMS.txt is missing entry for $req" >&2
                 exit 1
               fi
             done
             for exe in *.exe; do
-              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${exe//./\\.}$" SHA256SUMS.txt; then
+              exe_re="$(printf '%s' "$exe" | sed -e 's/[][\.+*?^$(){}|]/\\&/g')"
+              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${exe_re}$" SHA256SUMS.txt; then
                 echo "SHA256SUMS.txt is missing entry for executable $exe" >&2
                 exit 1
               fi

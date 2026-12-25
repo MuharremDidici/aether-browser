@@ -20,7 +20,7 @@ mkdir -p \
   "${APP_DIR}/usr/share/metainfo"
 
 echo "[aether] Building release CLI binary (aether-cli)..."
-cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p aether-cli
+cargo build --locked --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p aether-cli
 install -Dm755 "${ROOT_DIR}/target/release/aether" "${APP_DIR}/usr/bin/aether"
 
 install -Dm644 "${ROOT_DIR}/assets/aether-icon.png" \

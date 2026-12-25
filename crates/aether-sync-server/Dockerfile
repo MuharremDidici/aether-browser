@@ -2,7 +2,7 @@
 
 # Build from the repository root:
 #   docker build -f crates/aether-sync-server/Dockerfile -t aether-sync-server .
-FROM rust:1.88-bookworm AS builder
+FROM rust:1.88.0-bookworm AS builder
 WORKDIR /app
 
 # Copy the real workspace manifest and lockfile alongside crates so `cargo build --locked`
@@ -13,7 +13,7 @@ COPY crates crates
 
 RUN cargo build --release --locked -p aether-sync-server --bin aether-sync-server
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:12.11-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

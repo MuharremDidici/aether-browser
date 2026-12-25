@@ -41,7 +41,7 @@ modules:
         if [ -f cargo/config.toml ] && [ -z "${CARGO_NET_OFFLINE:-}" ]; then
           export CARGO_HOME=/run/build/aether-cli/cargo
         fi
-        cargo build --release --offline -p aether-cli
+        cargo build --locked --release --offline -p aether-cli
       - install -Dm755 target/release/aether /app/bin/aether
       - install -Dm644 assets/aether-icon.png /app/share/icons/hicolor/512x512/apps/org.aetherbrowser.Aether.png
       - install -Dm644 installer/linux/aether-browser.desktop /app/share/applications/org.aetherbrowser.Aether.desktop

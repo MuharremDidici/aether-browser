@@ -3,12 +3,22 @@ param(
     [string]$FilePath,
     [string]$PfxPath = $env:AETHER_SIGN_PFX_PATH,
     [string]$SignToolPath = $env:AETHER_SIGNTOOL_PATH,
+    # DigiCert RFC 3161 TSA officially serves port 80 HTTP; custom HTTPS TSA URLs are supported.
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Test-MicrosoftAuthenticode {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Label)
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+        throw "Refusing to use $Label with invalid Authenticode signature (status=$($sig.Status), signer=$($sig.SignerCertificate.Subject)): $Path"
+    }
+}
+
+# Prefer verified full Windows Kits SDK path; Authenticode-check any PATH fallback or explicit override.
 if ([string]::IsNullOrWhiteSpace($SignToolPath)) {
     $detected = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending |
@@ -21,6 +31,19 @@ if ([string]::IsNullOrWhiteSpace($SignToolPath)) {
         throw "signtool.exe not found while signing $FilePath"
     }
     $SignToolPath = $detected.FullName
+}
+if (-not (Test-Path -LiteralPath $SignToolPath)) {
+    throw "signtool.exe not found: $SignToolPath"
+}
+Test-MicrosoftAuthenticode -Path $SignToolPath -Label 'signtool.exe'
+
+$tsUri = $null
+if (-not [Uri]::TryCreate($TimestampUrl, [UriKind]::Absolute, [ref]$tsUri) -or (
+    $tsUri.Scheme -ne 'https' -and
+    $TimestampUrl -ne 'http://timestamp.digicert.com' -and
+    $TimestampUrl -ne 'http://timestamp.acs.microsoft.com'
+)) {
+    throw "Refusing unsupported RFC 3161 timestamp URL (use https:// or vendor HTTP TSA): $TimestampUrl"
 }
 
 if ([string]::IsNullOrWhiteSpace($PfxPath) -or -not (Test-Path -LiteralPath $PfxPath)) {

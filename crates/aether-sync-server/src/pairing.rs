@@ -1,7 +1,8 @@
 //! Zero-knowledge X25519 pairing mailbox endpoints authenticated solely by opaque `roomToken`.
 //!
-//! All disk I/O runs inside `tokio::task::spawn_blocking` under an owned `pair_lock`, with active
-//! room cap, per-IP creation rate limiting (keyed by TCP peer IP), 180s TTL, and 3-attempt lockout.
+//! Room capacity reservation is purely in-memory (`pair_rooms` mutex); disk misses return `404`
+//! immediately without stalling a global lock. Per-room disk I/O runs inside
+//! `tokio::task::spawn_blocking` under a per-room mutex, with 180s TTL and 3-attempt lockout.
 
 use std::fs;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use aether_core::sync::random_sync_root_key;
 
 use crate::http_proto::{json_error, json_resp, HttpResponse, ParsedRequest};
 use crate::storage::{ct_eq_bytes, hex_encode, write_json_atomic, PairingMessage, PairingRoomRecord};
-use crate::SyncServerState;
+use crate::{PairRoomLookup, SyncServerState};
 
 const MAX_PAIR_ROOM_MESSAGES: usize = 16;
 
@@ -90,18 +91,11 @@ pub(super) async fn handle_pair_create(
     };
 
     let st = Arc::clone(state);
-    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
     let max_active = state.config.max_active_pair_rooms;
     let max_attempts = state.config.pair_max_attempts;
-    let room_id_bg = room_id.clone();
-
-    let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
-        let _hold = guard;
-        let (active_rooms, expired_ids) = st.sweep_expired_pair_rooms(now);
-        for eid in expired_ids {
-            let _ = fs::remove_file(st.pairing_path(&eid));
-        }
-        if active_rooms >= max_active {
+    let expired_ids = match state.try_reserve_pair_room(room_id.clone(), expires_at_ms, max_active, now) {
+        Ok(ids) => ids,
+        Err(()) => {
             let mut resp = json_error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "pairing room capacity reached",
@@ -110,15 +104,22 @@ pub(super) async fn handle_pair_create(
                 "Retry-After".to_string(),
                 st.config.pair_create_rate_window_secs.to_string(),
             ));
-            return Err(resp);
+            return resp;
         }
-        write_json_atomic(&st.pairing_path(&room_id_bg), &record).map_err(|err| {
-            json_error(
+    };
+    let room_id_bg = room_id.clone();
+
+    let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
+        for eid in expired_ids {
+            let _ = fs::remove_file(st.pairing_path(&eid));
+        }
+        if let Err(err) = write_json_atomic(&st.pairing_path(&room_id_bg), &record) {
+            st.track_pair_room_removed(&room_id_bg);
+            return Err(json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("failed to persist pairing room: {err}"),
-            )
-        })?;
-        st.track_pair_room_created(room_id_bg, expires_at_ms);
+            ));
+        }
         Ok(())
     })
     .await;
@@ -262,10 +263,27 @@ pub(super) async fn handle_pair_post_msg(
         .or(body.role)
         .unwrap_or_else(|| "peer".to_string());
 
-    let st = Arc::clone(state);
-    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
-    let room_id_bg = room_id.to_string();
     let now = state.now_ms();
+    match state.lookup_pair_room(room_id, now) {
+        PairRoomLookup::Missing => {
+            return json_error(StatusCode::NOT_FOUND, "pairing room not found");
+        }
+        PairRoomLookup::Expired => {
+            let st_rm = Arc::clone(state);
+            let id_rm = room_id.to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_file(st_rm.pairing_path(&id_rm));
+            })
+            .await;
+            return json_error(StatusCode::GONE, "pairing room expired");
+        }
+        PairRoomLookup::Active => {}
+    }
+
+    let st = Arc::clone(state);
+    let room_lock = state.pair_room_mutex(room_id).await;
+    let guard = room_lock.lock_owned().await;
+    let room_id_bg = room_id.to_string();
 
     let disk_res = tokio::task::spawn_blocking(move || -> Result<(u64, u64), HttpResponse> {
         let _hold = guard;
@@ -332,10 +350,27 @@ pub(super) async fn handle_pair_get_msg(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let st = Arc::clone(state);
-    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
-    let room_id_bg = room_id.to_string();
     let now = state.now_ms();
+    match state.lookup_pair_room(room_id, now) {
+        PairRoomLookup::Missing => {
+            return json_error(StatusCode::NOT_FOUND, "pairing room not found");
+        }
+        PairRoomLookup::Expired => {
+            let st_rm = Arc::clone(state);
+            let id_rm = room_id.to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_file(st_rm.pairing_path(&id_rm));
+            })
+            .await;
+            return json_error(StatusCode::GONE, "pairing room expired");
+        }
+        PairRoomLookup::Active => {}
+    }
+
+    let st = Arc::clone(state);
+    let room_lock = state.pair_room_mutex(room_id).await;
+    let guard = room_lock.lock_owned().await;
+    let room_id_bg = room_id.to_string();
 
     let disk_res =
         tokio::task::spawn_blocking(move || -> Result<(u64, Vec<PairingMessage>), HttpResponse> {
@@ -384,10 +419,27 @@ pub(super) async fn handle_pair_delete(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let st = Arc::clone(state);
-    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
-    let room_id_bg = room_id.to_string();
     let now = state.now_ms();
+    match state.lookup_pair_room(room_id, now) {
+        PairRoomLookup::Missing => {
+            return json_error(StatusCode::NOT_FOUND, "pairing room not found");
+        }
+        PairRoomLookup::Expired => {
+            let st_rm = Arc::clone(state);
+            let id_rm = room_id.to_string();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_file(st_rm.pairing_path(&id_rm));
+            })
+            .await;
+            return json_error(StatusCode::GONE, "pairing room expired");
+        }
+        PairRoomLookup::Active => {}
+    }
+
+    let st = Arc::clone(state);
+    let room_lock = state.pair_room_mutex(room_id).await;
+    let guard = room_lock.lock_owned().await;
+    let room_id_bg = room_id.to_string();
 
     let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
         let _hold = guard;
