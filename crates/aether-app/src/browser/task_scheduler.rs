@@ -635,11 +635,30 @@ mod tests {
             .as_str()
             .is_some_and(|s| s != "spoofed"));
 
-        // Pure mode stops running tasks and fails closed.
+        // Unpausing must NOT bypass an unresolved PausedForCheckpoint state.
         {
             let rt = engine.pilot.runtime_mut().unwrap();
-            rt.scheduler.set_paused("form-watch", false).unwrap();
-            rt.scheduler.begin_run("form-watch", 1000).unwrap();
+            let preserved = rt.scheduler.set_paused("form-watch", false).unwrap();
+            assert_eq!(
+                preserved.last_run_status,
+                ScheduledTaskStatus::PausedForCheckpoint
+            );
+            assert!(rt.scheduler.begin_run("form-watch", 1000).is_err());
+        }
+        // Pure mode stops running tasks and fails closed.
+        let _ = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "safe-watch",
+            "name": "Safe Monitor",
+            "skillId": "form-helper",
+            "scheduleExpr": "every:15m",
+            "workspaceId": "ws-default",
+            "maxSteps": 5,
+            "maxDurationSecs": 60,
+            "allowedOrigins": ["https://example.com"]
+        })]);
+        {
+            let rt = engine.pilot.runtime_mut().unwrap();
+            rt.scheduler.begin_run("safe-watch", 1000).unwrap();
         }
         engine.stop_all_scheduled_tasks();
         assert_eq!(
@@ -648,7 +667,7 @@ mod tests {
                 .runtime()
                 .unwrap()
                 .scheduler
-                .get("form-watch")
+                .get("safe-watch")
                 .unwrap()
                 .last_run_status,
             ScheduledTaskStatus::Paused
