@@ -510,21 +510,10 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
       },
       async dismissPrompt() {},
       async fillTab(tabId: string, entryId: string) {
-        if (!state.vaultUnlocked) {
-          return { ok: false };
-        }
-        const targetId = tabId || state.activeTabId;
-        const tab = state.tabs.find((x) => x.id === targetId);
-        if (!tab || tab.isPrivate) {
-          return { ok: false };
-        }
-        if (!entryId) {
-          return { ok: false };
-        }
+        if (!state.vaultUnlocked || !entryId) return { ok: false };
+        const tab = state.tabs.find((x) => x.id === (tabId || state.activeTabId));
         const entry = state.vaultEntries.find((e) => e.id === entryId);
-        if (!entry) {
-          return { ok: false };
-        }
+        if (!tab || tab.isPrivate || !entry) return { ok: false };
         if (entry.origin && tab.url) {
           try {
             const tabOrigin = new URL(tab.url).origin;
