@@ -1,5 +1,22 @@
 import { logIgnoredError } from './logIgnoredError';
 
+export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
+
+/** Reads the user-configured vault clipboard auto-clear timeout (clamped to 15–120s, default 30s). */
+export function getClipboardTimeoutSecs(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 30;
+    const raw = window.localStorage.getItem(CLIPBOARD_TIMEOUT_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed)) {
+      return Math.min(120, Math.max(15, Math.round(parsed)));
+    }
+  } catch (err) {
+    logIgnoredError('clipboard.getTimeoutSecs', err);
+  }
+  return 30;
+}
+
 export interface NativeClipboardBridge {
   writeSensitive(text: string): Promise<boolean>;
   clearIfMatches(expected: string): Promise<boolean>;

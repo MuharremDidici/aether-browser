@@ -39,6 +39,13 @@ export function createBootstrapCoordinator(): BootstrapCoordinator {
     reset() {
       settled = false;
       latestSnapshot = null;
+      if (waiters.length > 0) {
+        const stale = waiters;
+        waiters = [];
+        for (const resolve of stale) {
+          resolve(null);
+        }
+      }
     },
   };
 }

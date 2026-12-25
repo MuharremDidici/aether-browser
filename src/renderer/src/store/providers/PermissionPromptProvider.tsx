@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   ForgetfulDomainToggleResult,
@@ -29,7 +29,9 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
   const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
   const [queue, setQueue] = useState<PermissionPromptPayload[]>([]);
   const queueRef = useRef<PermissionPromptPayload[]>(queue);
-  queueRef.current = queue;
+  useLayoutEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
 
   useDeferredBootstrap({
     api,

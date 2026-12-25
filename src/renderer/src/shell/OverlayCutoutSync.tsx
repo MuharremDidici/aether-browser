@@ -6,6 +6,7 @@ import {
   useOmniboxOverlay,
 } from '../store/useBrowserStore';
 import { logIgnoredError } from '../utils/logIgnoredError';
+import { useLatestRef } from '../hooks/useLatestRef';
 
 function shouldPreserveChromeFocus(hasStaticFloatingUi: boolean): boolean {
   if (hasStaticFloatingUi) return true;
@@ -81,7 +82,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     const hadCutoutsRef = useRef(false);
     const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen || fullscreenChromeRevealed;
 
-    const stateRef = useRef({
+    const stateRef = useLatestRef({
       isFullScreen: isFullScreenProp,
       hasVisibleWebTab,
       hasBlockingOverlay,
@@ -89,14 +90,6 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       showBookmarksBar,
       viewportEl,
     });
-    stateRef.current = {
-      isFullScreen: isFullScreenProp,
-      hasVisibleWebTab,
-      hasBlockingOverlay,
-      hasStaticFloatingUi,
-      showBookmarksBar,
-      viewportEl,
-    };
 
     const scheduleSyncRef = useRef<() => void>(() => {});
     const ensureObserversRef = useRef<() => void>(() => {});

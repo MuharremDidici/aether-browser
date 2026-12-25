@@ -13,6 +13,13 @@ import type {
 } from '@shared/types';
 import type { ShieldStats, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
+import type {
+  ActiveTabSummary,
+  HostFaviconMap,
+  WorkspaceSummary,
+} from './providers/tabsSummarySelectors';
+import { buildActiveTabSummary, buildHostFaviconMap } from './providers/tabsSummarySelectors';
+export type { ActiveTabSummary, HostFaviconMap, WorkspaceSummary };
 import type { AetherAPI } from '@shared/ipc';
 import type {
   ActiveTabContextValue,
@@ -199,6 +206,12 @@ export const ActiveTabContext = createContext<ActiveTabContextValue | null>(null
 export const TabsListContext = createContext<TabsListContextValue | null>(null);
 export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
 export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
+export const WorkspaceSummaryContext = createContext<WorkspaceSummary | null>(null);
+export const ActiveTabSummaryContext = createContext<ActiveTabSummary | null | undefined>(
+  undefined
+);
+export const WorkspaceTabsCountContext = createContext<number | null>(null);
+export const HostFaviconMapContext = createContext<HostFaviconMap | null>(null);
 
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 export const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
@@ -630,6 +643,75 @@ export function useTabsRef(): React.RefObject<Tab[]> {
   const ctx = useContext(TabsRefContext);
   if (!ctx) throw new Error('useTabsRef must be used inside BrowserProvider');
   return ctx;
+}
+
+const EMPTY_HOST_FAVICON_MAP: HostFaviconMap = {};
+
+/** Narrow workspace-only selector that skips re-renders on tab title/loading/favicon churn. */
+export function useWorkspaceSummary(): WorkspaceSummary {
+  const ctx = useContext(WorkspaceSummaryContext);
+  if (ctx) return ctx;
+  const list = use(TabsListContext);
+  if (list) {
+    return {
+      activeWorkspaceId: list.activeWorkspaceId,
+      activeWorkspace: list.activeWorkspace,
+      workspaces: list.workspaces,
+      lockedWorkspaceIds: list.lockedWorkspaceIds,
+      tabStripScope: list.tabStripScope,
+    };
+  }
+  const core = use(TabsCoreContext);
+  if (core) {
+    return {
+      activeWorkspaceId: core.activeWorkspaceId,
+      activeWorkspace: core.activeWorkspace,
+      workspaces: core.workspaces,
+      lockedWorkspaceIds: core.lockedWorkspaceIds ?? [],
+      tabStripScope: core.tabStripScope ?? 'workspace',
+    };
+  }
+  throw new Error('useWorkspaceSummary must be used inside TabsProvider');
+}
+
+/** Narrow active-tab summary selector that avoids subscribing to the full tabs array. */
+export function useActiveTabSummary(): ActiveTabSummary | null {
+  const ctx = useContext(ActiveTabSummaryContext);
+  if (ctx !== undefined) return ctx;
+  const activeCtx = use(ActiveTabContext);
+  if (activeCtx) return buildActiveTabSummary(activeCtx.activeTab);
+  const core = use(TabsCoreContext);
+  if (core) return buildActiveTabSummary(core.activeTab);
+  throw new Error('useActiveTabSummary must be used inside TabsProvider');
+}
+
+/** Narrow primitive selector returning the count of tabs in the active workspace. */
+export function useWorkspaceTabsCount(): number {
+  const ctx = useContext(WorkspaceTabsCountContext);
+  if (ctx !== null) return ctx;
+  const list = use(TabsListContext);
+  if (list) return list.workspaceTabs.length;
+  const core = use(TabsCoreContext);
+  if (core) return core.workspaceTabs.length;
+  throw new Error('useWorkspaceTabsCount must be used inside TabsProvider');
+}
+
+/** Narrow selector returning a host-to-favicon lookup map (stable ref when unchanged). */
+export function useHostFaviconMap(): HostFaviconMap {
+  const ctx = useContext(HostFaviconMapContext);
+  if (ctx !== null) return ctx;
+  const list = use(TabsListContext);
+  if (list) return buildHostFaviconMap(list.tabs);
+  const core = use(TabsCoreContext);
+  if (core) return buildHostFaviconMap(core.tabs);
+  return EMPTY_HOST_FAVICON_MAP;
+}
+
+/** Looks up a single tab by ID (falling back cleanly to `null` when absent). */
+export function useTabById(tabId: string | null | undefined): Tab | null {
+  const list = useTabsList();
+  if (!tabId) return null;
+  return list.tabs.find((t) => t.id === tabId) ?? null;
 }
 
 export function getEffectiveTabMetrics(

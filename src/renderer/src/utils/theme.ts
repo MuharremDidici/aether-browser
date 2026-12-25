@@ -170,9 +170,23 @@ const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = THEM
 
 const EFFECTIVE_ELEVATED_HEX: Record<Exclude<ThemeMode, 'system'>, string> = THEME_ELEVATED_HEX;
 
+export const DEFAULT_FALLBACK_COLOR = '#6366f1';
+export const DEFAULT_DIAL_FALLBACK_COLOR = '#4f46e5';
+
+export const SHARED_DIAL_COLORS = [
+  '#2563EB',
+  '#27272a',
+  '#dc2626',
+  '#059669',
+  '#ea580c',
+  '#0d9488',
+  '#4f46e5',
+  '#475569',
+] as const;
+
 export function getGroupColorHex(color?: TabGroupColor | string | null): string {
-  if (!color) return '#6366f1';
-  return (TAB_GROUP_COLORS as Record<string, { hex: string }>)[color]?.hex ?? '#6366f1';
+  if (!color) return DEFAULT_FALLBACK_COLOR;
+  return (TAB_GROUP_COLORS as Record<string, { hex: string }>)[color]?.hex ?? DEFAULT_FALLBACK_COLOR;
 }
 
 const RTL_LANG_CODES = new Set(['ar', 'he', 'fa', 'iw']);
@@ -451,6 +465,52 @@ export function applyMicaBackdrop(enabled: boolean): void {
   } else {
     root.removeAttribute('data-mica-backdrop');
   }
+}
+
+export interface ApplySettingsThemeOverrides {
+  theme?: ThemeMode;
+  accentId?: string;
+  customAccentHex?: string;
+  ecoReducedMotion?: boolean;
+  highContrast?: boolean;
+  workspaceTintHex?: string;
+  isPrivateMode?: boolean;
+  micaBackdrop?: boolean;
+  studioPalette?: StudioPaletteConfig;
+}
+
+export type SettingsThemeInput = Pick<
+  BrowserSettings,
+  'theme' | 'accentId' | 'customAccentHex' | 'highContrast' | 'micaBackdrop' | 'studioPalette'
+> & {
+  eco?: Pick<BrowserSettings['eco'], 'mode' | 'reduceMotion'>;
+};
+
+/**
+ * Convenience wrapper around `applyThemeToDocument` that reads defaults directly
+ * from `BrowserSettings` while letting callers override individual preview fields.
+ */
+export function applySettingsTheme(
+  settings: SettingsThemeInput,
+  overrides: ApplySettingsThemeOverrides = {}
+): void {
+  applyThemeToDocument({
+    theme: overrides.theme ?? settings.theme,
+    accentId: overrides.accentId ?? settings.accentId ?? getSavedAccentId(),
+    ecoReducedMotion:
+      overrides.ecoReducedMotion ??
+      shouldReduceMotionForEco(
+        settings.eco?.mode,
+        undefined,
+        Boolean(settings.eco?.reduceMotion)
+      ),
+    customAccentHex: overrides.customAccentHex ?? settings.customAccentHex,
+    highContrast: overrides.highContrast ?? Boolean(settings.highContrast),
+    workspaceTintHex: overrides.workspaceTintHex,
+    isPrivateMode: overrides.isPrivateMode,
+    micaBackdrop: overrides.micaBackdrop ?? settings.micaBackdrop,
+    studioPalette: overrides.studioPalette ?? settings.studioPalette,
+  });
 }
 
 export interface ApplyThemeOptions {

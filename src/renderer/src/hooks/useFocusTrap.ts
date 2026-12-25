@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { useLatestRef } from './useLatestRef';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -74,14 +75,10 @@ export function useFocusTrap(
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const restoreRafIdRef = useRef<number>(0);
-  const onEscapeRef = useRef(onEscape);
-  onEscapeRef.current = onEscape;
-  const escapeDisabledRef = useRef(escapeDisabled);
-  escapeDisabledRef.current = escapeDisabled;
-  const initialFocusRefRef = useRef(initialFocusRef);
-  initialFocusRefRef.current = initialFocusRef;
-  const autoFocusRef = useRef(autoFocus);
-  autoFocusRef.current = autoFocus;
+  const onEscapeRef = useLatestRef(onEscape);
+  const escapeDisabledRef = useLatestRef(escapeDisabled);
+  const initialFocusRefRef = useLatestRef(initialFocusRef);
+  const autoFocusRef = useLatestRef(autoFocus);
 
   useEffect(() => {
     if (!isOpen) {

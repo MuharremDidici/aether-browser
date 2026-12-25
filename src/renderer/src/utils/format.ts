@@ -97,7 +97,11 @@ export function formatDate(
       () => new Intl.DateTimeFormat(resolved, options)
     ).format(date);
   } catch {
-    return date.toLocaleDateString(resolved, options);
+    try {
+      return date.toLocaleDateString('en-US', options);
+    } catch {
+      return date.toLocaleDateString('en-US');
+    }
   }
 }
 
@@ -116,7 +120,11 @@ export function formatTime(
       () => new Intl.DateTimeFormat(resolved, options)
     ).format(date);
   } catch {
-    return date.toLocaleTimeString(resolved, options);
+    try {
+      return date.toLocaleTimeString('en-US', options);
+    } catch {
+      return date.toLocaleTimeString('en-US');
+    }
   }
 }
 
@@ -135,7 +143,11 @@ export function formatDateTime(
       () => new Intl.DateTimeFormat(resolved, options)
     ).format(date);
   } catch {
-    return date.toLocaleString(resolved, options);
+    try {
+      return date.toLocaleString('en-US', options);
+    } catch {
+      return date.toLocaleString('en-US');
+    }
   }
 }
 
@@ -149,7 +161,7 @@ export function formatNumber(value: number, locale?: string): string {
       () => new Intl.NumberFormat(resolved)
     ).format(value);
   } catch {
-    return value.toLocaleString(resolved);
+    return value.toLocaleString('en-US');
   }
 }
 

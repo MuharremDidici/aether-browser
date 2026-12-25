@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ChromeLayoutInsets, SplitPaneSlot } from '@shared/types';
+import type { SplitPaneSlot } from '@shared/types';
 import {
   BrowserProvider,
   useActiveTab,
@@ -29,7 +29,6 @@ import {
   BookmarksBar,
   FindBar,
   GlassDrawer,
-  preloadHotMenus,
   SplitViewBar,
   Titlebar,
   Toolbar,
@@ -45,6 +44,8 @@ import { ShellShortcutController } from './shell/ShellShortcutController';
 import { OverlayCutoutSync } from './shell/OverlayCutoutSync';
 import { SplitViewStage } from './shell/SplitViewStage';
 import { ShellOverlaysLayer } from './shell/ShellOverlaysLayer';
+import { useChromeInsetsSync } from './shell/useChromeInsetsSync';
+import { useShellEffects } from './shell/useShellEffects';
 
 export { ShellShortcutController };
 
@@ -105,11 +106,6 @@ const BrowserShell: React.FC = () => {
   const verticalRegionRef = useRef<HTMLDivElement>(null);
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
-  const maxButtonElRef = useRef<HTMLElement | null>(null);
-  const sidebarStageElRef = useRef<HTMLElement | null>(null);
-  const [viewportLeft, setViewportLeft] = useState(0);
-  const viewportLeftRef = useRef(0);
-  const lastInsetsSigRef = useRef<string>('');
   const [fullscreenChromeRevealed, setFullscreenChromeRevealed] = useState(false);
 
   const dismissFullscreenChrome = useCallback(() => {
@@ -117,8 +113,6 @@ const BrowserShell: React.FC = () => {
   }, []);
 
   const isFullScreen = windowState.isFullScreen;
-  const isFullScreenRef = useRef(isFullScreen);
-  isFullScreenRef.current = isFullScreen;
   const isSplitShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? null);
   const isSplitActive = isSplitShowing && !isFullScreen;
   const hideChrome = isFullScreen;
@@ -132,8 +126,6 @@ const BrowserShell: React.FC = () => {
   const useVerticalAura =
     !hideChrome && !zenMode && settings.tabLayout === 'vertical' && effectiveChromeStyle !== 'classic';
   const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge && !windowState.isMaximized;
-  const useFramedCanvasRef = useRef(useFramedCanvas);
-  useFramedCanvasRef.current = useFramedCanvas;
 
   const autoHideActive = Boolean(
     !edgeToEdge &&
@@ -161,156 +153,35 @@ const BrowserShell: React.FC = () => {
       (activeWorkspaceId && lockedWorkspaceIds.includes(activeWorkspaceId))
   );
 
-  // Sync exact native WebView2 insets whenever chrome geometry changes
-  const syncInsets = useCallback(() => {
-    if (isFullScreenRef.current) {
-      document.documentElement?.style?.setProperty?.('--aether-chrome-top', '0px');
-      document.documentElement?.style?.setProperty?.('--aether-left-offset', '0px');
-      if (viewportLeftRef.current !== 0) {
-        viewportLeftRef.current = 0;
-        setViewportLeft(0);
-      }
-      const fsSig = '0,0,0,0,0,none,none';
-      if (lastInsetsSigRef.current === fsSig) return;
-      lastInsetsSigRef.current = fsSig;
-      const fsPayload: ChromeLayoutInsets = {
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        cornerRadius: 0,
-        maxButtonRect: null,
-        sidebarStageRect: null,
-      };
-      api.window.setInsets(fsPayload).catch((err) => logIgnoredError('App.setInsetsFullscreen', err));
-      return;
-    }
-    if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const top = Math.round(rect.top);
-    const left = Math.round(rect.left);
-    document.documentElement?.style?.setProperty?.('--aether-chrome-top', `${top}px`);
-    document.documentElement?.style?.setProperty?.('--aether-left-offset', `${left}px`);
-    if (viewportLeftRef.current !== left) {
-      viewportLeftRef.current = left;
-      setViewportLeft(left);
-    }
-    const right = Math.max(0, Math.round(window.innerWidth - rect.right));
-    const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
-    const cornerRadius = useFramedCanvasRef.current ? 12 : 0;
-    let maxButtonRect: { x: number; y: number; width: number; height: number } | null = null;
-    let cachedMaxBtn = maxButtonElRef.current;
-    if (!cachedMaxBtn || !cachedMaxBtn.isConnected) {
-      cachedMaxBtn = document.querySelector<HTMLElement>('[data-aether-max-button="true"]');
-      maxButtonElRef.current = cachedMaxBtn;
-    }
-    if (cachedMaxBtn) {
-      const r = cachedMaxBtn.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        maxButtonRect = {
-          x: Math.round(r.left),
-          y: Math.round(r.top),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
-        };
-      }
-    }
-    let sidebarStageRect: { x: number; y: number; width: number; height: number } | null = null;
-    let sidebarStageEl = sidebarStageElRef.current;
-    if (!sidebarStageEl || !sidebarStageEl.isConnected) {
-      sidebarStageEl = document.querySelector<HTMLElement>(
-        '[data-aether-sidebar-app-stage="true"]'
-      );
-      sidebarStageElRef.current = sidebarStageEl;
-    }
-    if (sidebarStageEl) {
-      const sr = sidebarStageEl.getBoundingClientRect();
-      if (sr.width > 0 && sr.height > 0) {
-        sidebarStageRect = {
-          x: Math.round(sr.left),
-          y: Math.round(sr.top),
-          width: Math.round(sr.width),
-          height: Math.round(sr.height),
-        };
-      }
-    }
-    const sig = `${top},${left},${right},${bottom},${cornerRadius},${
-      maxButtonRect
-        ? `${maxButtonRect.x},${maxButtonRect.y},${maxButtonRect.width},${maxButtonRect.height}`
-        : 'none'
-    },${
-      sidebarStageRect
-        ? `${sidebarStageRect.x},${sidebarStageRect.y},${sidebarStageRect.width},${sidebarStageRect.height}`
-        : 'none'
-    }`;
-    if (sig === lastInsetsSigRef.current) return;
-    lastInsetsSigRef.current = sig;
-    const payload: ChromeLayoutInsets = {
-      top,
-      left,
-      right,
-      bottom,
-      cornerRadius,
-      maxButtonRect,
-      sidebarStageRect,
-    };
-    api.window.setInsets(payload).catch((err) => logIgnoredError('App.setInsets', err));
-  }, [api]);
-
-  const scheduleSyncInsetsRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    const el = viewportEl;
-    if (!el) return;
-    let raf = 0;
-    const onSyncInsets = () => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-        syncInsets();
-      });
-    };
-    scheduleSyncInsetsRef.current = onSyncInsets;
-    onSyncInsets();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onSyncInsets) : null;
-    ro?.observe(el);
-    window.addEventListener('resize', onSyncInsets);
-    window.addEventListener('aether:sync-insets', onSyncInsets);
-    document.addEventListener('visibilitychange', onSyncInsets);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      scheduleSyncInsetsRef.current = () => {};
-      ro?.disconnect();
-      window.removeEventListener('resize', onSyncInsets);
-      window.removeEventListener('aether:sync-insets', onSyncInsets);
-      document.removeEventListener('visibilitychange', onSyncInsets);
-    };
-  }, [syncInsets, viewportEl]);
-
-  useEffect(() => {
-    scheduleSyncInsetsRef.current();
-  }, [
-    settings.tabLayout,
-    effectiveChromeStyle,
-    settings.framedCanvas,
-    settings.showBookmarksBar,
-    settings.compactMode,
-    isSplitActive,
-    splitView.layout,
-    sidebarPanel,
-    sidebarAppState.open,
-    sidebarAppState.appId,
-    sidebarAppState.width,
-    verticalTabsCollapsed,
-    glassDrawerOpen,
-    useVerticalAura,
-    findBarOpen,
-    zenMode,
-    windowState.isFullScreen,
-    windowState.isMaximized,
-  ]);
+  const { viewportLeft, scheduleSyncInsetsRef } = useChromeInsetsSync({
+    api,
+    viewportRef,
+    viewportEl,
+    isFullScreen,
+    useFramedCanvas,
+    glanceOpen: Boolean(glance?.open),
+    triggers: [
+      settings.tabLayout,
+      effectiveChromeStyle,
+      settings.framedCanvas,
+      settings.showBookmarksBar,
+      settings.compactMode,
+      isSplitActive,
+      splitView.layout,
+      sidebarPanel,
+      sidebarAppState.open,
+      sidebarAppState.appId,
+      sidebarAppState.width,
+      verticalTabsCollapsed,
+      glassDrawerOpen,
+      useVerticalAura,
+      findBarOpen,
+      zenMode,
+      windowState.isFullScreen,
+      windowState.isMaximized,
+      Boolean(glance?.open),
+    ],
+  });
 
   const chromeReadySentRef = useRef(false);
   useEffect(() => {
@@ -319,39 +190,13 @@ const BrowserShell: React.FC = () => {
     api.window.chromeReady?.().catch((err) => logIgnoredError('App.chromeReady', err));
   }, [api]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || settings.eco?.mode === 'ultra-eco') return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(() => preloadHotMenus(), { timeout: 1500 });
-      return () => {
-        win.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timerId = window.setTimeout(preloadHotMenus, 450);
-    return () => {
-      window.clearTimeout(timerId);
-    };
-  }, [settings.eco?.mode]);
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
-  // Close previously open floating overlays when entering fullscreen for a clean canvas
-  useEffect(() => {
-    if (!isFullScreen) return;
-    setActivePopover('none');
-    setCommandPaletteOpen(false);
-    setClearDataModalOpen(false);
-    setVisualSwitcherOpen(false);
-    setQrModalOpen(false);
-    setRegionCaptureOpen(false);
-    setTabContextMenu(null);
-    setFindBarOpen(false);
-    setGlassDrawerOpen?.(false);
-    omniboxDispatch.setOmniboxDropdownOpen(false);
-  }, [
+  useShellEffects({
     isFullScreen,
+    isPrivateMode,
+    micaBackdrop: Boolean(settings.micaBackdrop),
+    ecoMode: settings.eco?.mode,
     setActivePopover,
     setCommandPaletteOpen,
     setClearDataModalOpen,
@@ -361,35 +206,8 @@ const BrowserShell: React.FC = () => {
     setTabContextMenu,
     setFindBarOpen,
     setGlassDrawerOpen,
-    omniboxDispatch,
-  ]);
-
-  useLayoutEffect(() => {
-    if (typeof document === 'undefined' || !document.documentElement) return;
-    const root = document.documentElement;
-    root.classList.toggle('aether-mica', Boolean(settings.micaBackdrop));
-    return () => {
-      root.classList.remove('aether-mica');
-    };
-  }, [settings.micaBackdrop]);
-
-  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-
-  // Sync private-mode markers; theme polarity (`dark` class) is owned by SettingsProvider -> applyThemeToDocument.
-  useLayoutEffect(() => {
-    if (typeof document === 'undefined' || !document.documentElement) return;
-    const root = document.documentElement;
-    root.classList.toggle('aether-private-mode', isPrivateMode);
-    if (isPrivateMode) {
-      root.setAttribute('data-private-mode', 'true');
-    } else {
-      root.removeAttribute('data-private-mode');
-    }
-    return () => {
-      root.classList.remove('aether-private-mode');
-      root.removeAttribute('data-private-mode');
-    };
-  }, [isPrivateMode]);
+    setOmniboxDropdownOpen: omniboxDispatch.setOmniboxDropdownOpen,
+  });
 
   const splitPaneSlots = useMemo(() => {
     if (!isSplitActive) return EMPTY_SPLIT_PANE_SLOTS;
@@ -450,9 +268,16 @@ const BrowserShell: React.FC = () => {
   const showOnboarding = Boolean(hydrated && settings.onboardingCompleted === false);
 
   useLayoutEffect(() => {
-    window.dispatchEvent(new Event('aether:sync-insets'));
+    scheduleSyncInsetsRef.current();
     window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
-  }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, isSplitShowing, splitView.layout]);
+  }, [
+    autoHideActive,
+    autoHideRevealed,
+    isActiveWorkspaceLocked,
+    isSplitShowing,
+    splitView.layout,
+    scheduleSyncInsetsRef,
+  ]);
 
   return (
     <div

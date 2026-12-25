@@ -45,6 +45,7 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   }, [tunnelStatus.mode]);
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
+  const testSeqRef = useRef(0);
 
   const settingsTunnelCfg = (settingsCoreCtx ?? legacySettingsCtx)?.settings.tunnel;
   const tunnelCfgMode = settingsTunnelCfg?.mode;
@@ -340,10 +341,11 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   }, [api, telemetryDispatch, langRef]);
 
   const testTunnelConnection = useCallback(async (): Promise<TunnelTestResult | null> => {
+    const seq = ++testSeqRef.current;
     setTunnelTesting(true);
     try {
       const res = await api.tunnel.testConnection();
-      if (!mountedRef.current) return res;
+      if (!mountedRef.current || testSeqRef.current !== seq) return res;
       setLastTestResult(res);
       if (res.ok) {
         const msg =
@@ -360,7 +362,7 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
       return res;
     } catch (err) {
       logIgnoredError('TunnelProvider.testTunnelConnection', err);
-      if (mountedRef.current) {
+      if (mountedRef.current && testSeqRef.current === seq) {
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'tunnel.toastTestFailed'),
           'error'
@@ -368,7 +370,7 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
       }
       return null;
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && testSeqRef.current === seq) {
         setTunnelTesting(false);
       }
     }

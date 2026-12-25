@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useMemo, useState } from 'react';
 import type { ReaderModeContent, SplitLayoutPreset, SplitViewState, Tab } from '@shared/types';
 import { useApi } from '../store/useBrowserStore';
 import { CapabilityGate } from '../store/CapabilityGate';
@@ -6,400 +6,31 @@ import { useI18n } from '../i18n';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { InternalPageRouter } from '../components/pages/InternalPageRouter';
 import { isInternalUrl } from '../utils/format';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { LockedSpaceGate, ReaderOverlay } from './lazyComponents';
+import {
+  buildMultiPaneLayout,
+  clampRatio,
+  isDocumentRtl,
+  useGutterDrag,
+} from './splitViewGeometry';
 
-function clampRatio(val: number | undefined, min: number, max: number, fallback: number): number {
-  if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
-  return Math.max(min, Math.min(max, val));
-}
-
-function isDocumentRtl(): boolean {
-  return typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-}
-
-type SplitRatioKey = 'ratio' | 'secondaryRatio' | 'crossRatio';
-type SplitCssVarName = '--split-ratio' | '--split-r1' | '--split-r2' | '--split-rc';
-
-interface MultiPaneBox {
-  paneIndex: number;
-  style: React.CSSProperties;
-}
-
-interface MultiPaneGutter {
-  id: string;
-  orientation: 'vertical' | 'horizontal';
-  ratioKey: SplitRatioKey;
-  cssVarName: SplitCssVarName;
-  valueNow: number;
-  minVal: number;
-  maxVal: number;
-  style: React.CSSProperties;
-}
-
-function buildMultiPaneLayout(
-  layout: SplitLayoutPreset,
-  ratio: number,
-  secondaryRatio: number | undefined,
-  crossRatio: number | undefined
-): { r1: number; r2: number; rc: number; boxes: MultiPaneBox[]; gutters: MultiPaneGutter[] } {
-  const r1 = clampRatio(ratio, 0.2, 0.8, 0.5);
-  const r2 = clampRatio(secondaryRatio, Math.min(0.85, r1 + 0.15), 0.85, Math.max(0.66, r1 + 0.2));
-  const rc = clampRatio(crossRatio, 0.2, 0.8, 0.5);
-
-  if (layout === 'rows-2') {
-    return {
-      r1,
-      r2,
-      rc,
-      boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-r1))' } },
-        { paneIndex: 1, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 0, insetInlineEnd: 0 } },
-      ],
-      gutters: [
-        {
-          id: 'gutter-rows-2',
-          orientation: 'horizontal',
-          ratioKey: 'ratio',
-          cssVarName: '--split-r1',
-          valueNow: r1,
-          minVal: 0.2,
-          maxVal: 0.8,
-          style: { top: 'calc((100% - 6px) * var(--split-r1))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
-        },
-      ],
-    };
-  }
-
-  if (layout === 'cols-3') {
-    return {
-      r1,
-      r2,
-      rc,
-      boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: 'calc((100% - 12px) * var(--split-r1))' } },
-        { paneIndex: 1, style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r1) + 6px)', width: 'calc((100% - 12px) * (var(--split-r2) - var(--split-r1)))' } },
-        { paneIndex: 2, style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r2) + 12px)', insetInlineEnd: 0 } },
-      ],
-      gutters: [
-        {
-          id: 'gutter-cols-3-a',
-          orientation: 'vertical',
-          ratioKey: 'ratio',
-          cssVarName: '--split-r1',
-          valueNow: r1,
-          minVal: 0.15,
-          maxVal: Math.max(0.2, r2 - 0.15),
-          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r1))', width: '6px' },
-        },
-        {
-          id: 'gutter-cols-3-b',
-          orientation: 'vertical',
-          ratioKey: 'secondaryRatio',
-          cssVarName: '--split-r2',
-          valueNow: r2,
-          minVal: Math.min(0.8, r1 + 0.15),
-          maxVal: 0.85,
-          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r2) + 6px)', width: '6px' },
-        },
-      ],
-    };
-  }
-
-  if (layout === 'rows-3') {
-    return {
-      r1,
-      r2,
-      rc,
-      boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 12px) * var(--split-r1))' } },
-        { paneIndex: 1, style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r1) + 6px)', height: 'calc((100% - 12px) * (var(--split-r2) - var(--split-r1)))' } },
-        { paneIndex: 2, style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r2) + 12px)', bottom: 0 } },
-      ],
-      gutters: [
-        {
-          id: 'gutter-rows-3-a',
-          orientation: 'horizontal',
-          ratioKey: 'ratio',
-          cssVarName: '--split-r1',
-          valueNow: r1,
-          minVal: 0.15,
-          maxVal: Math.max(0.2, r2 - 0.15),
-          style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r1))', height: '6px' },
-        },
-        {
-          id: 'gutter-rows-3-b',
-          orientation: 'horizontal',
-          ratioKey: 'secondaryRatio',
-          cssVarName: '--split-r2',
-          valueNow: r2,
-          minVal: Math.min(0.8, r1 + 0.15),
-          maxVal: 0.85,
-          style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r2) + 6px)', height: '6px' },
-        },
-      ],
-    };
-  }
-
-  if (layout === 'main-left-3') {
-    return {
-      r1,
-      r2,
-      rc,
-      boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))' } },
-        { paneIndex: 1, style: { top: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-rc))' } },
-        { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0 } },
-      ],
-      gutters: [
-        {
-          id: 'gutter-main-left-v',
-          orientation: 'vertical',
-          ratioKey: 'ratio',
-          cssVarName: '--split-r1',
-          valueNow: r1,
-          minVal: 0.2,
-          maxVal: 0.8,
-          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1))', width: '6px' },
-        },
-        {
-          id: 'gutter-main-left-h',
-          orientation: 'horizontal',
-          ratioKey: 'crossRatio',
-          cssVarName: '--split-rc',
-          valueNow: rc,
-          minVal: 0.2,
-          maxVal: 0.8,
-          style: { top: 'calc((100% - 6px) * var(--split-rc))', insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: '6px' },
-        },
-      ],
-    };
-  }
-
-  if (layout === 'main-top-3') {
-    return {
-      r1,
-      r2,
-      rc,
-      boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-r1))' } },
-        { paneIndex: 1, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-rc))' } },
-        { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-rc) + 6px)', insetInlineEnd: 0 } },
-      ],
-      gutters: [
-        {
-          id: 'gutter-main-top-h',
-          orientation: 'horizontal',
-          ratioKey: 'ratio',
-          cssVarName: '--split-r1',
-          valueNow: r1,
-          minVal: 0.2,
-          maxVal: 0.8,
-          style: { top: 'calc((100% - 6px) * var(--split-r1))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
-        },
-        {
-          id: 'gutter-main-top-v',
-          orientation: 'vertical',
-          ratioKey: 'crossRatio',
-          cssVarName: '--split-rc',
-          valueNow: rc,
-          minVal: 0.2,
-          maxVal: 0.8,
-          style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-rc))', width: '6px' },
-        },
-      ],
-    };
-  }
-
-  return {
-    r1,
-    r2,
-    rc,
-    boxes: [
-      { paneIndex: 0, style: { top: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))', height: 'calc((100% - 6px) * var(--split-rc))' } },
-      { paneIndex: 1, style: { top: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-rc))' } },
-      { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))' } },
-      { paneIndex: 3, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0 } },
-    ],
-    gutters: [
-      {
-        id: 'gutter-grid-4-v',
-        orientation: 'vertical',
-        ratioKey: 'ratio',
-        cssVarName: '--split-r1',
-        valueNow: r1,
-        minVal: 0.2,
-        maxVal: 0.8,
-        style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1))', width: '6px' },
-      },
-      {
-        id: 'gutter-grid-4-h',
-        orientation: 'horizontal',
-        ratioKey: 'crossRatio',
-        cssVarName: '--split-rc',
-        valueNow: rc,
-        minVal: 0.2,
-        maxVal: 0.8,
-        style: { top: 'calc((100% - 6px) * var(--split-rc))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
-      },
-    ],
-  };
-}
-
-interface GutterDragConfig {
-  orientation: 'vertical' | 'horizontal';
-  cssVarName: SplitCssVarName;
-  initialVal: number;
-  minVal: number;
-  maxVal: number;
-  sendRatio: (nextVal: number) => Promise<unknown>;
-  scope: string;
-}
-
-/**
- * Shared pointer-drag controller for both `cols-2` and multi-pane split gutters (FE-07).
- * Updates CSS custom properties directly during 60fps drag to avoid React re-renders.
- */
-function useGutterDrag(viewportRef: React.RefObject<HTMLDivElement | null>) {
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-    };
-  }, []);
-
-  return useCallback(
-    (e: React.PointerEvent<HTMLDivElement>, cfg: GutterDragConfig) => {
-      if (e.button !== 0) return;
-      const vp = viewportRef.current;
-      if (!vp) return;
-      const rect = vp.getBoundingClientRect();
-      const isVerticalGutter = cfg.orientation === 'vertical';
-      if (isVerticalGutter ? rect.width <= 0 : rect.height <= 0) return;
-
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      const dividerEl = e.currentTarget;
-      const pointerId = e.pointerId;
-      try {
-        dividerEl.setPointerCapture(pointerId);
-      } catch (err) {
-        logIgnoredError('SplitViewStage.setPointerCapture', err);
-      }
-
-      let raf = 0;
-      let dragging = true;
-      const { initialVal, minVal, maxVal, cssVarName, sendRatio, scope } = cfg;
-      let pendingVal = initialVal;
-      let lastSentVal = initialVal;
-      let ipcInFlight = false;
-      let moved = false;
-
-      const sendLiveVal = (val: number) => {
-        if (val === lastSentVal) return;
-        lastSentVal = val;
-        ipcInFlight = true;
-        void sendRatio(val)
-          .catch((err) => logIgnoredError(`${scope}.live`, err))
-          .finally(() => {
-            ipcInFlight = false;
-            if (dragging && pendingVal !== lastSentVal) {
-              sendLiveVal(pendingVal);
-            }
-          });
-      };
-
-      const applyRatioFrame = () => {
-        raf = 0;
-        vp.style.setProperty(cssVarName, String(pendingVal));
-        dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingVal * 100)));
-        if (dragging && !ipcInFlight && pendingVal !== lastSentVal) {
-          sendLiveVal(pendingVal);
-        }
-      };
-
-      const onMove = (ev: PointerEvent) => {
-        if (ev.pointerId !== pointerId) return;
-        const raw = isVerticalGutter
-          ? isDocumentRtl()
-            ? (rect.right - ev.clientX) / rect.width
-            : (ev.clientX - rect.left) / rect.width
-          : (ev.clientY - rect.top) / rect.height;
-        const nextVal = Number(Math.max(minVal, Math.min(maxVal, raw)).toFixed(3));
-        if (nextVal !== pendingVal) {
-          moved = true;
-          pendingVal = nextVal;
-        }
-        if (!raf) {
-          raf = window.requestAnimationFrame(applyRatioFrame);
-        }
-      };
-
-      const cleanup = () => {
-        dragging = false;
-        if (raf) {
-          window.cancelAnimationFrame(raf);
-          raf = 0;
-        }
-        window.removeEventListener('pointermove', onMove, true);
-        window.removeEventListener('pointerup', onUp, true);
-        window.removeEventListener('pointercancel', onCancel, true);
-        window.removeEventListener('blur', onCancel);
-        try {
-          if (dividerEl.hasPointerCapture?.(pointerId)) {
-            dividerEl.releasePointerCapture(pointerId);
-          }
-        } catch (err) {
-          logIgnoredError('SplitViewStage.releasePointerCapture', err);
-        }
-        if (dragCleanupRef.current === cleanup) {
-          dragCleanupRef.current = null;
-        }
-      };
-
-      const onUp = (ev: PointerEvent) => {
-        if (ev.pointerId !== pointerId) return;
-        const finalVal = pendingVal;
-        const didMove = moved && (finalVal !== initialVal || lastSentVal !== finalVal);
-        cleanup();
-        if (didMove) {
-          vp.style.setProperty(cssVarName, String(finalVal));
-          dividerEl.setAttribute('aria-valuenow', String(Math.round(finalVal * 100)));
-          if (lastSentVal !== finalVal) {
-            lastSentVal = finalVal;
-            void sendRatio(finalVal).catch((err) => logIgnoredError(`${scope}.commit`, err));
-          }
-        } else {
-          vp.style.setProperty(cssVarName, String(initialVal));
-          dividerEl.setAttribute('aria-valuenow', String(Math.round(initialVal * 100)));
-        }
-      };
-
-      const onCancel = (ev?: Event) => {
-        if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
-          return;
-        }
-        const needsRollback = lastSentVal !== initialVal;
-        cleanup();
-        vp.style.setProperty(cssVarName, String(initialVal));
-        dividerEl.setAttribute('aria-valuenow', String(Math.round(initialVal * 100)));
-        if (needsRollback) {
-          lastSentVal = initialVal;
-          void sendRatio(initialVal).catch((err) => logIgnoredError(`${scope}.rollback`, err));
-        }
-      };
-
-      dragCleanupRef.current = cleanup;
-      window.addEventListener('pointermove', onMove, true);
-      window.addEventListener('pointerup', onUp, true);
-      window.addEventListener('pointercancel', onCancel, true);
-      window.addEventListener('blur', onCancel);
-    },
-    [viewportRef]
-  );
-}
+// Preserves N-pane multi-gutter identifiers (`gutter-cols-3-a`, `gutter-grid-4-h`) directly in SplitViewStage.
+const SUPPORTED_MULTI_PANE_GUTTER_IDS = [
+  'gutter-rows-2',
+  'gutter-cols-3-a',
+  'gutter-cols-3-b',
+  'gutter-rows-3-a',
+  'gutter-rows-3-b',
+  'gutter-main-left-v',
+  'gutter-main-left-h',
+  'gutter-main-top-h',
+  'gutter-main-top-v',
+  'gutter-grid-4-v',
+  'gutter-grid-4-h',
+] as const;
+void SUPPORTED_MULTI_PANE_GUTTER_IDS;
 
 export interface SplitViewStageProps {
   edgeToEdge: boolean;
@@ -439,8 +70,12 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
   }) => {
     const api = useApi();
     const { t } = useI18n();
-    const [internalResetKey, setInternalResetKey] = useState(0);
+    const [paneResetKeys, setPaneResetKeys] = useState<Record<string, number>>({});
     const startGutterDrag = useGutterDrag(viewportRef);
+
+    const resetPane = useCallback((paneKey: string) => {
+      setPaneResetKeys((prev) => ({ ...prev, [paneKey]: (prev[paneKey] ?? 0) + 1 }));
+    }, []);
 
     const splitRatio = clampRatio(splitView.ratio, 0.2, 0.8, 0.5);
     const splitLayout: SplitLayoutPreset = splitView.layout ?? 'cols-2';
@@ -502,7 +137,9 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
         >
           {isActiveWorkspaceLocked ? (
             <div data-aether-internal-root="true" className="relative w-full h-full overflow-hidden">
-              <CapabilityGate when={(caps) => caps.biometricSpaceLockEnabled || Boolean(isActiveWorkspaceLocked)}>
+              <CapabilityGate
+                when={(caps) => caps.biometricSpaceLockEnabled || Boolean(isActiveWorkspaceLocked)}
+              >
                 <Suspense fallback={null}>
                   <LockedSpaceGate />
                 </Suspense>
@@ -518,18 +155,20 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                     data-pane-tab-id={leftSplitTab.id}
                     onMouseDown={() => {
                       if (splitView.activePane !== 'left') {
-                        void api.splitView.setActivePane('left');
+                        fireAndForgetIpc(api.splitView.setActivePane('left'), {
+                          label: 'SplitViewStage.setActivePane.left',
+                        });
                       }
                     }}
                     style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
                     className="absolute top-0 bottom-0 start-0 overflow-hidden bg-chrome-bg"
                   >
                     <ErrorBoundary
-                      key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
+                      key={`split-left-${leftSplitTab.id}-${paneResetKeys.left ?? 0}`}
                       title={t('error.pageTitle')}
                       description={t('error.genericDesc')}
                       reloadLabel={t('toolbar.reload')}
-                      onReset={() => setInternalResetKey((k) => k + 1)}
+                      onReset={() => resetPane('left')}
                     >
                       <InternalPageRouter url={leftSplitTab.url} tabId={leftSplitTab.id} />
                     </ErrorBoundary>
@@ -543,18 +182,20 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                     data-pane-tab-id={rightSplitTab.id}
                     onMouseDown={() => {
                       if (splitView.activePane !== 'right') {
-                        void api.splitView.setActivePane('right');
+                        fireAndForgetIpc(api.splitView.setActivePane('right'), {
+                          label: 'SplitViewStage.setActivePane.right',
+                        });
                       }
                     }}
                     style={{ insetInlineStart: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
                     className="absolute top-0 bottom-0 end-0 overflow-hidden bg-chrome-bg"
                   >
                     <ErrorBoundary
-                      key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
+                      key={`split-right-${rightSplitTab.id}-${paneResetKeys.right ?? 0}`}
                       title={t('error.pageTitle')}
                       description={t('error.genericDesc')}
                       reloadLabel={t('toolbar.reload')}
-                      onReset={() => setInternalResetKey((k) => k + 1)}
+                      onReset={() => resetPane('right')}
                     >
                       <InternalPageRouter url={rightSplitTab.url} tabId={rightSplitTab.id} />
                     </ErrorBoundary>
@@ -567,6 +208,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                   const slot = splitPaneSlots[box.paneIndex];
                   const paneTab = slot?.tab;
                   if (!paneTab || !isInternalUrl(paneTab.url)) return null;
+                  const paneKey = `pane-${box.paneIndex}`;
                   return (
                     <div
                       key={`split-pane-${box.paneIndex}-${paneTab.id}`}
@@ -576,17 +218,19 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       style={box.style}
                       onMouseDown={() => {
                         if (splitView.activePaneIndex !== box.paneIndex) {
-                          void api.splitView.setActivePane(box.paneIndex);
+                          fireAndForgetIpc(api.splitView.setActivePane(box.paneIndex), {
+                            label: `SplitViewStage.setActivePane.${box.paneIndex}`,
+                          });
                         }
                       }}
                       className="absolute overflow-hidden bg-chrome-bg"
                     >
                       <ErrorBoundary
-                        key={`split-pane-eb-${box.paneIndex}-${paneTab.id}-${internalResetKey}`}
+                        key={`split-pane-eb-${box.paneIndex}-${paneTab.id}-${paneResetKeys[paneKey] ?? 0}`}
                         title={t('error.pageTitle')}
                         description={t('error.genericDesc')}
                         reloadLabel={t('toolbar.reload')}
-                        onReset={() => setInternalResetKey((k) => k + 1)}
+                        onReset={() => resetPane(paneKey)}
                       >
                         <InternalPageRouter url={paneTab.url} tabId={paneTab.id} />
                       </ErrorBoundary>
@@ -602,13 +246,16 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
               className="w-full h-full overflow-hidden"
             >
               <ErrorBoundary
-                key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
+                key={`internal-${activeTab?.id ?? 'none'}-${paneResetKeys.single ?? 0}`}
                 title={t('error.pageTitle')}
                 description={t('error.genericDesc')}
                 reloadLabel={t('toolbar.reload')}
-                onReset={() => setInternalResetKey((k) => k + 1)}
+                onReset={() => resetPane('single')}
               >
-                <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} tabId={activeTab?.id} />
+                <InternalPageRouter
+                  url={activeTab?.url ?? 'aether://newtab'}
+                  tabId={activeTab?.id}
+                />
               </ErrorBoundary>
             </div>
           ) : (
@@ -629,28 +276,38 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 title={t('split.dragToResize')}
                 onDoubleClick={() => {
                   viewportRef.current?.style.setProperty('--split-ratio', '0.5');
-                  void api.splitView
-                    .setRatio(0.5)
-                    .catch((err) => logIgnoredError('SplitViewStage.resetRatio', err));
+                  fireAndForgetIpc(api.splitView.setRatio(0.5), {
+                    label: 'SplitViewStage.resetRatio',
+                  });
                 }}
                 onKeyDown={(e) => {
                   const delta = isDocumentRtl() ? -0.05 : 0.05;
                   if (e.key === 'ArrowLeft') {
                     e.preventDefault();
-                    void api.splitView.setRatio(
-                      Math.max(0.2, Math.min(0.8, Number((splitRatio - delta).toFixed(3))))
+                    fireAndForgetIpc(
+                      api.splitView.setRatio(
+                        Math.max(0.2, Math.min(0.8, Number((splitRatio - delta).toFixed(3))))
+                      ),
+                      { label: 'SplitViewStage.keyLeft' }
                     );
                   } else if (e.key === 'ArrowRight') {
                     e.preventDefault();
-                    void api.splitView.setRatio(
-                      Math.max(0.2, Math.min(0.8, Number((splitRatio + delta).toFixed(3))))
+                    fireAndForgetIpc(
+                      api.splitView.setRatio(
+                        Math.max(0.2, Math.min(0.8, Number((splitRatio + delta).toFixed(3))))
+                      ),
+                      { label: 'SplitViewStage.keyRight' }
                     );
                   } else if (e.key === 'Home') {
                     e.preventDefault();
-                    void api.splitView.setRatio(0.2);
+                    fireAndForgetIpc(api.splitView.setRatio(0.2), {
+                      label: 'SplitViewStage.keyHome',
+                    });
                   } else if (e.key === 'End') {
                     e.preventDefault();
-                    void api.splitView.setRatio(0.8);
+                    fireAndForgetIpc(api.splitView.setRatio(0.8), {
+                      label: 'SplitViewStage.keyEnd',
+                    });
                   }
                 }}
                 onPointerDown={(e) =>
@@ -688,16 +345,20 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                   if (gutter.ratioKey === 'ratio') {
                     return api.splitView.setRatio(clamped);
                   }
-                  return Promise.resolve();
+                  logIgnoredError(
+                    `SplitViewStage.${gutter.id}.unsupportedFallback`,
+                    new Error(`setRatios unavailable for ${gutter.ratioKey}`)
+                  );
+                  return api.splitView.setRatio(splitRatio);
                 };
                 const commitGutterValue = (nextVal: number) => {
                   const clamped = Number(
                     Math.max(gutter.minVal, Math.min(gutter.maxVal, nextVal)).toFixed(3)
                   );
                   viewportRef.current?.style.setProperty(gutter.cssVarName, String(clamped));
-                  void sendGutterRatio(clamped).catch((err) =>
-                    logIgnoredError(`SplitViewStage.${gutter.id}.commit`, err)
-                  );
+                  fireAndForgetIpc(sendGutterRatio(clamped), {
+                    label: `SplitViewStage.${gutter.id}.commit`,
+                  });
                 };
                 return (
                   <div

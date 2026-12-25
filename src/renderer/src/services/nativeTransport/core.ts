@@ -20,11 +20,17 @@ const RPC_TIMEOUT_LONG_MS = 120_000;
 export function getChannelTimeoutMs(channel: string): number {
   if (
     channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
+    channel.startsWith('dialog:') ||
     channel === IPC_INVOKE.SYNC_BYOC_PICK_FOLDER ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE ||
     channel === IPC_INVOKE.SYNC_EXPORT_BUNDLE ||
-    channel === IPC_INVOKE.SYNC_IMPORT_BUNDLE
+    channel === IPC_INVOKE.SYNC_IMPORT_BUNDLE ||
+    channel === IPC_INVOKE.VAULT_UNLOCK_HELLO ||
+    channel === IPC_INVOKE.VAULT_HELLO_ENABLE ||
+    channel === IPC_INVOKE.WORKSPACE_UNLOCK ||
+    channel === IPC_INVOKE.PILOT_RUN_START ||
+    channel === IPC_INVOKE.FOLDERS_REFRESH_LIVE
   ) {
     return 0;
   }
@@ -103,11 +109,21 @@ export type StorageSnapshotReader = Pick<Storage, 'length' | 'key' | 'getItem'>;
 export type StorageSnapshotWriter = Pick<Storage, 'setItem'>;
 export type StorageSnapshotTarget = StorageSnapshotReader & StorageSnapshotWriter;
 
+export interface NativeInvokeOptions {
+  signal?: AbortSignal;
+}
+
 export type NativeInvokeFn = <T>(channel: string, ...args: unknown[]) => Promise<T>;
+export type NativeInvokeWithOptionsFn = <T>(
+  channel: string,
+  args: unknown[],
+  options?: NativeInvokeOptions
+) => Promise<T>;
 export type NativeSubscribeFn = <T>(channel: string, cb: (payload: T) => void) => () => void;
 
 export interface NativeTransportContext {
   invoke: NativeInvokeFn;
+  invokeWithOptions: NativeInvokeWithOptionsFn;
   subscribe: NativeSubscribeFn;
 }
 
@@ -349,9 +365,21 @@ export function createNativeTransportContext(
       resolve: (value: unknown) => void;
       reject: (reason: Error) => void;
       timer?: ReturnType<typeof setTimeout>;
+      cleanupAbort?: () => void;
     }
   >();
   const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  const createAbortError = (signal: AbortSignal): Error => {
+    const reason: unknown = signal.reason;
+    if (reason instanceof Error) return reason;
+    if (typeof DOMException !== 'undefined') {
+      return new DOMException('IPC request aborted', 'AbortError');
+    }
+    const err = new Error('IPC request aborted');
+    err.name = 'AbortError';
+    return err;
+  };
 
   const disposePending = () => {
     for (const [id, entry] of pending.entries()) {
@@ -359,6 +387,7 @@ export function createNativeTransportContext(
       if (entry.timer !== undefined) {
         clearTimeout(entry.timer);
       }
+      entry.cleanupAbort?.();
       entry.reject(new Error('IPC transport replaced'));
     }
     eventListeners.clear();
@@ -380,6 +409,7 @@ export function createNativeTransportContext(
     if (entry.timer !== undefined) {
       clearTimeout(entry.timer);
     }
+    entry.cleanupAbort?.();
     if (ok) {
       entry.resolve(payload);
     } else {
@@ -435,22 +465,50 @@ export function createNativeTransportContext(
     });
   }
 
-  function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  function invokeWithOptions<T>(
+    channel: string,
+    args: unknown[],
+    options?: NativeInvokeOptions
+  ): Promise<T> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError(signal));
+    }
     const id = `rpc_${clientNonce}_${++reqSeq}`;
     const timeoutMs = getChannelTimeoutMs(channel);
     return new Promise<T>((resolve, reject) => {
+      let cleanupAbort: (() => void) | undefined;
       const timer =
         timeoutMs > 0
           ? setTimeout(() => {
               pending.delete(id);
+              cleanupAbort?.();
               reject(new Error(`IPC timeout on ${channel}`));
             }, timeoutMs)
           : undefined;
+
+      if (signal) {
+        const onAbort = () => {
+          const entry = pending.get(id);
+          if (!entry) return;
+          pending.delete(id);
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer);
+          }
+          cleanupAbort?.();
+          reject(createAbortError(signal));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        cleanupAbort = () => {
+          signal.removeEventListener('abort', onAbort);
+        };
+      }
 
       pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
         timer,
+        cleanupAbort,
       });
 
       try {
@@ -458,9 +516,14 @@ export function createNativeTransportContext(
       } catch (err) {
         pending.delete(id);
         if (timer !== undefined) clearTimeout(timer);
+        cleanupAbort?.();
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
+  }
+
+  function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+    return invokeWithOptions<T>(channel, args);
   }
 
   function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -481,5 +544,5 @@ export function createNativeTransportContext(
     };
   }
 
-  return { invoke, subscribe };
+  return { invoke, invokeWithOptions, subscribe };
 }

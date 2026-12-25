@@ -242,6 +242,11 @@ export const SettingsProvider: React.FC<
       let settingsUpdated = false;
       let updatedSettings: BrowserSettings | null = null;
       let postUpdateSeq = startSettingsSeq;
+      const matchesPersonaPatch = (candidate: BrowserSettings): boolean =>
+        candidate.personaPreset === patch.personaPreset &&
+        candidate.aiPosture === patch.aiPosture &&
+        candidate.chromeStyle === patch.chromeStyle &&
+        candidate.tabLayout === patch.tabLayout;
       try {
         const updated = await api.settings.update(patch);
         settingsUpdated = true;
@@ -255,8 +260,15 @@ export const SettingsProvider: React.FC<
         }
       } catch (err) {
         console.warn('[useBrowserStore] Failed to apply persona preset:', err);
+        const noExternalUpdateDuringPosture = settingsPushedSeqRef.current === postUpdateSeq;
+        const noExternalUpdateDuringPatch =
+          postUpdateSeq === startSettingsSeq || matchesPersonaPatch(settingsRef.current);
         if (settingsUpdated) {
-          if (settingsPushedSeqRef.current === postUpdateSeq && personaSeqRef.current === reqSeq) {
+          if (
+            noExternalUpdateDuringPosture &&
+            noExternalUpdateDuringPatch &&
+            personaSeqRef.current === reqSeq
+          ) {
             const rollbackPatch: Partial<BrowserSettings> = {
               personaPreset: prev.personaPreset,
               aiPosture: prev.aiPosture,
@@ -279,7 +291,7 @@ export const SettingsProvider: React.FC<
               logIgnoredError('SettingsProvider.rollbackPersona', rollbackErr);
               if (
                 updatedSettings &&
-                settingsPushedSeqRef.current === postUpdateSeq &&
+                settingsPushedSeqRef.current === preRollbackSeq &&
                 personaSeqRef.current === reqSeq
               ) {
                 setSettings(updatedSettings);

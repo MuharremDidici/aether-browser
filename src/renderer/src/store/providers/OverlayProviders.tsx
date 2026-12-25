@@ -7,6 +7,8 @@ import type {
 } from '@shared/security-types';
 import { flushClipboardAutoClear } from '../../utils/clipboard';
 import { logIgnoredError } from '../../utils/logIgnoredError';
+import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import type { LanguageCode } from '../../i18n/types';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import {
   ApiContext,
@@ -23,7 +25,9 @@ import {
   OverlayDispatchContext,
   PopoverStateContext,
   SettingsCoreContext,
+  SettingsDispatchContext,
   SidebarStateContext,
+  TelemetryDispatchContext,
 } from '../contexts';
 import type {
   ActivePopover,
@@ -120,6 +124,10 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const bootstrapCoordinator = useBootstrapCoordinator();
   const omniboxDispatch = useContext(OmniboxOverlayDispatchContext);
   const settingsCore = useContext(SettingsCoreContext);
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
 
   const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
   const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
@@ -281,8 +289,9 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       }
     } catch (err) {
       logIgnoredError('OverlayProvider.promoteGlanceToTab', err);
+      telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
     }
-  }, [api]);
+  }, [api, telemetryDispatch, langRef]);
 
   const promoteGlanceToSplit = useCallback(async () => {
     const seq = ++glanceReqSeqRef.current;
@@ -293,8 +302,9 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       }
     } catch (err) {
       logIgnoredError('OverlayProvider.promoteGlanceToSplit', err);
+      telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
     }
-  }, [api]);
+  }, [api, telemetryDispatch, langRef]);
 
   const dismissFloatingOverlays = useCallback(() => {
     setActivePopover('none');

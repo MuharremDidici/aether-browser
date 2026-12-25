@@ -2,13 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 
 const DEFAULT_FALLBACK_VIEWPORT_HEIGHT = 800;
+const HEIGHT_EPSILON_PX = 0.5;
 
 export interface UseVirtualListOptions<T> {
   items: readonly T[];
+  /** Fixed row height (px), or estimated height for unmeasured rows when `measureElement` is used. */
   itemHeight: number;
   overscan?: number;
   /** Virtual viewport height (px) used when `container.clientHeight === 0` (e.g. happy-dom tests). */
   fallbackViewportHeight?: number;
+  /** Optional stable key extractor so dynamic measurements follow items across filters/reorders. */
+  getItemKey?: (item: T, index: number) => string | number;
 }
 
 export interface VirtualListEntry<T> {
@@ -25,10 +29,38 @@ export interface UseVirtualListResult<T, E extends HTMLElement = HTMLDivElement>
   offsetY: number;
   visibleItems: VirtualListEntry<T>[];
   onScroll: (e: React.UIEvent<E>) => void;
+  /** Optional ref callback helper to measure variable-height rows dynamically via `ResizeObserver`. */
+  measureElement?: (index: number, el: HTMLElement | null) => void;
+  /** Clears cached dynamic row measurements. */
+  resetMeasurements?: () => void;
+}
+
+function findStartIndex(offsets: Float64Array, scrollTop: number, count: number): number {
+  let low = 0;
+  let high = count - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const midEnd = offsets[mid + 1] ?? 0;
+    if (midEnd <= scrollTop) {
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return Math.max(0, Math.min(count - 1, low));
+}
+
+function readElementHeight(el: HTMLElement): number {
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  if (rect && Number.isFinite(rect.height) && rect.height > 0) {
+    return rect.height;
+  }
+  return Number.isFinite(el.offsetHeight) && el.offsetHeight > 0 ? el.offsetHeight : 0;
 }
 
 /**
- * Lightweight fixed-height list virtualization hook.
+ * List virtualization hook supporting both fast O(1) fixed-height rows and optional
+ * dynamic/variable-height measurement via `measureElement` + prefix-sum cache + `ResizeObserver`.
  * Falls back to an 800px virtual viewport when `container.clientHeight === 0`
  * so initial items still render deterministically in headless/happy-dom tests.
  */
@@ -37,10 +69,25 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
   itemHeight,
   overscan = 4,
   fallbackViewportHeight = DEFAULT_FALLBACK_VIEWPORT_HEIGHT,
+  getItemKey,
 }: UseVirtualListOptions<T>): UseVirtualListResult<T, E> {
   const containerRef = useRef<E | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [measuredHeight, setMeasuredHeight] = useState(0);
+  const [measureVersion, setMeasureVersion] = useState(0);
+
+  const itemsRef = useRef(items);
+  const getItemKeyRef = useRef(getItemKey);
+  const measuredHeightsRef = useRef<Map<string | number, number>>(new Map());
+  const keyToNodeRef = useRef<Map<string | number, HTMLElement>>(new Map());
+  const nodeToKeyRef = useRef<Map<HTMLElement, string | number>>(new Map());
+  const itemRoRef = useRef<ResizeObserver | null>(null);
+  const bumpRafRef = useRef(0);
+
+  useEffect(() => {
+    itemsRef.current = items;
+    getItemKeyRef.current = getItemKey;
+  }, [items, getItemKey]);
 
   const safeItemHeight = Number.isFinite(itemHeight) && itemHeight > 0 ? itemHeight : 1;
   const safeOverscan = Number.isFinite(overscan) && overscan >= 0 ? Math.floor(overscan) : 0;
@@ -48,6 +95,35 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     Number.isFinite(fallbackViewportHeight) && fallbackViewportHeight > 0
       ? fallbackViewportHeight
       : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
+
+  const scheduleMeasureBump = useCallback(() => {
+    if (bumpRafRef.current) return;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      bumpRafRef.current = window.requestAnimationFrame(() => {
+        bumpRafRef.current = 0;
+        setMeasureVersion((v) => v + 1);
+      });
+    } else {
+      setMeasureVersion((v) => v + 1);
+    }
+  }, []);
+
+  const recordNodeHeight = useCallback(
+    (key: string | number, nextHeight: number, immediate = false) => {
+      if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
+      const prevHeight = measuredHeightsRef.current.get(key);
+      if (prevHeight !== undefined && Math.abs(prevHeight - nextHeight) < HEIGHT_EPSILON_PX) {
+        return;
+      }
+      measuredHeightsRef.current.set(key, nextHeight);
+      if (immediate) {
+        setMeasureVersion((v) => v + 1);
+      } else {
+        scheduleMeasureBump();
+      }
+    },
+    [scheduleMeasureBump]
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -67,13 +143,107 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const target = entry.target as HTMLElement;
+        const key = nodeToKeyRef.current.get(target);
+        if (key === undefined) continue;
+        const nextH =
+          entry.borderBoxSize?.[0]?.blockSize ??
+          entry.contentRect?.height ??
+          readElementHeight(target);
+        if (!Number.isFinite(nextH) || nextH <= 0) continue;
+        const prevH = measuredHeightsRef.current.get(key);
+        if (prevH === undefined || Math.abs(prevH - nextH) >= HEIGHT_EPSILON_PX) {
+          measuredHeightsRef.current.set(key, nextH);
+          changed = true;
+        }
+      }
+      if (changed) {
+        scheduleMeasureBump();
+      }
+    });
+    itemRoRef.current = ro;
+    for (const node of keyToNodeRef.current.values()) {
+      ro.observe(node);
+    }
+    return () => {
+      if (bumpRafRef.current && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(bumpRafRef.current);
+        bumpRafRef.current = 0;
+      }
+      ro.disconnect();
+      itemRoRef.current = null;
+    };
+  }, [scheduleMeasureBump]);
+
+  const measureElement = useCallback(
+    (index: number, el: HTMLElement | null) => {
+      const item = itemsRef.current[index];
+      const key =
+        item !== undefined && getItemKeyRef.current ? getItemKeyRef.current(item, index) : index;
+      const prevNode = keyToNodeRef.current.get(key);
+
+      if (!el) {
+        if (prevNode) {
+          itemRoRef.current?.unobserve(prevNode);
+          nodeToKeyRef.current.delete(prevNode);
+          keyToNodeRef.current.delete(key);
+        }
+        return;
+      }
+
+      if (prevNode && prevNode !== el) {
+        itemRoRef.current?.unobserve(prevNode);
+        nodeToKeyRef.current.delete(prevNode);
+      }
+
+      keyToNodeRef.current.set(key, el);
+      nodeToKeyRef.current.set(el, key);
+      itemRoRef.current?.observe(el);
+
+      const h = readElementHeight(el);
+      if (h > 0) {
+        recordNodeHeight(key, h, false);
+      }
+    },
+    [recordNodeHeight]
+  );
+
+  const resetMeasurements = useCallback(() => {
+    measuredHeightsRef.current.clear();
+    setMeasureVersion((v) => v + 1);
+  }, []);
+
   const onScroll = useCallback((e: React.UIEvent<E>) => {
     const nextTop = e.currentTarget.scrollTop;
     setScrollTop((prev) => (prev === nextTop ? prev : nextTop));
   }, []);
 
+  const hasDynamicMeasurements = measuredHeightsRef.current.size > 0;
   const viewportHeight = measuredHeight > 0 ? measuredHeight : safeFallbackHeight;
-  const totalHeight = items.length * safeItemHeight;
+
+  const prefixOffsets = useMemo(() => {
+    void measureVersion;
+    if (!hasDynamicMeasurements || items.length === 0) return null;
+    const offsets = new Float64Array(items.length + 1);
+    const cache = measuredHeightsRef.current;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const key = item !== undefined && getItemKey ? getItemKey(item, i) : i;
+      const h = cache.get(key);
+      offsets[i + 1] =
+        (offsets[i] ?? 0) + (h !== undefined && h > 0 ? h : safeItemHeight);
+    }
+    return offsets;
+  }, [hasDynamicMeasurements, items, getItemKey, safeItemHeight, measureVersion]);
+
+  const totalHeight = prefixOffsets
+    ? (prefixOffsets[items.length] ?? 0)
+    : items.length * safeItemHeight;
   const maxScrollTop = Math.max(0, totalHeight - viewportHeight);
   const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
 
@@ -87,10 +257,40 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
       };
     }
 
-    const rawStart = Math.floor(clampedScrollTop / safeItemHeight);
-    const visibleCount = Math.ceil(viewportHeight / safeItemHeight);
+    if (!prefixOffsets) {
+      const rawStart = Math.floor(clampedScrollTop / safeItemHeight);
+      const visibleCount = Math.ceil(viewportHeight / safeItemHeight);
+      const start = Math.max(0, rawStart - safeOverscan);
+      const end = Math.min(items.length, rawStart + visibleCount + safeOverscan);
+
+      const entries: VirtualListEntry<T>[] = [];
+      for (let i = start; i < end; i += 1) {
+        const item = items[i];
+        if (item !== undefined) {
+          entries.push({
+            item,
+            index: i,
+            offsetTop: i * safeItemHeight,
+          });
+        }
+      }
+
+      return {
+        startIndex: start,
+        endIndex: end,
+        offsetY: start * safeItemHeight,
+        visibleItems: entries,
+      };
+    }
+
+    const rawStart = findStartIndex(prefixOffsets, clampedScrollTop, items.length);
+    const viewBottom = clampedScrollTop + viewportHeight;
+    let rawEnd = rawStart + 1;
+    while (rawEnd < items.length && (prefixOffsets[rawEnd] ?? 0) < viewBottom) {
+      rawEnd += 1;
+    }
     const start = Math.max(0, rawStart - safeOverscan);
-    const end = Math.min(items.length, rawStart + visibleCount + safeOverscan);
+    const end = Math.min(items.length, rawEnd + safeOverscan);
 
     const entries: VirtualListEntry<T>[] = [];
     for (let i = start; i < end; i += 1) {
@@ -99,7 +299,7 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
         entries.push({
           item,
           index: i,
-          offsetTop: i * safeItemHeight,
+          offsetTop: prefixOffsets[i] ?? 0,
         });
       }
     }
@@ -107,10 +307,10 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     return {
       startIndex: start,
       endIndex: end,
-      offsetY: start * safeItemHeight,
+      offsetY: prefixOffsets[start] ?? 0,
       visibleItems: entries,
     };
-  }, [items, clampedScrollTop, safeItemHeight, viewportHeight, safeOverscan]);
+  }, [items, prefixOffsets, clampedScrollTop, safeItemHeight, viewportHeight, safeOverscan]);
 
   return {
     containerRef,
@@ -120,5 +320,7 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     offsetY,
     visibleItems,
     onScroll,
+    measureElement,
+    resetMeasurements,
   };
 }
