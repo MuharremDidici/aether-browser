@@ -110,7 +110,15 @@ fn read_settings_readonly_and_locked_new_perform_zero_side_effects() {
     assert!(!second.is_profile_locked());
     assert!(!second.writer.is_enabled());
     assert!(!is_path_user_only_acl_hardened(&unlocked_dir));
-    second.save_notes("must-not-write".into());
+    let err = second
+        .save_notes("must-not-write".into())
+        .expect_err("unlocked profile must refuse save_notes");
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(second.save_workspaces(Vec::new()).is_err());
+    assert!(second.save_tab_groups(Vec::new()).is_err());
+    assert!(second.save_downloads(Vec::new()).is_err());
+    assert!(second.save_session_snapshot("s".into(), Vec::new()).is_err());
+    assert!(second.try_update_settings(second.settings()).is_err());
     second.flush();
     assert!(!unlocked_dir.join("notes.json").exists());
 
@@ -168,7 +176,7 @@ fn downloads_dirty_atomic_bool_flushes_and_resets_in_save_downloads() {
 
     store.upsert_download(mk(500));
     assert!(store.downloads_dirty.load(Ordering::Acquire));
-    store.save_downloads(vec![mk(750)]);
+    store.save_downloads(vec![mk(750)]).unwrap();
     assert!(!store.downloads_dirty.load(Ordering::Acquire));
     store.flush();
 

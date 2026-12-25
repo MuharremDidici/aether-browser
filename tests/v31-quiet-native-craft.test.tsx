@@ -99,6 +99,6 @@ describe('v3.1 Quiet Native Craft & 120Hz Anti-AI-Slop Guardrail (P2-3)', () => 
     expect(DEFAULT_SETTINGS.accentId).toBe('cobalt');
     expect(getSavedAccentId()).toBe('cobalt');
     expect(DEFAULT_NTP_BACKDROP).toBe('minimal');
-    expect(DEFAULT_SETTINGS.ntpWidgets.showRecent).toBe(false);
+    expect('showRecent' in DEFAULT_SETTINGS.ntpWidgets).toBe(false);
   });
 });

@@ -277,7 +277,6 @@ export interface NtpWidgetConfig {
   showShieldStats: boolean;
   showSpeedDial: boolean;
   showNotes: boolean;
-  showRecent?: boolean;
   customWallpaperUrl: string;
 }
 
@@ -346,13 +345,9 @@ export interface BrowserSettings {
   featureCapabilitiesOverride?: Partial<FeatureCapabilities> | null;
   studioPalette?: StudioPaletteConfig;
   tabStripScope?: 'workspace' | 'unified';
-  unifiedGroupBySpace?: boolean;
   sidebarAutoHide?: boolean;
-  compactTopBarAutoHide?: boolean;
   todayAutoArchiveHours?: number;
-  littleAetherEnabled?: boolean;
   globalLauncherEnabled?: boolean;
-  toolbarSlots?: string[];
   gestureBindings?: Record<string, string>;
   aetherMods?: AetherModManifest[];
   safeMode?: boolean;

@@ -36,14 +36,12 @@ pub struct BrowserExtensionInfo {
 #[allow(unused_imports)]
 #[cfg(not(target_os = "windows"))]
 pub use webview2_stub::{
-    add_browser_extension, remove_browser_extension, remove_browser_extension_matching,
-    set_browser_extension_enabled, set_browser_extension_enabled_matching,
+    add_browser_extension, remove_browser_extension_matching,
+    set_browser_extension_enabled_matching,
 };
 #[allow(unused_imports)]
 #[cfg(target_os = "windows")]
 pub use webview2_win::{
-    add_browser_extension, add_browser_extension_on_profile, get_browser_extensions_on_profile,
-    remove_browser_extension, remove_browser_extension_matching,
-    remove_browser_extension_on_profile, set_browser_extension_enabled,
-    set_browser_extension_enabled_matching, set_browser_extension_enabled_on_profile,
+    add_browser_extension, add_browser_extension_on_profile, remove_browser_extension_matching,
+    set_browser_extension_enabled_matching,
 };

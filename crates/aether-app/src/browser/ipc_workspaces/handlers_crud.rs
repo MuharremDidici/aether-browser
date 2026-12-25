@@ -128,7 +128,8 @@ impl BrowserEngine {
                     routing_rules: Vec::new(),
                 };
                 self.tab_state.workspaces.push(ws.clone());
-                self.storage_lock()
+                let _ = self
+                    .storage_lock()
                     .save_workspaces(self.tab_state.workspaces.clone());
                 self.emit_and_broadcast_workspaces_updated(None);
                 Ok(json!(ws))
@@ -246,7 +247,8 @@ impl BrowserEngine {
                         w.clone()
                     });
                 if updated.is_some() {
-                    self.storage_lock()
+                    let _ = self
+                        .storage_lock()
                         .save_workspaces(self.tab_state.workspaces.clone());
                     let effective = self.effective_theme_for_workspace(&id);
                     for tab in &self.tabs {
@@ -408,8 +410,8 @@ impl BrowserEngine {
         self.purge_private_downloads_if_empty();
         {
             let mut storage = self.storage_lock();
-            storage.save_workspaces(self.tab_state.workspaces.clone());
-            storage.save_tab_groups(self.tab_state.tab_groups.clone());
+            let _ = storage.save_workspaces(self.tab_state.workspaces.clone());
+            let _ = storage.save_tab_groups(self.tab_state.tab_groups.clone());
         }
 
         if self.tab_state.active_workspace_id == ws_id {

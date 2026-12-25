@@ -12,7 +12,9 @@ mod tests;
 pub use crate::secrets::{
     harden_path_user_only_acl, harden_path_user_only_acl_if_needed, is_path_user_only_acl_hardened,
 };
-pub use atomic_io::{harden_sensitive_file, write_bytes_atomic, write_json_atomic};
+pub use atomic_io::{
+    harden_sensitive_file, replace_file_atomic, write_bytes_atomic, write_json_atomic,
+};
 #[cfg(feature = "extensions-pkg")]
 pub(crate) use bookmarks::decode_html_entities;
 pub(crate) use bookmarks::parse_netscape_bookmarks_html;

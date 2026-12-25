@@ -22,6 +22,7 @@ pub enum DeferredMcpCommand {
     OpenUrl {
         url: String,
         ws_id: String,
+        little: bool,
     },
     Navigate {
         tab_id: String,

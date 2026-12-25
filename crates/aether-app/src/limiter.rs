@@ -500,7 +500,6 @@ mod win {
     /// Enables or disables Windows EcoQoS (`ProcessPowerThrottling` ExecutionSpeed)
     /// and `BELOW_NORMAL_PRIORITY_CLASS` (vs `NORMAL_PRIORITY_CLASS`) on a process PID.
     /// Delegates to `aether_platform_win::governor` to avoid duplicated Win32 FFI.
-    #[allow(dead_code)]
     pub fn set_process_eco_qos(pid: u32, enable_eco: bool) -> bool {
         aether_platform_win::governor::set_process_eco_qos(pid, enable_eco)
     }
@@ -528,7 +527,6 @@ mod win {
 
     /// Trims unused working-set RAM pages for the given PIDs (excluding `std::process::id()`,
     /// `0`, and `skip_pids`) immediately.
-    #[allow(dead_code)]
     pub fn trim_process_memory_filtered(pids: &[u32], skip_pids: &[u32]) -> usize {
         trim_process_memory_filtered_with_delta(pids, skip_pids).0
     }
@@ -541,7 +539,7 @@ mod win {
 
     /// Trims unused working-set RAM pages for the given PIDs immediately (always excluding
     /// host `std::process::id()`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn trim_process_memory(pids: &[u32]) -> usize {
         trim_process_memory_filtered_with_delta(pids, &[]).0
     }
@@ -634,7 +632,6 @@ mod win {
         }
     }
 
-    #[allow(dead_code)]
     pub fn set_process_eco_qos(_pid: u32, _enable_eco: bool) -> bool {
         false
     }
@@ -646,7 +643,6 @@ mod win {
         (0, 0)
     }
 
-    #[allow(dead_code)]
     pub fn trim_process_memory_filtered(_pids: &[u32], _skip_pids: &[u32]) -> usize {
         0
     }
@@ -655,6 +651,7 @@ mod win {
         (0, 0)
     }
 
+    #[cfg(test)]
     pub fn trim_process_memory(_pids: &[u32]) -> usize {
         0
     }

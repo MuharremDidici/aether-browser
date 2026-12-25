@@ -734,7 +734,7 @@ fn pure_mode_rejects_chat_stream_summarize_and_rewrite_handlers() {
     use serde_json::json;
 
     let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
-    assert!(engine.pilot.is_dormant());
+    assert!(engine.pilot_is_dormant());
     assert_eq!(
         engine.storage_lock().settings_ref().ai_posture,
         AiPosture::Pure
@@ -939,7 +939,7 @@ fn multi_tab_firewall_uses_independent_nonces_and_fails_closed_if_any_tab_privat
 
     // End-to-end handler check: contextTabIds with 1 private tab + cloud provider fails closed
     let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
-    engine.pilot.transition(PilotPosture::Assist);
+    engine.pilot_lock().transition(PilotPosture::Assist);
     let mut settings = engine.storage_lock().settings();
     settings.ai_posture = AiPosture::Assist;
     settings.ai_provider = "openai".into();
@@ -1053,12 +1053,12 @@ fn format_memory_preferences_block_caps_escapes_and_excludes_private() {
 
     // BrowserEngine opt-in / private exclusion check
     let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
-    engine.pilot.transition(PilotPosture::Assist);
+    engine.pilot_lock().transition(PilotPosture::Assist);
     let mut settings = engine.storage_lock().settings();
     settings.ai_posture = AiPosture::Assist;
     engine.save_and_emit_settings(settings);
     engine
-        .pilot
+        .pilot_lock()
         .runtime_mut()
         .unwrap()
         .memory
@@ -1191,7 +1191,7 @@ fn rewrite_selection_modes_guards_and_spotlighting() {
 
     // Handler rejects private tab on cloud provider and invalid mode in Assist posture
     let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
-    engine.pilot.transition(PilotPosture::Assist);
+    engine.pilot_lock().transition(PilotPosture::Assist);
     let mut settings = engine.storage_lock().settings();
     settings.ai_posture = AiPosture::Assist;
     settings.ai_provider = "openai".into();
@@ -1321,7 +1321,7 @@ fn vision_attachments_enforce_layer2_privacy_on_chat_stream_and_capture() {
     }
 
     // Activate Assist with CloudByok OpenAI provider + forgetful domain
-    engine.pilot.transition(PilotPosture::Assist);
+    engine.pilot_lock().transition(PilotPosture::Assist);
     let mut settings = engine.storage_lock().settings();
     settings.ai_posture = AiPosture::Assist;
     settings.ai_provider = "openai".into();

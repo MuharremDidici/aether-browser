@@ -17,7 +17,7 @@ use webview2_com::{
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_POINTER, WAIT_OBJECT_0};
 use windows::Win32::Globalization::{
-    GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
+    LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
@@ -50,7 +50,7 @@ pub(super) fn create_environment(
         options.set_additional_browser_arguments(additional_args);
         options.set_are_browser_extensions_enabled(enable_extensions);
 
-        let lcid = GetUserDefaultUILanguage();
+        let lcid = aether_core::models::os_ui_language_id();
         let mut lang = [0u16; MAX_LOCALE_NAME as usize];
         LCIDToLocaleName(lcid as u32, Some(&mut lang), LOCALE_ALLOW_NEUTRAL_NAMES);
         let len = lang.iter().position(|&c| c == 0).unwrap_or(lang.len());

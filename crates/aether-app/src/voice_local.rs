@@ -132,29 +132,8 @@ impl Drop for TempModelFileGuard {
 }
 
 fn replace_file_atomic(tmp_path: &Path, dst_path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::core::HSTRING;
-        use windows::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        };
-        let src_h = HSTRING::from(tmp_path.as_os_str());
-        let dst_h = HSTRING::from(dst_path.as_os_str());
-        // SAFETY: `src_h` and `dst_h` are valid null-terminated UTF-16 paths on the same volume.
-        unsafe {
-            MoveFileExW(
-                &src_h,
-                &dst_h,
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-            .map_err(|e| format!("MoveFileExW failed: {e}"))?;
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        fs::rename(tmp_path, dst_path).map_err(|e| format!("Atomic rename failed: {e}"))
-    }
+    aether_core::storage::replace_file_atomic(tmp_path, dst_path)
+        .map_err(|e| format!("Atomic file replace failed: {e}"))
 }
 
 /// Streams a model response directly to a same-directory `.tmp` file in 64 KiB chunks while

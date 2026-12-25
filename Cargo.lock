@@ -257,6 +257,7 @@ name = "aether-shell-native"
 version = "4.6.1"
 dependencies = [
  "aether-core",
+ "aether-platform-win",
  "serde",
  "windows 0.60.0",
 ]

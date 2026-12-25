@@ -94,6 +94,31 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
         || name.to_ascii_lowercase().ends_with(".aethersync")
 }
 
+/// Atomically replaces `dest` with `tmp` on the same volume (`MoveFileExW` with
+/// `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` and transient sharing-violation retry
+/// on Windows; `rename` + parent dir `fsync` on Unix).
+pub fn replace_file_atomic(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        move_file_replace_atomic_win32(tmp, dest)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, dest)?;
+        #[cfg(unix)]
+        {
+            let parent = dest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Applies user-only ACL hardening (`harden_path_user_only_acl`) to a sensitive persisted file.
 pub fn harden_sensitive_file(path: &Path) -> Result<(), String> {
     harden_path_user_only_acl(path)
@@ -131,25 +156,9 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(err);
     }
 
-    #[cfg(windows)]
-    let replace_res = move_file_replace_atomic_win32(&tmp, path);
-    #[cfg(not(windows))]
-    let replace_res = fs::rename(&tmp, path);
-
-    if let Err(err) = replace_res {
+    if let Err(err) = replace_file_atomic(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
-    }
-
-    #[cfg(unix)]
-    {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        if let Ok(dir) = fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
     }
     if is_sensitive_filename(path) {
         if let Err(err) = harden_path_user_only_acl_if_needed(path) {

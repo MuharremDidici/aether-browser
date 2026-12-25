@@ -82,15 +82,26 @@ pub fn map_win32_lang_id_to_supported_locale(lang_id: u16) -> &'static str {
     }
 }
 
-/// Detects the current OS user UI language for initial browser defaults.
-///
-/// On Windows, queries `GetUserDefaultUILanguage`; on non-Windows platforms returns `"en"`.
-pub fn detect_os_language() -> String {
+/// Queries the OS user UI `LANGID` on Windows (`GetUserDefaultUILanguage`), returning `0` on non-Windows.
+pub fn os_ui_language_id() -> u16 {
     #[cfg(windows)]
     {
         // SAFETY: `GetUserDefaultUILanguage` takes no pointers and returns the user UI LANGID.
-        let lang_id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-        map_win32_lang_id_to_supported_locale(lang_id).to_string()
+        unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// Detects the current OS user UI language for initial browser defaults.
+///
+/// On Windows, queries `GetUserDefaultUILanguage` via [`os_ui_language_id`]; on non-Windows platforms returns `"en"`.
+pub fn detect_os_language() -> String {
+    #[cfg(windows)]
+    {
+        map_win32_lang_id_to_supported_locale(os_ui_language_id()).to_string()
     }
     #[cfg(not(windows))]
     {

@@ -454,6 +454,18 @@ fn apply_mod_tokens(
                     shell.surface = c;
                 }
             }
+            "surface-tint" | "surfacetint" => {
+                if let Some(c) = parse_color_token(val) {
+                    if c.a > 0 {
+                        let alpha = if c.a == 255 {
+                            0.12_f32
+                        } else {
+                            f32::from(c.a) / 255.0
+                        };
+                        shell.surface = blend_surface_tint(shell.surface, c, alpha);
+                    }
+                }
+            }
             "input" => {
                 if let Some(c) = parse_color_token(val) {
                     shell.input = c;
@@ -665,6 +677,18 @@ fn parse_px_f32(raw: &str, min: f32, max: f32) -> Option<f32> {
     }
 }
 
+fn blend_surface_tint(base: Rgba8, tint: Rgba8, alpha: f32) -> Rgba8 {
+    let a = alpha.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    let mix = |b: u8, t: u8| -> u8 { (f32::from(b) * inv + f32::from(t) * a).round().clamp(0.0, 255.0) as u8 };
+    Rgba8::rgba(
+        mix(base.r, tint.r),
+        mix(base.g, tint.g),
+        mix(base.b, tint.b),
+        base.a,
+    )
+}
+
 fn parse_bool_token(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Some(true),
@@ -675,7 +699,9 @@ fn parse_bool_token(raw: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::GpuiLayoutTokens;
+    use super::{GpuiLayoutTokens, apply_mod_tokens};
+    use aether_core::models::AetherModManifest;
+    use aether_shell_native::theme::{PrivateOverride, ShellThemeTokens, ThemeModifiers, ThemePreset};
 
     #[test]
     fn default_layout_radii_match_design_tokens_json() {
@@ -683,5 +709,22 @@ mod tests {
         assert_eq!(layout.radius_sm, 6.0);
         assert_eq!(layout.radius_md, 8.0);
         assert_eq!(layout.radius_lg, 12.0);
+    }
+
+    #[test]
+    fn mod_surface_tint_blends_onto_shell_surface() {
+        let base = ShellThemeTokens::resolve(
+            ThemePreset::Dark,
+            ThemeModifiers::new(PrivateOverride::Disabled, false, false),
+        );
+        let mut tinted = base;
+        let mut layout = GpuiLayoutTokens::default();
+        let mut mod_manifest = AetherModManifest::default();
+        mod_manifest
+            .tokens
+            .insert("--mod-surface-tint".to_string(), "#3B82F640".to_string());
+        apply_mod_tokens(&mut tinted, &mut layout, &mod_manifest);
+        assert_ne!(tinted.surface, base.surface);
+        assert_eq!(tinted.surface.a, base.surface.a);
     }
 }

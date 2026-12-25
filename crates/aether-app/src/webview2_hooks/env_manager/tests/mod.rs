@@ -1,6 +1,6 @@
 //! Unit tests and ignored live WebView2 integration tests for `env_manager`.
 //!
-//! The two `#[ignore]` live WebView2 tests stay directly in `env_manager::tests` so their
+//! The three `#[ignore]` live WebView2 tests stay directly in `env_manager::tests` so their
 //! exact Cargo test paths (including the self-exec filter in persistence testing) stay unchanged.
 
 mod unit;

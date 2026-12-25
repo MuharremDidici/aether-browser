@@ -429,7 +429,8 @@ impl BrowserEngine {
                             }
                         }
                         if changed {
-                            self.storage_lock()
+                            let _ = self
+                                .storage_lock()
                                 .save_workspaces(self.tab_state.workspaces.clone());
                             self.emit_workspaces_updated();
                             let _ = self
@@ -477,7 +478,8 @@ impl BrowserEngine {
                             }
                         }
                         if changed {
-                            self.storage_lock()
+                            let _ = self
+                                .storage_lock()
                                 .save_workspaces(self.tab_state.workspaces.clone());
                             self.emit_workspaces_updated();
                             let _ = self

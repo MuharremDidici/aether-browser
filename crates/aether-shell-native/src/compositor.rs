@@ -205,97 +205,34 @@ impl Win32DwmCompositor {
 #[cfg(windows)]
 mod win32_dwm {
     use super::{BackdropMaterial, CornerStyle, DwmWindowPolicy, NativeShellError};
-    use core::ffi::c_void;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    };
-    use windows::Win32::UI::Controls::MARGINS;
-    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    use aether_platform_win::backdrop::{self, DwmError};
 
-    #[inline]
-    fn validate_hwnd(hwnd_raw: isize) -> Result<HWND, NativeShellError> {
-        if hwnd_raw == 0 {
-            return Err(NativeShellError::InvalidHwnd);
+    fn map_dwm_err(err: DwmError) -> NativeShellError {
+        match err {
+            DwmError::InvalidHwnd => NativeShellError::InvalidHwnd,
+            DwmError::UnsupportedPlatform => NativeShellError::UnsupportedPlatform,
+            DwmError::CallFailed { operation, hresult } => {
+                NativeShellError::Win32CallFailed { operation, hresult }
+            }
         }
-        let hwnd = HWND(hwnd_raw as *mut c_void);
-        // SAFETY: `IsWindow` safely validates whether an arbitrary non-null HWND handle is live.
-        let valid = unsafe { IsWindow(Some(hwnd)).as_bool() };
-        if !valid {
-            return Err(NativeShellError::InvalidHwnd);
-        }
-        Ok(hwnd)
     }
 
     pub fn apply_dark_mode(hwnd_raw: isize, use_dark_mode: bool) -> Result<(), NativeShellError> {
-        let hwnd = validate_hwnd(hwnd_raw)?;
-        let value: i32 = i32::from(use_dark_mode);
-        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
-        // matching `size_of::<i32>()` for `DWMWA_USE_IMMERSIVE_DARK_MODE`.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                std::ptr::from_ref(&value).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            )
-            .map_err(|e| NativeShellError::Win32CallFailed {
-                operation: "DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)",
-                hresult: e.code().0,
-            })
-        }
+        backdrop::apply_dark_mode(hwnd_raw, use_dark_mode).map_err(map_dwm_err)
     }
 
     pub fn apply_corner_style(
         hwnd_raw: isize,
         corner_style: CornerStyle,
     ) -> Result<(), NativeShellError> {
-        let hwnd = validate_hwnd(hwnd_raw)?;
-        let value: i32 = corner_style.to_dwm_value();
-        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
-        // matching `size_of::<i32>()` for `DWMWA_WINDOW_CORNER_PREFERENCE`.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                std::ptr::from_ref(&value).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            )
-            .map_err(|e| NativeShellError::Win32CallFailed {
-                operation: "DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)",
-                hresult: e.code().0,
-            })
-        }
+        backdrop::apply_corner_style(hwnd_raw, corner_style.to_dwm_value()).map_err(map_dwm_err)
     }
 
     pub fn apply_backdrop(
         hwnd_raw: isize,
         backdrop: BackdropMaterial,
     ) -> Result<(), NativeShellError> {
-        let hwnd = validate_hwnd(hwnd_raw)?;
-        let value: i32 = backdrop.to_dwm_value();
-        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
-        // matching `size_of::<i32>()` for `DWMWA_SYSTEMBACKDROP_TYPE`.
-        let res = unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                std::ptr::from_ref(&value).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            )
-        };
-        if let Err(err) = res {
-            // Windows 10 returns E_INVALIDARG (0x80070057) for DWMWA_SYSTEMBACKDROP_TYPE.
-            const E_INVALIDARG: i32 = -2147024809_i32;
-            if err.code().0 != E_INVALIDARG {
-                return Err(NativeShellError::Win32CallFailed {
-                    operation: "DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)",
-                    hresult: err.code().0,
-                });
-            }
-        }
-        Ok(())
+        backdrop::apply_backdrop(hwnd_raw, backdrop.to_dwm_value()).map_err(map_dwm_err)
     }
 
     pub fn extend_frame(
@@ -305,22 +242,8 @@ mod win32_dwm {
         top: i32,
         bottom: i32,
     ) -> Result<(), NativeShellError> {
-        let hwnd = validate_hwnd(hwnd_raw)?;
-        let margins = MARGINS {
-            cxLeftWidth: left,
-            cxRightWidth: right,
-            cyTopHeight: top,
-            cyBottomHeight: bottom,
-        };
-        // SAFETY: `hwnd` was validated by `IsWindow` and `&margins` is a valid stack `MARGINS`.
-        unsafe {
-            DwmExtendFrameIntoClientArea(hwnd, &margins).map_err(|e| {
-                NativeShellError::Win32CallFailed {
-                    operation: "DwmExtendFrameIntoClientArea",
-                    hresult: e.code().0,
-                }
-            })
-        }
+        backdrop::extend_frame_into_client_area(hwnd_raw, left, right, top, bottom)
+            .map_err(map_dwm_err)
     }
 
     pub fn apply_policy(hwnd_raw: isize, policy: DwmWindowPolicy) -> Result<(), NativeShellError> {

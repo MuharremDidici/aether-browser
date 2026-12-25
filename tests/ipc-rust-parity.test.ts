@@ -90,12 +90,8 @@ const ALLOWED_RUST_INVOKE_ALIASES = new Set([
   'vault:fill',
   'vault:update',
   'vault:unlock-with-hello',
-  'tab:reader-mode',
-  'tab:screenshot',
   'tab:reopen-in-workspace',
   'security:clear-browsing-data',
-  'tab:print-to-pdf',
-  'tabs:reorder',
 ]);
 
 const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>();

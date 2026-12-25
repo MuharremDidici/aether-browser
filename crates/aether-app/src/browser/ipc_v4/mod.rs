@@ -18,7 +18,7 @@ pub(crate) use folders_archive::load_tab_folders;
 pub(super) use mcp_classify::{
     cache_ax_snapshot, get_cached_ax_snapshot, parse_mcp_external_policy,
 };
-pub(super) use pilot_core::ai_posture_to_pilot;
+pub(crate) use pilot_core::ai_posture_to_pilot;
 
 use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use aether_core::models::now_millis;

@@ -13,7 +13,7 @@ mod win_shell;
 #[cfg(test)]
 mod tests;
 
-pub use cli::{handle_cli_action_if_needed, resolve_startup_arg_to_url};
+pub use cli::{handle_cli_action_if_needed, resolve_startup_arg_to_url, CliLaunchOverrides};
 #[cfg(test)]
 pub use cli::{parse_cli_args, CliAction};
 pub use install_ops::{get_install_status, install_app, open_windows_default_apps_settings};

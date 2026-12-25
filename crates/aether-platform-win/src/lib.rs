@@ -12,9 +12,10 @@ pub mod secure_store;
 pub mod telemetry;
 
 pub use backdrop::{
-    corner_policy_to_dwm_value, derive_win_backdrop_policy, is_windows_11_22h2_or_newer,
+    apply_backdrop, apply_corner_style, apply_dark_mode, corner_policy_to_dwm_value,
+    derive_win_backdrop_policy, extend_frame_into_client_area, is_windows_11_22h2_or_newer,
     is_windows_11_build_or_newer, query_windows_apps_dark_mode, query_windows_version,
-    win_backdrop_capabilities, WinBackdrop, WinBackdropPolicy, WINDOWS_11_22H2_MIN_BUILD,
+    win_backdrop_capabilities, DwmError, WinBackdrop, WinBackdropPolicy, WINDOWS_11_22H2_MIN_BUILD,
     WINDOWS_11_MIN_BUILD,
 };
 pub use governor::{classify_win_memory_pressure, WinResourceGovernor};

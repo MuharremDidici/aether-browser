@@ -115,7 +115,6 @@ export const DEFAULT_NTP_WIDGETS: NtpWidgetConfig = {
   showShieldStats: true,
   showSpeedDial: true,
   showNotes: false,
-  showRecent: false,
   customWallpaperUrl: '',
 };
 
@@ -380,13 +379,9 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   aiPosture: 'pure',
   studioPalette: { ...DEFAULT_STUDIO_PALETTE },
   tabStripScope: 'workspace',
-  unifiedGroupBySpace: true,
   sidebarAutoHide: false,
-  compactTopBarAutoHide: false,
   todayAutoArchiveHours: 24,
-  littleAetherEnabled: true,
   globalLauncherEnabled: true,
-  toolbarSlots: [],
   gestureBindings: {},
   aetherMods: [],
   safeMode: false,

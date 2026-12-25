@@ -433,3 +433,30 @@ fn safe_mode_and_feature_capabilities_override_round_trip_camel_case() {
         3
     );
 }
+
+#[test]
+fn legacy_settings_json_with_removed_dead_keys_still_deserializes() {
+    let legacy = r#"{
+        "theme": "nord",
+        "unifiedGroupBySpace": false,
+        "compactTopBarAutoHide": true,
+        "littleAetherEnabled": false,
+        "toolbarSlots": ["back", "forward", "reload"]
+    }"#;
+    let parsed: BrowserSettings =
+        serde_json::from_str(legacy).expect("legacy settings.json must deserialize cleanly");
+    assert_eq!(parsed.theme, "nord");
+
+    let reserialized = serde_json::to_string(&parsed).unwrap();
+    for removed in [
+        "unifiedGroupBySpace",
+        "compactTopBarAutoHide",
+        "littleAetherEnabled",
+        "toolbarSlots",
+    ] {
+        assert!(
+            !reserialized.contains(removed),
+            "removed key {removed} should not be re-emitted on save"
+        );
+    }
+}

@@ -56,7 +56,7 @@ impl BrowserEngine {
             .map(String::from)
             .collect();
         match command {
-            DeferredMcpCommand::OpenUrl { url, ws_id } => {
+            DeferredMcpCommand::OpenUrl { url, ws_id, little } => {
                 if ws_id == "ws-private" || locked.contains(ws_id.as_str()) {
                     return Err((
                         ERR_POLICY_DENIED,
@@ -81,6 +81,15 @@ impl BrowserEngine {
                         format!("workspace '{ws_id}' no longer allows external agent actions"),
                         Some(json!({ "decision": "denied" })),
                     ));
+                }
+                if little {
+                    let glance_res = self
+                        .handle_glance_open(&[json!({
+                            "url": url,
+                            "workspaceId": ws_id,
+                        })])
+                        .map_err(|e| (ERR_INTERNAL, e, None))?;
+                    return Ok(glance_res);
                 }
                 let tab = self.create_tab(
                     Some(url),
@@ -181,7 +190,7 @@ impl BrowserEngine {
             actor: AgentActor::ExternalMcp {
                 client_name: "aether-mcp".to_string(),
             },
-            posture: self.pilot.posture(),
+            posture: self.pilot_posture(),
             workspace: ctx,
             tab_privacy: TabPrivacyContext {
                 is_private: ctx.is_private,
@@ -212,7 +221,7 @@ impl BrowserEngine {
                     );
                 if let Some(g) = input.grant {
                     let now_secs = now_millis() / 1000;
-                    self.pilot
+                    self.pilot_lock()
                         .runtime_mut()
                         .ok_or_else(|| {
                             (
@@ -329,7 +338,7 @@ impl BrowserEngine {
         responder: McpBridgeResponder,
         window: &Window,
     ) {
-        if self.pilot.is_dormant() {
+        if self.pilot_is_dormant() {
             let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
                 "Aether Pilot is dormant in Pure mode".to_string(),
@@ -497,6 +506,7 @@ impl BrowserEngine {
             command: DeferredMcpCommand::OpenUrl {
                 url: clean_url.clone(),
                 ws_id: ws_id.clone(),
+                little,
             },
             mcp_responder: responder,
         };

@@ -12,7 +12,7 @@ pub use appearance::{
 };
 pub use locale::{
     detect_os_language, is_rtl_locale, map_win32_lang_id_to_supported_locale, normalize_locale,
-    SUPPORTED_LOCALES,
+    os_ui_language_id, SUPPORTED_LOCALES,
 };
 pub use persona::{AiPosture, FeatureCapabilities, PersonaPreset, StudioPaletteConfig};
 pub use schedule::{effective_global_theme, parse_time_minutes, resolve_scheduled_theme_at};
@@ -173,20 +173,12 @@ pub struct BrowserSettings {
     pub studio_palette: StudioPaletteConfig,
     #[serde(default = "default_tab_strip_scope")]
     pub tab_strip_scope: String,
-    #[serde(default = "default_true")]
-    pub unified_group_by_space: bool,
     #[serde(default)]
     pub sidebar_auto_hide: bool,
-    #[serde(default)]
-    pub compact_top_bar_auto_hide: bool,
     #[serde(default = "default_today_auto_archive_hours")]
     pub today_auto_archive_hours: u32,
     #[serde(default = "default_true")]
-    pub little_aether_enabled: bool,
-    #[serde(default = "default_true")]
     pub global_launcher_enabled: bool,
-    #[serde(default)]
-    pub toolbar_slots: Vec<String>,
     #[serde(default)]
     pub gesture_bindings: HashMap<String, String>,
     #[serde(default)]
@@ -248,13 +240,9 @@ impl Default for BrowserSettings {
             ai_posture: AiPosture::Pure,
             studio_palette: StudioPaletteConfig::default(),
             tab_strip_scope: default_tab_strip_scope(),
-            unified_group_by_space: true,
             sidebar_auto_hide: false,
-            compact_top_bar_auto_hide: false,
             today_auto_archive_hours: default_today_auto_archive_hours(),
-            little_aether_enabled: true,
             global_launcher_enabled: true,
-            toolbar_slots: Vec::new(),
             gesture_bindings: HashMap::new(),
             aether_mods: Vec::new(),
             safe_mode: false,

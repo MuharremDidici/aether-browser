@@ -47,7 +47,7 @@ impl BrowserEngine {
                 }
             }
             stored.retain(keep_download);
-            storage.save_downloads(stored);
+            let _ = storage.save_downloads(stored);
         }
         super::super::ipc_data::mark_downloads_deleted(deleted_ids);
         self.emit_and_broadcast_downloads_updated();

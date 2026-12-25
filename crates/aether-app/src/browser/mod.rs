@@ -90,7 +90,7 @@ pub use ipc_security::{apply_downloaded_filters_and_notify, spawn_unmounted_part
 pub(crate) use ipc_sync::mark_sync_dirty;
 #[cfg(test)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
-pub(crate) use ipc_v4::{load_installed_pwas, load_tab_folders};
+pub(crate) use ipc_v4::{ai_posture_to_pilot, load_installed_pwas, load_tab_folders};
 pub use ipc_vault::extract_origin_strict;
 #[cfg(test)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
@@ -359,7 +359,6 @@ pub struct BrowserEngine {
     // v4 feature & extension-sync fields.
     pub(super) synced_extension_profiles: HashSet<String>,
     pub(super) glance: Option<ipc_v4::GlanceState>,
-    pub(super) pilot: aether_pilot::PilotSlot,
     pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
     pub(super) work_state: work_orchestrator::WorkOrchestratorState,
     pub(super) engine_kind: aether_engine_api::EngineKind,
@@ -372,7 +371,7 @@ impl BrowserEngine {
         is_secondary_window: bool,
         window_id: Option<WindowId>,
     ) -> Self {
-        let (mut workspaces, active_workspace_id, tab_groups, ai_posture) = {
+        let (mut workspaces, active_workspace_id, tab_groups) = {
             let storage = runtime.storage.lock().unwrap_or_else(|e| e.into_inner());
             let mut ws = storage.workspaces();
             if ws.is_empty() {
@@ -382,8 +381,7 @@ impl BrowserEngine {
                 .first()
                 .map(|w| w.id.clone())
                 .unwrap_or_else(|| "ws-default".to_string());
-            let ai_posture = storage.settings_ref().ai_posture;
-            (ws, act_ws, storage.tab_groups(), ai_posture)
+            (ws, act_ws, storage.tab_groups())
         };
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -438,11 +436,6 @@ impl BrowserEngine {
             last_selection_target_lang: None,
             synced_extension_profiles: HashSet::new(),
             glance: None,
-            pilot: {
-                let mut slot = aether_pilot::PilotSlot::Dormant;
-                slot.transition(ipc_v4::ai_posture_to_pilot(ai_posture));
-                slot
-            },
             pending_checkpoints: HashMap::new(),
             work_state: work_orchestrator::WorkOrchestratorState::default(),
             engine_kind: if cfg!(target_os = "windows") {
@@ -451,13 +444,31 @@ impl BrowserEngine {
                 aether_engine_api::EngineKind::WebKit
             },
         };
-        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(
-            !engine.pilot.is_dormant(),
-        );
-        engine.load_pilot_memory_if_active();
-        engine.load_pilot_skills_from_disk();
-        engine.load_pilot_tasks_from_disk();
+        let is_dormant = engine.pilot_is_dormant();
+        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!is_dormant);
+        if !is_dormant && !is_secondary_window {
+            engine.load_pilot_memory_if_active();
+            engine.load_pilot_skills_from_disk();
+            engine.load_pilot_tasks_from_disk();
+        }
         engine
+    }
+
+    pub(super) fn pilot_lock(&self) -> MutexGuard<'_, aether_pilot::PilotSlot> {
+        self.runtime.pilot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn pilot_is_dormant(&self) -> bool {
+        self.pilot_lock().is_dormant()
+    }
+
+    pub(super) fn pilot_posture(&self) -> aether_pilot::PilotPosture {
+        self.pilot_lock().posture()
+    }
+
+    pub(super) fn pilot_dormant_and_posture(&self) -> (bool, aether_pilot::PilotPosture) {
+        let slot = self.pilot_lock();
+        (slot.is_dormant(), slot.posture())
     }
 
     pub fn storage_lock(&self) -> MutexGuard<'_, StorageManager> {
@@ -672,7 +683,7 @@ impl BrowserEngine {
         let (mode, port) = self.current_tunnel_mode_and_port();
         self.reconcile_tunnel_tab_migration(mode, port, window);
         let next_pilot = ipc_v4::ai_posture_to_pilot(settings.ai_posture);
-        if self.pilot.posture() != next_pilot {
+        if self.pilot_posture() != next_pilot {
             self.apply_ai_posture_transition(settings.ai_posture, false, false);
         }
         self.emit("event:settings-updated", json!(settings));

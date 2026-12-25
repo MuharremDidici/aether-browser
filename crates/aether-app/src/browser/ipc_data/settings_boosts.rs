@@ -370,7 +370,9 @@ impl BrowserEngine {
                     Ok(t) => t.to_string(),
                     Err(e) => return Some(Err(e)),
                 };
-                self.storage_lock().save_notes(text);
+                if let Err(err) = self.storage_lock().save_notes(text) {
+                    return Some(Err(format!("Failed to save notes: {err}")));
+                }
                 Ok(json!(true))
             }
             "tab:copy-clean-url" => Ok(self.handle_copy_clean_url(args)),
@@ -519,7 +521,10 @@ impl BrowserEngine {
                     }
                 }
                 self.apply_boost_css_to_origin_tabs(&origin, &effective_css);
-                Ok(json!(self.storage_lock().save_boost_config(origin, cfg)))
+                self.storage_lock()
+                    .save_boost_config(origin, cfg)
+                    .map(|saved| json!(saved))
+                    .map_err(|e| format!("Failed to save site boost: {e}"))
             }
             "boosts:delete" => {
                 let origin = arg_str(args, 0);
