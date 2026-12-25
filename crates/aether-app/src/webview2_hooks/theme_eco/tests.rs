@@ -39,8 +39,8 @@ fn chromium_hardening_args_include_proxy_ech_and_strict_loopback_bypass() {
     let cfg = ShieldConfig::default();
     let with_proxy = build_chromium_hardening_args(&cfg, true, 49152);
     assert!(with_proxy.contains("--proxy-server=http://127.0.0.1:49152"));
-    assert!(with_proxy
-        .contains("--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>"));
+    assert!(with_proxy.contains("--proxy-bypass-list=aether-chrome.localhost;<-loopback>"));
+    assert!(!with_proxy.contains("aether.localhost;"));
     assert!(with_proxy.contains("--disable-quic"));
     assert!(!with_proxy.contains("--dns-over-https-mode=secure"));
     assert!(!with_proxy.contains("--dns-over-https-mode=automatic"));
@@ -135,7 +135,7 @@ fn monitor_refresh_hz_normalizes_clamps_and_caches() {
 fn merge_mandatory_webview2_args_keeps_security_flags_and_deduplicates() {
     let aether = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:49152 --disable-quic";
     let external = Some(
-        "--enable-logging --v=1 --proxy-server=http://evil:9000 /proxy-server=http://evil:9002 --disable-quic --force-webrtc-ip-handling-policy=default_public_interface_only",
+        "--lang=en-US --enable-logging --v=1 --proxy-server=http://evil:9000 /proxy-server=http://evil:9002 --disable-quic --force-webrtc-ip-handling-policy=default_public_interface_only",
     );
     let merged = merge_mandatory_webview2_args(aether, external);
     assert!(merged.contains("--proxy-server=http://127.0.0.1:49152"));
@@ -144,7 +144,8 @@ fn merge_mandatory_webview2_args_keeps_security_flags_and_deduplicates() {
     assert!(merged.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
     assert!(!merged.contains("default_public_interface_only"));
     assert_eq!(merged.matches("--disable-quic").count(), 1);
-    assert!(merged.contains("--enable-logging"));
+    assert!(merged.contains("--lang=en-US"));
+    assert!(!merged.contains("--enable-logging"));
     assert!(merged.contains("--v=1"));
     assert_eq!(merge_mandatory_webview2_args(aether, None), aether);
 }
@@ -199,11 +200,12 @@ fn merge_mandatory_webview2_args_strips_all_dangerous_external_flags() {
         "--in-process-gpu ",
         "--disable-popup-blocking ",
         "--enable-blink-features ShadowDOMV0 ",
-        "--enable-logging"
+        "--enable-logging ",
+        "--lang=en-US"
     );
     let merged = merge_mandatory_webview2_args(aether, Some(dangerous));
     assert_eq!(
         merged,
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-logging"
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US"
     );
 }

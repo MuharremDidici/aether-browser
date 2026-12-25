@@ -371,17 +371,21 @@ impl BrowserEngine {
         // Re-verify live tab origin and workspace policy for tab-bound checkpoints (SEC-31).
         let is_non_tab_scope = matches!(
             pending.deferred_mcp.as_ref().map(|d| &d.command),
-            Some(
-                DeferredMcpCommand::OpenUrl { .. }
-                    | DeferredMcpCommand::TidyTabs { .. }
-                    | DeferredMcpCommand::Navigate { .. }
-            )
+            Some(DeferredMcpCommand::OpenUrl { .. } | DeferredMcpCommand::TidyTabs { .. })
         );
+        let nav_target_url = match pending.deferred_mcp.as_ref().map(|d| &d.command) {
+            Some(DeferredMcpCommand::Navigate { url, .. }) => Some(url.clone()),
+            _ => None,
+        };
         if !is_non_tab_scope && !pending.tab_id.is_empty() {
             let live_tab = self.tabs.iter().find(|t| t.id == pending.tab_id);
             let live_origin = live_tab
                 .map(|t| aether_pilot::CheckpointAuthority::canonicalize_origin(&t.url))
                 .unwrap_or_default();
+            let effective_origin = nav_target_url
+                .as_deref()
+                .map(aether_pilot::CheckpointAuthority::canonicalize_origin)
+                .unwrap_or(live_origin);
             let locked = self.locked_workspace_ids();
             let ws_blocked = live_tab.is_none_or(|t| {
                 t.is_private
@@ -409,12 +413,12 @@ impl BrowserEngine {
             let is_forgetful = live_tab.is_some_and(|t| {
                 super::mcp_classify::compute_mcp_target_is_forgetful(
                     &pending.origin,
-                    Some(&t.url),
+                    nav_target_url.as_deref().or(Some(&t.url)),
                     Some(&t.url),
                     &forgetful_domains,
                 )
             });
-            if ws_blocked || is_forgetful || live_origin != pending.origin {
+            if ws_blocked || is_forgetful || effective_origin != pending.origin {
                 if let Some(tx) = pending.responder {
                     let _ = tx.send(false);
                 }
@@ -612,13 +616,36 @@ impl BrowserEngine {
             .into_iter()
             .map(String::from)
             .collect();
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
         let raw_tabs: Vec<RawTabMetadata> = self
             .tabs
             .iter()
             .filter(|t| {
-                !t.is_private
-                    && !locked.contains(t.workspace_id.as_str())
-                    && ws_filter.is_none_or(|ws| t.workspace_id == ws)
+                if t.is_private
+                    || t.workspace_id == "ws-private"
+                    || locked.contains(t.workspace_id.as_str())
+                    || crate::browser::forgetful::is_url_forgetful(&t.url, &forgetful_domains)
+                {
+                    return false;
+                }
+                let ws_blocked = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == t.workspace_id)
+                    .is_none_or(|w| {
+                        w.is_private
+                            || w.strict_isolation
+                            || super::mcp_classify::parse_mcp_external_policy(
+                                &w.external_agent_policy,
+                            ) == aether_pilot::ExternalAgentPolicy::Blocked
+                    });
+                !ws_blocked && ws_filter.is_none_or(|ws| t.workspace_id == ws)
             })
             .map(|t| RawTabMetadata {
                 tab_id: t.id.clone(),

@@ -57,13 +57,14 @@ fn external_webview2_args_preserve_mandatory_aether_security_flags() {
     let resolved = resolve_effective_tab_browser_args_with_env(
         aether_args,
         true,
-        Some("--enable-logging --disable-quic --proxy-server=http://10.0.0.1:8080"),
+        Some("--lang=en-US --enable-logging --disable-quic --proxy-server=http://10.0.0.1:8080"),
     );
     assert!(resolved.contains("--proxy-server=http://127.0.0.1:49152"));
     assert!(!resolved.contains("10.0.0.1:8080"));
     assert!(resolved.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
     assert_eq!(resolved.matches("--disable-quic").count(), 1);
-    assert!(resolved.contains("--enable-logging"));
+    assert!(resolved.contains("--lang=en-US"));
+    assert!(!resolved.contains("--enable-logging"));
 }
 
 #[test]

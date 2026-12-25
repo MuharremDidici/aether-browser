@@ -107,28 +107,28 @@ impl BrowserEngine {
             .unwrap_or_default();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        let spawned = std::thread::Builder::new()
-            .name("aether-live-folders".into())
-            .spawn(move || {
-                let (items_by_folder, polled_at_by_folder) =
-                    crate::browser::live_folders::poll_live_folders(
-                        &folders,
-                        target_folder_id.as_deref(),
-                    );
-                let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
-                    items_by_folder,
-                    polled_at_by_folder,
-                    ipc_id: Some(ipc_id),
-                });
+        let spawned = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+            let (items_by_folder, polled_at_by_folder) =
+                crate::browser::live_folders::poll_live_folders(
+                    &folders,
+                    target_folder_id.as_deref(),
+                );
+            let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
+                items_by_folder,
+                polled_at_by_folder,
+                ipc_id: Some(ipc_id),
             });
-        if spawned.is_ok() {
-            IpcReply::Deferred
-        } else {
-            IpcReply::Immediate(
-                msg.id.clone(),
-                false,
-                json!("Failed to spawn live folder poller thread"),
-            )
+        });
+        match spawned {
+            Ok(()) => IpcReply::Deferred,
+            Err(err) => {
+                eprintln!("[aether-folders] failed to schedule live folder poller: {err}");
+                IpcReply::Immediate(
+                    msg.id.clone(),
+                    false,
+                    json!(format!("Failed to schedule live folder poller: {err}")),
+                )
+            }
         }
     }
 
@@ -237,22 +237,19 @@ impl BrowserEngine {
         let payload = self.emit_and_broadcast_folders_updated();
         if is_live {
             let proxy = self.proxy.clone();
-            let _ = std::thread::Builder::new()
-                .name("aether-live-folder-sync".into())
-                .spawn(move || {
-                    let (items_by_folder, polled_at_by_folder) =
-                        crate::browser::live_folders::poll_live_folders(
-                            &snapshot,
-                            Some(&folder_id),
-                        );
-                    if !items_by_folder.is_empty() {
-                        let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
-                            items_by_folder,
-                            polled_at_by_folder,
-                            ipc_id: None,
-                        });
-                    }
-                });
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+                let (items_by_folder, polled_at_by_folder) =
+                    crate::browser::live_folders::poll_live_folders(&snapshot, Some(&folder_id));
+                if !items_by_folder.is_empty() {
+                    let _ = proxy.send_event(UserEvent::LiveFoldersUpdated {
+                        items_by_folder,
+                        polled_at_by_folder,
+                        ipc_id: None,
+                    });
+                }
+            }) {
+                eprintln!("[aether-folders] failed to schedule live folder sync: {err}");
+            }
         }
         Ok(payload)
     }

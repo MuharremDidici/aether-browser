@@ -24,7 +24,7 @@ impl BrowserEngine {
     /// Centralized translation egress privacy guard shared across all 4 translation paths.
     /// Fails closed on private windows, private/strict-isolation workspaces (even with no active tab),
     /// private tabs, and forgetful domains.
-    pub(super) fn translation_privacy_block(
+    pub(in crate::browser) fn translation_privacy_block(
         &self,
         tab_id: Option<&str>,
         explicit_url: Option<&str>,

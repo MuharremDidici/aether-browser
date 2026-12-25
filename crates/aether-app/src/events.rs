@@ -41,7 +41,6 @@ pub enum UserEvent {
         urls: Vec<String>,
         new_window: bool,
         focus: bool,
-        #[allow(dead_code)]
         pwa_id: Option<String>,
         workspace_id: Option<String>,
     },

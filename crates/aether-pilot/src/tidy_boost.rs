@@ -150,7 +150,7 @@ impl std::error::Error for CssSanitizeError {}
 
 fn css_comment_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").expect("valid css comment regex"))
+    RE.get_or_init(|| Regex::new(r"(?s)/\*.*?(?:\*/|\z)").expect("valid css comment regex"))
 }
 
 /// Decodes CSS backslash escapes (`\hh..` up to 6 hex digits + optional trailing whitespace,
@@ -192,8 +192,23 @@ fn decode_css_escapes(input: &str) -> String {
     out
 }
 
+fn is_allowed_inline_data_uri(target_lower: &str) -> bool {
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/webp",
+        "data:image/gif",
+        "data:font/woff2",
+    ];
+    ALLOWED_PREFIXES.iter().any(|prefix| {
+        target_lower
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(';') || rest.starts_with(','))
+    })
+}
+
 fn validate_css_url_target(raw_arg: &str) -> Result<(), CssSanitizeError> {
-    let unquoted = decode_css_escapes(raw_arg)
+    let unquoted = raw_arg
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
         .trim()
@@ -210,6 +225,9 @@ fn validate_css_url_target(raw_arg: &str) -> Result<(), CssSanitizeError> {
     if target_lower.starts_with("http://")
         || target_lower.starts_with("https://")
         || target_lower.starts_with("//")
+        || target_lower.starts_with("\\\\")
+        || target_lower.starts_with("/\\")
+        || target_lower.starts_with("\\/")
         || target_lower.starts_with("javascript:")
         || target_lower.starts_with("vbscript:")
         || target_lower.starts_with("data:text/html")
@@ -217,14 +235,9 @@ fn validate_css_url_target(raw_arg: &str) -> Result<(), CssSanitizeError> {
     {
         return Err(CssSanitizeError::ForbiddenUrl(unquoted));
     }
-    // Allow only explicit safe inline data URIs; reject any other scheme-qualified target.
-    if target_lower.contains(':')
-        && !target_lower.starts_with("data:image/png")
-        && !target_lower.starts_with("data:image/jpeg")
-        && !target_lower.starts_with("data:image/webp")
-        && !target_lower.starts_with("data:image/gif")
-        && !target_lower.starts_with("data:font/woff2")
-    {
+    // Allow only explicit safe inline data URIs with a MIME delimiter (`;` or `,`);
+    // reject any other scheme-qualified target or prefix spoof (`data:image/png.evil`).
+    if target_lower.contains(':') && !is_allowed_inline_data_uri(&target_lower) {
         return Err(CssSanitizeError::ForbiddenUrl(unquoted));
     }
     Ok(())
@@ -379,32 +392,34 @@ pub fn sanitize_boost_css(raw_css: &str) -> Result<String, CssSanitizeError> {
         ));
     }
 
-    // Inspect decoded CSS across url(), image-set(), -webkit-image-set(), image(), and src().
+    // Inspect BOTH raw (preserves literal `\\`, `/\`, `\/` before escape decoding) and
+    // single-decoded CSS (exposes hex-escaped `\75rl`, `\2f\2f`, `\5c\5c`) without double-decoding.
     let decoded_for_urls = decode_css_escapes(&stripped_comments);
-    for (fn_name, arg) in scan_css_function_args(
-        &decoded_for_urls,
-        &["url", "image-set", "-webkit-image-set", "image", "src"],
-    ) {
-        if fn_name.eq_ignore_ascii_case("url") || fn_name.eq_ignore_ascii_case("src") {
-            validate_css_url_target(arg)?;
-        } else {
-            // image-set()/image() may embed raw quoted strings or nested url(...) calls.
-            for q in extract_quoted_strings(arg) {
-                validate_css_url_target(q)?;
-            }
-            for (_, nested) in scan_css_function_args(arg, &["url", "src"]) {
-                validate_css_url_target(nested)?;
-            }
-            for part in arg.split(',') {
-                let first_tok = part.split_whitespace().next().unwrap_or("");
-                if !first_tok.is_empty()
-                    && !first_tok.starts_with('"')
-                    && !first_tok.starts_with('\'')
-                    && !first_tok.to_ascii_lowercase().starts_with("url(")
-                    && !first_tok.to_ascii_lowercase().starts_with("src(")
-                    && first_tok.contains(':')
-                {
-                    validate_css_url_target(first_tok)?;
+    for source in [stripped_comments.as_str(), decoded_for_urls.as_str()] {
+        for (fn_name, arg) in scan_css_function_args(
+            source,
+            &["url", "image-set", "-webkit-image-set", "image", "src"],
+        ) {
+            if fn_name.eq_ignore_ascii_case("url") || fn_name.eq_ignore_ascii_case("src") {
+                validate_css_url_target(arg)?;
+            } else {
+                // image-set()/image() may embed raw quoted strings or nested url(...) calls.
+                for q in extract_quoted_strings(arg) {
+                    validate_css_url_target(q)?;
+                }
+                for (_, nested) in scan_css_function_args(arg, &["url", "src"]) {
+                    validate_css_url_target(nested)?;
+                }
+                for part in arg.split(',') {
+                    let first_tok = part.split_whitespace().next().unwrap_or("");
+                    if !first_tok.is_empty()
+                        && !first_tok.starts_with('"')
+                        && !first_tok.starts_with('\'')
+                        && !first_tok.to_ascii_lowercase().starts_with("url(")
+                        && !first_tok.to_ascii_lowercase().starts_with("src(")
+                    {
+                        validate_css_url_target(first_tok)?;
+                    }
                 }
             }
         }
@@ -510,6 +525,30 @@ mod tests {
             Err(CssSanitizeError::ForbiddenUrl(_))
         ));
         assert!(sanitize_boost_css(r#"div { background-image: src("data:image/webp;base64,AA=="); }"#).is_ok());
+    }
+
+    #[test]
+    fn sanitize_boost_css_closes_sec32_mime_slash_image_set_and_unclosed_comment_gaps() {
+        for bad in [
+            r#"div { background: url(data:image/png+xml;base64,AA==); }"#,
+            r#"div { background: url(data:image/pngfoo;base64,AA==); }"#,
+            r#"div { background: url(\\evil.example/a.png); }"#,
+            r#"div { background: url(/\evil.example/a.png); }"#,
+            r#"div { background: url(\/evil.example/a.png); }"#,
+            r#"div { background-image: image-set(//evil.example/a.png 1x); }"#,
+        ] {
+            assert!(
+                matches!(sanitize_boost_css(bad), Err(CssSanitizeError::ForbiddenUrl(_))),
+                "expected ForbiddenUrl for `{bad}`, got {:?}",
+                sanitize_boost_css(bad)
+            );
+        }
+        // Unclosed block comment is stripped cleanly instead of leaking tail payload.
+        let cleaned = sanitize_boost_css("body { color: #fff; } /* @import url(https://evil.example/x.css);")
+            .expect("unclosed comment should be stripped");
+        assert_eq!(cleaned, "body { color: #fff; }");
+        assert!(sanitize_boost_css("div { background: url(data:image/png,AA==); }").is_ok());
+        assert!(sanitize_boost_css("div { background: url(data:image/png;base64,AA==); }").is_ok());
     }
 
     #[test]

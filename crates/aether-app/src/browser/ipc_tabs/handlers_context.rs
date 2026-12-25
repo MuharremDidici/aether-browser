@@ -151,10 +151,14 @@ pub(crate) fn should_deliver_selection_event(
 impl BrowserEngine {
     fn selection_tab_privacy(&self, tab_id: &str) -> Option<(bool, bool, String)> {
         let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
-        let storage = self.storage_lock();
-        let is_forgetful =
-            forgetful::is_url_forgetful(&tab.url, &storage.settings_ref().shield.forgetful_domains);
-        Some((tab.is_private, is_forgetful, tab.url.clone()))
+        let tab_url = tab.url.clone();
+        let block = self.translation_privacy_block(Some(tab_id), Some(&tab_url));
+        let is_private = matches!(block, Some(TranslateErrorCode::BlockedPrivate)) || tab.is_private;
+        let is_forgetful = matches!(block, Some(TranslateErrorCode::BlockedForgetful)) || {
+            let storage = self.storage_lock();
+            forgetful::is_url_forgetful(&tab_url, &storage.settings_ref().shield.forgetful_domains)
+        };
+        Some((is_private, is_forgetful, tab_url))
     }
 
     #[allow(clippy::too_many_arguments)]

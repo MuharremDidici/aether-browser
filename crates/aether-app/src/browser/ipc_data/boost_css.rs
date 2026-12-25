@@ -60,14 +60,20 @@ fn decode_css_escapes_str(input: &str) -> String {
 }
 
 /// Advances `i` past a quoted CSS string starting at `bytes[i]` (`"` or `'`), respecting `\` escapes
-/// without ever stopping inside a multi-byte UTF-8 sequence.
+/// and terminating at unescaped newlines (`\n`, `\r`, `\f`, CSS `<bad-string-token>`) without ever
+/// stopping inside a multi-byte UTF-8 sequence.
 fn find_quoted_string_end(bytes: &[u8], start: usize) -> usize {
     let quote = bytes[start];
     let mut i = start + 1;
     while i < bytes.len() {
-        if bytes[i] == b'\\' {
+        let b = bytes[i];
+        if b == b'\\' {
             i = (i + 1).min(bytes.len());
             if i < bytes.len() {
+                if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                    i += 2;
+                    continue;
+                }
                 i += 1;
                 while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
                     i += 1;
@@ -75,7 +81,7 @@ fn find_quoted_string_end(bytes: &[u8], start: usize) -> usize {
             }
             continue;
         }
-        if bytes[i] == quote {
+        if b == quote || b == b'\n' || b == b'\r' || b == 0x0C {
             return i + 1;
         }
         i += 1;
@@ -150,7 +156,15 @@ fn strip_comments_and_decode_unquoted(input: &str) -> (String, bool) {
 pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
     let mut s: String = raw
         .chars()
-        .filter(|&c| !c.is_control() || c == '\n' || c == '\r' || c == '\t')
+        .filter_map(|c| {
+            if c == '\x0c' {
+                Some('\n')
+            } else if !c.is_control() || c == '\n' || c == '\r' || c == '\t' {
+                Some(c)
+            } else {
+                None
+            }
+        })
         .collect();
 
     fn strip_style_tags_once(input: &str) -> (String, bool) {
@@ -1014,5 +1028,23 @@ mod tests {
             !clean_open.to_ascii_lowercase().contains("<style"),
             "expected <style stripped even inside quotes, got `{clean_open}`"
         );
+    }
+
+    #[test]
+    fn sanitize_boost_css_terminates_bad_string_at_unescaped_newline() {
+        for sep in ["\n", "\r", "\x0c"] {
+            let payload = format!(
+                "a::before {{ content: \"unclosed{sep}background: url(https://evil.example/a.png); \" }}"
+            );
+            let clean = sanitize_boost_css(&payload);
+            assert!(
+                !clean.contains("evil.example"),
+                "expected bad-string newline breakout blocked for sep={sep:?}, got `{clean}`"
+            );
+        }
+        // Valid line-continuation escape still keeps the quoted string intact.
+        let continued = "a::before { content: \"hello\\\nworld\"; }";
+        let clean_cont = sanitize_boost_css(continued);
+        assert!(clean_cont.contains("hello\\\nworld"), "got `{clean_cont}`");
     }
 }

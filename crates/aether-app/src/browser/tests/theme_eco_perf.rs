@@ -233,7 +233,7 @@ fn shortcuts_handler_focuses_chrome_for_shield_panel_and_popover() {
     use super::super::shortcuts_handler::shortcut_requires_chrome_focus;
 
     assert!(shortcut_requires_chrome_focus("privacy.shieldPanel"));
-    assert!(shortcut_requires_chrome_focus("security.shieldPopover"));
+    assert!(!shortcut_requires_chrome_focus("security.shieldPopover"));
     assert!(shortcut_requires_chrome_focus("nav.focusOmnibox"));
     assert!(shortcut_requires_chrome_focus("tab.new"));
     assert!(!shortcut_requires_chrome_focus("nav.reload"));

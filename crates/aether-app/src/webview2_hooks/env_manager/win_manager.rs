@@ -317,7 +317,7 @@ impl SharedTabEnvManager {
 
     /// Releases the Direct WebView2 environment and, when no controllers remain live on it,
     /// pumps Win32 messages until `msedgewebview2.exe` flushes cookies/storage and exits.
-    #[allow(dead_code)]
+    #[cfg(any(not(target_os = "windows"), test))]
     pub fn shutdown_direct_env_and_wait(&mut self, timeout: Duration) -> bool {
         if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
             self.spare = None;
@@ -333,7 +333,7 @@ impl SharedTabEnvManager {
 
     /// Releases the Tunneled WebView2 environment and, when no controllers remain live on it,
     /// pumps Win32 messages until `msedgewebview2.exe` flushes cookies/storage and exits.
-    #[allow(dead_code)]
+    #[cfg(any(not(target_os = "windows"), test))]
     pub fn shutdown_tunneled_env_and_wait(&mut self, timeout: Duration) -> bool {
         if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
             self.spare = None;
@@ -350,7 +350,7 @@ impl SharedTabEnvManager {
     /// Gracefully releases all managed WebView2 environments (spare, direct, tunneled, chrome) and
     /// waits up to `timeout` for their browser processes to flush SQLite cookie/storage WALs
     /// and exit cleanly before `tao` terminates the host process.
-    #[allow(dead_code)]
+    #[cfg(any(not(target_os = "windows"), test))]
     pub fn shutdown_all_and_wait(&mut self, timeout: Duration) {
         let handles = self.take_all_for_shutdown();
         wait_for_envs_shutdown(handles, timeout);
