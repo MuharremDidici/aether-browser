@@ -7,7 +7,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "node --input-type=module -e \"import fs from 'node:fs'; if (/^\\s*database_id\\s*=\\s*\\\"0{8}-0{4}-0{4}-0{4}-0{12}\\\"/m.test(fs.readFileSync('wrangler.toml','utf8'))) { console.error('Refusing to deploy: wrangler.toml still has placeholder D1 database_id'); process.exit(1); }\" && wrangler deploy",
     "db:init:local": "wrangler d1 execute aether-sync-db --local --file=./schema.sql",
     "db:init:remote": "wrangler d1 execute aether-sync-db --remote --file=./schema.sql",
     "test": "node --test tests/sync_relay.test.mjs",

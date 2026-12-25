@@ -110,8 +110,12 @@ export function parseDetachedSignature(sigFileBytes) {
   if (text.length === 128 && /^[0-9a-fA-F]+$/.test(text)) {
     return Buffer.from(text, 'hex');
   }
+  // Strictly validate canonical RFC 4648 base64 (reject non-base64 chars, whitespace, and bad padding).
+  if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+    throw new Error(`Unsupported detached Ed25519 signature format (${sigFileBytes.length} bytes)`);
+  }
   const b64 = Buffer.from(text, 'base64');
-  if (b64.length === 64) {
+  if (b64.length === 64 && b64.toString('base64') === text) {
     return b64;
   }
   throw new Error(`Unsupported detached Ed25519 signature format (${sigFileBytes.length} bytes)`);

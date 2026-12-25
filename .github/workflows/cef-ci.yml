@@ -81,29 +81,29 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Test default pure-Rust build
-        run: cargo test -p aether-engine-cef
+        run: cargo test --locked -p aether-engine-cef
 
       - name: Clippy default pure-Rust build
-        run: cargo clippy -p aether-engine-cef --all-targets -- -D warnings
+        run: cargo clippy --locked -p aether-engine-cef --all-targets -- -D warnings
 
       - name: Test native CEF build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:PATH = "$PWD\target\debug;$env:PATH"
-          cargo test -p aether-engine-cef --features cef-native
+          cargo test --locked -p aether-engine-cef --features cef-native
 
       - name: Clippy native CEF build (Windows)
         if: runner.os == 'Windows'
-        run: cargo clippy -p aether-engine-cef --features cef-native --all-targets -- -D warnings
+        run: cargo clippy --locked -p aether-engine-cef --features cef-native --all-targets -- -D warnings
 
       - name: Test native CEF build (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           export LD_LIBRARY_PATH="$PWD/target/debug:${LD_LIBRARY_PATH:-}"
-          cargo test -p aether-engine-cef --features cef-native
+          cargo test --locked -p aether-engine-cef --features cef-native
 
       - name: Clippy native CEF build (Linux)
         if: runner.os == 'Linux'
-        run: cargo clippy -p aether-engine-cef --features cef-native --all-targets -- -D warnings
+        run: cargo clippy --locked -p aether-engine-cef --features cef-native --all-targets -- -D warnings

@@ -13,6 +13,7 @@ const MAX_HEADER_COUNT: usize = 64;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const BODY_READ_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub(super) struct HttpResponse {
@@ -464,12 +465,38 @@ pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
         ));
     }
 
-    let mut body = vec![0u8; head.content_length];
+    // Allocate incrementally in bounded chunks rather than pre-allocating up to 32 MiB before bytes arrive.
+    let initial_cap = head.content_length.min(BODY_READ_CHUNK_BYTES);
+    let mut body = Vec::with_capacity(initial_cap);
     if head.content_length > 0 {
-        tokio::time::timeout(IO_TIMEOUT, reader.read_exact(&mut body))
-            .await
-            .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "body timeout"))?
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "truncated request body"))?;
+        let deadline = tokio::time::Instant::now() + IO_TIMEOUT;
+        let mut chunk = vec![0u8; initial_cap];
+        while body.len() < head.content_length {
+            let remaining = head.content_length - body.len();
+            let want = remaining.min(chunk.len());
+            let read = tokio::time::timeout_at(deadline, reader.read(&mut chunk[..want]))
+                .await
+                .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "body timeout"))?
+                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "truncated request body"))?;
+            if read == 0 {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "truncated request body",
+                ));
+            }
+            let next_len = body
+                .len()
+                .checked_add(read)
+                .filter(|&len| len <= head.content_length && len <= max_body)
+                .ok_or_else(|| {
+                    json_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload exceeds route size cap",
+                    )
+                })?;
+            body.extend_from_slice(&chunk[..read]);
+            debug_assert_eq!(body.len(), next_len);
+        }
     }
 
     Ok(ParsedRequest {
@@ -673,5 +700,43 @@ mod tests {
             parse_http_head_for_fuzz(b"BAD\r\n\r\n"),
             Err(StatusCode::BAD_REQUEST.as_u16())
         );
+    }
+
+    #[tokio::test]
+    async fn read_http_body_reads_incrementally_and_rejects_truncation_without_prealloc() {
+        let mut cfg = test_cfg();
+        cfg.max_checkpoint_bytes = 256 * 1024;
+        // Multi-chunk body larger than BODY_READ_CHUNK_BYTES (64 KiB) reads cleanly.
+        let payload = vec![0x5Au8; BODY_READ_CHUNK_BYTES * 2 + 123];
+        let mut raw = format!(
+            "PUT /v2/ns/test_ns/checkpoint HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&payload);
+        let mut reader = BufReader::new(Cursor::new(raw));
+        let parsed = read_http_request(&mut reader, &cfg)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.body, payload);
+
+        // Declared 32 MiB body with only 5 bytes returns 400 Bad Request cleanly.
+        let truncated = b"PUT /v2/ns/test_ns/checkpoint HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262144\r\n\r\nhello";
+        let mut trunc_reader = BufReader::new(Cursor::new(truncated.to_vec()));
+        let err = read_http_request(&mut trunc_reader, &cfg)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+        // Oversized Content-Length rejected with 413 before reading.
+        let oversized = b"PUT /v2/ns/test_ns/checkpoint HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262145\r\n\r\n";
+        let mut over_reader = BufReader::new(Cursor::new(oversized.to_vec()));
+        let err_over = read_http_request(&mut over_reader, &cfg)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err_over.status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

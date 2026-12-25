@@ -188,7 +188,13 @@ test("P1: checkpoint uses unique per-version R2 keys and prevents ABA same-hash 
   assert.notEqual(key3, key1);
   assert.notEqual(key3, key2);
   assert.ok(env.SYNC_BUCKET.objects.has(key3));
-  assert.ok(!env.SYNC_BUCKET.objects.has(key2));
+  // Superseded key2 is retained in R2 during the grace window and queued in pending_r2_deletes.
+  assert.ok(env.SYNC_BUCKET.objects.has(key2));
+  const queuedKeys = env.SYNC_DB.db
+    .prepare("SELECT r2_key FROM pending_r2_deletes")
+    .all()
+    .map((r) => r.r2_key);
+  assert.ok(queuedKeys.includes(key2));
 
   // GET checkpoint still returns payloadA cleanly
   const getResp = await worker.fetch(
@@ -1328,4 +1334,200 @@ test("W6 SEC-05: pair_rate_limits enforces hard row cap and evicts expired bucke
     env,
   );
   assert.equal(allowed.status, 201);
+});
+
+test("S1.15: separated pair_rate_limits and ns_rate_limits prevent pairing IPv6 churn from blocking /v2/ns/* and prune by window", async () => {
+  const env = makeEnv({
+    PAIR_CREATE_RATE_WINDOW_SECS: "60",
+    PAIR_CREATE_RATE_LIMIT: "10000",
+    PAIR_CREATE_PER_IP_LIMIT: "10",
+    NS_RATE_WINDOW_SECS: "60",
+    NS_RATE_PER_IP_LIMIT: "10",
+  });
+  const nowMs = Date.now();
+  const insertStmt = env.SYNC_DB.db.prepare(
+    "INSERT INTO pair_rate_limits (ip_hash, window_start_ms, count) VALUES (?, ?, 1)",
+  );
+  for (let i = 0; i < 4096; i++) {
+    insertStmt.run(`ipv6-hash-${i}`, nowMs);
+  }
+
+  // Pairing creation hits 429 because pair_rate_limits is saturated.
+  const pairBlocked = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "2001:db8::1" },
+    }),
+    env,
+  );
+  assert.equal(pairBlocked.status, 429);
+
+  // Authenticated /v2/ns/* traffic MUST still succeed using isolated ns_rate_limits.
+  const nsOk = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_isolated_rl_01/deltas", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-iso", "CF-Connecting-IP": "2001:db8::1" },
+      body: new Uint8Array([1, 2, 3]),
+    }),
+    env,
+  );
+  assert.equal(nsOk.status, 201);
+
+  // Verify pair_rate_limits prunes after PAIR_CREATE_RATE_WINDOW_SECS (60s), NOT a 60-minute floor.
+  env.SYNC_DB.db
+    .prepare("UPDATE pair_rate_limits SET window_start_ms = ? WHERE ip_hash IN ('ipv6-hash-0', 'ipv6-hash-1')")
+    .run(nowMs - 61_000);
+  const pairRecovered = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "2001:db8::2" },
+    }),
+    env,
+  );
+  assert.equal(pairRecovered.status, 201);
+});
+
+test("S1.15: MISSING_R2_KEY_SENTINEL counts against MAX_NS_DELTAS quota and pull preserves hasMore when results.length > limit", async () => {
+  const env = makeEnv({ MAX_NS_DELTAS: "4" });
+  const ns = "ns_sentinel_quota_01";
+  const headers = { Authorization: "Bearer tok-sq" };
+
+  // Inject 3 failed R2 puts -> 3 sentinel rows in sync_deltas.
+  const origPut = env.SYNC_BUCKET.put.bind(env.SYNC_BUCKET);
+  env.SYNC_BUCKET.put = async () => {
+    throw new Error("R2 unavailable");
+  };
+  for (let i = 0; i < 3; i++) {
+    const r = await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array([i + 1]),
+      }),
+      env,
+    );
+    assert.equal(r.status, 502);
+  }
+  env.SYNC_BUCKET.put = origPut;
+
+  // 4th push (real delta) fills MAX_NS_DELTAS = 4.
+  const d4 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array([42]),
+    }),
+    env,
+  );
+  assert.equal(d4.status, 201);
+  assert.equal((await d4.json()).seq, 4);
+
+  // 5th push MUST be rejected with 429 because sentinels count against MAX_NS_DELTAS!
+  const d5 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array([99]),
+    }),
+    env,
+  );
+  assert.equal(d5.status, 429);
+
+  // Pull with limit=2 across [1(sentinel), 2(sentinel), 3(sentinel), 4(real)]:
+  // page 1 MUST report hasMore=true so the client pages cleanly to seq 4!
+  const p1 = await (
+    await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas?since_seq=0&limit=2`, {
+        method: "GET",
+        headers,
+      }),
+      env,
+    )
+  ).json();
+  assert.equal(p1.hasMore, true);
+  assert.deepEqual(p1.missingSeqs, [1, 2]);
+  assert.equal(p1.deltas.length, 0);
+  assert.equal(p1.nextSinceSeq, 2);
+
+  const p2 = await (
+    await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas?since_seq=${p1.nextSinceSeq}&limit=2`, {
+        method: "GET",
+        headers,
+      }),
+      env,
+    )
+  ).json();
+  assert.equal(p2.hasMore, false);
+  assert.deepEqual(p2.missingSeqs, [3]);
+  assert.deepEqual(p2.deltas.map((d) => d.seq), [4]);
+  assert.equal(p2.nextSinceSeq, 4);
+});
+
+test("S1.15: PUT /checkpoint delays deleting previous R2 object via pending_r2_deletes until grace period elapses", async () => {
+  const env = makeEnv();
+  const ns = "ns_delayed_ckpt_01";
+  const headers = { Authorization: "Bearer tok-delay" };
+
+  const put1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers,
+      body: new TextEncoder().encode("ckpt-v1"),
+    }),
+    env,
+  );
+  assert.equal(put1.status, 200);
+  const etag1 = put1.headers.get("ETag");
+  const key1 = env.SYNC_BUCKET.putLog[0];
+
+  const put2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": etag1 },
+      body: new TextEncoder().encode("ckpt-v2"),
+    }),
+    env,
+  );
+  assert.equal(put2.status, 200);
+  const key2 = env.SYNC_BUCKET.putLog[1];
+
+  // key1 MUST still exist in R2 immediately after PUT v2 and be queued with a future eligible timestamp.
+  assert.ok(env.SYNC_BUCKET.objects.has(key1));
+  assert.ok(env.SYNC_BUCKET.objects.has(key2));
+  const pendingRow = env.SYNC_DB.db
+    .prepare("SELECT r2_key, failed_at_ms FROM pending_r2_deletes WHERE r2_key = ?")
+    .get(key1);
+  assert.ok(pendingRow);
+  assert.ok(pendingRow.failed_at_ms > Date.now() - 1000);
+
+  // Triggering a delta push before grace window expires MUST keep key1 intact.
+  await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array([7]),
+    }),
+    env,
+  );
+  assert.ok(env.SYNC_BUCKET.objects.has(key1));
+
+  // Once the grace period has elapsed, the next write sweeps key1 cleanly from R2 and D1.
+  env.SYNC_DB.db
+    .prepare("UPDATE pending_r2_deletes SET failed_at_ms = ? WHERE r2_key = ?")
+    .run(Date.now() - 1000, key1);
+  await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array([8]),
+    }),
+    env,
+  );
+  assert.ok(!env.SYNC_BUCKET.objects.has(key1));
+  assert.ok(env.SYNC_BUCKET.objects.has(key2));
+  assert.equal(
+    env.SYNC_DB.db.prepare("SELECT COUNT(*) AS cnt FROM pending_r2_deletes").get().cnt,
+    0,
+  );
 });
