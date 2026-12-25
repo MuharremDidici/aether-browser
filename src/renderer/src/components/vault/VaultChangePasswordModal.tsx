@@ -202,7 +202,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
             disabled={!canSubmit}
             className="aether-btn-primary px-4 py-2"
           >
-            {changeMasterBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {changeMasterBusy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />}
             <span>{t('common.save')}</span>
           </button>
         </div>
