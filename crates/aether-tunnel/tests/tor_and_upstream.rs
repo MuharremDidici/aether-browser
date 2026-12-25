@@ -507,7 +507,24 @@ fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_graceful
     assert_eq!(parsed.warnings[0].index, 4);
     assert_eq!(parsed.warnings[1].index, 5);
 
-    // Real TorClientConfigBuilder builds cleanly with mixed direct + PT bridges
+    // SEC-13: missing PT binary must fail cleanly instead of passing unqualified "obfs4proxy".
+    let missing_err =
+        aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
+            .expect_err("build_tor_client_config must reject missing obfs4proxy binary");
+    assert!(
+        missing_err.contains("not found"),
+        "unexpected missing PT error: {missing_err}"
+    );
+
+    // Real TorClientConfigBuilder builds cleanly once the PT binary exists under <data_dir>/pt/.
+    let pt_dir = data_dir.as_ref().join("pt");
+    std::fs::create_dir_all(&pt_dir).expect("create pt dir");
+    let pt_bin = if cfg!(target_os = "windows") {
+        "obfs4proxy.exe"
+    } else {
+        "obfs4proxy"
+    };
+    std::fs::write(pt_dir.join(pt_bin), b"stub").expect("write stub pt binary");
     let (tor_cfg, built_parsed) =
         aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
             .expect("build_tor_client_config should succeed ignoring invalid lines");

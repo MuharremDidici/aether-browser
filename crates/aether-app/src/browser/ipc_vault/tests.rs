@@ -100,6 +100,8 @@ fn hello_status_json_includes_hardware_backed_metadata() {
 
     let absent_json = enrich_hello_status_json(&status, &dir);
     assert_eq!(absent_json["hardwareBacked"], json!(false));
+    assert_eq!(absent_json["dpapiFallback"], json!(false));
+    assert!(absent_json.get("protection").is_none());
     assert_eq!(absent_json["available"], json!(true));
     assert_eq!(absent_json["enabled"], json!(false));
 
@@ -110,6 +112,18 @@ fn hello_status_json_includes_hardware_backed_metadata() {
     .unwrap();
     let tpm_json = enrich_hello_status_json(&status, &dir);
     assert_eq!(tpm_json["hardwareBacked"], json!(true));
+    assert_eq!(tpm_json["dpapiFallback"], json!(false));
+    assert_eq!(tpm_json["protection"], json!("tpm-cng"));
+
+    std::fs::write(
+        dir.join(crate::vault_hello::VAULT_HELLO_FILE),
+        r#"{"version":2,"vaultSaltSha256":"abc","sealedKey":"dpapi:v1:xyz","createdAt":100,"clearOnLock":false,"protection":"dpapi-fallback"}"#,
+    )
+    .unwrap();
+    let dpapi_json = enrich_hello_status_json(&status, &dir);
+    assert_eq!(dpapi_json["hardwareBacked"], json!(false));
+    assert_eq!(dpapi_json["dpapiFallback"], json!(true));
+    assert_eq!(dpapi_json["protection"], json!("dpapi-fallback"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -255,6 +269,7 @@ fn device_seamless_setup_auto_unlock_and_tamper_rejection() {
             master_password: String::new(),
             enable_hello: false,
             require_verify_on_reveal: false,
+            require_hardware_hello: false,
         },
         || crate::vault_hello::HelloVerificationOutcome::Unavailable,
     );
@@ -349,6 +364,7 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
             master_password: String::new(),
             enable_hello: false,
             require_verify_on_reveal: true,
+            require_hardware_hello: false,
         },
         || crate::vault_hello::HelloVerificationOutcome::Verified,
     );
@@ -394,14 +410,11 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
         })
         .unwrap();
 
-    // Export denied when requireVerifyOnReveal is true and verification fails (Windows)
-    #[cfg(target_os = "windows")]
-    {
-        let denied = export_passwords_with(&vault, "csv", || {
-            crate::vault_hello::HelloVerificationOutcome::Canceled
-        });
-        assert_eq!(denied["ok"], json!(false));
-    }
+    // Export denied when requireVerifyOnReveal is true and verification fails
+    let denied = export_passwords_with(&vault, "csv", || {
+        crate::vault_hello::HelloVerificationOutcome::Canceled
+    });
+    assert_eq!(denied["ok"], json!(false));
 
     // Export CSV & JSON exclude notes and CSV round-trips via parse_passwords_import
     let csv_out = export_passwords_with(&vault, "csv", || {
@@ -428,6 +441,45 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
     assert_eq!(json_out["ok"], json!(true));
     assert_eq!(json_out["count"], json!(1));
 
+    // Disabling requireVerifyOnReveal (true -> false) in device-seamless MUST require OS verification!
+    let disable_denied = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-seamless".into(),
+            current_password: String::new(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: Some(false),
+            require_hardware_hello: None,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Canceled,
+    );
+    assert!(!disable_denied.ok);
+    assert_eq!(disable_denied.status.require_verify_on_reveal, Some(true));
+
+    let disable_allowed = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-seamless".into(),
+            current_password: String::new(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: Some(false),
+            require_hardware_hello: None,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Verified,
+    );
+    assert!(disable_allowed.ok);
+    assert_eq!(disable_allowed.status.require_verify_on_reveal, Some(false));
+
     // Switch: device-seamless -> device-hello (wipes vault.devicekey.json, returns recoveryKey)
     let to_hello = switch_mode_off_lock(
         &vault,
@@ -441,6 +493,7 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
             new_password: String::new(),
             enable_hello: false,
             require_verify_on_reveal: None,
+            require_hardware_hello: None,
         },
         || crate::vault_hello::HelloVerificationOutcome::Verified,
     );
@@ -461,6 +514,29 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
     assert!(rk_st.unlocked);
     assert_eq!(vault.lock().unwrap().list(None).len(), 2);
 
+    // SEC-14: requireHardwareHello=true rejects switch to device-hello when TPM KSP is unavailable
+    let hw_reject = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-hello".into(),
+            current_password: String::new(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: None,
+            require_hardware_hello: Some(true),
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Verified,
+    );
+    assert!(!hw_reject.ok);
+    assert!(hw_reject
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("requireHardwareHello")));
+
     // Switch: device-hello -> master-password (wipes passwordless vault.hello.json)
     let to_master = switch_mode_off_lock(
         &vault,
@@ -474,6 +550,7 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
             new_password: "NewMasterPassword#2026".into(),
             enable_hello: false,
             require_verify_on_reveal: None,
+            require_hardware_hello: None,
         },
         || crate::vault_hello::HelloVerificationOutcome::Unavailable,
     );
@@ -498,6 +575,7 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
             new_password: String::new(),
             enable_hello: false,
             require_verify_on_reveal: None,
+            require_hardware_hello: None,
         },
         || crate::vault_hello::HelloVerificationOutcome::Unavailable,
     );
@@ -516,6 +594,7 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
             new_password: String::new(),
             enable_hello: false,
             require_verify_on_reveal: Some(false),
+            require_hardware_hello: None,
         },
         || crate::vault_hello::HelloVerificationOutcome::Unavailable,
     );

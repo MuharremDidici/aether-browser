@@ -30,16 +30,19 @@ pub use device_key::{
     read_device_key_record, PROTECTION_MODE_NONE, VAULT_DEVICE_KEY_FILE,
 };
 pub use device_key::{
-    is_device_key_enrolled, require_verify_on_reveal, seal_device_key,
-    set_require_verify_on_reveal, unseal_device_key, wipe_device_key_state,
-    PROTECTION_MODE_DEVICE_HELLO, PROTECTION_MODE_DEVICE_SEAMLESS, PROTECTION_MODE_MASTER_PASSWORD,
+    is_device_key_enrolled, require_hardware_hello_for_vault, require_verify_on_reveal_for_vault,
+    seal_device_key, seal_device_key_with_options, set_require_verify_on_reveal, unseal_device_key,
+    wipe_device_key_state, PROTECTION_MODE_DEVICE_HELLO, PROTECTION_MODE_DEVICE_SEAMLESS,
+    PROTECTION_MODE_MASTER_PASSWORD,
 };
+#[cfg(test)]
+pub use device_key::unseal_device_key_with_policy;
 pub use enrollment::{
     build_hello_status, cached_os_availability, determine_protection_mode, enrich_vault_status,
-    is_hello_enrolled, is_hello_hardware_backed, is_hello_passwordless,
-    localized_hello_prompt_message, refresh_os_availability, request_os_verification,
-    seal_hello_key, seal_hello_key_with_options, should_clear_on_lock, unseal_hello_key,
-    wipe_vault_hello_state,
+    hello_protection_kind, is_hello_dpapi_fallback, is_hello_enrolled, is_hello_hardware_backed,
+    is_hello_passwordless, localized_hello_prompt_message, refresh_os_availability,
+    request_os_verification, seal_hello_key, seal_hello_key_with_options,
+    seal_hello_key_with_policy, should_clear_on_lock, unseal_hello_key, wipe_vault_hello_state,
 };
 #[cfg(test)]
 pub use enrollment::{parse_hello_record, read_hello_record};

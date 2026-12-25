@@ -230,7 +230,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn handle_vault_hello_enable_deferred(&self, msg: &IpcMessage) -> IpcReply {
-        let (mut master_password, clear_on_lock) =
+        let (mut master_password, clear_on_lock, require_hardware_hello) =
             if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
                 (
                     obj.get("masterPassword")
@@ -240,11 +240,15 @@ impl BrowserEngine {
                     obj.get("clearOnLock")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
+                    obj.get("requireHardwareHello")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 )
             } else {
                 (
                     arg_str(&msg.args, 0),
                     msg.args.get(1).and_then(|v| v.as_bool()).unwrap_or(false),
+                    msg.args.get(2).and_then(|v| v.as_bool()).unwrap_or(false),
                 )
             };
         let vault = self.runtime.vault.clone();
@@ -261,6 +265,7 @@ impl BrowserEngine {
                 ipc_id,
                 &mut master_password,
                 clear_on_lock,
+                require_hardware_hello,
             );
             aether_vault::zeroize_string(&mut master_password);
         });
@@ -342,6 +347,9 @@ impl BrowserEngine {
             require_verify_on_reveal: obj
                 .and_then(|o| o.get("requireVerifyOnReveal").and_then(|v| v.as_bool()))
                 .unwrap_or(false),
+            require_hardware_hello: obj
+                .and_then(|o| o.get("requireHardwareHello").and_then(|v| v.as_bool()))
+                .unwrap_or(false),
         };
         let configured_auto_lock = self.storage_lock().settings().vault_auto_lock_minutes;
         let vault = self.runtime.vault.clone();
@@ -384,6 +392,8 @@ impl BrowserEngine {
                 .unwrap_or(false),
             require_verify_on_reveal: obj
                 .and_then(|o| o.get("requireVerifyOnReveal").and_then(|v| v.as_bool())),
+            require_hardware_hello: obj
+                .and_then(|o| o.get("requireHardwareHello").and_then(|v| v.as_bool())),
         };
         let configured_auto_lock = self.storage_lock().settings().vault_auto_lock_minutes;
         let vault = self.runtime.vault.clone();
@@ -456,5 +466,194 @@ impl BrowserEngine {
             run_vault_export_passwords_worker(&vault, &proxy, ipc_id, format);
         });
         IpcReply::Deferred
+    }
+
+    pub(super) fn handle_vault_get_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        let id = arg_str(&msg.args, 0);
+        super::handlers_core::run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                super::handlers_core::get_entry_with_verifier(vault, profile_dir, &id, || {
+                    super::handlers_core::default_os_verify(invoke_prompt)
+                })
+            },
+        )
+    }
+
+    pub(super) fn handle_vault_totp_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        let id = arg_str(&msg.args, 0);
+        let now_secs = now_millis() / 1000;
+        super::handlers_core::run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                super::handlers_core::get_totp_with_verifier(
+                    vault,
+                    profile_dir,
+                    &id,
+                    now_secs,
+                    || super::handlers_core::default_os_verify(invoke_prompt),
+                )
+            },
+        )
+    }
+
+    pub(super) fn handle_vault_ssh_sign_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        use base64::Engine as _;
+        self.check_vault_auto_lock();
+        let Some(obj) = msg.args.first().and_then(|v| v.as_object()) else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Expected object payload for vault:ssh-sign"),
+            );
+        };
+        let Some(id) = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("SSH key id is required"),
+            );
+        };
+        let payload_bytes = if let Some(b64) = obj.get("dataB64").and_then(|v| v.as_str()) {
+            match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        false,
+                        json!(format!("Invalid base64 dataB64 payload: {e}")),
+                    );
+                }
+            }
+        } else if let Some(message) = obj.get("message").and_then(|v| v.as_str()) {
+            message.as_bytes().to_vec()
+        } else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Expected 'dataB64' or 'message' for vault:ssh-sign"),
+            );
+        };
+        let pw_in_flight = self.runtime.vault_pw_change_in_flight.clone();
+        super::handlers_core::run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                super::handlers_core::sign_ssh_with_verifier(
+                    vault,
+                    &pw_in_flight,
+                    profile_dir,
+                    &id,
+                    &payload_bytes,
+                    || super::handlers_core::default_os_verify(invoke_prompt),
+                )
+            },
+        )
+    }
+
+    pub(super) fn handle_vault_api_secrets_get_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        let Some(obj) = msg.args.first().and_then(|v| v.as_object()) else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Expected object payload for vault:api-secrets-get"),
+            );
+        };
+        let Some(id) = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("API secret id is required"),
+            );
+        };
+        let Some(workspace_id) = obj
+            .get("workspaceId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("workspaceId is required for vault:api-secrets-get"),
+            );
+        };
+        super::handlers_core::run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                super::handlers_core::get_api_secret_with_verifier(
+                    vault,
+                    profile_dir,
+                    &id,
+                    &workspace_id,
+                    || super::handlers_core::default_os_verify(invoke_prompt),
+                )
+            },
+        )
+    }
+
+    pub(super) fn handle_vault_api_secrets_export_env_deferred(
+        &mut self,
+        msg: &IpcMessage,
+    ) -> IpcReply {
+        self.check_vault_auto_lock();
+        let Some(workspace_id) = msg
+            .args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("workspaceId is required for vault:api-secrets-export-env"),
+            );
+        };
+        super::handlers_core::run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                super::handlers_core::export_workspace_env_with_verifier(
+                    vault,
+                    profile_dir,
+                    &workspace_id,
+                    || super::handlers_core::default_os_verify(invoke_prompt),
+                )
+            },
+        )
     }
 }

@@ -1,7 +1,7 @@
 //! `vault.hello.json` record parsing, TPM-CNG/DPAPI key sealing, wipe, and availability status.
 
 use super::device_key::{
-    is_device_key_enrolled, require_verify_on_reveal, PROTECTION_MODE_DEVICE_HELLO,
+    is_device_key_enrolled, require_verify_on_reveal_for_vault, PROTECTION_MODE_DEVICE_HELLO,
     PROTECTION_MODE_DEVICE_SEAMLESS, PROTECTION_MODE_MASTER_PASSWORD, PROTECTION_MODE_NONE,
 };
 use super::{
@@ -51,6 +51,28 @@ pub fn is_hello_hardware_backed(profile_dir: &Path) -> bool {
         r.version == HELLO_RECORD_VERSION
             && r.protection.as_deref() == Some(HELLO_PROTECTION_TPM_CNG)
     })
+}
+
+/// Returns `true` when the active `vault.hello.json` enrollment uses non-hardware DPAPI wrapping
+/// (either legacy v1 or v2 `dpapi-fallback`).
+pub fn is_hello_dpapi_fallback(profile_dir: &Path) -> bool {
+    read_hello_record(profile_dir).is_some_and(|r| {
+        r.version == HELLO_RECORD_VERSION_V1
+            || (r.version == HELLO_RECORD_VERSION
+                && r.protection.as_deref() == Some(HELLO_PROTECTION_DPAPI_FALLBACK))
+    })
+}
+
+/// Returns the active `vault.hello.json` protection mechanism (`"tpm-cng"` or `"dpapi-fallback"`).
+pub fn hello_protection_kind(profile_dir: &Path) -> Option<&'static str> {
+    let rec = read_hello_record(profile_dir)?;
+    if rec.version == HELLO_RECORD_VERSION
+        && rec.protection.as_deref() == Some(HELLO_PROTECTION_TPM_CNG)
+    {
+        Some(HELLO_PROTECTION_TPM_CNG)
+    } else {
+        Some(HELLO_PROTECTION_DPAPI_FALLBACK)
+    }
 }
 
 pub fn is_hello_enrolled(profile_dir: &Path, vault_salt: Option<&[u8]>) -> bool {
@@ -157,6 +179,24 @@ pub fn seal_hello_key_with_options(
     clear_on_lock: bool,
     passwordless: bool,
 ) -> Result<(), String> {
+    seal_hello_key_with_policy(
+        profile_dir,
+        vault_salt,
+        derived_key,
+        clear_on_lock,
+        passwordless,
+        false,
+    )
+}
+
+pub fn seal_hello_key_with_policy(
+    profile_dir: &Path,
+    vault_salt: &[u8],
+    derived_key: &[u8; 32],
+    clear_on_lock: bool,
+    passwordless: bool,
+    require_hardware_hello: bool,
+) -> Result<(), String> {
     if vault_salt.len() < 16 {
         return Err("Vault salt is too short for Windows Hello binding".to_string());
     }
@@ -177,10 +217,17 @@ pub fn seal_hello_key_with_options(
 
     let (sealed_key, protection) = match tpm_sealed {
         Ok(sealed) => (sealed, HELLO_PROTECTION_TPM_CNG.to_string()),
-        Err(TpmSealError::Unavailable(_)) => (
-            seal_hello_dpapi(profile_dir, vault_salt, &salt_hash, derived_key)?,
-            HELLO_PROTECTION_DPAPI_FALLBACK.to_string(),
-        ),
+        Err(TpmSealError::Unavailable(reason)) => {
+            if require_hardware_hello {
+                return Err(format!(
+                    "Hardware-backed TPM KSP is unavailable and requireHardwareHello is enabled: {reason}"
+                ));
+            }
+            (
+                seal_hello_dpapi(profile_dir, vault_salt, &salt_hash, derived_key)?,
+                HELLO_PROTECTION_DPAPI_FALLBACK.to_string(),
+            )
+        }
         Err(TpmSealError::Failed(err)) => return Err(err),
     };
 
@@ -403,7 +450,7 @@ pub fn enrich_vault_status(
     status.protection_mode = Some(mode.to_string());
     status.has_master_password = Some(mode == PROTECTION_MODE_MASTER_PASSWORD);
     status.require_verify_on_reveal = Some(if mode == PROTECTION_MODE_DEVICE_SEAMLESS {
-        require_verify_on_reveal(profile_dir)
+        require_verify_on_reveal_for_vault(profile_dir, vault_salt)
     } else {
         false
     });

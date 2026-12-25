@@ -23,16 +23,17 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tor_rtcompat::PreferredRuntime;
 
-use self::bridges::default_pt_binary_for;
 pub(crate) use self::bridges::sanitize_bridge_lines;
 pub use self::bridges::{
-    classify_bridge_transport, parse_tor_bridge_lines, BridgeDiscoveryState, BridgeLineError,
-    CachedBridgeRecord, ParsedBridges, TorBridgeCacheEnvelope, TorBridgeDiscovery,
-    TorBridgeTransport, BRIDGE_CACHE_VERSION, DEFAULT_BRIDGE_CACHE_TTL_MS,
-    DEFAULT_DIRECT_PROBE_TIMEOUT_MS, DEFAULT_STALL_BOOTSTRAP_PCT,
+    classify_bridge_transport, parse_tor_bridge_lines, resolve_pt_binary_path,
+    BridgeDiscoveryState, BridgeLineError, CachedBridgeRecord, ParsedBridges,
+    TorBridgeCacheEnvelope, TorBridgeDiscovery, TorBridgeTransport, BRIDGE_CACHE_VERSION,
+    DEFAULT_BRIDGE_CACHE_TTL_MS, DEFAULT_DIRECT_PROBE_TIMEOUT_MS, DEFAULT_STALL_BOOTSTRAP_PCT,
 };
 pub(crate) use self::isolation::parse_exit_country;
-use self::isolation::{effective_isolation_key, normalize_isolation_host, sanitize_exit_country};
+use self::isolation::{
+    composite_isolation_key, normalize_isolation_host, resolve_exit_country, sanitize_exit_country,
+};
 pub use crate::security::is_onion_supported;
 use crate::security::{is_onion_host, prepare_tor_dirs, validate_tor_target, SecurityError};
 
@@ -77,7 +78,7 @@ pub struct TorStateSnapshot {
 pub struct TorEngine {
     data_dir: PathBuf,
     client: RwLock<Option<Arc<TorClient<PreferredRuntime>>>>,
-    isolation_tokens: RwLock<HashMap<String, IsolationToken>>,
+    isolation_tokens: RwLock<HashMap<(Option<String>, String), IsolationToken>>,
     bootstrap_abort: Mutex<Option<(u64, AbortHandle)>>,
     cancel_tx: watch::Sender<u64>,
     circuit_epoch_tx: watch::Sender<u64>,
@@ -249,7 +250,7 @@ impl TorEngine {
     /// Invalidates the cached `IsolationToken` for `host`'s registrable site domain so the
     /// next stream attempt builds a fresh Tor circuit instead of reusing a stalled or blocked exit.
     pub fn invalidate_isolation_host(&self, host: &str) {
-        let key = normalize_isolation_host(host);
+        let key = (None, normalize_isolation_host(host));
         if let Ok(mut guard) = self.isolation_tokens.write() {
             guard.remove(&key);
         }
@@ -258,7 +259,17 @@ impl TorEngine {
     /// Invalidates the cached `IsolationToken` for `(host, first_party)` using first-party
     /// isolation when `first_party` is valid, falling back to `host`'s registrable domain.
     pub fn invalidate_isolation_request(&self, host: &str, first_party: Option<&str>) {
-        let key = effective_isolation_key(host, first_party);
+        self.invalidate_isolation_request_for_workspace(host, first_party, None);
+    }
+
+    /// Invalidates the cached `IsolationToken` scoped to `(workspace_key, site_host)`.
+    pub fn invalidate_isolation_request_for_workspace(
+        &self,
+        host: &str,
+        first_party: Option<&str>,
+        workspace_key: Option<&str>,
+    ) {
+        let key = composite_isolation_key(workspace_key, host, first_party);
         if let Ok(mut guard) = self.isolation_tokens.write() {
             guard.remove(&key);
         }
@@ -266,7 +277,7 @@ impl TorEngine {
 
     /// Returns the deterministic per-origin `IsolationToken` for `host`, allocating one if absent.
     pub fn isolation_token_for(&self, host: &str) -> IsolationToken {
-        self.isolation_token_for_key(normalize_isolation_host(host))
+        self.isolation_token_for_key((None, normalize_isolation_host(host)))
     }
 
     /// Returns the `IsolationToken` scoped to `first_party` eTLD+1 when provided and valid,
@@ -276,10 +287,21 @@ impl TorEngine {
         host: &str,
         first_party: Option<&str>,
     ) -> IsolationToken {
-        self.isolation_token_for_key(effective_isolation_key(host, first_party))
+        self.isolation_token_for_request_in_workspace(host, first_party, None)
     }
 
-    fn isolation_token_for_key(&self, key: String) -> IsolationToken {
+    /// Returns the `IsolationToken` scoped jointly to `(workspace_key, first_party_or_host)`
+    /// without mutating the hostname string passed into URL parsing or `registrable_domain()`.
+    pub fn isolation_token_for_request_in_workspace(
+        &self,
+        host: &str,
+        first_party: Option<&str>,
+        workspace_key: Option<&str>,
+    ) -> IsolationToken {
+        self.isolation_token_for_key(composite_isolation_key(workspace_key, host, first_party))
+    }
+
+    fn isolation_token_for_key(&self, key: (Option<String>, String)) -> IsolationToken {
         if let Ok(guard) = self.isolation_tokens.read() {
             if let Some(&token) = guard.get(&key) {
                 return token;
@@ -307,7 +329,7 @@ impl TorEngine {
         port: u16,
         block_lan_in_tor: bool,
     ) -> Result<DataStream, TorConnectError> {
-        self.connect_with_first_party(host, port, block_lan_in_tor, None)
+        self.connect_with_first_party_and_workspace(host, port, block_lan_in_tor, None, None, None)
             .await
     }
 
@@ -319,6 +341,28 @@ impl TorEngine {
         port: u16,
         block_lan_in_tor: bool,
         first_party: Option<&str>,
+    ) -> Result<DataStream, TorConnectError> {
+        self.connect_with_first_party_and_workspace(
+            host,
+            port,
+            block_lan_in_tor,
+            first_party,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Connects strictly over Tor, isolating circuits jointly by `(workspace_key, site_host)`
+    /// and honoring a non-empty per-workspace `exit_country_override` over the global country.
+    pub async fn connect_with_first_party_and_workspace(
+        &self,
+        host: &str,
+        port: u16,
+        block_lan_in_tor: bool,
+        first_party: Option<&str>,
+        workspace_key: Option<&str>,
+        exit_country_override: Option<&str>,
     ) -> Result<DataStream, TorConnectError> {
         // 1. Strict SSRF & target validation BEFORE touching Tor or network.
         if let Err(err) = validate_tor_target(host, port, block_lan_in_tor) {
@@ -342,7 +386,8 @@ impl TorEngine {
             .and_then(|g| g.clone())
             .ok_or_else(|| TorConnectError::NotReady("Tor client unavailable".into()))?;
 
-        let country_code = self.exit_country();
+        let country_code = resolve_exit_country(&self.exit_country(), exit_country_override)
+            .map_err(TorConnectError::ConnectFailed)?;
         let is_onion = is_onion_host(host);
 
         // 3. Pass `(host, port)` directly to Arti so DNS resolution happens remotely on exit node
@@ -351,7 +396,8 @@ impl TorEngine {
         // IsolationToken and retry once on a fresh Tor circuit.
         let mut last_err = None;
         for attempt in 0..2u8 {
-            let token = self.isolation_token_for_request(host, first_party);
+            let token =
+                self.isolation_token_for_request_in_workspace(host, first_party, workspace_key);
             let mut prefs = StreamPrefs::new();
             prefs.set_isolation(token);
             prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
@@ -385,7 +431,11 @@ impl TorEngine {
                         "Tor connect failed: {e}"
                     )));
                     if attempt == 0 {
-                        self.invalidate_isolation_request(host, first_party);
+                        self.invalidate_isolation_request_for_workspace(
+                            host,
+                            first_party,
+                            workspace_key,
+                        );
                     }
                 }
                 Err(_) => {
@@ -393,7 +443,11 @@ impl TorEngine {
                         "Tor stream connect timeout".into(),
                     ));
                     if attempt == 0 {
-                        self.invalidate_isolation_request(host, first_party);
+                        self.invalidate_isolation_request_for_workspace(
+                            host,
+                            first_party,
+                            workspace_key,
+                        );
                     }
                 }
             }
@@ -475,14 +529,19 @@ pub fn build_tor_client_config(
         for bridge_builder in &parsed_bridges.builders {
             cfg_builder.bridges().bridges().push(bridge_builder.clone());
         }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
         for proto in &parsed_bridges.transports {
-            if let Ok(pt_name) = proto.parse::<PtTransportName>() {
-                let mut tc = TransportConfigBuilder::default();
-                tc.protocols(vec![pt_name])
-                    .path(CfgPath::new(default_pt_binary_for(proto).into()))
-                    .run_on_startup(true);
-                cfg_builder.bridges().transports().push(tc);
-            }
+            let pt_name = proto
+                .parse::<PtTransportName>()
+                .map_err(|e| format!("invalid Tor pluggable transport '{proto}': {e}"))?;
+            let pt_path = resolve_pt_binary_path(data_dir, exe_dir.as_deref(), proto)?;
+            let mut tc = TransportConfigBuilder::default();
+            tc.protocols(vec![pt_name])
+                .path(CfgPath::new_literal(pt_path))
+                .run_on_startup(true);
+            cfg_builder.bridges().transports().push(tc);
         }
     } else {
         cfg_builder.bridges().enabled(BoolOrAuto::Auto);

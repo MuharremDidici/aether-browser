@@ -214,10 +214,13 @@ pub(crate) fn enrich_hello_status_json(
 ) -> Value {
     let mut val = json!(hello_status);
     if let Some(obj) = val.as_object_mut() {
-        obj.insert(
-            "hardwareBacked".to_string(),
-            json!(crate::vault_hello::is_hello_hardware_backed(profile_dir)),
-        );
+        let hw = crate::vault_hello::is_hello_hardware_backed(profile_dir);
+        let fallback = crate::vault_hello::is_hello_dpapi_fallback(profile_dir);
+        obj.insert("hardwareBacked".to_string(), json!(hw));
+        obj.insert("dpapiFallback".to_string(), json!(fallback));
+        if let Some(protection) = crate::vault_hello::hello_protection_kind(profile_dir) {
+            obj.insert("protection".to_string(), json!(protection));
+        }
     }
     val
 }

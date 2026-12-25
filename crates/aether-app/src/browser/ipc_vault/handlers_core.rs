@@ -1,8 +1,9 @@
 use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::helpers::{
-    enrich_hello_status_json, enriched_vault_status, generate_secret_from_args,
-    is_vault_device_seamless, wipe_vault_hello_state, zeroize_imported_credential,
-    zeroize_pending_prompt, zeroize_vault_entry,
+    enrich_hello_status_json, enriched_vault_status, extract_origin_strict,
+    generate_secret_from_args, is_autofill_origin_allowed, is_vault_device_seamless,
+    wipe_vault_hello_state, zeroize_imported_credential, zeroize_pending_prompt,
+    zeroize_vault_entry,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
@@ -18,7 +19,33 @@ pub(crate) fn requires_reveal_verification(
     vault: &aether_vault::PasswordVault,
 ) -> bool {
     is_vault_device_seamless(profile_dir, vault)
-        && crate::vault_hello::require_verify_on_reveal(profile_dir)
+        && crate::vault_hello::require_verify_on_reveal_for_vault(
+            profile_dir,
+            vault.kdf_salt().as_deref(),
+        )
+}
+
+fn ensure_reveal_verified(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    label: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<bool, String> {
+    let (is_unlocked, need_verify) = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        guard.touch(now_millis());
+        (
+            guard.is_unlocked(),
+            requires_reveal_verification(profile_dir, &guard),
+        )
+    };
+    if !is_unlocked {
+        return Ok(false);
+    }
+    if need_verify && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+        return Err(format!("Identity verification required to {label}."));
+    }
+    Ok(true)
 }
 
 /// Retrieves a full payment card (PAN + CVC) from `vault`, enforcing `require_verify_on_reveal`
@@ -29,19 +56,8 @@ pub(crate) fn get_card_with_verifier(
     id: &str,
     verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
 ) -> Result<Value, String> {
-    let (is_unlocked, need_verify) = {
-        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-        guard.touch(now_millis());
-        (
-            guard.is_unlocked(),
-            requires_reveal_verification(profile_dir, &guard),
-        )
-    };
-    if !is_unlocked {
+    if !ensure_reveal_verified(vault, profile_dir, "reveal payment card details", verify_os)? {
         return Ok(Value::Null);
-    }
-    if need_verify && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
-        return Err("Identity verification required to reveal payment card details.".to_string());
     }
     let card = {
         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -52,6 +68,210 @@ pub(crate) fn get_card_with_verifier(
         guard.get_card(id)
     };
     Ok(json!(card))
+}
+
+/// Retrieves a decrypted login/note entry from `vault`, enforcing `require_verify_on_reveal`.
+pub(crate) fn get_entry_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    id: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    if !ensure_reveal_verified(vault, profile_dir, "reveal vault entry", verify_os)? {
+        return Ok(Value::Null);
+    }
+    let entry = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return Ok(Value::Null);
+        }
+        guard.touch(now_millis());
+        guard.get(id)
+    };
+    let val = json!(entry);
+    if let Some(mut e) = entry {
+        zeroize_vault_entry(&mut e);
+    }
+    Ok(val)
+}
+
+/// Generates a TOTP code for `id`, enforcing `require_verify_on_reveal`.
+pub(crate) fn get_totp_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    id: &str,
+    now_secs: u64,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    if !ensure_reveal_verified(vault, profile_dir, "reveal TOTP code", verify_os)? {
+        return Ok(Value::Null);
+    }
+    let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.is_unlocked() {
+        return Ok(Value::Null);
+    }
+    guard.touch(now_millis());
+    match guard.entry_totp(id, now_secs) {
+        Ok(code) => Ok(json!(code)),
+        Err(_) => Ok(Value::Null),
+    }
+}
+
+/// Signs an SSH challenge using key `id`, enforcing `require_verify_on_reveal`.
+pub(crate) fn sign_ssh_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    pw_change_in_flight: &Arc<std::sync::atomic::AtomicBool>,
+    profile_dir: &Path,
+    id: &str,
+    payload_bytes: &[u8],
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    use base64::Engine as _;
+    if !ensure_reveal_verified(vault, profile_dir, "sign with SSH key", verify_os)? {
+        return Err("Password vault is locked.".to_string());
+    }
+    let sig = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if pw_change_in_flight.load(Ordering::Acquire) {
+            return Err(super::hello_workers::VAULT_PW_CHANGE_BUSY_ERR.to_string());
+        }
+        if !guard.is_unlocked() {
+            return Err("Password vault is locked.".to_string());
+        }
+        guard.touch(now_millis());
+        guard.sign_ssh_challenge(id, payload_bytes)?
+    };
+    Ok(json!({
+        "keyId": sig.key_id,
+        "algorithm": sig.algorithm,
+        "fingerprintSha256": sig.fingerprint_sha256,
+        "signatureB64": base64::engine::general_purpose::STANDARD.encode(&sig.signature),
+    }))
+}
+
+/// Retrieves a decrypted API secret scoped to `workspace_id`, enforcing `require_verify_on_reveal`.
+pub(crate) fn get_api_secret_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    id: &str,
+    workspace_id: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    if !ensure_reveal_verified(vault, profile_dir, "reveal API secret", verify_os)? {
+        return Err("Password vault is locked.".to_string());
+    }
+    let secret = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return Err("Password vault is locked.".to_string());
+        }
+        guard.touch(now_millis());
+        guard.get_api_secret_value(id, workspace_id)?
+    };
+    let payload = json!({
+        "id": id,
+        "workspaceId": workspace_id,
+        "value": secret.as_str(),
+    });
+    drop(secret);
+    Ok(payload)
+}
+
+/// Exports all API secrets for `workspace_id` as `.env` text, enforcing `require_verify_on_reveal`.
+pub(crate) fn export_workspace_env_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    workspace_id: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    if !ensure_reveal_verified(vault, profile_dir, "export workspace API secrets", verify_os)? {
+        return Err("Password vault is locked.".to_string());
+    }
+    let pairs = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return Err("Password vault is locked.".to_string());
+        }
+        guard.touch(now_millis());
+        guard.export_workspace_env(workspace_id)?
+    };
+    let count = pairs.len();
+    let mut env_text = String::new();
+    for (key, val) in &pairs {
+        let escaped = format_dotenv_value(val.as_str());
+        env_text.push_str(key);
+        env_text.push('=');
+        env_text.push_str(&escaped);
+        env_text.push('\n');
+    }
+    drop(pairs);
+    let payload = json!({
+        "workspaceId": workspace_id,
+        "envText": env_text,
+        "count": count,
+    });
+    aether_vault::zeroize_string(&mut env_text);
+    Ok(payload)
+}
+
+pub(super) fn run_verified_vault_reply<F>(
+    vault: Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: std::path::PathBuf,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: String,
+    op: F,
+) -> IpcReply
+where
+    F: FnOnce(
+            &Arc<Mutex<aether_vault::PasswordVault>>,
+            &Path,
+            bool,
+        ) -> Result<Value, String>
+        + Send
+        + 'static,
+{
+    let need_verify = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_unlocked() && requires_reveal_verification(&profile_dir, &guard)
+    };
+    if !need_verify {
+        return match op(&vault, &profile_dir, false) {
+            Ok(val) => IpcReply::Immediate(ipc_id, true, val),
+            Err(err) => IpcReply::Immediate(ipc_id, false, json!(err)),
+        };
+    }
+    std::thread::spawn(move || {
+        let res = op(&vault, &profile_dir, true);
+        match res {
+            Ok(val) => {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: val,
+                });
+            }
+            Err(err) => {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: false,
+                    payload: json!(err),
+                });
+            }
+        }
+    });
+    IpcReply::Deferred
+}
+
+pub(super) fn default_os_verify(
+    invoke_prompt: bool,
+) -> crate::vault_hello::HelloVerificationOutcome {
+    if invoke_prompt {
+        crate::vault_hello::request_os_verification(
+            crate::vault_hello::localized_hello_prompt_message(),
+        )
+    } else {
+        crate::vault_hello::HelloVerificationOutcome::Unavailable
+    }
 }
 
 impl BrowserEngine {
@@ -190,9 +410,9 @@ impl BrowserEngine {
             "vault:get" => {
                 self.check_vault_auto_lock();
                 let id = arg_str(args, 0);
-                let mut vault = self.vault_lock();
-                vault.touch(now_millis());
-                Ok(json!(vault.get(&id)))
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                get_entry_with_verifier(&vault, &profile_dir, &id, || default_os_verify(true))
             }
             "vault:save" | "vault:update" => self.handle_vault_save_entry_ipc(args),
             "vault:delete" => {
@@ -336,12 +556,11 @@ impl BrowserEngine {
                 self.check_vault_auto_lock();
                 let id = arg_str(args, 0);
                 let now_secs = now_millis() / 1000;
-                let mut vault = self.vault_lock();
-                vault.touch(now_millis());
-                match vault.entry_totp(&id, now_secs) {
-                    Ok(code) => Ok(json!(code)),
-                    Err(_) => Ok(Value::Null),
-                }
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                get_totp_with_verifier(&vault, &profile_dir, &id, now_secs, || {
+                    default_os_verify(true)
+                })
             }
             "vault:health" => {
                 self.check_vault_auto_lock();
@@ -603,18 +822,17 @@ impl BrowserEngine {
                 } else {
                     return Err("Expected 'dataB64' or 'message' for vault:ssh-sign".to_string());
                 };
-                let sig = {
-                    let mut vault = self.vault_lock();
-                    self.ensure_vault_writable_under_lock()?;
-                    vault.touch(now_millis());
-                    vault.sign_ssh_challenge(id, &payload_bytes)?
-                };
-                Ok(json!({
-                    "keyId": sig.key_id,
-                    "algorithm": sig.algorithm,
-                    "fingerprintSha256": sig.fingerprint_sha256,
-                    "signatureB64": base64::engine::general_purpose::STANDARD.encode(&sig.signature),
-                }))
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                let pw_in_flight = self.runtime.vault_pw_change_in_flight.clone();
+                sign_ssh_with_verifier(
+                    &vault,
+                    &pw_in_flight,
+                    &profile_dir,
+                    id,
+                    &payload_bytes,
+                    || default_os_verify(true),
+                )
             }
             "vault:api-secrets-list" => {
                 self.check_vault_auto_lock();
@@ -692,18 +910,11 @@ impl BrowserEngine {
                     .ok_or_else(|| {
                         "workspaceId is required for vault:api-secrets-get".to_string()
                     })?;
-                let secret = {
-                    let mut vault = self.vault_lock();
-                    vault.touch(now_millis());
-                    vault.get_api_secret_value(id, workspace_id)?
-                };
-                let payload = json!({
-                    "id": id,
-                    "workspaceId": workspace_id,
-                    "value": secret.as_str(),
-                });
-                drop(secret);
-                Ok(payload)
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                get_api_secret_with_verifier(&vault, &profile_dir, id, workspace_id, || {
+                    default_os_verify(true)
+                })
             }
             "vault:api-secrets-export-env" => {
                 self.check_vault_auto_lock();
@@ -719,28 +930,11 @@ impl BrowserEngine {
                         "workspaceId is required for vault:api-secrets-export-env".to_string()
                     })?
                     .to_string();
-                let pairs = {
-                    let mut vault = self.vault_lock();
-                    vault.touch(now_millis());
-                    vault.export_workspace_env(&workspace_id)?
-                };
-                let count = pairs.len();
-                let mut env_text = String::new();
-                for (key, val) in &pairs {
-                    let escaped = format_dotenv_value(val.as_str());
-                    env_text.push_str(key);
-                    env_text.push('=');
-                    env_text.push_str(&escaped);
-                    env_text.push('\n');
-                }
-                drop(pairs);
-                let payload = json!({
-                    "workspaceId": workspace_id,
-                    "envText": env_text,
-                    "count": count,
-                });
-                aether_vault::zeroize_string(&mut env_text);
-                Ok(payload)
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                export_workspace_env_with_verifier(&vault, &profile_dir, &workspace_id, || {
+                    default_os_verify(true)
+                })
             }
             "vault:api-secrets-delete" => {
                 self.check_vault_auto_lock();
@@ -961,6 +1155,12 @@ impl BrowserEngine {
         if tab.is_private || self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id) {
             return json!({ "ok": false, "reason": "private-tab" });
         }
+        if !is_autofill_origin_allowed(&tab.url, "password") {
+            return json!({ "ok": false, "reason": "disallowed-origin" });
+        }
+        let Some(_tab_origin) = extract_origin_strict(&tab.url) else {
+            return json!({ "ok": false, "reason": "disallowed-origin" });
+        };
         let mut password = {
             let vault = self.vault_lock();
             generate_secret_from_args(&vault, first, args.get(1))
@@ -971,6 +1171,7 @@ impl BrowserEngine {
         }
         let resumed = self.resume_suspended_tab_if_needed(&target_tab_id);
         if let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) {
+            // SEC-09: `_tab_origin` is verified via `extract_origin_strict` + `is_autofill_origin_allowed`.
             webview2_hooks::fill_generated_password_in_tab(wv, &password);
         }
         if resumed {
@@ -992,46 +1193,17 @@ impl BrowserEngine {
             .unwrap_or_default()
             .trim()
             .to_string();
-        let profile_dir = self.runtime.data_dir.clone();
-        let vault = self.runtime.vault.clone();
-        let need_verify = {
-            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-            guard.is_unlocked() && requires_reveal_verification(&profile_dir, &guard)
-        };
-        if !need_verify {
-            return match get_card_with_verifier(&vault, &profile_dir, &id, || {
-                crate::vault_hello::HelloVerificationOutcome::Unavailable
-            }) {
-                Ok(val) => IpcReply::Immediate(msg.id.clone(), true, val),
-                Err(err) => IpcReply::Immediate(msg.id.clone(), false, json!(err)),
-            };
-        }
-        let proxy = self.proxy.clone();
-        let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
-            let res = get_card_with_verifier(&vault, &profile_dir, &id, || {
-                crate::vault_hello::request_os_verification(
-                    crate::vault_hello::localized_hello_prompt_message(),
-                )
-            });
-            match res {
-                Ok(val) => {
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload: val,
-                    });
-                }
-                Err(err) => {
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: false,
-                        payload: json!(err),
-                    });
-                }
-            }
-        });
-        IpcReply::Deferred
+        run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                get_card_with_verifier(vault, profile_dir, &id, || {
+                    default_os_verify(invoke_prompt)
+                })
+            },
+        )
     }
 }
 
@@ -1105,6 +1277,7 @@ mod tests {
                 master_password: String::new(),
                 enable_hello: false,
                 require_verify_on_reveal: true,
+                require_hardware_hello: false,
             },
             || crate::vault_hello::HelloVerificationOutcome::Verified,
         );
@@ -1156,6 +1329,132 @@ mod tests {
         })
         .expect("vault:get-card succeeds when require_verify_on_reveal=false");
         assert_eq!(no_prompt["cardNumber"], json!("4242424242424242"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_secret_reveal_endpoints_enforce_require_verify_on_reveal() {
+        let dir = std::env::temp_dir().join(format!("aether-all-reveal-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("vault.enc.json");
+        let vault = Arc::new(Mutex::new(aether_vault::PasswordVault::new(vault_path)));
+        let kdf_lock = Arc::new(Mutex::new(()));
+        let write_gen = Arc::new(AtomicU64::new(0));
+        let pw_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let setup = setup_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            15,
+            VaultSetupModeRequest {
+                mode: "device-seamless".into(),
+                master_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: true,
+                require_hardware_hello: false,
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(setup.ok);
+
+        let entry = vault
+            .lock()
+            .unwrap()
+            .save(VaultEntry {
+                id: String::new(),
+                title: "GitHub".into(),
+                origin: "https://github.com".into(),
+                username: "ada".into(),
+                password: "SecretPassword!99".into(),
+                notes: None,
+                created_at: 0,
+                updated_at: 0,
+                last_used_at: None,
+                totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
+                password_updated_at: 0,
+                favorite: false,
+                tags: Vec::new(),
+                category: Some("login".into()),
+            })
+            .unwrap();
+        let ssh = vault
+            .lock()
+            .unwrap()
+            .create_ssh_key("Dev", aether_vault::SshKeyAlgorithm::Ed25519, "ada@host", None)
+            .unwrap();
+        let api = vault
+            .lock()
+            .unwrap()
+            .save_api_secret(
+                "ws-dev",
+                "OpenAI",
+                "openai",
+                Some("OPENAI_API_KEY"),
+                "sk-test-123",
+                None,
+            )
+            .unwrap();
+
+        // Unverified calls MUST all fail when require_verify_on_reveal=true
+        assert!(get_entry_with_verifier(&vault, &dir, &entry.id, || {
+            crate::vault_hello::HelloVerificationOutcome::Canceled
+        })
+        .is_err());
+        assert!(get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
+            crate::vault_hello::HelloVerificationOutcome::AuthError
+        })
+        .is_err());
+        assert!(sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
+            crate::vault_hello::HelloVerificationOutcome::Unavailable
+        })
+        .is_err());
+        assert!(
+            get_api_secret_with_verifier(&vault, &dir, &api.id, "ws-dev", || {
+                crate::vault_hello::HelloVerificationOutcome::Canceled
+            })
+            .is_err()
+        );
+        assert!(
+            export_workspace_env_with_verifier(&vault, &dir, "ws-dev", || {
+                crate::vault_hello::HelloVerificationOutcome::AuthError
+            })
+            .is_err()
+        );
+
+        // Verified calls MUST all succeed
+        assert_eq!(
+            get_entry_with_verifier(&vault, &dir, &entry.id, || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap()["password"],
+            json!("SecretPassword!99")
+        );
+        assert!(get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
+            crate::vault_hello::HelloVerificationOutcome::Verified
+        })
+        .unwrap()["code"]
+            .is_string());
+        assert!(sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
+            crate::vault_hello::HelloVerificationOutcome::Verified
+        })
+        .unwrap()["signatureB64"]
+            .is_string());
+        assert_eq!(
+            get_api_secret_with_verifier(&vault, &dir, &api.id, "ws-dev", || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap()["value"],
+            json!("sk-test-123")
+        );
+        assert_eq!(
+            export_workspace_env_with_verifier(&vault, &dir, "ws-dev", || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap()["count"],
+            json!(1)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

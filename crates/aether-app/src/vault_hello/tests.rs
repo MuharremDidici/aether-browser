@@ -138,6 +138,11 @@ fn hello_record_v1_v2_parsing_hardware_backed_check_and_sid_helpers() {
     assert_eq!(parsed_v1.protection, None);
     fs::write(hello_file_path(&dir), v1_json.as_bytes()).unwrap();
     assert!(!is_hello_hardware_backed(&dir));
+    assert!(is_hello_dpapi_fallback(&dir));
+    assert_eq!(
+        hello_protection_kind(&dir),
+        Some(HELLO_PROTECTION_DPAPI_FALLBACK)
+    );
     assert!(is_hello_enrolled(&dir, Some(&salt)));
     assert_eq!(unseal_hello_key(&dir, &salt).unwrap().0, key);
 
@@ -160,6 +165,11 @@ fn hello_record_v1_v2_parsing_hardware_backed_check_and_sid_helpers() {
     );
     fs::write(hello_file_path(&dir), v2_dpapi_json.as_bytes()).unwrap();
     assert!(!is_hello_hardware_backed(&dir));
+    assert!(is_hello_dpapi_fallback(&dir));
+    assert_eq!(
+        hello_protection_kind(&dir),
+        Some(HELLO_PROTECTION_DPAPI_FALLBACK)
+    );
     assert_eq!(unseal_hello_key(&dir, &salt).unwrap().0, key);
 
     // 3. v2 tpm-cng record parses and IS hardware-backed (pure record check; does NOT touch TPM UI)
@@ -179,6 +189,11 @@ fn hello_record_v1_v2_parsing_hardware_backed_check_and_sid_helpers() {
     );
     fs::write(hello_file_path(&dir), v2_tpm_json.as_bytes()).unwrap();
     assert!(is_hello_hardware_backed(&dir));
+    assert!(!is_hello_dpapi_fallback(&dir));
+    assert_eq!(
+        hello_protection_kind(&dir),
+        Some(HELLO_PROTECTION_TPM_CNG)
+    );
     // Corrupted tpm-cng ciphertext MUST fail closed without falling back to DPAPI
     assert!(unseal_hello_key(&dir, &salt).is_err());
 
@@ -374,8 +389,9 @@ fn device_key_seal_unseal_tamper_cross_profile_mode_detection_and_wipe() {
         Some(VAULT_DEVICE_KEY_FILE)
     );
     let raw_dk = fs::read_to_string(device_key_file_path(&dir_a)).unwrap();
-    assert!(parse_device_key_record(&raw_dk).is_some());
-    assert!(parse_device_key_record(r#"{"version":2,"mode":"device-seamless"}"#).is_none());
+    let parsed_dk = parse_device_key_record(&raw_dk).expect("v2 device key record parses");
+    assert_eq!(parsed_dk.version, 2);
+    assert!(parse_device_key_record(r#"{"version":3,"mode":"device-seamless"}"#).is_none());
     assert!(device_key_file_path(&dir_a).exists());
     assert!(is_device_key_enrolled(&dir_a, Some(&salt_a)));
     assert!(!is_device_key_enrolled(&dir_a, Some(&salt_b)));
@@ -383,11 +399,78 @@ fn device_key_seal_unseal_tamper_cross_profile_mode_detection_and_wipe() {
         determine_protection_mode(&dir_a, true, Some(&salt_a)),
         PROTECTION_MODE_DEVICE_SEAMLESS
     );
-    assert!(!require_verify_on_reveal(&dir_a));
+    assert!(!require_verify_on_reveal_for_vault(&dir_a, Some(&salt_a)));
 
     set_require_verify_on_reveal(&dir_a, &salt_a, true).unwrap();
-    assert!(require_verify_on_reveal(&dir_a));
+    assert!(require_verify_on_reveal_for_vault(&dir_a, Some(&salt_a)));
     assert!(set_require_verify_on_reveal(&dir_a, &salt_b, false).is_err());
+
+    // Tampering plaintext JSON requireVerifyOnReveal=false or downgrading version=1 MUST NOT
+    // bypass the authenticated flag inside the DPAPI-sealed v2 envelope!
+    let mut tampered_flag = read_device_key_record(&dir_a).unwrap();
+    tampered_flag.version = 1;
+    tampered_flag.require_verify_on_reveal = false;
+    fs::write(
+        device_key_file_path(&dir_a),
+        serde_json::to_vec(&tampered_flag).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        require_verify_on_reveal_for_vault(&dir_a, Some(&salt_a)),
+        "plaintext JSON tamper must not disable authenticated require_verify_on_reveal"
+    );
+    let repaired = read_device_key_record(&dir_a).unwrap();
+    assert_eq!(repaired.version, 2);
+    assert!(repaired.require_verify_on_reveal);
+
+    // Sealing with require_hardware_hello=true authenticates the flag inside the v2 envelope.
+    seal_device_key_with_options(&dir_a, &salt_a, &key, true, true).unwrap();
+    assert!(require_hardware_hello_for_vault(&dir_a, Some(&salt_a)));
+    let mut tampered_hw = read_device_key_record(&dir_a).unwrap();
+    tampered_hw.require_hardware_hello = false;
+    fs::write(
+        device_key_file_path(&dir_a),
+        serde_json::to_vec(&tampered_hw).unwrap(),
+    )
+    .unwrap();
+    assert!(require_hardware_hello_for_vault(&dir_a, Some(&salt_a)));
+    // Updating require_verify_on_reveal preserves authenticated require_hardware_hello.
+    set_require_verify_on_reveal(&dir_a, &salt_a, false).unwrap();
+    assert!(!require_verify_on_reveal_for_vault(&dir_a, Some(&salt_a)));
+    assert!(require_hardware_hello_for_vault(&dir_a, Some(&salt_a)));
+
+    // Legacy v1 DPAPI record migrates cleanly to v2 preserving its flags.
+    let mut v1_payload = [0u8; 80];
+    v1_payload[..16].copy_from_slice(b"AETHER-DEVKEY-V1");
+    v1_payload[16..48].copy_from_slice(&sha256_bytes(&salt_a));
+    v1_payload[48..80].copy_from_slice(&key);
+    let v1_entropy = compute_device_key_entropy(&salt_a, &dir_a);
+    let v1_sealed =
+        aether_core::secrets::encrypt_secret_bytes_with_entropy(&v1_payload, &v1_entropy).unwrap();
+    let v1_json = serde_json::json!({
+        "version": 1,
+        "mode": "device-seamless",
+        "vaultSaltSha256": hex_encode(&sha256_bytes(&salt_a)),
+        "sealedKey": v1_sealed,
+        "createdAt": 1u64,
+        "requireVerifyOnReveal": true
+    });
+    fs::write(
+        device_key_file_path(&dir_a),
+        serde_json::to_vec(&v1_json).unwrap(),
+    )
+    .unwrap();
+    let migrated = unseal_device_key_with_policy(&dir_a, &salt_a).unwrap();
+    assert_eq!(migrated.key.0, key);
+    assert!(migrated.policy.require_verify_on_reveal);
+    let after_mig = read_device_key_record(&dir_a).unwrap();
+    assert_eq!(after_mig.version, 2);
+    assert!(after_mig.require_verify_on_reveal);
+
+    // SEC-14: require_hardware_hello=true rejects DPAPI fallback when TPM KSP is unavailable.
+    let hw_err = seal_hello_key_with_policy(&dir_a, &salt_a, &key, false, false, true)
+        .expect_err("requireHardwareHello must fail when TPM KSP is unavailable");
+    assert!(hw_err.contains("requireHardwareHello"));
 
     let unsealed = unseal_device_key(&dir_a, &salt_a).unwrap();
     assert_eq!(unsealed.0, key);
@@ -397,15 +480,20 @@ fn device_key_seal_unseal_tamper_cross_profile_mode_detection_and_wipe() {
     fs::copy(device_key_file_path(&dir_a), device_key_file_path(&dir_b)).unwrap();
     assert!(unseal_device_key(&dir_b, &salt_a).is_err());
 
-    // Tampered ciphertext rejected
+    // Tampered ciphertext rejected AND require_verify_on_reveal_for_vault fails closed (true).
     let mut rec = read_device_key_record(&dir_a).unwrap();
     rec.sealed_key = "dpapi:v1:corrupted".to_string();
+    rec.require_verify_on_reveal = false;
     fs::write(
         device_key_file_path(&dir_a),
         serde_json::to_vec(&rec).unwrap(),
     )
     .unwrap();
     assert!(unseal_device_key(&dir_a, &salt_a).is_err());
+    assert!(
+        require_verify_on_reveal_for_vault(&dir_a, Some(&salt_a)),
+        "corrupted device key envelope must fail closed to requiring verification"
+    );
 
     wipe_device_key_state(&dir_a);
     assert!(!device_key_file_path(&dir_a).exists());

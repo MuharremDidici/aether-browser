@@ -257,3 +257,166 @@ fn bridge_discovery_classifies_all_transports_and_validates_cache() {
         .load_and_validate_cache(&tampered_val.to_string(), 8_000)
         .is_err());
 }
+
+#[test]
+fn workspace_isolation_keeps_distinct_tokens_and_handles_full_url_first_party() {
+    let dir = std::env::temp_dir().join(format!("aether-tor-ws-iso-{}", std::process::id()));
+    let engine = TorEngine::new(dir);
+
+    // (a) ws-work and ws-research visiting https://example.com get distinct IsolationTokens
+    let tok_work = engine.isolation_token_for_request_in_workspace(
+        "https://example.com",
+        None,
+        Some("ws-work"),
+    );
+    let tok_research = engine.isolation_token_for_request_in_workspace(
+        "https://example.com",
+        None,
+        Some("ws-research"),
+    );
+    let tok_global = engine.isolation_token_for_request_in_workspace(
+        "https://example.com",
+        None,
+        None,
+    );
+    assert_ne!(tok_work, tok_research);
+    assert_ne!(tok_work, tok_global);
+    assert_ne!(tok_research, tok_global);
+
+    // Same workspace + same registrable site shares the same circuit token (case-insensitive)
+    let tok_work_sub = engine.isolation_token_for_request_in_workspace(
+        "api.example.com",
+        None,
+        Some("WS-WORK"),
+    );
+    assert_eq!(tok_work, tok_work_sub);
+
+    // (b) Full URL X-Aether-First-Party stays isolated per workspace instead of failing Url::parse
+    let fp_work_cdn = engine.isolation_token_for_request_in_workspace(
+        "cdn.thirdparty.net",
+        Some("https://example.com/page"),
+        Some("ws-work"),
+    );
+    let fp_research_cdn = engine.isolation_token_for_request_in_workspace(
+        "cdn.thirdparty.net",
+        Some("https://example.com/page"),
+        Some("ws-research"),
+    );
+    assert_ne!(fp_work_cdn, fp_research_cdn);
+    assert_eq!(fp_work_cdn, tok_work);
+    assert_eq!(fp_research_cdn, tok_research);
+
+    // Invalidating ws-work leaves ws-research untouched
+    engine.invalidate_isolation_request_for_workspace(
+        "cdn.thirdparty.net",
+        Some("https://example.com/page"),
+        Some("ws-work"),
+    );
+    assert_ne!(
+        engine.isolation_token_for_request_in_workspace(
+            "https://example.com",
+            None,
+            Some("ws-work"),
+        ),
+        tok_work
+    );
+    assert_eq!(
+        engine.isolation_token_for_request_in_workspace(
+            "https://example.com",
+            None,
+            Some("ws-research"),
+        ),
+        tok_research
+    );
+
+    // (c) Per-workspace exit country override takes effect over global country
+    assert_eq!(resolve_exit_country("DE", Some("fi")).unwrap(), "FI");
+    assert_eq!(resolve_exit_country("DE", Some("  ")).unwrap(), "DE");
+    assert_eq!(resolve_exit_country("DE", None).unwrap(), "DE");
+    assert_eq!(resolve_exit_country("", Some("ch")).unwrap(), "CH");
+    assert!(resolve_exit_country("DE", Some("INVALID")).is_err());
+}
+
+#[test]
+fn pt_binary_resolver_enforces_containment_and_rejects_missing_traversal_and_symlinks() {
+    use super::bridges::{is_strictly_contained_with_sep, resolve_pt_binary_file};
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("aether-pt-sec-{}-{nonce}", std::process::id()));
+    let data_dir = base.join("data");
+    let exe_dir = base.join("exe");
+    let outside_dir = base.join("outside");
+    let sibling_dir = data_dir.join("pt-evil");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+
+    let bin_name = if cfg!(target_os = "windows") {
+        "obfs4proxy.exe"
+    } else {
+        "obfs4proxy"
+    };
+
+    // Missing PT binary fails cleanly with clear error (never falls back to PATH/unqualified name)
+    let missing_err = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4")
+        .expect_err("missing PT binary must error");
+    assert!(missing_err.contains("not found"));
+
+    // Unknown transport and traversal names rejected
+    assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "../obfs4proxy").is_err());
+    assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "unknown-pt").is_err());
+    assert!(resolve_pt_binary_file(&data_dir, Some(&exe_dir), "../obfs4proxy.exe").is_err());
+    assert!(resolve_pt_binary_file(&data_dir, Some(&exe_dir), "sub/obfs4proxy.exe").is_err());
+    assert!(resolve_pt_binary_file(&data_dir, Some(&exe_dir), "evil.exe").is_err());
+
+    // Sibling prefix trick (`<data_dir>/pt-evil`) must not match `<data_dir>/pt`
+    let canon_data = std::fs::canonicalize(&data_dir).unwrap();
+    let canon_sibling = std::fs::canonicalize(&sibling_dir).unwrap();
+    assert!(!is_strictly_contained_with_sep(
+        &canon_data.join("pt"),
+        &canon_sibling
+    ));
+
+    // Symlink/junction rejection for <data_dir>/pt or <data_dir>/pt/<bin>
+    let outside_bin = outside_dir.join(bin_name);
+    std::fs::write(&outside_bin, b"stub").unwrap();
+    let pt_dir = data_dir.join("pt");
+    std::fs::create_dir_all(&pt_dir).unwrap();
+    let link_path = pt_dir.join(bin_name);
+
+    #[cfg(unix)]
+    let symlink_created = std::os::unix::fs::symlink(&outside_bin, &link_path).is_ok();
+    #[cfg(windows)]
+    let symlink_created = std::os::windows::fs::symlink_file(&outside_bin, &link_path).is_ok();
+
+    if symlink_created {
+        let sym_err = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4")
+            .expect_err("symlink PT binary must be rejected");
+        assert!(sym_err.contains("symlink") || sym_err.contains("reparse"));
+        let _ = std::fs::remove_file(&link_path);
+    }
+
+    // Valid regular file inside <exe_dir>/pt resolves to its canonical absolute path
+    let exe_pt_dir = exe_dir.join("pt");
+    std::fs::create_dir_all(&exe_pt_dir).unwrap();
+    let valid_exe_bin = exe_pt_dir.join(bin_name);
+    std::fs::write(&valid_exe_bin, b"stub").unwrap();
+    let resolved = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();
+    assert!(resolved.is_absolute());
+    assert_eq!(resolved, std::fs::canonicalize(&valid_exe_bin).unwrap());
+
+    // <data_dir>/pt takes precedence over <exe_dir>/pt
+    let valid_data_bin = pt_dir.join(bin_name);
+    std::fs::write(&valid_data_bin, b"stub-data").unwrap();
+    let resolved_data = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();
+    assert_eq!(
+        resolved_data,
+        std::fs::canonicalize(&valid_data_bin).unwrap()
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

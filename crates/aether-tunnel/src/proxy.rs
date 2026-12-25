@@ -377,41 +377,37 @@ async fn connect_upstream_for_mode(
         .and_then(|id| state.lane_router.get_policy_for_isolation_id(id))
         .filter(|pol| pol.mode != crate::lanes::WorkspaceRouteMode::Direct);
     let mut cfg = state.current_config();
-    let (mode, effective_strict_no_lan, effective_first_party) = if let Some(ref pol) = ws_policy {
-        if let Err(sec_err) = pol.validate_target(host, port) {
-            state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-            write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
-            return Ok(None);
-        }
-        if let Some(ref custom_proxy) = pol.custom_proxy_url {
-            cfg.custom_proxy_url = custom_proxy.clone();
-        } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
-            cfg.custom_proxy_url.clear();
-        }
-        let isolated_fp = if pol.mode == crate::lanes::WorkspaceRouteMode::Tor {
-            let base = first_party
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(host);
-            // Prefix subdomain with workspace isolation key so different workspaces using the
-            // same registrable domain never collide when routed through the Tor lane.
-            Some(format!("{}.{base}", pol.isolation_key))
+    let (mode, effective_strict_no_lan, effective_first_party, workspace_key, exit_country_override) =
+        if let Some(ref pol) = ws_policy {
+            if let Err(sec_err) = pol.validate_target(host, port) {
+                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
+                return Ok(None);
+            }
+            if let Some(ref custom_proxy) = pol.custom_proxy_url {
+                cfg.custom_proxy_url = custom_proxy.clone();
+            } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
+                cfg.custom_proxy_url.clear();
+            }
+            (
+                pol.mode.to_tunnel_mode(),
+                strict_no_lan || pol.block_lan_ssrf,
+                first_party.map(str::to_string),
+                Some(pol.isolation_key.clone()),
+                pol.tor_exit_country.clone(),
+            )
         } else {
-            first_party.map(str::to_string)
+            (
+                state.current_mode(),
+                strict_no_lan,
+                first_party.map(str::to_string),
+                workspace_id.map(|id| state.lane_router.isolation_key_for(id)),
+                None,
+            )
         };
-        (
-            pol.mode.to_tunnel_mode(),
-            strict_no_lan || pol.block_lan_ssrf,
-            isolated_fp,
-        )
-    } else {
-        (
-            state.current_mode(),
-            strict_no_lan,
-            first_party.map(str::to_string),
-        )
-    };
     let effective_fp_ref = effective_first_party.as_deref();
+    let workspace_key_ref = workspace_key.as_deref();
+    let exit_country_override_ref = exit_country_override.as_deref();
 
     if mode != TunnelMode::Tor && is_onion_host(host) {
         state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
@@ -485,11 +481,13 @@ async fn connect_upstream_for_mode(
             // Fail-closed: NEVER resolve locally or fall back to direct/DoH/FastDpi.
             let tor_stream = match state
                 .tor
-                .connect_with_first_party(
+                .connect_with_first_party_and_workspace(
                     host,
                     port,
                     cfg.block_lan_in_tor || effective_strict_no_lan,
                     effective_fp_ref,
+                    workspace_key_ref,
+                    exit_country_override_ref,
                 )
                 .await
             {

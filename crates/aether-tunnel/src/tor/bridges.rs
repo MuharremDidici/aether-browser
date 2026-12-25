@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use arti_client::config::BridgeConfigBuilder;
@@ -20,14 +21,218 @@ pub struct ParsedBridges {
     pub warnings: Vec<BridgeLineError>,
 }
 
-pub(super) fn default_pt_binary_for(transport: &str) -> &'static str {
-    match transport.to_ascii_lowercase().as_str() {
-        "obfs4" | "meek_lite" => "obfs4proxy",
-        "snowflake" => "snowflake-client",
-        "webtunnel" => "webtunnel-client",
-        "conjure" => "conjure-client",
-        _ => "obfs4proxy",
+const ALLOWED_PT_BINARY_BASES: &[&str] = &[
+    "obfs4proxy",
+    "snowflake-client",
+    "webtunnel-client",
+    "conjure-client",
+];
+
+pub(super) fn allowed_pt_binary_name(transport: &str) -> Option<&'static str> {
+    match transport.trim().to_ascii_lowercase().as_str() {
+        "obfs4" | "meek_lite" => Some("obfs4proxy"),
+        "snowflake" => Some("snowflake-client"),
+        "webtunnel" => Some("webtunnel-client"),
+        "conjure" => Some("conjure-client"),
+        _ => None,
     }
+}
+
+fn pt_binary_filename(base_name: &str) -> String {
+    if cfg!(target_os = "windows") {
+        format!("{base_name}.exe")
+    } else {
+        base_name.to_string()
+    }
+}
+
+fn is_allowed_pt_filename(file_name: &str) -> bool {
+    if file_name.is_empty()
+        || file_name.contains(['/', '\\', ':', '\0'])
+        || file_name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut comps = Path::new(file_name).components();
+    if !matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None)) {
+        return false;
+    }
+    let stem = if cfg!(target_os = "windows") {
+        let Some(s) = file_name
+            .strip_suffix(".exe")
+            .or_else(|| file_name.strip_suffix(".EXE"))
+        else {
+            return false;
+        };
+        s
+    } else {
+        file_name
+    };
+    ALLOWED_PT_BINARY_BASES
+        .iter()
+        .any(|allowed| stem.eq_ignore_ascii_case(allowed))
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures `child` is strictly inside `parent` using a trailing path separator check so
+/// sibling directories such as `<root>/pt-evil/obfs4proxy` can never match `<root>/pt`.
+pub(super) fn is_strictly_contained_with_sep(parent: &Path, child: &Path) -> bool {
+    if !parent.is_absolute() || !child.is_absolute() || child == parent {
+        return false;
+    }
+    if !child.starts_with(parent) {
+        return false;
+    }
+    let parent_str = parent.to_string_lossy();
+    let child_str = child.to_string_lossy();
+    let sep = std::path::MAIN_SEPARATOR;
+    let prefix = if parent_str.ends_with(sep) || (cfg!(windows) && parent_str.ends_with('/')) {
+        parent_str.into_owned()
+    } else {
+        format!("{parent_str}{sep}")
+    };
+    if cfg!(windows) {
+        child_str
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    } else {
+        child_str.starts_with(&prefix)
+    }
+}
+
+/// Strictly resolves an allowlisted pluggable transport binary from canonicalized
+/// `<data_dir>/pt/<name>(.exe)` or `<exe_dir>/pt/<name>(.exe)` only.
+/// Never passes unqualified names that search OS `PATH` or CWD, and rejects symlinks,
+/// NTFS reparse points/junctions, non-regular files, and path escapes.
+pub fn resolve_pt_binary_path(
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    transport: &str,
+) -> Result<PathBuf, String> {
+    let base_name = allowed_pt_binary_name(transport)
+        .ok_or_else(|| format!("unsupported Tor pluggable transport '{transport}'"))?;
+    let file_name = pt_binary_filename(base_name);
+    resolve_pt_binary_file(data_dir, exe_dir, &file_name)
+}
+
+pub(super) fn resolve_pt_binary_file(
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    if !is_allowed_pt_filename(file_name) {
+        return Err(format!(
+            "rejected disallowed pluggable transport executable name '{file_name}'"
+        ));
+    }
+
+    let mut roots: Vec<&Path> = Vec::with_capacity(2);
+    if !data_dir.as_os_str().is_empty() {
+        roots.push(data_dir);
+    }
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+        roots.push(dir);
+    }
+
+    for root in roots {
+        let Ok(canon_root) = std::fs::canonicalize(root) else {
+            continue;
+        };
+        let pt_dir = canon_root.join("pt");
+        let pt_meta = match std::fs::symlink_metadata(&pt_dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed inspecting pluggable transport directory '{}': {e}",
+                    pt_dir.display()
+                ));
+            }
+        };
+        if is_symlink_or_reparse(&pt_meta) {
+            return Err(format!(
+                "pluggable transport directory '{}' must not be a symlink or reparse point",
+                pt_dir.display()
+            ));
+        }
+        if !pt_meta.is_dir() {
+            return Err(format!(
+                "pluggable transport path '{}' is not a directory",
+                pt_dir.display()
+            ));
+        }
+        let canon_pt_dir = std::fs::canonicalize(&pt_dir).map_err(|e| {
+            format!(
+                "failed canonicalizing pluggable transport directory '{}': {e}",
+                pt_dir.display()
+            )
+        })?;
+        if !is_strictly_contained_with_sep(&canon_root, &canon_pt_dir) {
+            return Err(format!(
+                "pluggable transport directory '{}' escaped allowed root '{}'",
+                canon_pt_dir.display(),
+                canon_root.display()
+            ));
+        }
+
+        let candidate = canon_pt_dir.join(file_name);
+        let cand_meta = match std::fs::symlink_metadata(&candidate) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed inspecting pluggable transport binary '{}': {e}",
+                    candidate.display()
+                ));
+            }
+        };
+        if is_symlink_or_reparse(&cand_meta) {
+            return Err(format!(
+                "pluggable transport binary '{}' must not be a symlink or reparse point",
+                candidate.display()
+            ));
+        }
+        if !cand_meta.is_file() {
+            return Err(format!(
+                "pluggable transport path '{}' is not a regular file",
+                candidate.display()
+            ));
+        }
+        let canon_cand = std::fs::canonicalize(&candidate).map_err(|e| {
+            format!(
+                "failed canonicalizing pluggable transport binary '{}': {e}",
+                candidate.display()
+            )
+        })?;
+        if !is_strictly_contained_with_sep(&canon_pt_dir, &canon_cand)
+            || !is_strictly_contained_with_sep(&canon_root, &canon_cand)
+        {
+            return Err(format!(
+                "pluggable transport binary '{}' escaped allowed pt directory '{}'",
+                canon_cand.display(),
+                canon_pt_dir.display()
+            ));
+        }
+        return Ok(canon_cand);
+    }
+
+    Err(format!(
+        "pluggable transport binary '{file_name}' not found under canonicalized <data_dir>/pt or <exe_dir>/pt"
+    ))
 }
 
 /// Parses Tor bridge / pluggable transport lines using Arti's `BridgeConfigBuilder`.
