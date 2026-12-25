@@ -101,21 +101,27 @@ pub(super) fn take_verified_toctou(
     }
 }
 
-/// Immediately signals cancellation to all in-flight Pilot runs (e.g., on Pure/Assist downgrade
-/// or browser shutdown).
-pub fn cancel_all_pilot_runs() {
+/// Immediately signals cancellation to all in-flight Pilot runs (e.g., on Pure/Assist downgrade,
+/// Panic Burn, or browser shutdown) and returns the sorted IDs of all newly cancelled runs so
+/// callers can reject any matching pending HITL checkpoints.
+pub fn cancel_all_pilot_runs() -> Vec<String> {
     let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() else {
-        return;
+        return Vec::new();
     };
-    for entry in map.values_mut() {
+    let mut cancelled_ids = Vec::new();
+    for (run_id, entry) in map.iter_mut() {
+        let was_active = !entry.state.status.is_terminal();
         entry.cancel_flag.store(true, Ordering::Release);
-        if !entry.state.status.is_terminal() {
+        if was_active {
             entry.state.status = PilotRunStatus::Cancelled;
             if entry.state.error.is_none() {
                 entry.state.error = Some("Cancelled".to_string());
             }
+            cancelled_ids.push(run_id.clone());
         }
     }
+    cancelled_ids.sort();
+    cancelled_ids
 }
 
 /// Returns `true` when the given Pilot run has been cancelled or reached a terminal state.
@@ -248,4 +254,36 @@ pub(super) fn compute_target_hash(target: &str) -> [u8; 32] {
     hasher.update(b"aether-pilot:target:v1:");
     hasher.update(target.as_bytes());
     hasher.finalize().into()
+}
+
+#[cfg(test)]
+mod cancel_return_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn cancel_all_pilot_runs_returns_only_newly_cancelled_ids() {
+        let active_id = format!("test-cancel-ret-active-{}", Uuid::new_v4().simple());
+        let terminal_id = format!("test-cancel-ret-done-{}", Uuid::new_v4().simple());
+        let active_flag = Arc::new(AtomicBool::new(false));
+        let terminal_flag = Arc::new(AtomicBool::new(false));
+
+        let mut active_state = PilotRunState::new(active_id.clone(), "tab-1", "active", 4);
+        active_state.status = PilotRunStatus::Running;
+        insert_active_run(active_state, Arc::clone(&active_flag), None, None);
+
+        let mut terminal_state = PilotRunState::new(terminal_id.clone(), "tab-2", "done", 4);
+        terminal_state.status = PilotRunStatus::Completed;
+        insert_active_run(terminal_state, Arc::clone(&terminal_flag), None, None);
+
+        let cancelled = cancel_all_pilot_runs();
+        assert!(cancelled.contains(&active_id));
+        assert!(!cancelled.contains(&terminal_id));
+        assert!(active_flag.load(Ordering::Acquire));
+
+        if let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() {
+            map.remove(&active_id);
+            map.remove(&terminal_id);
+        }
+    }
 }

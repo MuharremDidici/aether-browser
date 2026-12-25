@@ -192,11 +192,24 @@ pub fn merge_json_object_patch(
     merge_json_values_recursive(cur, arg, 0)
 }
 
+struct ZeroizeArgsGuard(Vec<Value>);
+
+impl Drop for ZeroizeArgsGuard {
+    fn drop(&mut self) {
+        zeroize_sensitive_ipc_args(&mut self.0);
+    }
+}
+
 impl BrowserEngine {
     fn handle_ipc_voice_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+        if !matches!(msg.channel.as_str(), "voice:start" | "voice:model-download") {
+            return None;
+        }
         let data_dir = self.runtime.data_dir.clone();
         let is_pure = self.pilot_is_dormant();
-        let mut args = msg.args.clone();
+        // Guard guarantees cloned IPC args (e.g., audioWavBase64) are zeroized on normal return,
+        // thread panic, and when `thread::Builder::spawn` returns `Err` (dropping the closure).
+        let args = ZeroizeArgsGuard(msg.args.clone());
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
         match msg.channel.as_str() {
@@ -205,8 +218,8 @@ impl BrowserEngine {
                     .name("aether-voice-start".into())
                     .spawn(move || {
                         let (reply, evt) =
-                            crate::voice_local::voice_start(&data_dir, is_pure, &args);
-                        zeroize_sensitive_ipc_args(&mut args);
+                            crate::voice_local::voice_start(&data_dir, is_pure, &args.0);
+                        drop(args);
                         if let Some(payload) = evt {
                             let _ = proxy.send_event(UserEvent::VoiceEvent {
                                 channel: "event:voice-transcript".to_string(),
@@ -233,8 +246,8 @@ impl BrowserEngine {
                     .name("aether-voice-dl".into())
                     .spawn(move || {
                         let reply =
-                            crate::voice_local::voice_model_download(&data_dir, is_pure, &args);
-                        zeroize_sensitive_ipc_args(&mut args);
+                            crate::voice_local::voice_model_download(&data_dir, is_pure, &args.0);
+                        drop(args);
                         let _ = proxy.send_event(UserEvent::ResolveIpc {
                             id: ipc_id,
                             ok: true,

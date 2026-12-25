@@ -1236,11 +1236,88 @@ fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
         favicon_url: None,
         opened_at: 10,
     });
+    let err_promote_tab_locked = engine
+        .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-locked" })], &window)
+        .expect_err("promote_to_tab must reject locked workspaceId override");
+    assert!(err_promote_tab_locked.to_ascii_lowercase().contains("locked"));
+    assert!(engine.glance.is_some());
+
     let promoted = engine
         .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-default" })], &window)
         .expect("promote private glance succeeds");
     assert_eq!(promoted["tab"]["isPrivate"], json!(true));
     assert!(engine.glance.is_none());
+
+    // Promoting a Glance to split must reject locked workspaceId overrides and preserve privacy
+    // from active_glance.workspace_id or target workspaceId override even if leftTabId is public.
+    engine.tabs.push(make_test_tab("t-pub", "ws-default", 3));
+    engine.glance = Some(GlanceState {
+        is_open: true,
+        url: "https://private.example/split".into(),
+        title: "Private Split".into(),
+        parent_tab_id: None,
+        workspace_id: "ws-private".into(),
+        favicon_url: None,
+        opened_at: 11,
+    });
+    let err_promote_split_locked = engine
+        .handle_glance_promote_to_split(
+            &[json!({ "leftTabId": "t-pub", "workspaceId": "ws-locked" })],
+            &window,
+        )
+        .expect_err("promote_to_split must reject locked workspaceId override");
+    assert!(err_promote_split_locked.to_ascii_lowercase().contains("locked"));
+    assert!(engine.glance.is_some());
+
+    let split_from_priv_glance = engine
+        .handle_glance_promote_to_split(
+            &[json!({ "leftTabId": "t-pub", "workspaceId": "ws-default" })],
+            &window,
+        )
+        .expect("promote private glance to split succeeds");
+    assert_eq!(split_from_priv_glance["tab"]["isPrivate"], json!(true));
+    assert!(engine.glance.is_none());
+
+    engine.glance = Some(GlanceState {
+        is_open: true,
+        url: "https://public.example/into-private".into(),
+        title: "Into Private".into(),
+        parent_tab_id: Some("t-pub".into()),
+        workspace_id: "ws-default".into(),
+        favicon_url: None,
+        opened_at: 12,
+    });
+    let split_into_priv_ws = engine
+        .handle_glance_promote_to_split(
+            &[json!({ "leftTabId": "t-pub", "workspaceId": "ws-private" })],
+            &window,
+        )
+        .expect("promote glance into private workspaceId succeeds");
+    assert_eq!(split_into_priv_ws["tab"]["isPrivate"], json!(true));
+    assert!(engine.glance.is_none());
+
+    // Promoting a Glance whose active workspace_id is locked must fail closed even with an unlocked override.
+    engine.glance = Some(GlanceState {
+        is_open: true,
+        url: "https://locked.example/secret".into(),
+        title: "Locked Glance".into(),
+        parent_tab_id: None,
+        workspace_id: "ws-locked".into(),
+        favicon_url: None,
+        opened_at: 13,
+    });
+    let err_tab_from_locked_glance = engine
+        .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-default" })], &window)
+        .expect_err("promote_to_tab must reject locked active glance workspace");
+    assert!(err_tab_from_locked_glance.to_ascii_lowercase().contains("locked"));
+    let err_split_from_locked_glance = engine
+        .handle_glance_promote_to_split(
+            &[json!({ "leftTabId": "t-pub", "workspaceId": "ws-default" })],
+            &window,
+        )
+        .expect_err("promote_to_split must reject locked active glance workspace");
+    assert!(err_split_from_locked_glance.to_ascii_lowercase().contains("locked"));
+    assert!(engine.glance.is_some());
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
