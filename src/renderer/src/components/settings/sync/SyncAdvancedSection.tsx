@@ -1,10 +1,9 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, Download, Upload } from 'lucide-react';
-import type { SyncStatus } from '@shared/security-types';
+import type { SyncCollectionsConfig, SyncStatus } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import { SettingCard, SettingRow } from '../SettingsPrimitives';
-import type { ExtendedSyncCollectionsConfig } from './syncConstants';
 
 export const SyncAdvancedSection: React.FC<{
   advancedOpen: boolean;
@@ -12,7 +11,7 @@ export const SyncAdvancedSection: React.FC<{
   bundlePassphrase: string;
   busyAction: string | null;
   onToggleOpen: () => void;
-  onToggleCollection: (key: keyof ExtendedSyncCollectionsConfig, enabled: boolean) => void;
+  onToggleCollection: (key: keyof SyncCollectionsConfig, enabled: boolean) => void;
   onBundlePassphraseChange: (value: string) => void;
   onExportBundle: () => void;
   onImportBundle: () => void;
@@ -28,7 +27,7 @@ export const SyncAdvancedSection: React.FC<{
   onImportBundle,
 }) => {
   const { t } = useI18n();
-  const extendedCollections = status.collections as ExtendedSyncCollectionsConfig;
+  const collections = status.collections;
 
   return (
     <div className="space-y-3">
@@ -94,21 +93,21 @@ export const SyncAdvancedSection: React.FC<{
               </SettingRow>
               <SettingRow label={t('sync.scopeHistory')}>
                 <ToggleSwitch
-                  checked={Boolean(extendedCollections.history)}
+                  checked={Boolean(collections.history)}
                   onChange={(val) => onToggleCollection('history', val)}
                   ariaLabel={t('sync.scopeHistory')}
                 />
               </SettingRow>
               <SettingRow label={t('sync.scopeOpenTabs')}>
                 <ToggleSwitch
-                  checked={Boolean(extendedCollections.openTabs)}
+                  checked={Boolean(collections.openTabs)}
                   onChange={(val) => onToggleCollection('openTabs', val)}
                   ariaLabel={t('sync.scopeOpenTabs')}
                 />
               </SettingRow>
               <SettingRow label={t('sync.scopeVault')}>
                 <ToggleSwitch
-                  checked={Boolean(extendedCollections.vault)}
+                  checked={Boolean(collections.vault)}
                   onChange={(val) => onToggleCollection('vault', val)}
                   ariaLabel={t('sync.scopeVault')}
                 />

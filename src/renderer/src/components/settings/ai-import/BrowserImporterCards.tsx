@@ -93,7 +93,7 @@ export const CsvPasswordsImportBox: React.FC<{
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {importingBrowserId === 'csv' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <FileSpreadsheet className="w-3.5 h-3.5" />
             )}
@@ -182,7 +182,7 @@ export const DetectedBrowsersList: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
             >
               {busy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <FileSpreadsheet className="w-3.5 h-3.5" />
               )}
@@ -198,8 +198,9 @@ export const DetectedBrowsersList: React.FC<{
 export const UniversalSourcesGrid: React.FC<{
   importingBrowserId: string | null;
   canImportBrowser: boolean;
+  vaultLocked?: boolean;
   onSelectSource: (sourceId: string, kind: 'browser' | 'vault') => void;
-}> = ({ importingBrowserId, canImportBrowser, onSelectSource }) => {
+}> = ({ importingBrowserId, canImportBrowser, vaultLocked = false, onSelectSource }) => {
   const { t } = useI18n();
 
   return (
@@ -234,13 +235,14 @@ export const UniversalSourcesGrid: React.FC<{
                 disabled={
                   busy ||
                   importingBrowserId !== null ||
-                  (source.kind === 'browser' && !canImportBrowser)
+                  (source.kind === 'browser' && !canImportBrowser) ||
+                  (source.kind === 'vault' && vaultLocked)
                 }
                 onClick={() => onSelectSource(source.id, source.kind)}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-semibold text-chrome shrink-0 disabled:opacity-45"
               >
                 {busy ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
                 ) : (
                   <FileSpreadsheet className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
                 )}

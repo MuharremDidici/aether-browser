@@ -19,6 +19,7 @@ interface VaultNotesTabProps {
   onConfirmDelete: (id: string) => Promise<void>;
   onCancelDelete: () => void;
   showForm: boolean;
+  onCloseForm?: () => void;
   entryFormSlot: React.ReactNode;
 }
 
@@ -36,6 +37,7 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
   onConfirmDelete,
   onCancelDelete,
   showForm,
+  onCloseForm,
   entryFormSlot,
 }) => {
   const { t } = useI18n();
@@ -217,7 +219,10 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
                   <button
                     key={note.id}
                     type="button"
-                    onClick={() => setSelectedNoteId(note.id)}
+                    onClick={() => {
+                      if (showForm) onCloseForm?.();
+                      setSelectedNoteId(note.id);
+                    }}
                     className={`w-full text-start p-3 rounded-ae-lg transition-[background-color,box-shadow] shadow-ae-rest space-y-1 ${
                       selected
                         ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'

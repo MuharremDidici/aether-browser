@@ -60,7 +60,7 @@ const SectionFallback: React.FC<{ label: string }> = ({ label }) => (
   <div role="status" aria-live="polite" className="py-12 flex items-center justify-center">
     <div
       aria-hidden="true"
-      className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
+      className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin motion-reduce:animate-none"
     />
     <span className="sr-only">{label}</span>
   </div>

@@ -95,7 +95,7 @@ export const SyncEndpointCard: React.FC<{
           <div
             role="status"
             data-testid="sync-unauthenticated-warning"
-            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg,rgba(245,158,11,0.12))] text-[var(--aether-warning-fg)] text-micro border border-[var(--aether-warning-border)]"
+            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro border border-[var(--aether-warning-border)]"
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{t('sync.unauthenticatedWarning')}</span>
@@ -118,7 +118,7 @@ export const SyncEndpointCard: React.FC<{
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${status.syncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${status.syncing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             {t('sync.syncNowBtn')}
           </button>
         </div>

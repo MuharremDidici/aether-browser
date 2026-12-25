@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultEntrySummary } from '@shared/security-types';
@@ -25,6 +25,8 @@ interface UseVaultEntriesParams {
   issueEntryIds: ReadonlySet<string>;
   selectedEntryId: string | null;
   setSelectedEntryId: React.Dispatch<React.SetStateAction<string | null>>;
+  mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   showForm: boolean;
   showFormRef: React.RefObject<boolean>;
   form: EntryFormDraft;
@@ -45,6 +47,11 @@ interface UseVaultEntriesParams {
   tRef: React.RefObject<TranslateFn>;
 }
 
+export interface VaultEntrySaveOverrides {
+  origin?: string;
+  tags?: string[];
+}
+
 export interface VaultEntriesController {
   loginEntries?: VaultEntrySummary[];
   noteEntries?: VaultEntrySummary[];
@@ -59,7 +66,7 @@ export interface VaultEntriesController {
   handleDuplicateEntry?: (entryId: string) => Promise<void>;
   handleToggleFavorite?: (entry: VaultEntrySummary) => Promise<void>;
   handleRotatePassword?: (entryId: string) => Promise<void>;
-  handleSaveEntry: (e: React.FormEvent) => Promise<void>;
+  handleSaveEntry: (e: React.FormEvent, overrides?: VaultEntrySaveOverrides) => Promise<void>;
   handleDeleteEntry: (id: string) => Promise<void>;
   handleSelectCard: (id: string) => void;
   handleCopyCardUsername: (username: string) => Promise<boolean>;
@@ -83,6 +90,8 @@ export function useVaultEntries({
   issueEntryIds,
   selectedEntryId,
   setSelectedEntryId,
+  mountedRef,
+  vaultEpochRef,
   showForm,
   showFormRef,
   form,
@@ -102,6 +111,11 @@ export function useVaultEntries({
   showToastRef,
   tRef,
 }: UseVaultEntriesParams): VaultEntriesController {
+  const editReqSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const deletingIdRef = useRef<string | null>(null);
+  const favBusyRef = useRef<Set<string>>(new Set());
+
   const loginEntries = useMemo(
     () => entries.filter((e) => e.category !== 'note'),
     [entries]
@@ -126,10 +140,19 @@ export function useVaultEntries({
 
   const openEditForm = useCallback(
     async (entryId: string) => {
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++editReqSeqRef.current;
       setActionError('');
       try {
         const full = await api.vault.get(entryId);
-        if (!full) return;
+        if (
+          !full ||
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          editReqSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         const cat = full.category === 'note' ? 'note' : 'login';
         setSelectedEntryId(full.id);
         setForm({
@@ -152,18 +175,33 @@ export function useVaultEntries({
           onOpenEntriesView();
         }
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.editEntry'));
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          editReqSeqRef.current === reqSeq
+        ) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.editEntry'));
+        }
       }
     },
-    [api, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setSelectedEntryId, setShowForm, tRef]
+    [api, mountedRef, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setSelectedEntryId, setShowForm, tRef, vaultEpochRef]
   );
 
   const handleDuplicateEntry = useCallback(
     async (entryId: string) => {
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++editReqSeqRef.current;
       setActionError('');
       try {
         const full = await api.vault.get(entryId);
-        if (!full) return;
+        if (
+          !full ||
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          editReqSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         const cat = full.category === 'note' ? 'note' : 'login';
         setForm({
           editId: undefined,
@@ -182,18 +220,27 @@ export function useVaultEntries({
         if (cat === 'note') onOpenNotesView();
         else onOpenEntriesView();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.duplicateEntry'));
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          editReqSeqRef.current === reqSeq
+        ) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.duplicateEntry'));
+        }
       }
     },
-    [api, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setShowForm, tRef]
+    [api, mountedRef, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setShowForm, tRef, vaultEpochRef]
   );
 
   const handleToggleFavorite = useCallback(
     async (entry: VaultEntrySummary) => {
+      if (favBusyRef.current.has(entry.id)) return;
+      const epoch = vaultEpochRef.current;
+      favBusyRef.current.add(entry.id);
       setActionError('');
       try {
         const full = await api.vault.get(entry.id);
-        if (!full) return;
+        if (!full || !mountedRef.current || vaultEpochRef.current !== epoch) return;
         await api.vault.save({
           id: full.id,
           title: full.title,
@@ -206,20 +253,34 @@ export function useVaultEntries({
           favorite: !full.favorite,
           tags: full.tags,
         });
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         await loadVault();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('common.actionFailed'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : tRef.current('common.actionFailed'));
+        }
+      } finally {
+        favBusyRef.current.delete(entry.id);
       }
     },
-    [api, loadVault, setActionError, tRef]
+    [api, loadVault, mountedRef, setActionError, tRef, vaultEpochRef]
   );
 
   const handleRotatePassword = useCallback(
     async (entryId: string) => {
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++editReqSeqRef.current;
       setActionError('');
       try {
         const full = await api.vault.get(entryId);
-        if (!full) return;
+        if (
+          !full ||
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          editReqSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         const freshPassword = await api.vault.generatePassword(20, {
           length: 20,
           uppercase: true,
@@ -227,6 +288,13 @@ export function useVaultEntries({
           numbers: true,
           symbols: true,
         });
+        if (
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          editReqSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         setSelectedEntryId(full.id);
         setForm({
           editId: full.id,
@@ -244,17 +312,28 @@ export function useVaultEntries({
         setShowForm(true);
         onOpenEntriesView();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('vault.editEntry'));
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          editReqSeqRef.current === reqSeq
+        ) {
+          setActionError(err instanceof Error ? err.message : tRef.current('vault.editEntry'));
+        }
       }
     },
-    [api, onOpenEntriesView, setActionError, setForm, setSelectedEntryId, setShowForm, tRef]
+    [api, mountedRef, onOpenEntriesView, setActionError, setForm, setSelectedEntryId, setShowForm, tRef, vaultEpochRef]
   );
 
   const handleSaveEntry = useCallback(
-    async (e: React.FormEvent) => {
+    async (e: React.FormEvent, overrides?: VaultEntrySaveOverrides) => {
       e.preventDefault();
+      if (savingRef.current) return;
+      const epoch = vaultEpochRef.current;
       const t = tRef.current;
       const isNote = form.category === 'note';
+      const effectiveOrigin = overrides?.origin ?? form.origin;
+      const effectiveTags = overrides?.tags ?? form.tags;
+
       if (!form.title.trim()) {
         setActionError(t('vault.siteTitle'));
         return;
@@ -269,7 +348,7 @@ export function useVaultEntries({
           return;
         }
       }
-      const normalizedOrigin = isNote ? '' : normalizeVaultOrigin(form.origin);
+      const normalizedOrigin = isNote ? '' : normalizeVaultOrigin(effectiveOrigin);
       if (normalizedOrigin === null) {
         setActionError(t('vault.origin'));
         return;
@@ -280,7 +359,8 @@ export function useVaultEntries({
         : /^otpauth:\/\//i.test(form.totpSecret.trim())
           ? form.totpSecret.trim()
           : form.totpSecret.trim().replace(/\s+/g, '');
-      const cleanTags = form.tags.map((tg) => tg.trim()).filter(Boolean);
+      const cleanTags = effectiveTags.map((tg) => tg.trim()).filter(Boolean);
+      savingRef.current = true;
       try {
         await api.vault.save({
           id: form.editId,
@@ -294,22 +374,33 @@ export function useVaultEntries({
           favorite: form.favorite,
           tags: cleanTags.length > 0 ? cleanTags : undefined,
         });
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         invalidateBreachReport();
         closeForm();
         await loadVault();
-        showToastRef.current(t('vault.saveEncrypted'), 'success');
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          showToastRef.current(t('vault.saveEncrypted'), 'success');
+        }
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+        }
+      } finally {
+        savingRef.current = false;
       }
     },
-    [api, closeForm, form, invalidateBreachReport, loadVault, setActionError, showToastRef, tRef]
+    [api, closeForm, form, invalidateBreachReport, loadVault, mountedRef, setActionError, showToastRef, tRef, vaultEpochRef]
   );
 
   const handleDeleteEntry = useCallback(
     async (id: string) => {
+      if (deletingIdRef.current === id) return;
+      const epoch = vaultEpochRef.current;
+      deletingIdRef.current = id;
       setActionError('');
       try {
         await api.vault.delete(id);
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         invalidateBreachReport();
         clearRevealedEntry(id);
         if (showFormRef.current && editIdRef.current === id) {
@@ -317,9 +408,15 @@ export function useVaultEntries({
         }
         setSelectedEntryId((prev) => (prev === id ? null : prev));
         await loadVault();
-        showToastRef.current(tRef.current('common.delete'), 'info');
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          showToastRef.current(tRef.current('common.delete'), 'info');
+        }
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
+          setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+        }
+      } finally {
+        if (deletingIdRef.current === id) deletingIdRef.current = null;
       }
     },
     [
@@ -329,16 +426,19 @@ export function useVaultEntries({
       editIdRef,
       invalidateBreachReport,
       loadVault,
+      mountedRef,
       setActionError,
       setSelectedEntryId,
       showFormRef,
       showToastRef,
       tRef,
+      vaultEpochRef,
     ]
   );
 
   const handleSelectCard = useCallback(
     (id: string) => {
+      editReqSeqRef.current += 1;
       closeForm();
       setSelectedEntryId(id);
     },

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Layers, MousePointerClick } from 'lucide-react';
+import { FolderOpen, Layers } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL } from '@shared/constants';
 import {
   CapabilityGate,
@@ -11,6 +11,7 @@ import {
 import { tl, useI18n } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
+import { MouseGesturesCard } from './MouseGesturesCard';
 import { StartupSessionsCard } from './StartupSessionsCard';
 
 function normalizeValidHomepageUrl(raw: string): string | null {
@@ -109,11 +110,16 @@ export const StartupSection: React.FC<{
     }
     setDownloadDirError('');
     if (trimmed === lastSavedDownloadDirRef.current) return;
-    await runSettingUpdate(async () => {
+    const prevSaved = lastSavedDownloadDirRef.current;
+    lastSavedDownloadDirRef.current = trimmed;
+    try {
       await api.settings.update({ downloadDirectory: trimmed });
-      lastSavedDownloadDirRef.current = trimmed;
+      onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
-    });
+    } catch {
+      lastSavedDownloadDirRef.current = prevSaved;
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleSaveHomepage = async (notifyToast = true) => {
@@ -129,11 +135,16 @@ export const StartupSection: React.FC<{
     setHomepageError('');
     setHomepageInput(validated);
     if (validated === lastSavedHomepageRef.current) return;
-    await runSettingUpdate(async () => {
+    const prevSaved = lastSavedHomepageRef.current;
+    lastSavedHomepageRef.current = validated;
+    try {
       await api.settings.update({ homepageUrl: validated });
-      lastSavedHomepageRef.current = validated;
+      onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
-    });
+    } catch {
+      lastSavedHomepageRef.current = prevSaved;
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
@@ -341,41 +352,7 @@ export const StartupSection: React.FC<{
         </div>
       </SettingCard>
 
-      <SettingCard title={t('gestures.title')}>
-        <SettingRow label={t('gestures.enable')}>
-          <ToggleSwitch
-            ariaLabel={t('gestures.enable')}
-            checked={Boolean(settings.mouseGesturesEnabled)}
-            onChange={(v) =>
-              void runSettingUpdate(() => api.settings.update({ mouseGesturesEnabled: v }))
-            }
-          />
-        </SettingRow>
-        <p className="text-micro text-chrome-muted flex items-center gap-1.5">
-          <MousePointerClick className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
-          {t('gestures.hint')}
-        </p>
-        {settings.mouseGesturesEnabled && (
-          <div
-            className={`grid gap-2 pt-1 text-micro text-chrome-muted ${
-              compact ? 'grid-cols-1' : 'grid-cols-2'
-            }`}
-          >
-            <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-              {t('gestures.back')}
-            </div>
-            <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-              {t('gestures.forward')}
-            </div>
-            <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-              {t('gestures.closeTab')}
-            </div>
-            <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-              {t('gestures.newTab')}
-            </div>
-          </div>
-        )}
-      </SettingCard>
+      <MouseGesturesCard compact={compact} onSettingSaved={onSettingSaved} />
 
       <StartupSessionsCard />
     </>

@@ -254,7 +254,7 @@ export const SyncTierCard: React.FC<{
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 ${busyAction === 'run' || syncing ? 'animate-spin' : ''}`}
+                    className={`w-3.5 h-3.5 ${busyAction === 'run' || syncing ? 'animate-spin motion-reduce:animate-none' : ''}`}
                   />
                   {t('sync.syncNowBtn')}
                 </button>
@@ -272,7 +272,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   aria-label={t('sync.pairCodeCopy')}
                   title={t('sync.pairCodeCopy')}
-                  onClick={() => void handleCopyValue(pairingCode, t('sync.pairCodeLabel'), false)}
+                  onClick={() => void handleCopyValue(pairingCode, t('sync.pairCodeLabel'), true)}
                   className="min-w-6 min-h-6 inline-flex items-center justify-center p-1 rounded-ae-sm hover:bg-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_14%,transparent)] shrink-0"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -428,7 +428,7 @@ export const SyncTierCard: React.FC<{
                   className="aether-btn-secondary shrink-0"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 ${busyAction === 'poll-tabs' ? 'animate-spin' : ''}`}
+                    className={`w-3.5 h-3.5 ${busyAction === 'poll-tabs' ? 'animate-spin motion-reduce:animate-none' : ''}`}
                   />
                   {t('sync.sendTabInbox')}
                 </button>
@@ -480,11 +480,8 @@ export const SyncTierCard: React.FC<{
                 <input
                   type="url"
                   dir="ltr"
-                  value={webdavUrl || byocPath}
-                  onChange={(e) => {
-                    onWebdavUrlChange(e.target.value);
-                    onByocPathChange(e.target.value);
-                  }}
+                  value={webdavUrl}
+                  onChange={(e) => onWebdavUrlChange(e.target.value)}
                   placeholder={t('sync.webdavUrlPlaceholder')}
                   aria-label={t('sync.webdavUrlAria')}
                   className="aether-input sm:col-span-2 text-caption font-mono [unicode-bidi:isolate]"
@@ -542,7 +539,7 @@ export const SyncTierCard: React.FC<{
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}
+                    className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin motion-reduce:animate-none' : ''}`}
                   />
                   {t('sync.syncNowBtn')}
                 </button>
@@ -584,7 +581,7 @@ export const SyncTierCard: React.FC<{
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin motion-reduce:animate-none' : ''}`}
                 />
                 {t('sync.syncNowBtn')}
               </button>

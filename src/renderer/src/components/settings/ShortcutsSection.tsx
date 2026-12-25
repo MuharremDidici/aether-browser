@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Keyboard, RotateCcw, Search, X } from 'lucide-react';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
@@ -10,6 +10,8 @@ import {
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { SectionTitle } from './SettingsPrimitives';
 
 interface ShortcutItemMeta {
@@ -61,6 +63,13 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   } | null>(null);
 
   const overrides = settings.shortcutOverrides ?? {};
+  const overridesRef = useRef<Record<string, string>>(overrides);
+  const wasRecordingRef = useRef(false);
+
+  useEffect(() => {
+    overridesRef.current = settings.shortcutOverrides ?? {};
+  }, [settings.shortcutOverrides]);
+
   const effectiveBindings = useMemo(
     () => resolveEffectiveShortcuts(overrides),
     [overrides]
@@ -214,21 +223,38 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   }, [groups, query, overrides, effectiveBindings, t]);
 
   useEffect(() => {
-    void api.shortcuts?.setRecording?.(recordingId !== null);
+    if (recordingId !== null) {
+      wasRecordingRef.current = true;
+      fireAndForgetIpc(api.shortcuts?.setRecording?.(true), {
+        label: 'ShortcutsSection.setRecording.true',
+      });
+    } else if (wasRecordingRef.current) {
+      wasRecordingRef.current = false;
+      fireAndForgetIpc(api.shortcuts?.setRecording?.(false), {
+        label: 'ShortcutsSection.setRecording.false',
+      });
+    }
     return () => {
       if (recordingId !== null) {
-        void api.shortcuts?.setRecording?.(false);
+        wasRecordingRef.current = false;
+        fireAndForgetIpc(api.shortcuts?.setRecording?.(false), {
+          label: 'ShortcutsSection.setRecording.cleanup',
+        });
       }
     };
   }, [api, recordingId]);
 
   const saveOverrides = async (nextOverrides: Record<string, string>): Promise<boolean> => {
+    const prevOverrides = overridesRef.current;
+    overridesRef.current = nextOverrides;
     try {
       await api.settings.update({ shortcutOverrides: nextOverrides });
       onSettingSaved?.();
       return true;
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      overridesRef.current = prevOverrides;
+      logIgnoredError('ShortcutsSection.saveOverrides', err);
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
       return false;
     }
   };
@@ -242,7 +268,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       setConflictInfo({ actionId, combo: defaultCombo, conflictActionId });
       return;
     }
-    const nextOverrides = { ...overrides };
+    const nextOverrides = { ...overridesRef.current };
     delete nextOverrides[actionId];
     setConflictInfo(null);
     setDisallowedHintId(null);
@@ -251,7 +277,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   };
 
   const handleUnbindAction = async (actionId: ShortcutActionId) => {
-    const nextOverrides = { ...overrides, [actionId]: '' };
+    const nextOverrides = { ...overridesRef.current, [actionId]: '' };
     setConflictInfo(null);
     setDisallowedHintId(null);
     if (recordingId === actionId) setRecordingId(null);
@@ -273,7 +299,10 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       setRecordingId(null);
       setConflictInfo(null);
       setDisallowedHintId(null);
-      void api.shortcuts?.setRecording?.(false);
+      wasRecordingRef.current = false;
+      fireAndForgetIpc(api.shortcuts?.setRecording?.(false), {
+        label: 'ShortcutsSection.setRecording.tab',
+      });
       return;
     }
     e.preventDefault();
@@ -304,7 +333,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       return;
     }
 
-    const nextOverrides = { ...overrides };
+    const nextOverrides = { ...overridesRef.current };
     if (combo === DEFAULT_SHORTCUT_BINDINGS[actionId]) {
       delete nextOverrides[actionId];
     } else {
@@ -356,7 +385,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
             aria-label={t('common.clear')}
             title={t('common.clear')}
             onClick={() => setQuery('')}
-            className="p-0.5 rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

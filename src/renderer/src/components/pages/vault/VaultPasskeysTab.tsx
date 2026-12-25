@@ -15,7 +15,7 @@ import type {
   VaultSshKeySummary,
 } from '@shared/types';
 import { useI18n } from '../../../i18n';
-import { useApi, useTabsList } from '../../../store/useBrowserStore';
+import { useApi, useWorkspaceSummary } from '../../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../../../utils/workspace';
 import { formatRelativeDays } from '../../vault/vaultUtils';
 import { VaultApiSecretsSection } from './VaultApiSecretsSection';
@@ -35,7 +35,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   onCountsLoaded,
 }) => {
   const api = useApi();
-  const { workspaces, activeWorkspaceId } = useTabsList();
+  const { workspaces, activeWorkspaceId } = useWorkspaceSummary();
   const { t } = useI18n();
 
   const initialWorkspaceId = activeWorkspaceId || workspaces[0]?.id || FALLBACK_WORKSPACE;
@@ -486,7 +486,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center text-chrome-muted text-body gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-tonal-teal" />
+        <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none text-tonal-teal" />
         <span>{t('vault.loading')}</span>
       </div>
     );

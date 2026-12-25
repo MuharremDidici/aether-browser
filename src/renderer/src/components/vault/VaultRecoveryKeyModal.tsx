@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, KeyRound } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../store/useBrowserStore';
@@ -23,8 +23,25 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [hasDownloaded, setHasDownloaded] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
     setCopied(false);
     setHasDownloaded(false);
     setAcknowledged(false);
@@ -36,10 +53,17 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
   const handleCopy = async () => {
     const secs = loadClipboardTimeoutSecs();
     const ok = await clipboardAutoClear(recoveryKey, secs * 1000);
+    if (!mountedRef.current) return;
     if (ok) {
       setCopied(true);
       showToast(t('vault.clipboardCopiedAutoClear', { secs }), 'success');
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 2000);
     } else {
       showToast(t('vault.clipboardCopyFailed'), 'error');
     }

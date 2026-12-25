@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultBreachReport, VaultHealthReport } from '@shared/security-types';
@@ -11,6 +11,7 @@ import type { TranslateFn } from './vaultTypes';
 interface UseVaultHealthParams {
   api: AetherAPI;
   mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   setActionError: (msg: string) => void;
   tRef: React.RefObject<TranslateFn>;
 }
@@ -31,6 +32,7 @@ export interface VaultHealthController {
 export function useVaultHealth({
   api,
   mountedRef,
+  vaultEpochRef,
   setActionError,
   tRef,
 }: UseVaultHealthParams): VaultHealthController {
@@ -39,6 +41,8 @@ export function useVaultHealth({
   const [checkingBreaches, setCheckingBreaches] = useState(false);
   const [breachError, setBreachError] = useState(false);
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
+  const healthSeqRef = useRef(0);
+  const checkingBreachesRef = useRef(false);
 
   useEffect(() => {
     const syncNeverSave = () => setNeverSaveOrigins(loadNeverSaveOrigins());
@@ -51,31 +55,49 @@ export function useVaultHealth({
   }, []);
 
   const loadHealth = useCallback(async () => {
+    const epoch = vaultEpochRef.current;
+    const reqSeq = ++healthSeqRef.current;
     try {
       const report = await api.vault.getHealth();
+      if (
+        !mountedRef.current ||
+        vaultEpochRef.current !== epoch ||
+        healthSeqRef.current !== reqSeq
+      ) {
+        return;
+      }
       setHealth(report);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : tRef.current('vault.healthTitle'));
+      if (
+        mountedRef.current &&
+        vaultEpochRef.current === epoch &&
+        healthSeqRef.current === reqSeq
+      ) {
+        setActionError(err instanceof Error ? err.message : tRef.current('vault.healthTitle'));
+      }
     }
-  }, [api, setActionError, tRef]);
+  }, [api, mountedRef, setActionError, tRef, vaultEpochRef]);
 
   const handleCheckBreaches = useCallback(async () => {
-    if (checkingBreaches) return;
+    if (checkingBreachesRef.current) return;
+    const epoch = vaultEpochRef.current;
+    checkingBreachesRef.current = true;
     setCheckingBreaches(true);
     setBreachError(false);
     try {
       const report = await api.vault.checkBreaches();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
       setBreachReport(report);
       if (report.error) {
         setBreachError(true);
       }
     } catch {
-      if (mountedRef.current) setBreachError(true);
+      if (mountedRef.current && vaultEpochRef.current === epoch) setBreachError(true);
     } finally {
+      checkingBreachesRef.current = false;
       if (mountedRef.current) setCheckingBreaches(false);
     }
-  }, [api, checkingBreaches, mountedRef]);
+  }, [api, mountedRef, vaultEpochRef]);
 
   const invalidateBreachReport = useCallback(() => {
     setBreachReport(null);
@@ -83,6 +105,9 @@ export function useVaultHealth({
   }, []);
 
   const resetHealthState = useCallback(() => {
+    healthSeqRef.current += 1;
+    checkingBreachesRef.current = false;
+    setCheckingBreaches(false);
     setHealth(null);
     setBreachReport(null);
     setBreachError(false);

@@ -10,9 +10,6 @@ import {
   DEFAULT_SYNC_STATUS,
   MIN_SYNC_PASSPHRASE_LENGTH,
   isValidHttpsEndpointClient,
-  type ExtendedSyncBridge,
-  type ExtendedSyncCollectionsConfig,
-  type ExtendedSyncStatus,
   type RelaySendTabItem,
 } from './syncConstants';
 
@@ -59,9 +56,39 @@ export function useSyncController(onSettingSaved?: () => void) {
   const [webdavToken, setWebdavToken] = useState('');
   const [hasWebdavPassword, setHasWebdavPassword] = useState(false);
   const [hasWebdavToken, setHasWebdavToken] = useState(false);
-  const didInitAdvancedRef = useRef(false);
 
-  const applyExtendedStatus = (next: ExtendedSyncStatus) => {
+  const didInitAdvancedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const statusSeqRef = useRef(0);
+  const busyRef = useRef<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const setBusy = (action: string | null) => {
+    busyRef.current = action;
+    if (mountedRef.current) {
+      setBusyAction(action);
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const applySyncStatus = (next: SyncStatus, seq?: number) => {
+    if (!mountedRef.current) return;
+    if (seq !== undefined && seq < statusSeqRef.current) return;
+    if (seq === undefined) {
+      statusSeqRef.current += 1;
+    } else {
+      statusSeqRef.current = seq;
+    }
     setStatus(next);
     if (next.tier) {
       setSelectedTier(next.tier);
@@ -92,11 +119,14 @@ export function useSyncController(onSettingSaved?: () => void) {
 
   useEffect(() => {
     let active = true;
+    const initSeq = statusSeqRef.current;
     void api.sync
       .getStatus()
       .then((next) => {
-        if (!active) return;
-        applyExtendedStatus(next as ExtendedSyncStatus);
+        if (!active || !mountedRef.current) return;
+        // Drop initial snapshot if a push event or mutation already advanced statusSeqRef.
+        if (statusSeqRef.current !== initSeq) return;
+        applySyncStatus(next, statusSeqRef.current + 1);
         setEndpointUrl(next.endpointUrl ?? '');
         if (!didInitAdvancedRef.current) {
           didInitAdvancedRef.current = true;
@@ -108,8 +138,8 @@ export function useSyncController(onSettingSaved?: () => void) {
       .catch((err) => logIgnoredError('useSyncController.getStatus', err));
 
     const unsub = api.on.syncStatusUpdated((next) => {
-      if (!active) return;
-      applyExtendedStatus(next as ExtendedSyncStatus);
+      if (!active || !mountedRef.current) return;
+      applySyncStatus(next);
       setEndpointUrl((prev) => (prev === '' && next.endpointUrl ? next.endpointUrl : prev));
     });
     return () => {
@@ -123,11 +153,13 @@ export function useSyncController(onSettingSaved?: () => void) {
 
   const handleSetupPassphrase = async (e: FormEvent) => {
     e.preventDefault();
-    if (!passphraseLongEnough || busyAction) return;
-    setBusyAction('setup');
+    if (!passphraseLongEnough || busyRef.current) return;
+    setBusy('setup');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.setupKey(passphrase, false);
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         setPassphrase('');
         setGeneratedSecret(res.recoverySecret ?? null);
@@ -136,19 +168,22 @@ export function useSyncController(onSettingSaved?: () => void) {
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.setupPassphrase', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleGenerateRecoverySecret = async () => {
-    if (busyAction) return;
-    setBusyAction('generate');
+    if (busyRef.current) return;
+    setBusy('generate');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.setupKey('', true);
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         setGeneratedSecret(res.recoverySecret ?? null);
         setRevealSecret(true);
@@ -157,21 +192,24 @@ export function useSyncController(onSettingSaved?: () => void) {
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.generateRecoverySecret', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleUseRecoverySecret = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = recoveryInput.trim();
-    if (!trimmed || busyAction) return;
-    setBusyAction('recovery');
+    if (!trimmed || busyRef.current) return;
+    setBusy('recovery');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.setupKey(trimmed, true);
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         setRecoveryInput('');
         setGeneratedSecret(null);
@@ -180,143 +218,183 @@ export function useSyncController(onSettingSaved?: () => void) {
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.useRecoverySecret', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleCopySecret = async () => {
     if (!generatedSecret) return;
-    const ok = await clipboardAutoClear(generatedSecret);
-    if (ok) {
-      setCopiedSecret(true);
-      showToast(t('sync.copiedSecret'), 'success');
-      window.setTimeout(() => setCopiedSecret(false), 1800);
+    try {
+      const ok = await clipboardAutoClear(generatedSecret);
+      if (!mountedRef.current) return;
+      if (ok) {
+        setCopiedSecret(true);
+        showToast(t('sync.copiedSecret'), 'success');
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
+          if (mountedRef.current) setCopiedSecret(false);
+        }, 1800);
+      }
+    } catch (err) {
+      logIgnoredError('useSyncController.copySecret', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
   const handleToggleCollection = async (
-    key: keyof ExtendedSyncCollectionsConfig,
+    key: keyof SyncCollectionsConfig,
     enabled: boolean
   ) => {
+    if (busyRef.current) return;
+    setBusy(`collection:${key}`);
+    const reqSeq = ++statusSeqRef.current;
     try {
       const next = await api.sync.configure({
-        collections: { [key]: enabled } as Partial<SyncCollectionsConfig>,
+        collections: { [key]: enabled },
       });
-      applyExtendedStatus(next as ExtendedSyncStatus);
-      onSettingSaved?.();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+      applySyncStatus(next, reqSeq);
+      if (mountedRef.current) onSettingSaved?.();
+    } catch (err) {
+      logIgnoredError('useSyncController.toggleCollection', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusy(null);
     }
   };
 
   const handleToggleAutoSync = async (enabled: boolean) => {
+    if (busyRef.current) return;
+    setBusy('auto-sync');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const next = await api.sync.configure({ autoSyncEnabled: enabled });
-      applyExtendedStatus(next as ExtendedSyncStatus);
-      onSettingSaved?.();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+      applySyncStatus(next, reqSeq);
+      if (mountedRef.current) onSettingSaved?.();
+    } catch (err) {
+      logIgnoredError('useSyncController.toggleAutoSync', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusy(null);
     }
   };
 
   const handleExportBundle = async () => {
-    if (busyAction) return;
-    setBusyAction('export');
+    if (busyRef.current) return;
+    setBusy('export');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.exportBundle(
         '',
         bundlePassphrase.trim() ? bundlePassphrase : undefined
       );
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
-      if (res.canceled) return;
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current || res.canceled) return;
       if (res.ok) {
         setBundlePassphrase('');
         showToast(t('sync.bundleExportedToast', { rev: res.revision }), 'success');
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.exportBundle', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleImportBundle = async () => {
-    if (busyAction) return;
-    setBusyAction('import');
+    if (busyRef.current) return;
+    setBusy('import');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.importBundle(
         '',
         bundlePassphrase.trim() ? bundlePassphrase : undefined
       );
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
-      if (res.canceled) return;
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current || res.canceled) return;
       if (res.ok) {
         setBundlePassphrase('');
         showToast(t('sync.bundleImportedToast', { rev: res.revision }), 'success');
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.importBundle', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleSaveEndpoint = async (e: FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
     const trimmedUrl = endpointUrl.trim();
     if (!isValidHttpsEndpointClient(trimmedUrl)) {
       setEndpointError(t('sync.endpointHttpsError'));
       return;
     }
     setEndpointError(null);
-    setBusyAction('endpoint');
+    setBusy('endpoint');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const next = await api.sync.configure({
         endpointUrl: trimmedUrl || null,
         ...(bearerToken.trim() ? { bearerToken: bearerToken.trim() } : {}),
       });
-      applyExtendedStatus(next as ExtendedSyncStatus);
+      applySyncStatus(next, reqSeq);
+      if (!mountedRef.current) return;
       setBearerToken('');
       onSettingSaved?.();
     } catch (err) {
+      logIgnoredError('useSyncController.saveEndpoint', err);
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : t('common.actionFailed');
       setEndpointError(msg);
       showToast(msg, 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleRunSyncNow = async () => {
-    if (busyAction) return;
-    setBusyAction('run');
+    if (busyRef.current) return;
+    setBusy('run');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.runNow();
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         showToast(t('sync.syncSuccessToast', { rev: res.revision }), 'success');
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.runSyncNow', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleDisconnect = async () => {
-    if (busyAction) return;
-    setBusyAction('disconnect');
+    if (busyRef.current) return;
+    setBusy('disconnect');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const next = await api.sync.disconnect(true);
+      if (!mountedRef.current) return;
+      statusSeqRef.current = Math.max(statusSeqRef.current, reqSeq);
       setStatus(next);
       setGeneratedSecret(null);
       setRevealSecret(false);
@@ -352,19 +430,22 @@ export function useSyncController(onSettingSaved?: () => void) {
       setConfirmDisconnect(false);
       setAdvancedOpen(false);
       showToast(t('sync.disconnectedToast'), 'info');
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.disconnect', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleSelectTier = async (tier: SyncTier) => {
+    if (busyRef.current) return;
     setSelectedTier(tier);
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (typeof bridge.setTier !== 'function') return;
+    if (typeof api.sync.setTier !== 'function') return;
+    setBusy('select-tier');
+    const reqSeq = ++statusSeqRef.current;
     try {
-      const next = await bridge.setTier(
+      const next = await api.sync.setTier(
         tier,
         tier === 'tier2-byoc'
           ? {
@@ -383,42 +464,50 @@ export function useSyncController(onSettingSaved?: () => void) {
                 relayAllowLoopbackHttp: relayAllowLoopback,
               }
       );
-      applyExtendedStatus(next);
-      onSettingSaved?.();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+      applySyncStatus(next, reqSeq);
+      if (mountedRef.current) onSettingSaved?.();
+    } catch (err) {
+      logIgnoredError('useSyncController.selectTier', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusy(null);
     }
   };
 
   const handleSaveRelay = async () => {
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (busyAction || typeof bridge.setTier !== 'function') return;
-    setBusyAction('relay-save');
+    if (busyRef.current || typeof api.sync.setTier !== 'function') return;
+    setBusy('relay-save');
+    const reqSeq = ++statusSeqRef.current;
     try {
-      const next = await bridge.setTier('tier1-spake2', {
+      const next = await api.sync.setTier('tier1-spake2', {
         relayUrl: relayUrl.trim() || null,
         relayAllowLoopbackHttp: relayAllowLoopback,
       });
-      applyExtendedStatus(next);
+      applySyncStatus(next, reqSeq);
+      if (!mountedRef.current) return;
       onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.saveRelay', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleCreatePairing = async () => {
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (busyAction || typeof bridge.createPairing !== 'function') return;
-    setBusyAction('create-pairing');
+    if (busyRef.current || typeof api.sync.createPairing !== 'function') return;
+    setBusy('create-pairing');
+    const reqSeq = ++statusSeqRef.current;
     try {
-      const res = await bridge.createPairing(
+      const res = await api.sync.createPairing(
         relayUrl.trim()
           ? { relayUrl: relayUrl.trim(), allowLoopbackHttp: relayAllowLoopback }
           : undefined
       );
+      if (!mountedRef.current) return;
       const code = res.pairingSecret ?? res.recoverySecret ?? res.code ?? res.pairingCode;
       if (res.ok && code) {
         setPairingCode(code);
@@ -426,23 +515,26 @@ export function useSyncController(onSettingSaved?: () => void) {
         setPairingRoomToken(res.roomToken ?? null);
         setPairingMode(res.mode ?? null);
         setPairingExpiresAt(res.expiresAt ?? res.expiresAtMs ?? null);
-        if (res.status) applyExtendedStatus(res.status);
+        if (res.status) applySyncStatus(res.status, reqSeq);
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.createPairing', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleJoinPairing = async (e: FormEvent) => {
     e.preventDefault();
     const clean = joinCodeInput.trim();
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (!clean || busyAction || typeof bridge.joinPairing !== 'function') return;
-    setBusyAction('join-pairing');
+    if (!clean || busyRef.current || typeof api.sync.joinPairing !== 'function') return;
+    setBusy('join-pairing');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const payload =
         relayUrl.trim() || joinRoomIdInput.trim() || joinRoomTokenInput.trim()
@@ -456,8 +548,9 @@ export function useSyncController(onSettingSaved?: () => void) {
                 : {}),
             }
           : clean;
-      const res = await bridge.joinPairing(payload);
-      if (res.status) applyExtendedStatus(res.status);
+      const res = await api.sync.joinPairing(payload);
+      if (res.status) applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         setJoinCodeInput('');
         setJoinRoomIdInput('');
@@ -472,26 +565,29 @@ export function useSyncController(onSettingSaved?: () => void) {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.joinPairing', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleSendTab = async (e: FormEvent) => {
     e.preventDefault();
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (busyAction || !sendTabUrl.trim()) return;
-    if (typeof bridge.sendTab !== 'function') {
+    if (busyRef.current || !sendTabUrl.trim()) return;
+    if (typeof api.sync.sendTab !== 'function') {
       showToast(t('sync.sendTabUnavailable'), 'error');
       return;
     }
-    setBusyAction('send-tab');
+    setBusy('send-tab');
     try {
-      const res = await bridge.sendTab({
+      const res = await api.sync.sendTab({
         url: sendTabUrl.trim(),
         title: sendTabTitle.trim() || undefined,
       });
+      if (!mountedRef.current) return;
       if (res.ok) {
         setSendTabUrl('');
         setSendTabTitle('');
@@ -500,44 +596,50 @@ export function useSyncController(onSettingSaved?: () => void) {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.sendTab', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handlePollSentTabs = async () => {
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (busyAction) return;
-    if (typeof bridge.pollSentTabs !== 'function') {
+    if (busyRef.current) return;
+    if (typeof api.sync.pollSentTabs !== 'function') {
       showToast(t('sync.sendTabUnavailable'), 'error');
       return;
     }
-    setBusyAction('poll-tabs');
+    setBusy('poll-tabs');
     try {
-      const res = await bridge.pollSentTabs({ consume: false, openInTabs: false });
+      const res = await api.sync.pollSentTabs({ consume: false, openInTabs: false });
+      if (!mountedRef.current) return;
       if (res.ok) {
         setSentTabs(res.items ?? []);
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.pollSentTabs', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleApplyByoc = async () => {
-    const bridge = api.sync as ExtendedSyncBridge;
-    if (busyAction || typeof bridge.setTier !== 'function') return;
-    setBusyAction('byoc');
+    if (busyRef.current || typeof api.sync.setTier !== 'function') return;
+    setBusy('byoc');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const cfg =
         byocProvider === 'webdav'
           ? {
               byocProvider,
-              webdavUrl: (webdavUrl.trim() || byocPath.trim()) || null,
+              webdavUrl: webdavUrl.trim() || null,
               webdavUsername: webdavUsername.trim() || null,
               ...(webdavPassword.trim() ? { webdavPassword: webdavPassword.trim() } : {}),
               ...(webdavToken.trim() ? { webdavToken: webdavToken.trim() } : {}),
@@ -546,24 +648,30 @@ export function useSyncController(onSettingSaved?: () => void) {
               byocProvider,
               byocPath: byocPath.trim() || undefined,
             };
-      const next = await bridge.setTier('tier2-byoc', cfg);
-      applyExtendedStatus(next);
+      const next = await api.sync.setTier('tier2-byoc', cfg);
+      applySyncStatus(next, reqSeq);
+      if (!mountedRef.current) return;
       setWebdavPassword('');
       setWebdavToken('');
       onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      logIgnoredError('useSyncController.applyByoc', err);
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handlePickByocFolder = async () => {
-    if (busyAction || typeof api.sync.byocPickFolder !== 'function') return;
-    setBusyAction('byoc-pick');
+    if (busyRef.current || typeof api.sync.byocPickFolder !== 'function') return;
+    setBusy('byoc-pick');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res = await api.sync.byocPickFolder(byocPath.trim() || undefined);
+      if (!mountedRef.current) return;
       if (!res.canceled && res.path) {
         setByocPath(res.path);
         if (typeof api.sync.setTier === 'function') {
@@ -571,41 +679,46 @@ export function useSyncController(onSettingSaved?: () => void) {
             byocProvider,
             byocPath: res.path,
           });
-          applyExtendedStatus(next as ExtendedSyncStatus);
+          applySyncStatus(next, reqSeq);
         }
+        if (!mountedRef.current) return;
         onSettingSaved?.();
         showToast(t('settings.savedToast'), 'success');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.pickByocFolder', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 
   const handleByocSyncNow = async () => {
-    if (busyAction) return;
-    setBusyAction('byoc-sync');
+    if (busyRef.current) return;
+    setBusy('byoc-sync');
+    const reqSeq = ++statusSeqRef.current;
     try {
       const res =
         typeof api.sync.byocSyncNow === 'function'
           ? await api.sync.byocSyncNow(
               byocProvider === 'webdav'
-                ? (webdavUrl.trim() || byocPath.trim() || undefined)
+                ? webdavUrl.trim() || undefined
                 : byocPath.trim() || undefined
             )
           : await api.sync.runNow();
-      applyExtendedStatus(res.status as ExtendedSyncStatus);
+      applySyncStatus(res.status, reqSeq);
+      if (!mountedRef.current) return;
       if (res.ok) {
         showToast(t('sync.syncSuccessToast', { rev: res.revision }), 'success');
         onSettingSaved?.();
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('useSyncController.byocSyncNow', err);
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setBusyAction(null);
+      setBusy(null);
     }
   };
 

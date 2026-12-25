@@ -249,7 +249,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                     if (nextSpec?.placeholder) onModTokenValueChange(nextSpec.placeholder);
                   }
                 }}
-                className="aether-input text-micro font-mono flex-1 min-w-0"
+                className="aether-input text-caption font-mono flex-1 min-w-0"
               >
                 {!ALLOWED_MOD_TOKEN_MAP.has(row.key) && row.key && (
                   <option value={row.key}>{row.key}</option>
@@ -276,7 +276,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                   if (syncPrimary && idx === 0) onModTokenValueChange(nextVal);
                 }}
                 placeholder={spec?.placeholder ?? '1.15'}
-                className={`aether-input text-micro font-mono flex-1 min-w-0 ${
+                className={`aether-input text-caption font-mono flex-1 min-w-0 ${
                   rowErr?.value ? 'border-[var(--aether-danger-border)]' : ''
                 }`}
               />
@@ -293,7 +293,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
               )}
             </div>
             {(rowErr?.key || rowErr?.value) && (
-              <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">
+              <p role="alert" className="text-caption text-[var(--aether-danger-fg)]">
                 {rowErr.key || rowErr.value}
               </p>
             )}
@@ -312,7 +312,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
               makeDraftRow(nextToken.name, nextToken.placeholder, nextSeed),
             ]);
           }}
-          className="inline-flex items-center gap-1 text-micro font-medium text-[var(--aether-tonal-indigo)] hover:underline"
+          className="inline-flex items-center gap-1 text-caption font-medium text-[var(--aether-tonal-indigo)] hover:underline"
         >
           <Plus className="w-3 h-3" />
           <span>{t('mods.addToken')}</span>
@@ -327,7 +327,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
       description={t('mods.desc')}
       headerAction={
         <div className="flex items-center gap-2">
-          <span className="text-micro text-chrome-muted">{t('mods.safeMode')}</span>
+          <span className="text-caption text-chrome-muted">{t('mods.safeMode')}</span>
           <ToggleSwitch
             size="sm"
             ariaLabel={t('mods.safeMode')}
@@ -341,7 +341,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
       }
     >
       {safeMode && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-caption">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>{t('mods.safeModeActive')}</span>
         </div>
@@ -368,12 +368,12 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
                         placeholder={t('mods.namePlaceholder')}
-                        className={`aether-input text-micro ${
+                        className={`aether-input text-caption ${
                           editErrors?.name ? 'border-[var(--aether-danger-border)]' : ''
                         }`}
                       />
                       {editErrors?.name && (
-                        <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">
+                        <p role="alert" className="text-caption text-[var(--aether-danger-fg)]">
                           {editErrors.name}
                         </p>
                       )}
@@ -386,11 +386,11 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                           setEditingModId(null);
                           setEditErrors(null);
                         }}
-                        className="aether-btn-secondary px-2.5 py-1 text-micro"
+                        className="aether-btn-secondary px-2.5 py-1 text-caption"
                       >
                         {t('common.cancel')}
                       </button>
-                      <button type="submit" className="aether-btn-primary px-2.5 py-1 text-micro">
+                      <button type="submit" className="aether-btn-primary px-2.5 py-1 text-caption">
                         <Check className="w-3.5 h-3.5" />
                         <span>{t('mods.saveChanges')}</span>
                       </button>
@@ -414,7 +414,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                         )}
                       </div>
                       {mod.description && (
-                        <p className="text-micro text-chrome-muted truncate mt-0.5">
+                        <p className="text-caption text-chrome-muted truncate mt-0.5">
                           {mod.description}
                         </p>
                       )}
@@ -451,7 +451,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                       )}
                       {confirmRemoveId === mod.id ? (
                         <div className="inline-flex items-center gap-1.5">
-                          <span className="text-micro text-[var(--aether-danger-fg)] font-medium">
+                          <span className="text-caption text-[var(--aether-danger-fg)] font-medium">
                             {t('mods.removeConfirm')}
                           </span>
                           <button
@@ -461,14 +461,14 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                               setConfirmRemoveId(null);
                               onRemoveMod(mod.id);
                             }}
-                            className="aether-btn-danger px-2 py-1 text-micro rounded-ae-md"
+                            className="aether-btn-danger px-2 py-1 text-caption rounded-ae-md"
                           >
                             {t('common.delete')}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmRemoveId(null)}
-                            className="aether-btn-secondary px-2 py-1 text-micro rounded-ae-md"
+                            className="aether-btn-secondary px-2 py-1 text-caption rounded-ae-md"
                           >
                             {t('common.cancel')}
                           </button>
@@ -507,19 +507,19 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
               if (createErrors?.name) setCreateErrors({ ...createErrors, name: undefined });
             }}
             placeholder={t('mods.namePlaceholder')}
-            className={`aether-input text-micro ${
+            className={`aether-input text-caption ${
               createErrors?.name ? 'border-[var(--aether-danger-border)]' : ''
             }`}
           />
           {createErrors?.name && (
-            <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">
+            <p role="alert" className="text-caption text-[var(--aether-danger-fg)]">
               {createErrors.name}
             </p>
           )}
         </div>
         {renderTokenRows(createRows, setCreateRows, createErrors, true)}
         <div className="flex justify-end">
-          <button type="submit" className="aether-btn-primary px-3 py-1.5 text-micro">
+          <button type="submit" className="aether-btn-primary px-3 py-1.5 text-caption">
             <Plus className="w-3.5 h-3.5" />
             <span>{t('common.add')}</span>
           </button>

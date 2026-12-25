@@ -1,35 +1,5 @@
 import type { ByocProvider } from '@shared/types';
-import type { SyncCollectionsConfig, SyncStatus } from '@shared/security-types';
-
-export type ExtendedSyncCollectionsConfig = SyncCollectionsConfig & {
-  history?: boolean;
-  openTabs?: boolean;
-  vault?: boolean;
-};
-
-export type ExtendedSyncStatus = SyncStatus & {
-  byocPath?: string | null;
-  relayUrl?: string | null;
-  relayAllowLoopbackHttp?: boolean;
-  pairingRoomId?: string | null;
-  pairingMode?: string | null;
-  webdavUrl?: string | null;
-  webdavUsername?: string | null;
-  hasWebdavPassword?: boolean;
-  hasWebdavToken?: boolean;
-};
-
-interface ExtendedSetTierConfig {
-  byocProvider?: ByocProvider;
-  byocPath?: string;
-  endpointUrl?: string;
-  relayUrl?: string | null;
-  relayAllowLoopbackHttp?: boolean;
-  webdavUrl?: string | null;
-  webdavUsername?: string | null;
-  webdavPassword?: string | null;
-  webdavToken?: string | null;
-}
+import type { SyncStatus } from '@shared/security-types';
 
 export interface RelaySendTabItem {
   id: string;
@@ -37,64 +7,8 @@ export interface RelaySendTabItem {
   title: string;
   senderDeviceId?: string;
   targetDeviceId?: string | null;
+  targetWorkspaceId?: string | null;
   sentAtMs?: number;
-}
-
-interface ExtendedSyncPairingResult {
-  ok: boolean;
-  code?: string;
-  pairingCode?: string;
-  pairingSecret?: string;
-  recoverySecret?: string;
-  roomId?: string | null;
-  roomToken?: string | null;
-  relayUrl?: string | null;
-  expiresAt?: number | null;
-  expiresAtMs?: number | null;
-  mode?: string;
-  error?: string;
-  status?: ExtendedSyncStatus;
-}
-
-export interface ExtendedSyncBridge {
-  createPairing?(opts?: {
-    relayUrl?: string;
-    allowLoopbackHttp?: boolean;
-    ttlSecs?: number;
-  }): Promise<ExtendedSyncPairingResult>;
-  joinPairing?(
-    codeOrOpts:
-      | string
-      | {
-          code: string;
-          pairingSecret?: string;
-          roomId?: string;
-          roomToken?: string;
-          relayUrl?: string;
-          allowLoopbackHttp?: boolean;
-        }
-  ): Promise<{
-    ok: boolean;
-    error?: string;
-    status: ExtendedSyncStatus;
-    mode?: string;
-    roomId?: string | null;
-  }>;
-  setTier?(
-    tier: 'tier1-spake2' | 'tier2-byoc' | 'tier3-byos',
-    config?: ExtendedSetTierConfig
-  ): Promise<ExtendedSyncStatus>;
-  sendTab?(payload: {
-    url: string;
-    title?: string;
-    targetDeviceId?: string;
-    targetWorkspaceId?: string;
-  }): Promise<{ ok: boolean; id?: string; seq?: number; error?: string }>;
-  pollSentTabs?(opts?: {
-    sinceSeq?: number;
-    consume?: boolean;
-    openInTabs?: boolean;
-  }): Promise<{ ok: boolean; items?: RelaySendTabItem[]; error?: string }>;
 }
 
 export const DEFAULT_SYNC_STATUS: SyncStatus = {

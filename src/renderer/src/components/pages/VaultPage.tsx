@@ -1,8 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
-import { useActiveTab, useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTabSummary, useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { hasActiveFocusTrap } from '../../hooks/useFocusTrap';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useI18n } from '../../i18n';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
@@ -80,7 +81,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { activeTab } = useActiveTab();
+  const activeTab = useActiveTabSummary();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -93,23 +94,27 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const [passkeysLoadedCount, setPasskeysLoadedCount] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
-  const viewRef = useRef<VaultView>(view);
-  viewRef.current = view;
-  const totpMapRef = useRef(totpMap);
-  totpMapRef.current = totpMap;
+  const vaultEpochRef = useRef(0);
+  const viewRef = useLatestRef<VaultView>(view);
+  const totpMapRef = useLatestRef(totpMap);
   const totpExpiresAtRef = useRef<Record<string, number>>({});
+  const totpReqSeqRef = useRef(0);
   const activeTotpTargetsRef = useRef<VaultEntrySummary[]>([]);
-  const showFormRef = useRef(showForm);
-  showFormRef.current = showForm;
-  const editIdRef = useRef(form.editId);
-  editIdRef.current = form.editId;
+  const showFormRef = useLatestRef(showForm);
+  const editIdRef = useLatestRef(form.editId);
   const handledActionUrlRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchFocusTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      vaultEpochRef.current += 1;
+      if (searchFocusTimerRef.current !== null) {
+        window.clearTimeout(searchFocusTimerRef.current);
+        searchFocusTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -127,6 +132,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   );
 
   const clearTotpState = useCallback(() => {
+    totpReqSeqRef.current += 1;
     setTotpMap({});
     setTotpExpiresAtMap({});
     totpExpiresAtRef.current = {};
@@ -145,6 +151,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     async (list: VaultEntrySummary[]) => {
       const withTotp = list.filter((e) => e.hasTotp);
       if (withTotp.length === 0) return;
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++totpReqSeqRef.current;
       const startMs = Date.now();
       for (const entry of withTotp) totpExpiresAtRef.current[entry.id] = startMs + 5000;
       const results = await Promise.all(
@@ -156,7 +164,13 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           }
         })
       );
-      if (!mountedRef.current) return;
+      if (
+        !mountedRef.current ||
+        vaultEpochRef.current !== epoch ||
+        totpReqSeqRef.current < reqSeq
+      ) {
+        return;
+      }
       for (const [id, code] of results) {
         if (!code) totpExpiresAtRef.current[id] = 0;
       }
@@ -189,6 +203,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     compact,
     view,
     mountedRef,
+    vaultEpochRef,
     showToast,
     t,
     showForm,
@@ -208,7 +223,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   });
 
   const { status, entries, entriesCtrl, autofill, secrets, healthState, auth } = vault;
-  activeTotpTargetsRef.current = entriesCtrl.activeTotpTargets;
+
+  useEffect(() => {
+    activeTotpTargetsRef.current = entriesCtrl.activeTotpTargets;
+  }, [entriesCtrl.activeTotpTargets]);
 
   // Subscribe to backend auto-lock / status broadcasts (`IPC_EVENTS.VAULT_STATUS`)
   useEffect(() => api.on.vaultStatus(vault.applyVaultStatusEvent), [api, vault.applyVaultStatusEvent]);
@@ -228,7 +246,13 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         if (e.defaultPrevented || hasActiveFocusTrap()) return;
         e.preventDefault();
         if (!isEntryListView) setView('entries');
-        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        if (searchFocusTimerRef.current !== null) {
+          window.clearTimeout(searchFocusTimerRef.current);
+        }
+        searchFocusTimerRef.current = window.setTimeout(() => {
+          searchFocusTimerRef.current = null;
+          searchInputRef.current?.focus();
+        }, 0);
         return;
       }
       if (e.key === '/' && !inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -336,10 +360,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     [healthState.loadHealth]
   );
 
+  const handlePasskeysCountsLoaded = useCallback((pkCount: number, sshCount: number) => {
+    setPasskeysLoadedCount(pkCount + sshCount);
+  }, []);
+
   if (!status) {
     return (
       <div className="h-full flex items-center justify-center bg-tonal-surface-lowest text-chrome-muted text-body gap-2.5">
-        <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
+        <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin motion-reduce:animate-none" />
         <span>{t('vault.loading')}</span>
       </div>
     );
@@ -403,7 +431,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         onToggleFavorite={() => setForm((p) => ({ ...p, favorite: !p.favorite }))}
         onChangeTags={(tags) => setForm((p) => ({ ...p, tags }))}
         onGeneratePassword={() => void secrets.handleGenerate(true)}
-        onSubmit={(e) => void entriesCtrl.handleSaveEntry(e)}
+        onSubmit={(e, overrides) => void entriesCtrl.handleSaveEntry(e, overrides)}
         onCancel={closeForm}
       />
     </Suspense>
@@ -478,7 +506,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 secrets.applyPreviewToForm(pwd);
                 if (!showForm) setShowForm(true);
               }}
-              onCopy={(txt, lbl) => void secrets.copySecret(txt, lbl)}
+              onCopy={(txt, lbl) => secrets.copySecret(txt, lbl)}
               onClose={secrets.closeGenerator}
             />
           </Suspense>
@@ -542,6 +570,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 onConfirmDelete={entriesCtrl.handleConfirmDeleteCard}
                 onCancelDelete={entriesCtrl.handleCancelDeleteCard}
                 showForm={showForm}
+                onCloseForm={closeForm}
                 entryFormSlot={entryFormSlot}
               />
             )}
@@ -550,7 +579,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               <VaultPasskeysTab
                 compact={compact}
                 onCopySecret={secrets.copySecret}
-                onCountsLoaded={(pkCount, sshCount) => setPasskeysLoadedCount(pkCount + sshCount)}
+                onCountsLoaded={handlePasskeysCountsLoaded}
               />
             )}
 

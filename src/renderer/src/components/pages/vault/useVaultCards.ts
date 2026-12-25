@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultCard, VaultCardInput, VaultCardSummary } from '@shared/security-types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { tl } from '../../../i18n';
 import type { VaultAutofillContextValue } from '../../../store/types';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
@@ -13,6 +14,7 @@ interface UseVaultCardsParams {
   vaultCards: VaultCardSummary[];
   search: string;
   mountedRef: React.RefObject<boolean>;
+  vaultEpochRef: React.RefObject<number>;
   refreshCardsAndAddresses: () => Promise<void>;
   setActionError: (msg: string) => void;
   showToastRef: React.RefObject<ShowToastFn>;
@@ -65,6 +67,7 @@ export function useVaultCards({
   vaultCards,
   search,
   mountedRef,
+  vaultEpochRef,
   refreshCardsAndAddresses,
   setActionError,
   showToastRef,
@@ -72,13 +75,13 @@ export function useVaultCards({
   onOpenCardsView,
 }: UseVaultCardsParams): VaultCardsController {
   const [revealedCards, setRevealedCards] = useState<Record<string, VaultCard>>({});
-  const revealedCardsRef = useRef(revealedCards);
-  revealedCardsRef.current = revealedCards;
+  const revealedCardsRef = useLatestRef(revealedCards);
   const cardRevealTimersRef = useRef<Record<string, number>>({});
   const cardRevealSeqRef = useRef<Map<string, number>>(new Map());
+  const cardEditSeqRef = useRef(0);
+  const savingCardRef = useRef(false);
   const [requireVerifyOnReveal, setRequireVerifyOnReveal] = useState(false);
-  const requireVerifyOnRevealRef = useRef(requireVerifyOnReveal);
-  requireVerifyOnRevealRef.current = requireVerifyOnReveal;
+  const requireVerifyOnRevealRef = useLatestRef(requireVerifyOnReveal);
   const [verifyingCardId, setVerifyingCardId] = useState<string | null>(null);
 
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
@@ -122,6 +125,7 @@ export function useVaultCards({
   }, [api, mountedRef]);
 
   const closeCardForm = useCallback(() => {
+    cardEditSeqRef.current += 1;
     setShowCardForm(false);
     setCardEditId(undefined);
     setCardLabel('');
@@ -136,6 +140,7 @@ export function useVaultCards({
   const resetCardsState = useCallback(() => {
     clearCardRevealTimers();
     cardRevealSeqRef.current.clear();
+    cardEditSeqRef.current += 1;
     setRevealedCards({});
     setVerifyingCardId(null);
     setConfirmDeleteCardId(null);
@@ -154,6 +159,7 @@ export function useVaultCards({
 
   const getFullVaultCard = useCallback(
     async (id: string): Promise<VaultCard | null> => {
+      const epoch = vaultEpochRef.current;
       if (mountedRef.current) {
         setVerifyingCardId(id);
       }
@@ -164,19 +170,21 @@ export function useVaultCards({
           : typeof api.vault.getCard === 'function'
             ? await api.vault.getCard(id)
             : null;
-        if (!loaded && mountedRef.current) {
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return null;
+        if (!loaded) {
           let verifyRequired = requireVerifyOnRevealRef.current;
           if (!verifyRequired && typeof api.vault.getStatus === 'function') {
             const st = await api.vault.getStatus().catch((err) => {
               logIgnoredError('useVaultCards.getStatus', err);
               return null;
             });
-            if (st?.requireVerifyOnReveal && mountedRef.current) {
+            if (!mountedRef.current || vaultEpochRef.current !== epoch) return null;
+            if (st?.requireVerifyOnReveal) {
               verifyRequired = true;
               setRequireVerifyOnReveal(true);
             }
           }
-          if (verifyRequired && mountedRef.current) {
+          if (verifyRequired && mountedRef.current && vaultEpochRef.current === epoch) {
             const hint = getVerifyHint();
             setActionError(hint);
             showToastRef.current(hint, 'error');
@@ -184,7 +192,7 @@ export function useVaultCards({
         }
         return loaded;
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
           const verifyErr = requireVerifyOnRevealRef.current || isVerifyRequiredError(err);
           if (verifyErr) {
             setRequireVerifyOnReveal(true);
@@ -206,7 +214,7 @@ export function useVaultCards({
         }
       }
     },
-    [api, getVerifyHint, mountedRef, setActionError, showToastRef, tRef, vaultAutofillRef]
+    [api, getVerifyHint, mountedRef, requireVerifyOnRevealRef, setActionError, showToastRef, tRef, vaultAutofillRef, vaultEpochRef]
   );
 
   const openNewCardForm = useCallback(() => {
@@ -218,10 +226,19 @@ export function useVaultCards({
 
   const openEditCardForm = useCallback(
     async (id: string) => {
+      const epoch = vaultEpochRef.current;
+      const reqSeq = ++cardEditSeqRef.current;
       setActionError('');
       try {
         const full = await getFullVaultCard(id);
-        if (!full || !mountedRef.current) return;
+        if (
+          !full ||
+          !mountedRef.current ||
+          vaultEpochRef.current !== epoch ||
+          cardEditSeqRef.current !== reqSeq
+        ) {
+          return;
+        }
         setCardEditId(full.id);
         setCardLabel(full.label);
         setCardholderName(full.cardholderName);
@@ -233,17 +250,23 @@ export function useVaultCards({
         setShowCardForm(true);
         onOpenCardsView();
       } catch (err) {
-        if (mountedRef.current) {
+        if (
+          mountedRef.current &&
+          vaultEpochRef.current === epoch &&
+          cardEditSeqRef.current === reqSeq
+        ) {
           setActionError(err instanceof Error ? err.message : tRef.current('vault.editCard'));
         }
       }
     },
-    [getFullVaultCard, mountedRef, onOpenCardsView, setActionError, tRef]
+    [getFullVaultCard, mountedRef, onOpenCardsView, setActionError, tRef, vaultEpochRef]
   );
 
   const handleSaveCard = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
+      if (savingCardRef.current) return;
+      const epoch = vaultEpochRef.current;
       const t = tRef.current;
       const cleanNum = cardNumber.replace(/[\s-]+/g, '');
       if (!cleanNum || cleanNum.length < 4) {
@@ -266,6 +289,7 @@ export function useVaultCards({
         expYear: expY,
         cvc: cardCvc.trim(),
       };
+      savingCardRef.current = true;
       try {
         const ctx = vaultAutofillRef.current;
         let saved: VaultCardSummary | null = null;
@@ -273,9 +297,11 @@ export function useVaultCards({
           saved = await ctx.saveVaultCard(payload);
         } else if (typeof api.vault.saveCard === 'function') {
           saved = await api.vault.saveCard(payload);
-          await refreshCardsAndAddresses();
+          if (mountedRef.current && vaultEpochRef.current === epoch) {
+            await refreshCardsAndAddresses();
+          }
         }
-        if (!saved || !mountedRef.current) return;
+        if (!saved || !mountedRef.current || vaultEpochRef.current !== epoch) return;
         if (cardEditId) {
           cardRevealSeqRef.current.set(cardEditId, (cardRevealSeqRef.current.get(cardEditId) ?? 0) + 1);
           setRevealedCards((prev) => {
@@ -287,9 +313,11 @@ export function useVaultCards({
         closeCardForm();
         showToastRef.current(t('vault.cardSavedToast'), 'success');
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
           setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
         }
+      } finally {
+        savingCardRef.current = false;
       }
     },
     [
@@ -308,12 +336,16 @@ export function useVaultCards({
       showToastRef,
       tRef,
       vaultAutofillRef,
+      vaultEpochRef,
     ]
   );
 
   const handleDeletePaymentCard = useCallback(
     async (id: string) => {
+      if (savingCardRef.current) return;
+      const epoch = vaultEpochRef.current;
       setActionError('');
+      savingCardRef.current = true;
       try {
         const ctx = vaultAutofillRef.current;
         const ok = ctx
@@ -321,10 +353,12 @@ export function useVaultCards({
           : typeof api.vault.deleteCard === 'function'
             ? await api.vault.deleteCard(id)
             : false;
+        if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         if (!ctx && ok) {
           await refreshCardsAndAddresses();
+          if (!mountedRef.current || vaultEpochRef.current !== epoch) return;
         }
-        if (ok && mountedRef.current) {
+        if (ok) {
           cardRevealSeqRef.current.set(id, (cardRevealSeqRef.current.get(id) ?? 0) + 1);
           if (cardRevealTimersRef.current[id] !== undefined) {
             window.clearTimeout(cardRevealTimersRef.current[id]);
@@ -341,9 +375,11 @@ export function useVaultCards({
           showToastRef.current(tRef.current('vault.cardDeletedToast'), 'info');
         }
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && vaultEpochRef.current === epoch) {
           setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
         }
+      } finally {
+        savingCardRef.current = false;
       }
     },
     [
@@ -356,6 +392,7 @@ export function useVaultCards({
       showToastRef,
       tRef,
       vaultAutofillRef,
+      vaultEpochRef,
     ]
   );
 
@@ -374,18 +411,30 @@ export function useVaultCards({
         });
         return;
       }
+      const epoch = vaultEpochRef.current;
       const reqSeq = (cardRevealSeqRef.current.get(id) ?? 0) + 1;
       cardRevealSeqRef.current.set(id, reqSeq);
       setActionError('');
       const full = await getFullVaultCard(id);
-      if (full && mountedRef.current && cardRevealSeqRef.current.get(id) === reqSeq) {
+      if (
+        full &&
+        mountedRef.current &&
+        vaultEpochRef.current === epoch &&
+        cardRevealSeqRef.current.get(id) === reqSeq
+      ) {
         setRevealedCards((prev) => ({ ...prev, [id]: full }));
         if (cardRevealTimersRef.current[id] !== undefined) {
           window.clearTimeout(cardRevealTimersRef.current[id]);
         }
         cardRevealTimersRef.current[id] = window.setTimeout(() => {
           delete cardRevealTimersRef.current[id];
-          if (!mountedRef.current || cardRevealSeqRef.current.get(id) !== reqSeq) return;
+          if (
+            !mountedRef.current ||
+            vaultEpochRef.current !== epoch ||
+            cardRevealSeqRef.current.get(id) !== reqSeq
+          ) {
+            return;
+          }
           setRevealedCards((prev) => {
             if (!prev[id]) return prev;
             const next = { ...prev };
@@ -395,7 +444,7 @@ export function useVaultCards({
         }, 30_000);
       }
     },
-    [getFullVaultCard, mountedRef, setActionError]
+    [getFullVaultCard, mountedRef, revealedCardsRef, setActionError, vaultEpochRef]
   );
 
   const filteredCards = useMemo(() => {

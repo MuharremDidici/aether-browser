@@ -40,7 +40,7 @@ interface VaultGeneratorDrawerProps {
   onChangeIncludeNumber?: (v: boolean) => void;
   onGenerate: (applyToForm: boolean) => void;
   onUsePassword?: (password: string) => void;
-  onCopy: (text: string, label: string) => void;
+  onCopy: (text: string, label: string) => Promise<boolean> | boolean | void;
   onClose: () => void;
 }
 
@@ -98,6 +98,15 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  const cancelPendingDebounce = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  };
 
   const activeCharsetCount =
     (genUpper ? 1 : 0) + (genLower ? 1 : 0) + (genNumbers ? 1 : 0) + (genSymbols ? 1 : 0);
@@ -108,10 +117,12 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
       isMountedRef.current = true;
       return;
     }
-    const timer = window.setTimeout(() => {
+    cancelPendingDebounce();
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
       onGenerate(false);
     }, 80);
-    return () => window.clearTimeout(timer);
+    return () => cancelPendingDebounce();
   }, [
     genMode,
     genLength,
@@ -128,9 +139,13 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   ]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      cancelPendingDebounce();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -164,16 +179,17 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
     [generatedPreview]
   );
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!generatedPreview) return;
-    onCopy(generatedPreview, t('vault.password'));
+    const result = await onCopy(generatedPreview, t('vault.password'));
+    if (!mountedRef.current || result === false) return;
     setCopied(true);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = window.setTimeout(() => {
-      setCopied(false);
       copyTimerRef.current = null;
+      if (mountedRef.current) setCopied(false);
     }, 1600);
   };
 
@@ -229,7 +245,10 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           <button
             type="button"
             aria-label={t('common.close')}
-            onClick={onClose}
+            onClick={() => {
+              cancelPendingDebounce();
+              onClose();
+            }}
             className="btn-ghost w-7 h-7 rounded-ae-md"
           >
             <X className="w-4 h-4" />
@@ -247,7 +266,10 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             type="button"
-            onClick={() => onGenerate(showForm)}
+            onClick={() => {
+              cancelPendingDebounce();
+              onGenerate(showForm);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-caption font-semibold shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -272,7 +294,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           {generatedPreview && (
             <button
               type="button"
-              onClick={handleCopy}
+              onClick={() => void handleCopy()}
               className="aether-btn-primary px-3 py-2 shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}

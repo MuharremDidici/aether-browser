@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Bot, Check, Cpu, ShieldOff } from 'lucide-react';
 import type { AiPosture } from '@shared/types';
 import { useApi, useSettingsCore, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { SettingCard } from '../SettingsPrimitives';
 
 export const AiPostureCard: React.FC<{
@@ -13,12 +14,18 @@ export const AiPostureCard: React.FC<{
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const [savingPosture, setSavingPosture] = useState(false);
 
   const activePosture: AiPosture = settings.aiPosture ?? 'pure';
 
   const handleSelectPosture = async (posture: AiPosture) => {
+    if (savingPosture || posture === activePosture) return;
+    const prevPosture = activePosture;
+    setSavingPosture(true);
+    let pilotUpdated = false;
     try {
       await api.pilot?.setPosture(posture);
+      pilotUpdated = true;
       await api.settings.update({
         aiPosture: posture,
         featureCapabilitiesOverride: {
@@ -29,7 +36,14 @@ export const AiPostureCard: React.FC<{
       onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
     } catch {
+      if (pilotUpdated) {
+        fireAndForgetIpc(api.pilot?.setPosture(prevPosture), {
+          label: 'AiPostureCard.rollbackPosture',
+        });
+      }
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setSavingPosture(false);
     }
   };
 
@@ -69,8 +83,9 @@ export const AiPostureCard: React.FC<{
               type="button"
               data-ai-posture={opt.id}
               aria-pressed={active}
+              disabled={savingPosture}
               onClick={() => void handleSelectPosture(opt.id)}
-              className={`flex flex-col gap-1.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
+              className={`flex flex-col gap-1.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors disabled:opacity-60 ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
