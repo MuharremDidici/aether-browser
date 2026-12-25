@@ -381,6 +381,16 @@ function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false): string
   return EFFECTIVE_ELEVATED_HEX[effective] ?? (darkPolarity ? '#272a2d' : '#edeef2');
 }
 
+function getEffectiveTonalSurfaceHighestHex(theme: ThemeMode, highContrast = false): string {
+  const polarity = resolveThemePolarity(theme);
+  const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
+  const darkPolarity = polarity === 'dark';
+  if (highContrast) {
+    return darkPolarity ? '#2b3242' : '#cbd5e1';
+  }
+  return DESIGN_TOKENS.themes[effective]?.tonalSurfaceHighest ?? (darkPolarity ? '#32363c' : '#d5d8e2');
+}
+
 let cachedMatchMediaRef: typeof window.matchMedia | null = null;
 let cachedReducedMotionMql: MediaQueryList | null = null;
 let cachedReducedMotionMatches = false;
@@ -421,13 +431,14 @@ function readCachedPrefersReducedMotion(): boolean {
 
 export function shouldReduceMotionForEco(
   ecoMode?: EcoMode | string | null,
-  prefersReducedMotion?: boolean
+  prefersReducedMotion?: boolean,
+  ecoReduceMotion = false
 ): boolean {
   const systemReduced =
     prefersReducedMotion !== undefined
       ? prefersReducedMotion
       : readCachedPrefersReducedMotion();
-  return ecoMode === 'ultra-eco' || systemReduced;
+  return ecoMode === 'ultra-eco' || Boolean(ecoReduceMotion) || systemReduced;
 }
 
 export function applyMicaBackdrop(enabled: boolean): void {
@@ -586,6 +597,11 @@ export function applyThemeToDocument(
       ? '#1c1630'
       : '#282334'
     : getEffectiveElevatedHex(theme, resolvedHighContrast);
+  const tonalSurfaceHighestHex = effectivePrivate
+    ? resolvedHighContrast
+      ? '#271f42'
+      : '#352b54'
+    : getEffectiveTonalSurfaceHighestHex(theme, resolvedHighContrast);
   const minContrast = resolvedHighContrast ? 7.0 : 4.5;
   const resolvedAccentHex = resolvedHighContrast
     ? computeAccessibleAccentText(activeAccent.hex, darkPolarity, surfaceHex, 7.0, elevatedHex)
@@ -606,14 +622,15 @@ export function applyThemeToDocument(
     ? resolvedHighContrast
       ? '#ede9fe'
       : '#ddd6fe'
-    : (!resolvedHighContrast && studioTokens?.accentText) ||
-      computeAccessibleAccentText(
-        resolvedAccentHex,
+    : computeAccessibleAccentText(
+        (!resolvedHighContrast && studioTokens?.accentText) || resolvedAccentHex,
         darkPolarity,
         surfaceHex,
         minContrast,
-        elevatedHex
+        elevatedHex,
+        tonalSurfaceHighestHex
       );
+  const accentTextRgb = hexToRgb(accentText);
 
   // Dynamically derive the entire tonal accent family from the active accent
   // so ToggleSwitch, Checkbox, CTAs, and badges harmonize with every preset/custom accent
@@ -691,6 +708,10 @@ export function applyThemeToDocument(
   );
   root.style.setProperty('--aether-accent-fg', accentFg);
   root.style.setProperty('--aether-accent-text', accentText);
+  root.style.setProperty(
+    '--aether-accent-text-rgb',
+    `${accentTextRgb.r} ${accentTextRgb.g} ${accentTextRgb.b}`
+  );
   root.style.setProperty('--aether-tonal-indigo', tonalPrimary);
   root.style.setProperty('--aether-tonal-indigo-hover', tonalPrimaryHover);
   root.style.setProperty('--aether-tonal-on-indigo', tonalPrimaryFg);

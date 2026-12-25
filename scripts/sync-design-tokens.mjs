@@ -86,6 +86,7 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-shadow-flyout: ${theme.shadowFlyout};`);
   lines.push(`  --aether-shadow-modal: ${theme.shadowModal};`);
   lines.push(`  --aether-shadow-bento: ${theme.shadowBento};`);
+  lines.push(`  --aether-shadow-focus: ${theme.shadowFocus};`);
   lines.push(`  --aether-shadow-card: var(--aether-shadow-raised);`);
   lines.push(`  --aether-shadow-popover: var(--aether-shadow-flyout);`);
   lines.push(`  --aether-text: ${theme.text};`);
@@ -101,21 +102,27 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-accent-ring: ${theme.accentRing};`);
   lines.push(`  --aether-accent-fg: ${theme.accentFg};`);
   lines.push(`  --aether-accent-text: ${theme.accentText};`);
+  lines.push(`  --aether-accent-text-rgb: ${hexToRgbTriplet(theme.accentText)};`);
   lines.push(`  --aether-workspace-tint: ${theme.workspaceTint};`);
   lines.push(`  --aether-ambient: ${theme.ambient};`);
   lines.push(`  --aether-danger-fg: ${theme.dangerFg};`);
+  lines.push(`  --aether-status-danger-fg-rgb: ${hexToRgbTriplet(theme.dangerFg)};`);
   lines.push(`  --aether-danger-bg: ${theme.dangerBg};`);
   lines.push(`  --aether-danger-border: ${theme.dangerBorder};`);
   lines.push(`  --aether-warning-fg: ${theme.warningFg};`);
+  lines.push(`  --aether-status-warning-fg-rgb: ${hexToRgbTriplet(theme.warningFg)};`);
   lines.push(`  --aether-warning-bg: ${theme.warningBg};`);
   lines.push(`  --aether-warning-border: ${theme.warningBorder};`);
   lines.push(`  --aether-success-fg: ${theme.successFg};`);
+  lines.push(`  --aether-status-success-fg-rgb: ${hexToRgbTriplet(theme.successFg)};`);
   lines.push(`  --aether-success-bg: ${theme.successBg};`);
   lines.push(`  --aether-success-border: ${theme.successBorder};`);
   lines.push(`  --aether-info-fg: ${theme.infoFg};`);
+  lines.push(`  --aether-status-info-fg-rgb: ${hexToRgbTriplet(theme.infoFg)};`);
   lines.push(`  --aether-info-bg: ${theme.infoBg};`);
   lines.push(`  --aether-info-border: ${theme.infoBorder};`);
   lines.push(`  --aether-private-fg: ${theme.privateFg};`);
+  lines.push(`  --aether-status-private-fg-rgb: ${hexToRgbTriplet(theme.privateFg)};`);
   lines.push(`  --aether-private-bg: ${theme.privateBg};`);
   lines.push(`  --aether-private-bg-hover: ${theme.privateBgHover};`);
   lines.push(`  --aether-private-bg-active: ${theme.privateBgActive};`);
@@ -141,6 +148,7 @@ function renderThemeBlock(spec, theme, tokens) {
     lines.push(`  --r-xl: ${tokens.radius.xl}px;`);
     lines.push(`  --r-2xl: ${tokens.radius['2xl']}px;`);
     lines.push(`  --r-pill: ${tokens.radius.pill}px;`);
+    lines.push(`  --z-chrome-overlay: ${tokens.zIndex.chromeOverlay};`);
     lines.push(`  --z-popover: ${tokens.zIndex.popover};`);
     lines.push(`  --z-modal: ${tokens.zIndex.modal};`);
     lines.push(`  --z-omnibox: ${tokens.zIndex.omnibox};`);
@@ -153,6 +161,7 @@ function renderThemeBlock(spec, theme, tokens) {
     lines.push('');
     lines.push('  /* Declarative Aether Mods (--mod-*) CSS variable hooks */');
     lines.push('  --mod-radius-scale: 1;');
+    lines.push('  --mod-radius: calc(var(--r-md, 8px) * var(--mod-radius-scale, 1));');
     lines.push('  --mod-tab-height: var(--aether-tab-h);');
     lines.push('  --mod-surface-tint: transparent;');
     lines.push('  --mod-border-width: 1px;');
@@ -241,6 +250,51 @@ function normalizeEol(text) {
   return text.replace(/\r\n/g, '\n');
 }
 
+const RUST_LAYOUT_CONST_MAP = [
+  ['islandCaptionHeight', 'ISLAND_CAPTION_HEIGHT'],
+  ['islandCompactCaptionHeight', 'ISLAND_COMPACT_CAPTION_HEIGHT'],
+  ['spatialCaptionHeight', 'SPATIAL_CAPTION_HEIGHT'],
+  ['classicTitlebarHeight', 'CLASSIC_TITLEBAR_HEIGHT'],
+  ['classicCompactTitlebarHeight', 'CLASSIC_COMPACT_TITLEBAR_HEIGHT'],
+  ['classicToolbarHeight', 'CLASSIC_TOOLBAR_HEIGHT'],
+  ['classicCompactToolbarHeight', 'CLASSIC_COMPACT_TOOLBAR_HEIGHT'],
+  ['verticalToolbarHeight', 'VERTICAL_TOOLBAR_HEIGHT'],
+  ['bookmarksBarHeight', 'BOOKMARKS_BAR_HEIGHT'],
+  ['windowControlWidth', 'WINDOW_CONTROL_WIDTH'],
+  ['verticalRailDefaultWidth', 'VERTICAL_RAIL_DEFAULT_WIDTH'],
+  ['verticalRailMinWidth', 'VERTICAL_RAIL_MIN_WIDTH'],
+  ['verticalRailMaxWidth', 'VERTICAL_RAIL_MAX_WIDTH'],
+  ['verticalRailCollapsedWidth', 'VERTICAL_RAIL_COLLAPSED_WIDTH'],
+  ['horizontalTabHeight', 'HORIZONTAL_TAB_HEIGHT'],
+  ['verticalTabHeight', 'VERTICAL_TAB_HEIGHT'],
+  ['splitDividerWidth', 'SPLIT_DIVIDER_WIDTH'],
+];
+
+function verifyRustLayoutConstants(tokens, stale) {
+  const shellLayoutRs = normalizeEol(fs.readFileSync(SHELL_LAYOUT_RS_PATH, 'utf8'));
+  const mappedKeys = new Set(RUST_LAYOUT_CONST_MAP.map(([k]) => k));
+  for (const key of Object.keys(tokens.layout)) {
+    if (!mappedKeys.has(key)) {
+      stale.push(`scripts/sync-design-tokens.mjs (unmapped design-tokens.json layout key: ${key})`);
+    }
+  }
+  for (const [tokenKey, rustConst] of RUST_LAYOUT_CONST_MAP) {
+    if (!(tokenKey in tokens.layout)) {
+      stale.push(`src/shared/design-tokens.json (missing layout key: ${tokenKey})`);
+      continue;
+    }
+    const re = new RegExp(`pub\\s+const\\s+${rustConst}\\s*:\\s*f32\\s*=\\s*([0-9]+(?:\\.[0-9]+)?)\\s*;`);
+    const match = shellLayoutRs.match(re);
+    if (!match) {
+      stale.push(`crates/aether-shell-native/src/layout/mod.rs (missing ${rustConst})`);
+    } else if (Number(match[1]) !== Number(tokens.layout[tokenKey])) {
+      stale.push(
+        `crates/aether-shell-native/src/layout/mod.rs (${rustConst}=${match[1]} != design-tokens.json ${tokenKey}=${tokens.layout[tokenKey]})`
+      );
+    }
+  }
+}
+
 function main() {
   const isCheck = process.argv.includes('--check');
   const tokens = JSON.parse(fs.readFileSync(TOKENS_PATH, 'utf8'));
@@ -271,22 +325,12 @@ function main() {
     const stale = [];
     if (currentCss !== expectedCss) stale.push('src/renderer/src/index.css');
     if (currentTs !== expectedTs) stale.push('src/shared/generatedTokens.ts');
-    const shellLayoutRs = normalizeEol(fs.readFileSync(SHELL_LAYOUT_RS_PATH, 'utf8'));
-    const compactTitlebarMatch = shellLayoutRs.match(
-      /pub\s+const\s+CLASSIC_COMPACT_TITLEBAR_HEIGHT\s*:\s*f32\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;/
-    );
-    if (!compactTitlebarMatch) {
-      stale.push('crates/aether-shell-native/src/layout/mod.rs (missing CLASSIC_COMPACT_TITLEBAR_HEIGHT)');
-    } else if (Number(compactTitlebarMatch[1]) !== Number(tokens.layout.classicCompactTitlebarHeight)) {
-      stale.push(
-        `crates/aether-shell-native/src/layout/mod.rs (CLASSIC_COMPACT_TITLEBAR_HEIGHT=${compactTitlebarMatch[1]} != design-tokens.json classicCompactTitlebarHeight=${tokens.layout.classicCompactTitlebarHeight})`
-      );
-    }
+    verifyRustLayoutConstants(tokens, stale);
     if (stale.length > 0) {
       console.error(`Design token artifacts are out of sync: ${stale.join(', ')}. Run \`pnpm run tokens:sync\`.`);
       process.exit(1);
     }
-    console.log('Design tokens are in sync.');
+    console.log(`Design tokens are in sync (${RUST_LAYOUT_CONST_MAP.length}/${RUST_LAYOUT_CONST_MAP.length} Rust layout constants verified).`);
     return;
   }
 

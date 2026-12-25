@@ -134,19 +134,23 @@ export function shiftHueHex(hex: string, degrees: number): string {
 
 /**
  * Guarantee >= minContrast (default 4.5:1 WCAG AA, 7.0:1 for AAA) for accent-colored text
- * against surfaceHex (and optionally elevatedHex so text on elevated cards/pills also passes).
+ * against surfaceHex (and optionally elevatedHex / tonalSurfaceHighestHex so text on raised
+ * cards, pills, and active surfaces also passes).
  */
 export function computeAccessibleAccentText(
   accentHex: string,
   darkPolarity: boolean,
   surfaceHex: string,
   minContrast = 4.5,
-  elevatedHex?: string
+  elevatedHex?: string,
+  tonalSurfaceHighestHex?: string
 ): string {
   const normalized = normalizeHexColor(accentHex) ?? '#2563eb';
   const meets = (candidate: string, threshold: number): boolean =>
     getContrastRatio(candidate, surfaceHex) >= threshold &&
-    (!elevatedHex || getContrastRatio(candidate, elevatedHex) >= threshold);
+    (!elevatedHex || getContrastRatio(candidate, elevatedHex) >= threshold) &&
+    (!tonalSurfaceHighestHex ||
+      getContrastRatio(candidate, tonalSurfaceHighestHex) >= threshold);
   if (meets(normalized, minContrast)) {
     return normalized;
   }
