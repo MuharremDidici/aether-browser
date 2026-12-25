@@ -381,13 +381,15 @@ jobs:
         shell: pwsh
         run: |
           function Find-Iscc {
-            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
-            if ($cmd) { return $cmd.Source }
             foreach ($candidate in @(
               "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
               "C:\Program Files\Inno Setup 6\ISCC.exe"
             )) {
               if (Test-Path $candidate) { return $candidate }
+            }
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd -and ($cmd.Source -notlike '*\Chocolatey\bin\*')) {
+              return $cmd.Source
             }
             return $null
           }
@@ -669,7 +671,8 @@ jobs:
             throw "SHA256SUMS.txt generation produced no entries"
           }
 
-          $hashLines | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+          $sumsPath = Join-Path (Resolve-Path "release-assets").Path "SHA256SUMS.txt"
+          [IO.File]::WriteAllText($sumsPath, (($hashLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
           $parsedLines = Get-Content "release-assets/SHA256SUMS.txt" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
           if (-not $parsedLines -or $parsedLines.Count -lt $exeFiles.Count) {
             throw "SHA256SUMS.txt entry count ($($parsedLines.Count)) is smaller than artifact count ($($exeFiles.Count))"
