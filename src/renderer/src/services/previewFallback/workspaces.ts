@@ -354,12 +354,35 @@ export function createWorkspacesDomain(state: PreviewFallbackState): PreviewWork
         state.emitWorkspaces();
         return { ok: true, locked: true };
       },
-      async unlock(workspaceId: string) {
-        state.workspaces = state.workspaces.map((w) =>
-          w.id === workspaceId ? { ...w, lockedByBiometric: false } : w
-        );
-        state.emitWorkspaces();
-        return { ok: true, locked: false };
+      async unlock(workspaceId: string, masterPassword?: string) {
+        const target = state.workspaces.find((w) => w.id === workspaceId);
+        if (!target) {
+          return { ok: false, locked: true, outcome: 'not-found' };
+        }
+        if (masterPassword !== undefined && masterPassword.length > 0) {
+          if (!state.vaultInitialized || !state.vaultMasterPassword) {
+            return { ok: false, locked: true, outcome: 'vault-password-unavailable' };
+          }
+          if (masterPassword !== state.vaultMasterPassword) {
+            return { ok: false, locked: true, outcome: 'invalid-password' };
+          }
+          state.workspaces = state.workspaces.map((w) =>
+            w.id === workspaceId ? { ...w, lockedByBiometric: false } : w
+          );
+          state.emitWorkspaces();
+          return { ok: true, locked: false, outcome: 'vault-password-fallback' };
+        }
+        if (state.vaultInitialized && state.vaultMasterPassword) {
+          return { ok: false, locked: true, outcome: 'unavailable' };
+        }
+        if (state.vaultHelloEnabled) {
+          state.workspaces = state.workspaces.map((w) =>
+            w.id === workspaceId ? { ...w, lockedByBiometric: false } : w
+          );
+          state.emitWorkspaces();
+          return { ok: true, locked: false, outcome: 'verified' };
+        }
+        return { ok: false, locked: true, outcome: 'unavailable' };
       },
     },
     splitView: {

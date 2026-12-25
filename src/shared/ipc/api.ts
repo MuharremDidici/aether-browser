@@ -84,7 +84,6 @@ export interface AetherAPI {
     reload(tabId: string, ignoreCache?: boolean): Promise<void>;
     stop(tabId: string): Promise<void>;
     setZoom(tabId: string, factor: number): Promise<number>;
-    setScrollY(tabId: string, scrollY: number): Promise<boolean>;
     hibernate(tabId: string): Promise<boolean>;
     wake(tabId: string): Promise<boolean>;
     hibernateInactive(): Promise<number>;
@@ -123,11 +122,6 @@ export interface AetherAPI {
       targetLang: string,
       options?: TranslateTextOptions
     ): Promise<TranslateTextResult>;
-    contextAction(
-      tabId: string,
-      action: string,
-      payload?: string
-    ): Promise<{ ok: boolean; path?: string }>;
     copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
     viewSource(tabId: string): Promise<void>;
     archiveToday?(olderThanHours?: number): Promise<number>;

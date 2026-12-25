@@ -10,6 +10,7 @@ import {
   type TranslateLanguageOption,
 } from '../i18n/types';
 import { getHostname } from './format';
+import { logIgnoredError } from './logIgnoredError';
 
 export const MAX_QUICK_TRANSLATE_CHARS = 5000;
 const MAX_RECENT_LANGS = 4;
@@ -17,7 +18,7 @@ const RECENT_LANGS_STORAGE_KEY = 'aether.translate.recentLangs';
 const PREFERRED_LANG_STORAGE_KEY = 'aether.translate.preferredLang';
 const BCP47_CODE_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$/;
 
-export function isSafeTranslateCode(code?: string | null): boolean {
+function isSafeTranslateCode(code?: string | null): boolean {
   if (!code) return false;
   const trimmed = code.trim();
   return trimmed === 'auto' || BCP47_CODE_RE.test(trimmed);
@@ -34,7 +35,8 @@ export function isTranslatableWebUrl(url?: string | null): boolean {
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
+  } catch (err) {
+    logIgnoredError('translate.isTranslatableWebUrl', err);
     return false;
   }
 }
@@ -51,7 +53,8 @@ export function normalizeTranslateUrlForMatch(url?: string | null): string {
     const parsed = new URL(trimmed);
     parsed.hash = '';
     return parsed.toString();
-  } catch {
+  } catch (err) {
+    logIgnoredError('translate.normalizeUrl', err);
     return trimmed.split('#')[0] ?? trimmed;
   }
 }
@@ -194,7 +197,8 @@ export function loadRecentTranslateLangs(): string[] {
       }
     }
     return result;
-  } catch {
+  } catch (err) {
+    logIgnoredError('translate.loadRecentLangs', err);
     return [];
   }
 }
@@ -211,8 +215,8 @@ export function recordRecentTranslateLang(code: string, skipPersist = false): st
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(RECENT_LANGS_STORAGE_KEY, JSON.stringify(next));
       }
-    } catch {
-      // ignore storage errors
+    } catch (err) {
+      logIgnoredError('translate.recordRecentLang', err);
     }
   }
   return next;
@@ -226,8 +230,8 @@ export function loadPreferredTranslateLang(fallbackLang: string): string {
         return getTranslateLanguageInfo(saved)?.code ?? saved.trim();
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    logIgnoredError('translate.loadPreferredLang', err);
   }
   return getTranslateLanguageInfo(fallbackLang)?.code ?? fallbackLang;
 }
@@ -240,8 +244,8 @@ export function savePreferredTranslateLang(code: string, skipPersist = false): v
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(PREFERRED_LANG_STORAGE_KEY, canonical);
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    logIgnoredError('translate.savePreferredLang', err);
   }
 }
 

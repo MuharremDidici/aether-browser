@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useMemo, useRef, useState } from 'react
 import type { AetherAPI } from '@shared/ipc';
 import type { SidebarAppState } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import type { LanguageCode } from '../../i18n/types';
 import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
@@ -54,7 +55,9 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
             setSidebarAppState(state);
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          logIgnoredError('SidebarAppProvider.loadFallback', err);
+        });
     },
   });
 
@@ -87,7 +90,8 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
         setSidebarAppState(next);
       }
       return next;
-    } catch {
+    } catch (err) {
+      logIgnoredError('SidebarAppProvider.close', err);
       return null;
     }
   }, [api]);
@@ -101,7 +105,8 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
           setSidebarAppState(next);
         }
         return next;
-      } catch {
+      } catch (err) {
+        logIgnoredError('SidebarAppProvider.resize', err);
         return null;
       }
     },

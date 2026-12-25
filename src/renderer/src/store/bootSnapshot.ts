@@ -1,5 +1,6 @@
 import type { AetherAPI } from '@shared/ipc';
 import type { BrowserSnapshot } from '@shared/types';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 let pendingBootSnapshot: {
   api: AetherAPI;
@@ -16,7 +17,8 @@ export function prefetchInitialSnapshot(api: AetherAPI): Promise<BrowserSnapshot
     return pendingBootSnapshot.promise;
   }
   const promise = api.app.getSnapshot();
-  promise.catch(() => {
+  promise.catch((err) => {
+    logIgnoredError('bootSnapshot.prefetch', err);
     if (pendingBootSnapshot?.promise === promise) {
       pendingBootSnapshot = null;
     }

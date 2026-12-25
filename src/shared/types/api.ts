@@ -292,6 +292,7 @@ export interface BrowserSnapshotBootstrap {
   sidebar?: SidebarAppState;
   vaultStatus?: VaultStatus;
   installedPwas?: PwaManifestSummary[];
+  tabFolders?: TabFolder[];
 }
 
 export interface BrowserSnapshot {

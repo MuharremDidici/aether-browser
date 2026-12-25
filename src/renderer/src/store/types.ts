@@ -238,6 +238,7 @@ export interface OverlayContextValue {
   registerDismissHandler?: (handler: () => void) => () => void;
   cutoutCacheVersion?: number;
   invalidateCutouts?: () => void;
+  isFullscreen?: boolean;
   glance?: GlanceState;
   openGlance?: (url: string, sourceTabId?: string | null) => Promise<void>;
   closeGlance?: () => Promise<void>;
@@ -269,6 +270,75 @@ export type OverlayCoreContextValue = Omit<
   | 'setAutofillState'
   | 'cutoutCacheVersion'
 >;
+
+export interface OverlayActionsContextValue {
+  setSidebarPanel: (panel: ExtendedSidebarPanel) => void;
+  toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
+  setVerticalTabsCollapsed: (collapsed: boolean) => void;
+  setGlassDrawerOpen: (open: boolean) => void;
+  setActivePopover: (popover: ActivePopover) => void;
+  focusOmnibox: () => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setFindBarOpen: (open: boolean) => void;
+  setClearDataModalOpen: (open: boolean) => void;
+  setZenMode: (zen: boolean) => void;
+  setVisualSwitcherOpen: (open: boolean) => void;
+  setQrModalOpen: (open: boolean) => void;
+  setRegionCaptureOpen: (open: boolean) => void;
+  setReaderContent: (content: ReaderModeContent | null) => void;
+  setTabContextMenu: (menu: TabContextMenuState | null) => void;
+  closeAllOverlays: (activeTabId?: string | null) => void;
+  registerDismissHandler: (handler: () => void) => () => void;
+  invalidateCutouts: () => void;
+  openGlance: (url: string, sourceTabId?: string | null) => Promise<void>;
+  closeGlance: () => Promise<void>;
+  promoteGlanceToTab: () => Promise<void>;
+  promoteGlanceToSplit: () => Promise<void>;
+}
+
+export interface PopoverStateContextValue {
+  activePopover: ActivePopover;
+  setActivePopover: (popover: ActivePopover) => void;
+}
+
+export interface FindBarStateContextValue {
+  findBarOpen: boolean;
+  setFindBarOpen: (open: boolean) => void;
+}
+
+export interface SidebarStateContextValue {
+  sidebarPanel: ExtendedSidebarPanel;
+  setSidebarPanel: (panel: ExtendedSidebarPanel) => void;
+  toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
+  verticalTabsCollapsed: boolean;
+  setVerticalTabsCollapsed: (collapsed: boolean) => void;
+  glassDrawerOpen: boolean;
+  setGlassDrawerOpen: (open: boolean) => void;
+}
+
+export interface GlanceStateContextValue {
+  glance: GlanceState;
+  openGlance: (url: string, sourceTabId?: string | null) => Promise<void>;
+  closeGlance: () => Promise<void>;
+  promoteGlanceToTab: () => Promise<void>;
+  promoteGlanceToSplit: () => Promise<void>;
+}
+
+export interface ModalOverlayStateContextValue {
+  commandPaletteOpen: boolean;
+  clearDataModalOpen: boolean;
+  zenMode: boolean;
+  visualSwitcherOpen: boolean;
+  qrModalOpen: boolean;
+  regionCaptureOpen: boolean;
+  readerContent: ReaderModeContent | null;
+  tabContextMenu: TabContextMenuState | null;
+  hasOverlay: boolean;
+}
+
+export interface FullscreenStateContextValue {
+  isFullscreen: boolean;
+}
 
 export interface OverlayInternalDispatch {
   setActivePopover: React.Dispatch<React.SetStateAction<ActivePopover>>;
@@ -313,6 +383,39 @@ export interface FindResultContextValue {
 
 export interface TranslateStatesContextValue {
   translateStates: Record<string, TranslateStatePayload>;
+}
+
+export interface TabsActionsContextValue {
+  retryBootstrap: () => void;
+  dismissCrashBanner: () => void;
+  openInternalPage: (page: string) => Promise<void>;
+  toggleReaderMode: () => Promise<void>;
+  closeTabsToRight: (tabId: string) => Promise<number>;
+}
+
+export interface ActiveTabContextValue {
+  activeTabId: string | null;
+  activeTab: Tab | null;
+}
+
+export interface TabsListContextValue {
+  ready: boolean;
+  tabs: Tab[];
+  workspaceTabs: Tab[];
+  visibleTabs: Tab[];
+  essentialsTabs: Tab[];
+  workspacePinnedTabs: Tab[];
+  todayTabs: Tab[];
+  tabFolders: TabFolder[];
+  tabStripScope: 'workspace' | 'unified';
+  lockedWorkspaceIds: string[];
+  tabGroups: TabGroup[];
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  activeWorkspace: Workspace | null;
+  splitView: SplitViewState;
+  uncleanShutdown: boolean;
+  bootstrapError: string | null;
 }
 
 export interface TabsCoreContextValue {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 import { startWindowDrag } from '../services/aetherClient';
 
-export const DEFAULT_DRAG_INTERACTIVE_SELECTOR =
+const DEFAULT_DRAG_INTERACTIVE_SELECTOR =
   'button, a, input, select, textarea, form, [role="button"], [role="tab"], [data-tab-id], [data-no-drag="true"], .app-no-drag';
 
 export interface UseWindowDragHandleOptions {

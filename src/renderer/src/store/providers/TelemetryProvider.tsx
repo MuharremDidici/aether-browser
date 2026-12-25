@@ -1,9 +1,10 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import { detectBrowserLanguage } from '@shared/constants';
 import type { SystemMetrics } from '@shared/types';
 import type { BlockedRequestEvent, ShieldStats } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import type { LanguageCode } from '../../i18n/types';
 import {
   DEFAULT_SHIELD_STATS,
@@ -56,10 +57,12 @@ function playFocusChime(): void {
     playTone(587.33, 0, 0.28);
     playTone(880.0, 0.16, 0.42);
     window.setTimeout(() => {
-      void ctx.close().catch(() => {});
+      void ctx.close().catch((err) => {
+        logIgnoredError('TelemetryProvider.closeAudioCtx', err);
+      });
     }, 900);
-  } catch {
-    // Ignore audio context restriction errors
+  } catch (err) {
+    logIgnoredError('TelemetryProvider.playFocusChime', err);
   }
 }
 
@@ -84,7 +87,9 @@ export const TelemetryProvider: React.FC<{
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastsRef = useRef<ToastItem[]>(toasts);
-  toastsRef.current = toasts;
+  useLayoutEffect(() => {
+    toastsRef.current = toasts;
+  }, [toasts]);
   const toastSeqRef = useRef(0);
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const shieldStatsPushedSeqRef = useRef(0);
@@ -133,9 +138,11 @@ export const TelemetryProvider: React.FC<{
     toastTimersRef.current.set(id, timer);
   }, []);
 
-  if (toastRef) {
-    toastRef.current = showToast;
-  }
+  useLayoutEffect(() => {
+    if (toastRef) {
+      toastRef.current = showToast;
+    }
+  }, [toastRef, showToast]);
 
   useEffect(() => {
     const timers = toastTimersRef.current;
@@ -194,8 +201,8 @@ export const TelemetryProvider: React.FC<{
             playFocusChime();
           }
         }
-      } catch {
-        // Ignore storage errors
+      } catch (err) {
+        logIgnoredError('TelemetryProvider.persistFocusCount', err);
       }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(

@@ -417,7 +417,7 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
             activeExpeditionId: id,
           })
         );
-        return { ok: true, expedition };
+        return { ok: true, expedition, canvas, expeditions: [...state.workExpeditions] };
       },
       async workExpeditionCancel(id: string) {
         const idx = state.workExpeditions.findIndex((e) => e.id === id);

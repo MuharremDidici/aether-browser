@@ -1,3 +1,5 @@
+import { logIgnoredError } from './logIgnoredError';
+
 export interface QuickNoteItem {
   id: string;
   title: string;
@@ -68,8 +70,8 @@ export function parseNotesPayload(raw: string): NotesStateV2 {
         const empty = createEmptyNote('note-1');
         return { notes: [empty], activeId: empty.id };
       }
-    } catch {
-      // fall through to legacy plain-text migration
+    } catch (err) {
+      logIgnoredError('notesUtils.parseLegacyMigration', err);
     }
   }
 

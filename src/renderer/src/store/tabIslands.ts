@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { Tab, TabFolder, Workspace } from '@shared/types';
 import { isInternalUrl } from '../utils/format';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 const UNGROUPED_ISLANDS_STORAGE_KEY = 'aether.ungroupedIslands';
 const ISLAND_PALETTE = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6'];
@@ -26,7 +27,8 @@ function loadUngroupedDomains(): string[] {
             typeof item === 'string' && item.length > 0 && !isEphemeralIslandId(item)
         )
       : [];
-  } catch {
+  } catch (err) {
+    logIgnoredError('tabIslands.loadUngrouped', err);
     return [];
   }
 }
@@ -36,8 +38,8 @@ function saveUngroupedDomains(domains: string[]): void {
     if (typeof localStorage === 'undefined') return;
     const persistent = domains.filter((d) => !isEphemeralIslandId(d));
     localStorage.setItem(UNGROUPED_ISLANDS_STORAGE_KEY, JSON.stringify(persistent));
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    logIgnoredError('tabIslands.saveUngrouped', err);
   }
 }
 
@@ -54,15 +56,30 @@ function emit(): void {
   }
 }
 
-export function subscribeTabIslands(listener: () => void): () => void {
+function subscribeTabIslands(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 }
 
-export function getTabIslandsSnapshot(): TabIslandState {
+function getTabIslandsSnapshot(): TabIslandState {
   return state;
+}
+
+export function resetTabIslandsForTests(): void {
+  state = {
+    ungroupedDomains: [],
+    collapsedDomains: {},
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(UNGROUPED_ISLANDS_STORAGE_KEY);
+    }
+  } catch (err) {
+    logIgnoredError('tabIslands.resetForTests', err);
+  }
+  emit();
 }
 
 export function ungroupIslandDomain(domain: string): void {
@@ -167,7 +184,8 @@ export function getTabIslandKey(
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         key = parsed.hostname.replace(/^www\./i, '');
       }
-    } catch {
+    } catch (err) {
+      logIgnoredError('tabIslands.parseUrl', err);
       key = '';
     }
   }

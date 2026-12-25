@@ -45,6 +45,9 @@ import type {
   TabFolder,
   TabGroup,
   TabMetricsDeltaMap,
+  VaultApiSecretSummary,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   VoiceSessionState,
   VoiceTranscriptPayload,
   WindowState,
@@ -103,6 +106,15 @@ export {
 } from './helpers';
 
 export type PreviewSyncStatus = SyncStatus & { byocPath?: string };
+
+export interface StoredPreviewSshKey extends VaultSshKeySummary {
+  privateKey?: string;
+}
+
+export interface StoredPreviewApiSecret extends VaultApiSecretSummary {
+  value: string;
+  notes?: string;
+}
 
 export interface ActiveAiStreamEntry {
   timer: ReturnType<typeof setTimeout> | null;
@@ -206,6 +218,9 @@ export interface PreviewFallbackState {
   vaultEntries: VaultEntry[];
   vaultCards: VaultCard[];
   vaultAddresses: VaultAddress[];
+  vaultPasskeys: Map<string, VaultPasskeySummary>;
+  vaultSshKeys: Map<string, StoredPreviewSshKey>;
+  vaultApiSecrets: Map<string, StoredPreviewApiSecret>;
   extensionsList: InstalledExtension[];
   profilesManifest: ProfilesManifest;
   sidebarAppState: SidebarAppState;
@@ -515,6 +530,9 @@ export function createInitialPreviewState(): PreviewFallbackState {
     vaultEntries: [],
     vaultCards: [],
     vaultAddresses: [],
+    vaultPasskeys: new Map(),
+    vaultSshKeys: new Map(),
+    vaultApiSecrets: new Map(),
     extensionsList: [],
     profilesManifest: {
       activeProfileId: 'default',
@@ -615,7 +633,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
       requireVerifyOnReveal: state.vaultRequireVerifyOnReveal,
       cardsCount: state.vaultCards.length,
       addressesCount: state.vaultAddresses.length,
-      passkeysCount: 0,
+      passkeysCount: state.vaultPasskeys.size,
       notesCount: state.vaultEntries.filter((e) => e.category === 'note').length,
     }),
     emitVaultStatus: () => {

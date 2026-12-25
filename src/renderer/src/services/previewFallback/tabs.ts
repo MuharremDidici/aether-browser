@@ -21,6 +21,8 @@ export type PreviewTabsDomain = Required<
   Pick<AetherAPI, 'window' | 'tabs' | 'folders' | 'zoom' | 'screenshot'>
 >;
 
+const MAX_CLOSED_TABS = 30;
+
 export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain {
   const tabsApi: AetherAPI['tabs'] = {
     async create(options?: CreateTabOptions) {
@@ -75,7 +77,7 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
             closedAt: Date.now(),
           },
           ...state.closedTabs,
-        ].slice(0, 30);
+        ].slice(0, MAX_CLOSED_TABS);
       }
       state.tabs = state.tabs.filter((t) => t.id !== tabId);
       if (state.activeTabId === tabId) {
@@ -119,7 +121,7 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
 
       if (toCloseIds.size === 0) return 0;
       if (newlyClosed.length > 0) {
-        state.closedTabs = [...newlyClosed.reverse(), ...state.closedTabs].slice(0, 30);
+        state.closedTabs = [...newlyClosed.reverse(), ...state.closedTabs].slice(0, MAX_CLOSED_TABS);
       }
       state.tabs = state.tabs.filter((t) => !toCloseIds.has(t.id));
       if (state.activeTabId && toCloseIds.has(state.activeTabId)) {
@@ -144,7 +146,7 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
           closedAt: Date.now(),
         }));
       if (newlyClosed.length > 0) {
-        state.closedTabs = [...newlyClosed.reverse(), ...state.closedTabs].slice(0, 30);
+        state.closedTabs = [...newlyClosed.reverse(), ...state.closedTabs].slice(0, MAX_CLOSED_TABS);
       }
       const closedSet = new Set(closed.map((t) => t.id));
       state.tabs = state.tabs.filter((t) => !closedSet.has(t.id));
@@ -289,12 +291,6 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
       state.emitTabs();
       return factor;
     },
-    async setScrollY(tabId: string, scrollY: number) {
-      const exists = state.tabs.some((t) => t.id === tabId);
-      if (!exists) return false;
-      state.tabs = state.tabs.map((t) => (t.id === tabId ? { ...t, scrollY } : t));
-      return true;
-    },
     async hibernate(tabId: string) {
       state.tabs = state.tabs.map((t) =>
         t.id === tabId ? { ...t, isHibernated: true, memoryKB: 2, cpuPercent: 0 } : t
@@ -393,22 +389,6 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
         cached: false,
       };
     },
-    async contextAction(_tabId: string, action: string, payload?: string) {
-      if (
-        action === 'copy-text' &&
-        payload &&
-        typeof navigator !== 'undefined' &&
-        navigator.clipboard?.writeText
-      ) {
-        try {
-          await navigator.clipboard.writeText(payload);
-          return { ok: true };
-        } catch {
-          return { ok: false };
-        }
-      }
-      return { ok: false };
-    },
     async copyCleanUrl(_tabId: string, fallbackUrl = '') {
       const clean = stripTrackingParamsLocal(fallbackUrl);
       if (!clean) return '';
@@ -450,7 +430,7 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
             closedAt: Date.now(),
           })),
         ...state.closedTabs,
-      ].slice(0, 50);
+      ].slice(0, MAX_CLOSED_TABS);
       state.tabs = state.tabs.filter((t) => !archiveIds.has(t.id));
       state.emitTabs();
       return toArchive.length;

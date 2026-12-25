@@ -3,6 +3,7 @@ import { INTERNAL_NEW_TAB_URL, SEARCH_ENGINES } from '@shared/constants';
 import type { BrowserSettings } from '@shared/types';
 import type { TunnelConfig, TunnelMode } from '@shared/security-types';
 import { getHostname, hasUnsafeUrlScheme, isSafeNavigationUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 
 export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
 export const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
@@ -10,9 +11,7 @@ export const READING_LIST_KEY = 'aether.readingList';
 export const NOTES_KEY = 'aether.quickNotes';
 
 export function logPreviewDebug(scope: string, err: unknown): void {
-  if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
-    console.debug('[previewFallback]', scope, err);
-  }
+  logIgnoredError(`previewFallback.${scope}`, err);
 }
 
 export function readStorageJson<T>(key: string, fallback: T): T {

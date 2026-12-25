@@ -41,7 +41,6 @@ import type {
 import { hasUnsafeUrlScheme } from '../../utils/format';
 import {
   logTransportDebug,
-  normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
   normalizeScreenshotResult,
@@ -132,10 +131,6 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
       stop: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP, tabId),
       setZoom: (tabId: string, factor: number) =>
         invoke<number>(IPC_INVOKE.TAB_SET_ZOOM, tabId, factor),
-      setScrollY: async (tabId: string, scrollY: number) => {
-        const raw = await invoke<unknown>(IPC_INVOKE.TAB_SET_SCROLL_Y, tabId, scrollY);
-        return Boolean(raw);
-      },
       hibernate: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_HIBERNATE, tabId),
       wake: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_WAKE, tabId),
       hibernateInactive: () => invoke<number>(IPC_INVOKE.TAB_HIBERNATE_INACTIVE),
@@ -302,14 +297,6 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
           };
         }
         return { ok: false, errorCode: 'parse-error' as TranslateErrorCode };
-      },
-      contextAction: async (tabId: string, action: string, payload?: string) => {
-        const raw = await invoke<unknown>(IPC_INVOKE.TAB_CONTEXT_ACTION, {
-          tabId,
-          action,
-          payload,
-        });
-        return normalizeContextActionResult(raw);
       },
       copyCleanUrl: async (tabId: string, fallbackUrl = '') => {
         let fallbackClean = '';

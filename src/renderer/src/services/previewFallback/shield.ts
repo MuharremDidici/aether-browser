@@ -233,6 +233,19 @@ export function createShieldDomain(state: PreviewFallbackState): PreviewShieldDo
           state.downloads =
             cutoff === null ? [] : state.downloads.filter((d) => d.startedAt < cutoff);
         }
+        if (options.cookies) {
+          state.permissions =
+            cutoff === null ? [] : state.permissions.filter((p) => p.updatedAt < cutoff);
+        }
+        if (options.cache) {
+          state.zoomByOrigin.clear();
+        }
+        if (options.localStorage || options.storage) {
+          state.boostsMap = {};
+          state.readingList = [];
+          state.notesText = '';
+          state.sessions = [];
+        }
         if (options.closedTabs) state.closedTabs = [];
       },
       async clearSiteData(_origin: string) {
@@ -254,12 +267,14 @@ export function createShieldDomain(state: PreviewFallbackState): PreviewShieldDo
           httpsOnly: state.shieldConfig.httpsOnly,
           antiFingerprint: state.shieldConfig.antiFingerprint,
           shieldEnabled: state.shieldConfig.enabled,
+          smartscreenEnabled: Boolean(state.shieldConfig.smartscreenEnabled),
+          strictTrackingPrevention: Boolean(state.shieldConfig.strictTrackingPrevention),
+          strictOriginIsolation: Boolean(state.shieldConfig.strictOriginIsolation),
+          ed25519KeyConfigured: false,
+          authenticodeSigned: false,
+          helloHardwareBacked: false,
           vaultStatus: {
-            initialized: state.vaultInitialized,
-            unlocked: state.vaultUnlocked,
-            entryCount: state.vaultEntries.length,
-            usesSafeStorage: false,
-            autoLockMinutes: state.vaultAutoLockMinutes,
+            ...state.getVaultStatusSnapshot(),
             failedAttempts: 0,
             lockedUntil: null,
           },

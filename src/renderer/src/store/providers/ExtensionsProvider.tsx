@@ -1,9 +1,10 @@
 import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { ExtensionInstallResult, InstalledExtension } from '@shared/types';
+import type { ExtensionInstallResult, ExtensionsManifest, InstalledExtension } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useDeferredBootstrap } from './useDeferredBootstrap';
+import { logIgnoredError } from '../../utils/logIgnoredError';
+import { useVersionedManifest } from './useVersionedManifest';
 import {
   ExtensionsContext,
   SettingsDispatchContext,
@@ -25,77 +26,36 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const [extensions, setExtensions] = useState<InstalledExtension[]>([]);
   const [extensionsLoading, setExtensionsLoading] = useState(false);
-  const listSeqRef = useRef(0);
-  const mutSeqRef = useRef(0);
-  const loadingSeqRef = useRef(0);
 
-  const mountedRef = useDeferredBootstrap({
+  const applyManifest = useCallback((manifest: ExtensionsManifest) => {
+    setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+  }, []);
+
+  const fetchManifest = useCallback(() => api.extensions.list(), [api]);
+
+  const { runRefresh, beginMutation } = useVersionedManifest<ExtensionsManifest>({
     api,
     hasExplicitApiProp: Boolean(apiProp),
-    subscribe: () =>
-      api.on.extensionsUpdated((manifest) => {
-        mutSeqRef.current += 1;
-        listSeqRef.current += 1;
-        setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
-      }),
-    canHydrate: () => listSeqRef.current === 0 && mutSeqRef.current === 0,
-    hydrateFromSnapshot: (snapshot) => {
-      const bootExt = snapshot?.bootstrap?.extensions;
-      if (!bootExt) return false;
-      setExtensions(Array.isArray(bootExt.extensions) ? bootExt.extensions : []);
-      return true;
-    },
-    loadFallback: () => {
-      const startListSeq = listSeqRef.current;
-      const startMutSeq = mutSeqRef.current;
-      api.extensions
-        .list()
-        .then((manifest) => {
-          if (
-            mountedRef.current &&
-            listSeqRef.current === startListSeq &&
-            mutSeqRef.current === startMutSeq
-          ) {
-            setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
-          }
-        })
-        .catch(() => {});
-    },
+    scope: 'ExtensionsProvider',
+    subscribe: (applyPush) => api.on.extensionsUpdated(applyPush),
+    extractFromSnapshot: (snapshot) => snapshot?.bootstrap?.extensions,
+    fetchManifest,
+    onApply: applyManifest,
+    onLoadingChange: setExtensionsLoading,
   });
 
   const refreshExtensions = useCallback(async (): Promise<InstalledExtension[]> => {
-    const reqListSeq = ++listSeqRef.current;
-    const startMutSeq = mutSeqRef.current;
-    const loadSeq = ++loadingSeqRef.current;
-    setExtensionsLoading(true);
-    try {
-      const manifest = await api.extensions.list();
-      const list = Array.isArray(manifest?.extensions) ? manifest.extensions : [];
-      if (
-        mountedRef.current &&
-        listSeqRef.current === reqListSeq &&
-        mutSeqRef.current === startMutSeq
-      ) {
-        setExtensions(list);
-      }
-      return list;
-    } catch {
-      return [];
-    } finally {
-      if (mountedRef.current && loadingSeqRef.current === loadSeq) {
-        setExtensionsLoading(false);
-      }
-    }
-  }, [api]);
+    const manifest = await runRefresh();
+    return Array.isArray(manifest?.extensions) ? manifest.extensions : [];
+  }, [runRefresh]);
 
   const installUnpackedExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const res = await api.extensions.installUnpacked(path);
-        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
+        if (res?.manifest) {
+          mut.commit(res.manifest);
         }
         return res;
       } catch (err) {
@@ -107,17 +67,16 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const installArchiveExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const res = await api.extensions.installArchive(path);
-        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
+        if (res?.manifest) {
+          mut.commit(res.manifest);
         }
         return res;
       } catch (err) {
@@ -129,43 +88,39 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const toggleExtension = useCallback(
     async (id: string, enabled: boolean): Promise<boolean> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const manifest = await api.extensions.toggle(id, enabled);
-        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
-        }
+        mut.commit(manifest);
         return true;
-      } catch {
+      } catch (err) {
+        logIgnoredError('ExtensionsProvider.toggle', err);
         telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
         return false;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const removeExtension = useCallback(
     async (id: string): Promise<boolean> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const manifest = await api.extensions.remove(id);
-        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
-        }
+        mut.commit(manifest);
         return true;
-      } catch {
+      } catch (err) {
+        logIgnoredError('ExtensionsProvider.remove', err);
         telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
         return false;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const value = useMemo<ExtensionsContextValue>(
