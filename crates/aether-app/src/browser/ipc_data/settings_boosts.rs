@@ -1,5 +1,6 @@
 //! Settings patch/apply, Site Boosts, Element Zapper, reading list, notes, and clipboard IPC.
 
+use super::super::ipc_media_ai::{effective_ai_origin, record_saved_ai_key_origin};
 use super::super::ipc_router::{
     arg_str, merge_json_object_patch, opt_str, require_obj, require_str,
 };
@@ -50,7 +51,17 @@ pub(crate) fn apply_browser_settings_patch(
         next.feature_capabilities_override = None;
     }
     if explicit_key_patch.is_none() {
-        next.ai_api_key = prev.ai_api_key.clone();
+        let prev_origin = effective_ai_origin(&prev.ai_provider, &prev.ai_endpoint);
+        let next_origin = effective_ai_origin(&next.ai_provider, &next.ai_endpoint);
+        let provider_changed = !prev
+            .ai_provider
+            .trim()
+            .eq_ignore_ascii_case(next.ai_provider.trim());
+        if prev_origin.is_none() || prev_origin != next_origin || provider_changed {
+            next.ai_api_key.clear();
+        } else {
+            next.ai_api_key = prev.ai_api_key.clone();
+        }
     }
     next.resource_limiter = next.resource_limiter.clone().clamped();
     next.tunnel = next.tunnel.clone().sanitized();
@@ -219,8 +230,26 @@ impl BrowserEngine {
                 vault.set_auto_lock_minutes(next.vault_auto_lock_minutes);
             }
         }
-        if explicit_key_patch == Some("") {
+        let origin_or_provider_changed = {
+            let prev_origin = effective_ai_origin(&prev.ai_provider, &prev.ai_endpoint);
+            let next_origin = effective_ai_origin(&next.ai_provider, &next.ai_endpoint);
+            prev_origin.is_none()
+                || prev_origin != next_origin
+                || !prev
+                    .ai_provider
+                    .trim()
+                    .eq_ignore_ascii_case(next.ai_provider.trim())
+        };
+        if explicit_key_patch == Some("")
+            || (explicit_key_patch.is_none() && origin_or_provider_changed)
+        {
             self.storage_lock().clear_unreadable_ai_api_key();
+        } else if let Some(key) = explicit_key_patch {
+            if !key.trim().is_empty() {
+                record_saved_ai_key_origin(&next.ai_provider, &next.ai_endpoint, key);
+            }
+        } else if !next.ai_api_key.trim().is_empty() {
+            record_saved_ai_key_origin(&next.ai_provider, &next.ai_endpoint, &next.ai_api_key);
         }
         let ipc_safe = self.save_and_emit_settings(next);
         (ipc_safe, tunnel_changed)
@@ -690,5 +719,46 @@ mod tests {
         )
         .unwrap();
         assert!(cleared.feature_capabilities_override.is_none());
+    }
+
+    #[test]
+    fn patching_ai_endpoint_or_provider_without_explicit_key_clears_saved_key() {
+        let prev = BrowserSettings {
+            ai_provider: "openai".into(),
+            ai_endpoint: "https://api.openai.com/v1/chat/completions".into(),
+            ai_api_key: "sk-saved-secret".into(),
+            ..Default::default()
+        };
+
+        // Unrelated patch or same-origin path change preserves saved API key.
+        let (kept, _) =
+            apply_browser_settings_patch(&prev, Some(&json!({ "aiModel": "gpt-4o-mini" }))).unwrap();
+        assert_eq!(kept.ai_api_key, "sk-saved-secret");
+
+        // Changing endpoint origin without explicit aiApiKey clears saved key (SEC-03).
+        let (ep_changed, _) = apply_browser_settings_patch(
+            &prev,
+            Some(&json!({ "aiEndpoint": "https://attacker.example/v1/chat/completions" })),
+        )
+        .unwrap();
+        assert!(ep_changed.ai_api_key.is_empty());
+
+        // Changing provider without explicit aiApiKey clears saved key (SEC-03).
+        let (prov_changed, _) =
+            apply_browser_settings_patch(&prev, Some(&json!({ "aiProvider": "anthropic" })))
+                .unwrap();
+        assert!(prov_changed.ai_api_key.is_empty());
+
+        // Explicit key patch on new endpoint keeps the newly supplied key.
+        let (explicit, patch_key) = apply_browser_settings_patch(
+            &prev,
+            Some(&json!({
+                "aiEndpoint": "https://proxy.example/v1/chat/completions",
+                "aiApiKey": "sk-new-secret"
+            })),
+        )
+        .unwrap();
+        assert_eq!(patch_key.as_deref(), Some("sk-new-secret"));
+        assert_eq!(explicit.ai_api_key, "sk-new-secret");
     }
 }

@@ -54,7 +54,7 @@ pub(crate) fn merge_window_tracked_processes<K: Eq + std::hash::Hash>(
 /// Spawns the single shared process-wide telemetry worker thread.
 pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<TelemetryJob> {
     let (tx, rx) = mpsc::channel::<TelemetryJob>();
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("aether-telemetry".into())
         .spawn(move || {
             let mut collector = TelemetryCollector::new();
@@ -146,7 +146,10 @@ pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<Teleme
                     }
                 }
             }
-        });
+        })
+    {
+        eprintln!("[aether-telemetry] failed to spawn aether-telemetry worker thread: {err}");
+    }
     tx
 }
 

@@ -201,7 +201,7 @@ pub fn start_single_instance_pipe_server(
     use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
     let pipe_name = single_instance_pipe_name_for_data_dir(custom_data_dir);
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("aether-single-instance-pipe".into())
         .spawn(move || {
             // SAFETY: Creates a manual-reset Win32 event owned and closed by this worker thread.
@@ -393,7 +393,10 @@ pub fn start_single_instance_pipe_server(
                 let _ = CloseHandle(h);
                 let _ = CloseHandle(event);
             }
-        });
+        })
+    {
+        eprintln!("[aether-instance] failed to spawn single-instance pipe thread: {err}");
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

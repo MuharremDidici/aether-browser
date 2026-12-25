@@ -291,7 +291,7 @@ pub(super) fn schedule_window_reveal_fallback(
     static REVEAL_TX: OnceLock<Mutex<mpsc::Sender<RevealEntry>>> = OnceLock::new();
     let tx = REVEAL_TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<RevealEntry>();
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("aether-reveal-timer".into())
             .spawn(move || {
                 let mut pending: Vec<RevealEntry> = Vec::new();
@@ -323,7 +323,10 @@ pub(super) fn schedule_window_reveal_fallback(
                     }
                     pending = remaining;
                 }
-            });
+            })
+        {
+            eprintln!("[aether-window] failed to spawn aether-reveal-timer thread: {err}");
+        }
         Mutex::new(tx)
     });
     let due = Instant::now() + Duration::from_millis(50);

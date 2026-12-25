@@ -183,12 +183,19 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                 match classify_bridge_message_auth(&val, &expected_token, &expected_zapper_token) {
                     BridgeMessageAuth::Rejected => return Ok(()),
                     BridgeMessageAuth::ZapperOnly => {
-                        if let Some((selector, stopped)) = parse_zapper_bridge_message(&val) {
-                            let _ = proxy.send_event(UserEvent::ZapperElementSelected {
-                                tab_id: tab_id_msg.clone(),
-                                selector,
-                                stopped,
-                            });
+                        let top_url = current_top_url
+                            .lock()
+                            .ok()
+                            .map(|s| s.clone())
+                            .unwrap_or_default();
+                        if verify_webmessage_origin(&source_url, &top_url).is_some() {
+                            if let Some((selector, stopped)) = parse_zapper_bridge_message(&val) {
+                                let _ = proxy.send_event(UserEvent::ZapperElementSelected {
+                                    tab_id: tab_id_msg.clone(),
+                                    selector,
+                                    stopped,
+                                });
+                            }
                         }
                         return Ok(());
                     }

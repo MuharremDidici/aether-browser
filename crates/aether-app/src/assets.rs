@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(RustEmbed)]
 #[folder = "../../out/renderer"]
+#[exclude = "*.map"]
+#[exclude = "**/*.map"]
 pub struct RendererAssets;
 
 const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; form-action 'none';";
@@ -533,6 +535,16 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
     }
 
     let is_asset_request = lookup.starts_with("assets/");
+    if lookup.to_ascii_lowercase().ends_with(".map") {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", CHROME_CSP)
+            .body(std::borrow::Cow::Borrowed(b"Asset not found" as &[u8]))
+            .unwrap_or_else(|_| internal_error_response());
+    }
     let (asset, mime, found_in_bundle) = match RendererAssets::get(&lookup) {
         Some(file) => {
             let m = mime_guess::from_path(&lookup)
@@ -711,6 +723,19 @@ mod tests {
             .filter(|p| p.starts_with("assets/"))
             .map(|p| p.into_owned())
             .collect();
+        // SEC-REG-01: source maps must never be embedded or served via `aether-chrome://`.
+        assert!(
+            !hashed_assets.iter().any(|p| p.ends_with(".map")),
+            "Source map files must be excluded from RendererAssets: {:?}",
+            hashed_assets
+                .iter()
+                .filter(|p| p.ends_with(".map"))
+                .collect::<Vec<_>>()
+        );
+        assert!(RendererAssets::get("assets/index-fake1234.js.map").is_none());
+        let map_resp =
+            handle_aether_protocol("aether-chrome://localhost/assets/index-fake1234.js.map");
+        assert_eq!(map_resp.status(), StatusCode::NOT_FOUND);
         // When running cargo test before `pnpm build:renderer`, `build.rs` creates only a
         // placeholder `out/renderer/index.html` without `assets/*` bundles; verify embedded
         // hashed bundles whenever present.

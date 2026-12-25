@@ -3,7 +3,7 @@
 use super::{Rgba8, ThemeModifiers, ThemePreset};
 use serde::{Deserialize, Serialize};
 
-/// Resolved native chrome shell color and motion/surface tokens (used by `aether-chrome-gpui`).
+/// Resolved native chrome shell color and motion/surface tokens (used by `aether-shell-native`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ShellThemeTokens {
     pub preset: ThemePreset,

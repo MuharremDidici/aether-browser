@@ -190,11 +190,12 @@ fn shared_tab_storage_layout_preserves_v268_and_v300_profiles_non_destructively(
 #[test]
 fn direct_and_tunneled_env_args_separate_quic_and_proxy_routing() {
     let cfg = ShieldConfig::default();
-    let direct = build_direct_env_args(&cfg, true, Some("--enable-logging"));
+    let direct = build_direct_env_args(&cfg, true, Some("--lang=en-US --enable-logging"));
     assert!(direct.contains("--enable-quic"));
     assert!(!direct.contains("--proxy-server="));
     assert!(!direct.contains("--disable-quic"));
-    assert!(direct.contains("--enable-logging"));
+    assert!(direct.contains("--lang=en-US"));
+    assert!(!direct.contains("--enable-logging"));
 
     // Fail-closed when proxy_port == 0 for tunneled env
     assert!(build_tunneled_env_args(&cfg, true, 0, None).is_err());

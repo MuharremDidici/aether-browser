@@ -454,6 +454,13 @@ impl BrowserEngine {
             self.cancel_page_translation(&tab_id, false, false);
             return;
         };
+        if let Some(block) = self.translation_privacy_block(Some(&tab_id), Some(&tab_url)) {
+            eprintln!(
+                "[aether-translate] aborting extracted page translation for tab '{tab_id}' due to privacy guard ({block:?})"
+            );
+            self.cancel_page_translation(&tab_id, false, false);
+            return;
+        }
         let forgetful_domains = self
             .storage_lock()
             .settings_ref()

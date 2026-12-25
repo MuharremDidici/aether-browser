@@ -150,10 +150,8 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "tab.reopen"
             | "tab.hibernateAll"
             | "nav.focusOmnibox"
-            | "nav.focus-omnibox"
             | "nav.focusSearch"
             | "view.commandPalette"
-            | "ui.command-palette"
             | "ui.toggle-zen-mode"
             | "tools.findInPage"
             | "tools.globalLauncher"
@@ -167,7 +165,6 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "tools.history"
             | "tools.downloads"
             | "tools.screenshot"
-            | "security.shieldPopover"
             | "view.readerMode"
             | "view.sidebar"
             | "view.splitView"
@@ -249,6 +246,9 @@ mod tests {
             "app.history",
             "app.downloads",
             "tab.find",
+            "nav.focus-omnibox",
+            "ui.command-palette",
+            "security.shieldPopover",
         ] {
             assert!(!shortcut_requires_chrome_focus(removed));
         }

@@ -292,8 +292,8 @@ where
 
 #[cfg(target_os = "windows")]
 pub(crate) struct CurrentUserPipeSecurity {
-    _user_buf: Box<[u8]>,
-    _acl_buf: Box<[u8]>,
+    _user_buf: Box<[usize]>,
+    _acl_buf: Box<[usize]>,
     pub(crate) sd: Box<windows::Win32::Security::SECURITY_DESCRIPTOR>,
     pub(crate) sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
 }
@@ -341,7 +341,8 @@ pub(crate) fn current_user_sid_string() -> Option<String> {
             let _ = CloseHandle(token);
             return None;
         }
-        let mut user_buf = vec![0u8; needed as usize];
+        let user_words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut user_buf = vec![0usize; user_words];
         let ok = GetTokenInformation(
             token,
             TokenUser,
@@ -394,7 +395,8 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
             let _ = CloseHandle(token);
             return None;
         }
-        let mut user_buf = vec![0u8; needed as usize];
+        let user_words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut user_buf = vec![0usize; user_words];
         if GetTokenInformation(
             token,
             TokenUser,
@@ -424,7 +426,8 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
             + sid_len
             + 3)
             & !3usize;
-        let mut acl_buf = vec![0u8; acl_size].into_boxed_slice();
+        let acl_words = acl_size.div_ceil(std::mem::size_of::<usize>());
+        let mut acl_buf = vec![0usize; acl_words].into_boxed_slice();
         let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
         if InitializeAcl(acl_ptr, acl_size as u32, ACL_REVISION).is_err() {
             return None;

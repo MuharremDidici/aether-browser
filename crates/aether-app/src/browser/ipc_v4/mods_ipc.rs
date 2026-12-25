@@ -90,11 +90,34 @@ impl BrowserEngine {
             {
                 return Err(format!("Invalid Aether Mod token value for '{key}'"));
             }
-            // Enforce CSS safety sanitizer across every token declaration.
+            // Enforce CSS safety sanitizer across every token declaration and store sanitized output.
             let decl_css = format!(":root {{ {key}: {val}; }}");
-            sanitize_boost_css_dual(&decl_css)
+            let sanitized_decl = sanitize_boost_css_dual(&decl_css)
                 .map_err(|e| format!("Aether Mod token '{key}' rejected by CSS sanitizer: {e}"))?;
-            sanitized_tokens.insert(key, val);
+            let sanitized_val = sanitized_decl
+                .trim()
+                .strip_prefix(":root")
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix('{'))
+                .and_then(|s| s.strip_suffix('}'))
+                .map(|s| s.trim().trim_end_matches(';').trim())
+                .and_then(|s| s.strip_prefix(key.as_str()))
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix(':'))
+                .map(|s| s.trim().to_string())
+                .ok_or_else(|| format!("Aether Mod token '{key}' failed sanitizer normalization"))?;
+            if sanitized_val.is_empty() && !val.is_empty() {
+                return Err(format!(
+                    "Aether Mod token '{key}' stripped to empty by CSS sanitizer"
+                ));
+            }
+            if sanitized_val.len() > MAX_MOD_TOKEN_VAL_LEN
+                || sanitized_val.chars().any(char::is_control)
+                || sanitized_val.contains([';', '{', '}', '<', '>'])
+            {
+                return Err(format!("Invalid sanitized Aether Mod token value for '{key}'"));
+            }
+            sanitized_tokens.insert(key, sanitized_val);
         }
         mod_manifest.tokens = sanitized_tokens;
         let mut settings = self.storage_lock().settings();

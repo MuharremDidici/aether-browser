@@ -165,7 +165,7 @@ impl BrowserEngine {
                     .map(String::from)
                     .unwrap_or_default();
 
-                let (tab, tab_privacy) =
+                let (tab, mut tab_privacy) =
                     match self.tab_privacy_and_blocked(target_tab_id, forgetful_domains) {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -210,6 +210,35 @@ impl BrowserEngine {
                         Some(json!({ "decision": "denied" })),
                     )));
                     return;
+                }
+                // Use the real outbound target href/form_action so tainted cross-origin,
+                // non-HTTP(S), or forgetful links/forms are enforced before TOCTOU probe (SEC-09).
+                let target_url = if is_click {
+                    binding
+                        .href
+                        .clone()
+                        .or_else(|| binding.form_action.clone())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| tab.url.clone())
+                } else {
+                    binding
+                        .form_action
+                        .clone()
+                        .or_else(|| binding.href.clone())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| tab.url.clone())
+                };
+                if super::super::forgetful::is_url_forgetful(&target_url, forgetful_domains) {
+                    tab_privacy.is_forgetful = true;
+                    if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+                        let _ = req.responder.send(Err((
+                            ERR_POLICY_DENIED,
+                            "Outbound target URL matches a forgetful domain and is blocked"
+                                .to_string(),
+                            Some(json!({ "decision": "denied" })),
+                        )));
+                        return;
+                    }
                 }
                 let hash_hex = bytes_to_hex(&binding.dom_node_hash);
                 let tree_path = resolve_binding_tree_path(&tree, &handle, &binding);
@@ -273,23 +302,6 @@ impl BrowserEngine {
                     derive_mcp_click_action_kind(&binding)
                 } else {
                     aether_pilot::ActionKind::FormInput
-                };
-                // Use the real outbound target href/form_action so tainted cross-origin or
-                // non-HTTP(S) links/forms escalate to Tier-3 Hard Stop (SEC-09).
-                let target_url = if is_click {
-                    binding
-                        .href
-                        .clone()
-                        .or_else(|| binding.form_action.clone())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| tab.url.clone())
-                } else {
-                    binding
-                        .form_action
-                        .clone()
-                        .or_else(|| binding.href.clone())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| tab.url.clone())
                 };
                 let ws_ctx = self.workspace_policy_context(&tab.workspace_id);
                 let actor = build_pilot_actor(allowed_tools, min_tier_override);

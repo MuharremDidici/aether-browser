@@ -89,7 +89,16 @@ const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
     "single-process",
     "in-process-gpu",
     "disable-popup-blocking",
+    "disable-features",
+    "enable-features",
+    "disable-blink-features",
     "enable-blink-features",
+    "proxy-auto-detect",
+    "allow-cross-origin-auth-prompt",
+    "ignore-urlfetcher-cert-requests",
+    "disable-client-side-phishing-detection",
+    "log-file",
+    "enable-logging",
     "allow-running-insecure-content",
     "allow-file-access-from-files",
     "allow-universal-access-from-files",
@@ -138,7 +147,12 @@ fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
             | "log-net-log"
             | "net-log-capture-mode"
             | "disable-isolate-origins"
+            | "disable-features"
+            | "enable-features"
+            | "disable-blink-features"
             | "enable-blink-features"
+            | "log-file"
+            | "enable-logging"
     )
 }
 
@@ -260,9 +274,7 @@ pub fn build_chromium_hardening_args(
 
     if proxy_port > 0 {
         args.push(format!("--proxy-server=http://127.0.0.1:{proxy_port}"));
-        args.push(
-            "--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>".to_string(),
-        );
+        args.push("--proxy-bypass-list=aether-chrome.localhost;<-loopback>".to_string());
         // Force HTTP/1.1 & HTTP/2 over the local TCP switchboard so HTTP/3 QUIC (UDP 443)
         // never bypasses Tor, DoH, or DPI routing.
         args.push("--disable-quic".to_string());
@@ -364,5 +376,49 @@ mod sec04_tests {
                 "unexpectedly retained forbidden token '{forbidden}' in '{merged}'"
             );
         }
+    }
+
+    #[test]
+    fn merge_blocks_sec23_feature_logging_and_proxy_bypass_flags() {
+        let aether = "--enable-features=PartitionedCookies --disable-features=Topics";
+        let ext = concat!(
+            "--disable-features StrictOriginIsolation ",
+            "--enable-features=InsecureFeature ",
+            "--disable-blink-features BackForwardCache ",
+            "--proxy-auto-detect ",
+            "--allow-cross-origin-auth-prompt ",
+            "--ignore-urlfetcher-cert-requests ",
+            "--disable-client-side-phishing-detection ",
+            "--log-file C:\\tmp\\wv.log ",
+            "--enable-logging stderr ",
+            "--lang=tr-TR"
+        );
+        let merged = merge_mandatory_webview2_args(aether, Some(ext));
+        assert!(merged.contains("--enable-features=PartitionedCookies"));
+        assert!(merged.contains("--disable-features=Topics"));
+        assert!(merged.contains("--lang=tr-TR"));
+        for forbidden in [
+            "StrictOriginIsolation",
+            "InsecureFeature",
+            "disable-blink-features",
+            "BackForwardCache",
+            "proxy-auto-detect",
+            "allow-cross-origin-auth-prompt",
+            "ignore-urlfetcher-cert-requests",
+            "disable-client-side-phishing-detection",
+            "log-file",
+            "wv.log",
+            "enable-logging",
+            "stderr",
+        ] {
+            assert!(
+                !merged.contains(forbidden),
+                "unexpectedly retained SEC-23 forbidden token '{forbidden}' in '{merged}'"
+            );
+        }
+
+        let built = build_chromium_hardening_args(&ShieldConfig::default(), true, 8899);
+        assert!(built.contains("--proxy-bypass-list=aether-chrome.localhost;<-loopback>"));
+        assert!(!built.contains("aether.localhost;"));
     }
 }

@@ -443,10 +443,9 @@ fn schedule_proxy_auth_fallback_timer(ctx: &NavigationCompletedCtx, expected_gen
     let proxy = ctx.proxy.clone();
     let tab_id = ctx.tab_id.clone();
 
-    if let Err(err) = std::thread::Builder::new()
-        .name("aether-407-fallback".into())
-        .spawn(move || {
-            std::thread::sleep(LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT);
+    if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+        LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT,
+        move || {
             if fallback_gen
                 .compare_exchange(
                     expected_gen,
@@ -488,9 +487,9 @@ fn schedule_proxy_auth_fallback_timer(ctx: &NavigationCompletedCtx, expected_gen
                     code: code.to_string(),
                 });
             }
-        })
-    {
-        eprintln!("[aether-webview2] failed to spawn aether-407-fallback thread: {err}");
+        },
+    ) {
+        eprintln!("[aether-webview2] failed to schedule aether-407-fallback timer: {err}");
     }
 }
 

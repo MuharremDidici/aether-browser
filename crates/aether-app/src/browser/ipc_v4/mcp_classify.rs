@@ -115,8 +115,6 @@ pub(in crate::browser) fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree)
 }
 
 /// Evicts the cached AX snapshot and per-tab ephemeral nonce key for `tab_id`.
-/// Exported for Wave 2 tab teardown wiring (`RUST-02`).
-#[allow(dead_code)]
 pub(crate) fn clear_ax_snapshot(tab_id: &str) {
     if let Ok(mut cache) = LAST_AX_SNAPSHOTS.lock() {
         cache.remove(tab_id);

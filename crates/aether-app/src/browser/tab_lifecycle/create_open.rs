@@ -90,7 +90,7 @@ impl BrowserEngine {
             is_private,
             target_ws_is_private,
             active_same_ws_private,
-            self.is_tor_ephemeral_private_active(),
+            self.is_tor_ephemeral_private_active_for_workspace(&ws),
         );
         let island_id =
             assign_tab_island_on_create(&mut self.tabs, auto_tab_islands, opener_tab_id.as_deref());
@@ -376,12 +376,20 @@ impl BrowserEngine {
     }
 
     pub fn maybe_capture_outgoing_tab_thumbnail(&mut self, outgoing_tab_id: &str) {
-        if self.is_tor_ephemeral_private_active() {
-            return;
-        }
         let Some(window_id) = self.window_id else {
             return;
         };
+        let Some(ws_id) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == outgoing_tab_id)
+            .map(|t| t.workspace_id.clone())
+        else {
+            return;
+        };
+        if self.is_tor_ephemeral_private_active_for_workspace(&ws_id) {
+            return;
+        }
         let Some(tab) = self.tabs.iter().find(|t| t.id == outgoing_tab_id) else {
             return;
         };
@@ -431,12 +439,15 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_thumbnail_captured(&mut self, tab_id: &str, png_bytes: Vec<u8>) {
-        if png_bytes.is_empty() || self.is_tor_ephemeral_private_active() {
+        if png_bytes.is_empty() {
             return;
         }
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        if self.is_tor_ephemeral_private_active_for_workspace(&self.tabs[idx].workspace_id) {
+            return;
+        }
         if self.tabs[idx].is_private || self.tabs[idx].url.starts_with(INTERNAL_PROTOCOL) {
             return;
         }

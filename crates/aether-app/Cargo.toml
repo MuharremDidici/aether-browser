@@ -27,7 +27,7 @@ uuid.workspace = true
 url.workspace = true
 sysinfo.workspace = true
 dirs.workspace = true
-rust-embed.workspace = true
+rust-embed = { workspace = true, features = ["include-exclude"] }
 mime_guess.workspace = true
 tao.workspace = true
 http.workspace = true

@@ -61,7 +61,7 @@ fn canonical_action_id(raw: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     match raw {
-        "privacy.shieldPanel" => Cow::Borrowed("security.shieldPopover"),
+        "security.shieldPopover" => Cow::Borrowed("privacy.shieldPanel"),
         "nav.focus-omnibox" => Cow::Borrowed("nav.focusOmnibox"),
         "ui.command-palette" => Cow::Borrowed("view.commandPalette"),
         "view.settings" => Cow::Borrowed("app.settings"),
@@ -282,7 +282,7 @@ impl Default for ShortcutMap {
         add(true, false, true, 0x52, "view.readerMode");
         add(true, true, false, 0x53, "tools.screenshot");
         add(true, true, false, 0x59, "tab.visual-switcher");
-        add(true, true, false, 0x55, "security.shieldPopover");
+        add(true, true, false, 0x55, "privacy.shieldPanel");
         add(true, false, false, 0xBC, "app.settings");
         add(true, false, false, 0x50, "tools.print");
         add(true, false, false, 0x55, "tools.viewSource");
@@ -526,7 +526,7 @@ mod tests {
         );
         assert_eq!(
             map.lookup(0x53, false, false, true, false),
-            Some(("security.shieldPopover".to_string(), true))
+            Some(("privacy.shieldPanel".to_string(), true))
         );
     }
 
@@ -590,6 +590,23 @@ mod tests {
             Some(("tab.index.1".to_string(), true))
         );
         assert_eq!(map.lookup(0x39, true, false, false, false), None);
+    }
+
+    #[test]
+    fn shield_panel_uses_canonical_id_and_migrates_legacy_override() {
+        let map = ShortcutMap::default();
+        assert_eq!(
+            map.lookup(0x55, true, true, false, false),
+            Some(("privacy.shieldPanel".to_string(), true))
+        );
+        let mut overrides = HashMap::new();
+        overrides.insert("security.shieldPopover".to_string(), "Ctrl+Alt+U".to_string());
+        let custom = ShortcutMap::from_overrides(&overrides);
+        assert_eq!(custom.lookup(0x55, true, true, false, false), None);
+        assert_eq!(
+            custom.lookup(0x55, true, false, true, false),
+            Some(("privacy.shieldPanel".to_string(), true))
+        );
     }
 
     #[test]

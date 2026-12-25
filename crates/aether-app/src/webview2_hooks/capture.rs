@@ -23,7 +23,7 @@ where
         let shared_rx = Arc::new(Mutex::new(rx));
         for idx in 0..BG_POOL_WORKERS {
             let rx_worker = Arc::clone(&shared_rx);
-            let _ = std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name(format!("aether-bg-{idx}"))
                 .spawn(move || loop {
                     let next_job = {
@@ -36,7 +36,10 @@ where
                         Ok(job) => job(),
                         Err(_) => return,
                     }
-                });
+                })
+            {
+                eprintln!("[aether-capture] failed to spawn aether-bg-{idx} worker thread: {err}");
+            }
         }
         Mutex::new(tx)
     });
