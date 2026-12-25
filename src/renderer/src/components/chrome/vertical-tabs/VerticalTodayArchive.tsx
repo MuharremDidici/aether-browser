@@ -180,7 +180,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               onChange={(e) => setGroupNameDraft(e.target.value)}
               placeholder={t('tabs.groupNamePlaceholder')}
               aria-label={t('tabs.groupNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5">

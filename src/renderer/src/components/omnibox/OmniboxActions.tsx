@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
+import { DESIGN_TOKENS } from '@shared/generatedTokens';
 import type { Bookmark, Tab, TranslateStatePayload, Workspace } from '@shared/types';
 import {
   useApi,
@@ -187,8 +188,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     const darkPolarity = isPrivateMode ? true : resolveThemePolarity(effectiveTheme) === 'dark';
     const surfaceHex = isPrivateMode
       ? settings.highContrast
-        ? '#120e1f'
-        : '#1b162a'
+        ? DESIGN_TOKENS.themes['private-high-contrast'].surface
+        : DESIGN_TOKENS.themes.private.surface
       : getEffectiveSurfaceHex(effectiveTheme, Boolean(settings.highContrast));
     return computeAccessibleAccentText(
       activeWorkspaceHex,
@@ -301,7 +302,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 );
                 await api.tabs.setZoom(activeTab.id, next);
               }}
-              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+              className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
               <Minus className="w-2.5 h-2.5" />
             </button>
@@ -330,7 +331,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 );
                 await api.tabs.setZoom(activeTab.id, next);
               }}
-              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+              className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
               <Plus className="w-2.5 h-2.5" />
             </button>
@@ -706,7 +707,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
 
@@ -736,7 +737,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -765,7 +766,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
                   aria-label={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
                 />
                 <button
                   type="button"

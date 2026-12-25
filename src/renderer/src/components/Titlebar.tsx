@@ -65,7 +65,7 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color] ${
+        className={`app-no-drag relative flex items-center gap-1.5 h-[28px] px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color] ${
           activePopover === 'workspace'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
             : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
@@ -85,7 +85,7 @@ export const Titlebar: React.FC = React.memo(() => {
       </button>
 
       {/* Private Mode Badge */}
-      {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
+      {isPrivateMode && <PrivateModeBadge className="relative" />}
 
       {/* Seamless Horizontal Tab Strip */}
       <HorizontalTabStrip />
@@ -100,7 +100,7 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
         }
-        className={`app-no-drag relative z-10 btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`app-no-drag relative btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
           activePopover === 'tab-search'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'

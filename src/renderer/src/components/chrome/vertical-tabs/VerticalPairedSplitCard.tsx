@@ -84,7 +84,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                   .swap()
                   .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
-              className="btn-ghost w-5 h-5 rounded-ae-md text-chrome-muted hover:text-chrome shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
+              className="btn-ghost w-6 h-6 min-w-6 min-h-6 rounded-ae-md text-chrome-muted hover:text-chrome shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
             >
               <ArrowLeftRight className="w-3 h-3" strokeWidth={1.75} />
             </button>
@@ -97,7 +97,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                   .disable()
                   .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
-              className="btn-ghost w-5 h-5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
+              className="btn-ghost w-6 h-6 min-w-6 min-h-6 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 active:scale-[0.92] transition-[background-color,color,transform]"
             >
               <X className="w-3 h-3" strokeWidth={1.75} />
             </button>

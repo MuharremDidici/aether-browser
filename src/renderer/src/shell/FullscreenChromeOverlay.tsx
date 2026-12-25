@@ -152,7 +152,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-aether-cutout-persistent="true"
             aria-hidden="true"
             onMouseEnter={handleRevealOnHover}
-            className="fixed top-0 left-1/2 -translate-x-1/2 z-popover h-[6px] w-[min(480px,50vw)] bg-transparent"
+            className="fixed top-0 left-1/2 -translate-x-1/2 z-chromeOverlay h-[6px] w-[min(480px,50vw)] bg-transparent"
           />
         )}
 
@@ -163,7 +163,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-exit-hint="true"
             data-aether-cutout="true"
             data-aether-cutout-persistent="true"
-            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 ps-3 pe-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-ae-modal text-caption text-chrome select-none"
+            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-chromeOverlay flex items-center gap-1.5 ps-3 pe-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-ae-modal text-caption text-chrome select-none"
           >
             <button
               type="button"
@@ -193,7 +193,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-aether-cutout="true"
             data-cutout-interactive="true"
             onMouseLeave={handleLeaveChrome}
-            className="aether-pop-in fixed top-0 inset-x-0 z-popover bg-chrome-bg border-b border-chrome-strong shadow-ae-modal"
+            className="aether-pop-in fixed top-0 inset-x-0 z-chromeOverlay bg-chrome-bg border-b border-chrome-strong shadow-ae-modal"
           >
             <div className="flex flex-col w-full">
               {useVerticalAura ? (

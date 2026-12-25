@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReaderModeContent, SplitLayoutPreset, SplitViewState, Tab } from '@shared/types';
 import { useApi } from '../store/useBrowserStore';
 import { CapabilityGate } from '../store/CapabilityGate';
@@ -6,12 +6,20 @@ import { useI18n } from '../i18n';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { InternalPageRouter } from '../components/pages/InternalPageRouter';
 import { isInternalUrl } from '../utils/format';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import { LockedSpaceGate, ReaderOverlay } from './lazyComponents';
 
 function clampRatio(val: number | undefined, min: number, max: number, fallback: number): number {
   if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
   return Math.max(min, Math.min(max, val));
 }
+
+function isDocumentRtl(): boolean {
+  return typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+}
+
+type SplitRatioKey = 'ratio' | 'secondaryRatio' | 'crossRatio';
+type SplitCssVarName = '--split-ratio' | '--split-r1' | '--split-r2' | '--split-rc';
 
 interface MultiPaneBox {
   paneIndex: number;
@@ -21,15 +29,12 @@ interface MultiPaneBox {
 interface MultiPaneGutter {
   id: string;
   orientation: 'vertical' | 'horizontal';
-  ratioKey: 'ratio' | 'secondaryRatio' | 'crossRatio';
+  ratioKey: SplitRatioKey;
+  cssVarName: SplitCssVarName;
   valueNow: number;
   minVal: number;
   maxVal: number;
   style: React.CSSProperties;
-}
-
-function isDocumentRtl(): boolean {
-  return typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
 }
 
 function buildMultiPaneLayout(
@@ -37,88 +42,100 @@ function buildMultiPaneLayout(
   ratio: number,
   secondaryRatio: number | undefined,
   crossRatio: number | undefined
-): { boxes: MultiPaneBox[]; gutters: MultiPaneGutter[] } {
+): { r1: number; r2: number; rc: number; boxes: MultiPaneBox[]; gutters: MultiPaneGutter[] } {
   const r1 = clampRatio(ratio, 0.2, 0.8, 0.5);
   const r2 = clampRatio(secondaryRatio, Math.min(0.85, r1 + 0.15), 0.85, Math.max(0.66, r1 + 0.2));
   const rc = clampRatio(crossRatio, 0.2, 0.8, 0.5);
 
   if (layout === 'rows-2') {
     return {
+      r1,
+      r2,
+      rc,
       boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: 0, insetInlineEnd: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-r1))' } },
+        { paneIndex: 1, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 0, insetInlineEnd: 0 } },
       ],
       gutters: [
         {
           id: 'gutter-rows-2',
           orientation: 'horizontal',
           ratioKey: 'ratio',
+          cssVarName: '--split-r1',
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
+          style: { top: 'calc((100% - 6px) * var(--split-r1))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
         },
       ],
     };
   }
 
   if (layout === 'cols-3') {
-    const mid = Math.max(0.12, r2 - r1);
     return {
+      r1,
+      r2,
+      rc,
       boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: `calc((100% - 12px) * ${r1})` } },
-        { paneIndex: 1, style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r1} + 6px)`, width: `calc((100% - 12px) * ${mid})` } },
-        { paneIndex: 2, style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r2} + 12px)`, insetInlineEnd: 0 } },
+        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: 'calc((100% - 12px) * var(--split-r1))' } },
+        { paneIndex: 1, style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r1) + 6px)', width: 'calc((100% - 12px) * (var(--split-r2) - var(--split-r1)))' } },
+        { paneIndex: 2, style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r2) + 12px)', insetInlineEnd: 0 } },
       ],
       gutters: [
         {
           id: 'gutter-cols-3-a',
           orientation: 'vertical',
           ratioKey: 'ratio',
+          cssVarName: '--split-r1',
           valueNow: r1,
           minVal: 0.15,
           maxVal: Math.max(0.2, r2 - 0.15),
-          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r1})`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r1))', width: '6px' },
         },
         {
           id: 'gutter-cols-3-b',
           orientation: 'vertical',
           ratioKey: 'secondaryRatio',
+          cssVarName: '--split-r2',
           valueNow: r2,
           minVal: Math.min(0.8, r1 + 0.15),
           maxVal: 0.85,
-          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r2} + 6px)`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 12px) * var(--split-r2) + 6px)', width: '6px' },
         },
       ],
     };
   }
 
   if (layout === 'rows-3') {
-    const mid = Math.max(0.12, r2 - r1);
     return {
+      r1,
+      r2,
+      rc,
       boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 12px) * ${r1})` } },
-        { paneIndex: 1, style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r1} + 6px)`, height: `calc((100% - 12px) * ${mid})` } },
-        { paneIndex: 2, style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r2} + 12px)`, bottom: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 12px) * var(--split-r1))' } },
+        { paneIndex: 1, style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r1) + 6px)', height: 'calc((100% - 12px) * (var(--split-r2) - var(--split-r1)))' } },
+        { paneIndex: 2, style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r2) + 12px)', bottom: 0 } },
       ],
       gutters: [
         {
           id: 'gutter-rows-3-a',
           orientation: 'horizontal',
           ratioKey: 'ratio',
+          cssVarName: '--split-r1',
           valueNow: r1,
           minVal: 0.15,
           maxVal: Math.max(0.2, r2 - 0.15),
-          style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r1})`, height: '6px' },
+          style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r1))', height: '6px' },
         },
         {
           id: 'gutter-rows-3-b',
           orientation: 'horizontal',
           ratioKey: 'secondaryRatio',
+          cssVarName: '--split-r2',
           valueNow: r2,
           minVal: Math.min(0.8, r1 + 0.15),
           maxVal: 0.85,
-          style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r2} + 6px)`, height: '6px' },
+          style: { insetInlineStart: 0, insetInlineEnd: 0, top: 'calc((100% - 12px) * var(--split-r2) + 6px)', height: '6px' },
         },
       ],
     };
@@ -126,29 +143,34 @@ function buildMultiPaneLayout(
 
   if (layout === 'main-left-3') {
     return {
+      r1,
+      r2,
+      rc,
       boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: `calc((100% - 6px) * ${rc})` } },
-        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0 } },
+        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))' } },
+        { paneIndex: 1, style: { top: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-rc))' } },
+        { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0 } },
       ],
       gutters: [
         {
           id: 'gutter-main-left-v',
           orientation: 'vertical',
           ratioKey: 'ratio',
+          cssVarName: '--split-r1',
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1})`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1))', width: '6px' },
         },
         {
           id: 'gutter-main-left-h',
           orientation: 'horizontal',
           ratioKey: 'crossRatio',
+          cssVarName: '--split-rc',
           valueNow: rc,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${rc})`, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: '6px' },
+          style: { top: 'calc((100% - 6px) * var(--split-rc))', insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: '6px' },
         },
       ],
     };
@@ -156,62 +178,227 @@ function buildMultiPaneLayout(
 
   if (layout === 'main-top-3') {
     return {
+      r1,
+      r2,
+      rc,
       boxes: [
-        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${rc})` } },
-        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${rc} + 6px)`, insetInlineEnd: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-r1))' } },
+        { paneIndex: 1, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-rc))' } },
+        { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-rc) + 6px)', insetInlineEnd: 0 } },
       ],
       gutters: [
         {
           id: 'gutter-main-top-h',
           orientation: 'horizontal',
           ratioKey: 'ratio',
+          cssVarName: '--split-r1',
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
+          style: { top: 'calc((100% - 6px) * var(--split-r1))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
         },
         {
           id: 'gutter-main-top-v',
           orientation: 'vertical',
           ratioKey: 'crossRatio',
+          cssVarName: '--split-rc',
           valueNow: rc,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${rc})`, width: '6px' },
+          style: { top: 'calc((100% - 6px) * var(--split-r1) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-rc))', width: '6px' },
         },
       ],
     };
   }
 
   return {
+    r1,
+    r2,
+    rc,
     boxes: [
-      { paneIndex: 0, style: { top: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})`, height: `calc((100% - 6px) * ${rc})` } },
-      { paneIndex: 1, style: { top: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: `calc((100% - 6px) * ${rc})` } },
-      { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})` } },
-      { paneIndex: 3, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0 } },
+      { paneIndex: 0, style: { top: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))', height: 'calc((100% - 6px) * var(--split-rc))' } },
+      { paneIndex: 1, style: { top: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0, height: 'calc((100% - 6px) * var(--split-rc))' } },
+      { paneIndex: 2, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 0, width: 'calc((100% - 6px) * var(--split-r1))' } },
+      { paneIndex: 3, style: { top: 'calc((100% - 6px) * var(--split-rc) + 6px)', bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1) + 6px)', insetInlineEnd: 0 } },
     ],
     gutters: [
       {
         id: 'gutter-grid-4-v',
         orientation: 'vertical',
         ratioKey: 'ratio',
+        cssVarName: '--split-r1',
         valueNow: r1,
         minVal: 0.2,
         maxVal: 0.8,
-        style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1})`, width: '6px' },
+        style: { top: 0, bottom: 0, insetInlineStart: 'calc((100% - 6px) * var(--split-r1))', width: '6px' },
       },
       {
         id: 'gutter-grid-4-h',
         orientation: 'horizontal',
         ratioKey: 'crossRatio',
+        cssVarName: '--split-rc',
         valueNow: rc,
         minVal: 0.2,
         maxVal: 0.8,
-        style: { top: `calc((100% - 6px) * ${rc})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
+        style: { top: 'calc((100% - 6px) * var(--split-rc))', insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
       },
     ],
   };
+}
+
+interface GutterDragConfig {
+  orientation: 'vertical' | 'horizontal';
+  cssVarName: SplitCssVarName;
+  initialVal: number;
+  minVal: number;
+  maxVal: number;
+  sendRatio: (nextVal: number) => Promise<unknown>;
+  scope: string;
+}
+
+/**
+ * Shared pointer-drag controller for both `cols-2` and multi-pane split gutters (FE-07).
+ * Updates CSS custom properties directly during 60fps drag to avoid React re-renders.
+ */
+function useGutterDrag(viewportRef: React.RefObject<HTMLDivElement | null>) {
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  return useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, cfg: GutterDragConfig) => {
+      if (e.button !== 0) return;
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      const isVerticalGutter = cfg.orientation === 'vertical';
+      if (isVerticalGutter ? rect.width <= 0 : rect.height <= 0) return;
+
+      e.preventDefault();
+      dragCleanupRef.current?.();
+      const dividerEl = e.currentTarget;
+      const pointerId = e.pointerId;
+      try {
+        dividerEl.setPointerCapture(pointerId);
+      } catch (err) {
+        logIgnoredError('SplitViewStage.setPointerCapture', err);
+      }
+
+      let raf = 0;
+      let dragging = true;
+      const { initialVal, minVal, maxVal, cssVarName, sendRatio, scope } = cfg;
+      let pendingVal = initialVal;
+      let lastSentVal = initialVal;
+      let ipcInFlight = false;
+      let moved = false;
+
+      const sendLiveVal = (val: number) => {
+        if (val === lastSentVal) return;
+        lastSentVal = val;
+        ipcInFlight = true;
+        void sendRatio(val)
+          .catch((err) => logIgnoredError(`${scope}.live`, err))
+          .finally(() => {
+            ipcInFlight = false;
+            if (dragging && pendingVal !== lastSentVal) {
+              sendLiveVal(pendingVal);
+            }
+          });
+      };
+
+      const applyRatioFrame = () => {
+        raf = 0;
+        vp.style.setProperty(cssVarName, String(pendingVal));
+        dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingVal * 100)));
+        if (dragging && !ipcInFlight && pendingVal !== lastSentVal) {
+          sendLiveVal(pendingVal);
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        const raw = isVerticalGutter
+          ? isDocumentRtl()
+            ? (rect.right - ev.clientX) / rect.width
+            : (ev.clientX - rect.left) / rect.width
+          : (ev.clientY - rect.top) / rect.height;
+        const nextVal = Number(Math.max(minVal, Math.min(maxVal, raw)).toFixed(3));
+        if (nextVal !== pendingVal) {
+          moved = true;
+          pendingVal = nextVal;
+        }
+        if (!raf) {
+          raf = window.requestAnimationFrame(applyRatioFrame);
+        }
+      };
+
+      const cleanup = () => {
+        dragging = false;
+        if (raf) {
+          window.cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onCancel, true);
+        window.removeEventListener('blur', onCancel);
+        try {
+          if (dividerEl.hasPointerCapture?.(pointerId)) {
+            dividerEl.releasePointerCapture(pointerId);
+          }
+        } catch (err) {
+          logIgnoredError('SplitViewStage.releasePointerCapture', err);
+        }
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        const finalVal = pendingVal;
+        const didMove = moved && (finalVal !== initialVal || lastSentVal !== finalVal);
+        cleanup();
+        if (didMove) {
+          vp.style.setProperty(cssVarName, String(finalVal));
+          dividerEl.setAttribute('aria-valuenow', String(Math.round(finalVal * 100)));
+          if (lastSentVal !== finalVal) {
+            lastSentVal = finalVal;
+            void sendRatio(finalVal).catch((err) => logIgnoredError(`${scope}.commit`, err));
+          }
+        } else {
+          vp.style.setProperty(cssVarName, String(initialVal));
+          dividerEl.setAttribute('aria-valuenow', String(Math.round(initialVal * 100)));
+        }
+      };
+
+      const onCancel = (ev?: Event) => {
+        if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
+          return;
+        }
+        const needsRollback = lastSentVal !== initialVal;
+        cleanup();
+        vp.style.setProperty(cssVarName, String(initialVal));
+        dividerEl.setAttribute('aria-valuenow', String(Math.round(initialVal * 100)));
+        if (needsRollback) {
+          lastSentVal = initialVal;
+          void sendRatio(initialVal).catch((err) => logIgnoredError(`${scope}.rollback`, err));
+        }
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onCancel, true);
+      window.addEventListener('blur', onCancel);
+    },
+    [viewportRef]
+  );
 }
 
 export interface SplitViewStageProps {
@@ -252,47 +439,42 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
   }) => {
     const api = useApi();
     const { t } = useI18n();
-    const splitDragCleanupRef = useRef<(() => void) | null>(null);
     const [internalResetKey, setInternalResetKey] = useState(0);
-    const [liveMultiRatios, setLiveMultiRatios] = useState<{
-      ratio?: number;
-      secondaryRatio?: number;
-      crossRatio?: number;
-    } | null>(null);
+    const startGutterDrag = useGutterDrag(viewportRef);
 
-    useEffect(() => {
-      return () => {
-        splitDragCleanupRef.current?.();
-      };
-    }, []);
-
-    const splitRatio = splitView.ratio;
+    const splitRatio = clampRatio(splitView.ratio, 0.2, 0.8, 0.5);
     const splitLayout: SplitLayoutPreset = splitView.layout ?? 'cols-2';
     const isDefaultTwoColSplit = splitLayout === 'cols-2';
-
-    useEffect(() => {
-      setLiveMultiRatios(null);
-    }, [isSplitActive, splitLayout]);
 
     const multiPaneGeometry = useMemo(
       () =>
         isSplitActive && !isDefaultTwoColSplit
           ? buildMultiPaneLayout(
               splitLayout,
-              liveMultiRatios?.ratio ?? splitView.ratio,
-              liveMultiRatios?.secondaryRatio ?? splitView.secondaryRatio,
-              liveMultiRatios?.crossRatio ?? splitView.crossRatio
+              splitView.ratio,
+              splitView.secondaryRatio,
+              splitView.crossRatio
             )
           : null,
       [
         isSplitActive,
         isDefaultTwoColSplit,
         splitLayout,
-        liveMultiRatios,
         splitView.ratio,
         splitView.secondaryRatio,
         splitView.crossRatio,
       ]
+    );
+
+    const viewportVars = useMemo<React.CSSProperties>(
+      () =>
+        ({
+          '--split-ratio': String(splitRatio),
+          '--split-r1': String(multiPaneGeometry?.r1 ?? splitRatio),
+          '--split-r2': String(multiPaneGeometry?.r2 ?? 0.66),
+          '--split-rc': String(multiPaneGeometry?.rc ?? 0.5),
+        }) as React.CSSProperties,
+      [splitRatio, multiPaneGeometry?.r1, multiPaneGeometry?.r2, multiPaneGeometry?.rc]
     );
 
     return (
@@ -313,7 +495,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
         <div
           ref={bindViewportRef}
           data-aether-split-backdrop={isSplitActive ? 'true' : undefined}
-          style={{ '--split-ratio': String(splitRatio) } as React.CSSProperties}
+          style={viewportVars}
           className={`relative flex-1 min-w-0 w-full h-full overflow-hidden ${
             isSplitActive ? 'bg-[var(--aether-bg)]' : ''
           }`}
@@ -433,10 +615,8 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
             <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
           )}
 
-          {!isActiveWorkspaceLocked && (
-            <>
-              {isSplitActive && !isFullScreen && (
-                isDefaultTwoColSplit ? (
+          {!isActiveWorkspaceLocked && isSplitActive && !isFullScreen && (
+            isDefaultTwoColSplit ? (
               <div
                 role="separator"
                 tabIndex={0}
@@ -449,7 +629,9 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 title={t('split.dragToResize')}
                 onDoubleClick={() => {
                   viewportRef.current?.style.setProperty('--split-ratio', '0.5');
-                  void api.splitView.setRatio(0.5);
+                  void api.splitView
+                    .setRatio(0.5)
+                    .catch((err) => logIgnoredError('SplitViewStage.resetRatio', err));
                 }}
                 onKeyDown={(e) => {
                   const delta = isDocumentRtl() ? -0.05 : 0.05;
@@ -471,130 +653,18 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                     void api.splitView.setRatio(0.8);
                   }
                 }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  const vp = viewportRef.current;
-                  if (!vp) return;
-                  const cachedRect = vp.getBoundingClientRect();
-                  if (cachedRect.width <= 0) return;
-                  e.preventDefault();
-                  splitDragCleanupRef.current?.();
-                  const dividerEl = e.currentTarget;
-                  const pointerId = e.pointerId;
-                  try {
-                    dividerEl.setPointerCapture(pointerId);
-                  } catch {
-                    // ignore synthetic events
-                  }
-
-                  let raf = 0;
-                  let dragging = true;
-                  const initialRatio = splitView.ratio;
-                  let pendingRatio = initialRatio;
-                  let lastSentRatio = initialRatio;
-                  let ipcInFlight = false;
-                  let moved = false;
-
-                  const sendLiveRatio = (ratio: number) => {
-                    if (ratio === lastSentRatio) return;
-                    lastSentRatio = ratio;
-                    ipcInFlight = true;
-                    void api.splitView
-                      .setRatio(ratio)
-                      .catch(() => {})
-                      .finally(() => {
-                        ipcInFlight = false;
-                        if (dragging && pendingRatio !== lastSentRatio) {
-                          sendLiveRatio(pendingRatio);
-                        }
-                      });
-                  };
-
-                  const applyRatioFrame = () => {
-                    raf = 0;
-                    vp.style.setProperty('--split-ratio', String(pendingRatio));
-                    dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingRatio * 100)));
-                    if (dragging && !ipcInFlight && pendingRatio !== lastSentRatio) {
-                      sendLiveRatio(pendingRatio);
-                    }
-                  };
-
-                  const onMove = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
-                    const raw = isDocumentRtl()
-                      ? (cachedRect.right - ev.clientX) / cachedRect.width
-                      : (ev.clientX - cachedRect.left) / cachedRect.width;
-                    const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
-                    if (nextRatio !== pendingRatio) {
-                      moved = true;
-                      pendingRatio = nextRatio;
-                    }
-                    if (!raf) {
-                      raf = window.requestAnimationFrame(applyRatioFrame);
-                    }
-                  };
-
-                  const cleanup = () => {
-                    dragging = false;
-                    if (raf) {
-                      window.cancelAnimationFrame(raf);
-                      raf = 0;
-                    }
-                    window.removeEventListener('pointermove', onMove, true);
-                    window.removeEventListener('pointerup', onUp, true);
-                    window.removeEventListener('pointercancel', onCancel, true);
-                    window.removeEventListener('blur', onCancel);
-                    try {
-                      if (dividerEl.hasPointerCapture?.(pointerId)) {
-                        dividerEl.releasePointerCapture(pointerId);
-                      }
-                    } catch {
-                      // ignore
-                    }
-                    if (splitDragCleanupRef.current === cleanup) {
-                      splitDragCleanupRef.current = null;
-                    }
-                  };
-
-                  const onUp = (ev: PointerEvent) => {
-                    if (ev.pointerId !== pointerId) return;
-                    const finalR = pendingRatio;
-                    const didMove = moved && (finalR !== initialRatio || lastSentRatio !== finalR);
-                    cleanup();
-                    if (didMove) {
-                      vp.style.setProperty('--split-ratio', String(finalR));
-                      dividerEl.setAttribute('aria-valuenow', String(Math.round(finalR * 100)));
-                      if (lastSentRatio !== finalR) {
-                        lastSentRatio = finalR;
-                        void api.splitView.setRatio(finalR).catch(() => {});
-                      }
-                    } else {
-                      vp.style.setProperty('--split-ratio', String(initialRatio));
-                      dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
-                    }
-                  };
-
-                  const onCancel = (ev?: Event) => {
-                    if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
-                      return;
-                    }
-                    const needsRollback = lastSentRatio !== initialRatio;
-                    cleanup();
-                    vp.style.setProperty('--split-ratio', String(initialRatio));
-                    dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
-                    if (needsRollback) {
-                      lastSentRatio = initialRatio;
-                      void api.splitView.setRatio(initialRatio).catch(() => {});
-                    }
-                  };
-
-                  splitDragCleanupRef.current = cleanup;
-                  window.addEventListener('pointermove', onMove, true);
-                  window.addEventListener('pointerup', onUp, true);
-                  window.addEventListener('pointercancel', onCancel, true);
-                  window.addEventListener('blur', onCancel);
-                }}
-                className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors"
+                onPointerDown={(e) =>
+                  startGutterDrag(e, {
+                    orientation: 'vertical',
+                    cssVarName: '--split-ratio',
+                    initialVal: splitRatio,
+                    minVal: 0.2,
+                    maxVal: 0.8,
+                    sendRatio: (nextVal) => api.splitView.setRatio(nextVal),
+                    scope: 'SplitViewStage.cols2Drag',
+                  })
+                }
+                className="group absolute top-0 bottom-0 z-chromeOverlay w-[6px] cursor-col-resize flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors"
                 style={{
                   insetInlineStart: 'calc((100% - 6px) * var(--split-ratio))',
                 }}
@@ -621,7 +691,13 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                   return Promise.resolve();
                 };
                 const commitGutterValue = (nextVal: number) => {
-                  void sendGutterRatio(nextVal).catch(() => {});
+                  const clamped = Number(
+                    Math.max(gutter.minVal, Math.min(gutter.maxVal, nextVal)).toFixed(3)
+                  );
+                  viewportRef.current?.style.setProperty(gutter.cssVarName, String(clamped));
+                  void sendGutterRatio(clamped).catch((err) =>
+                    logIgnoredError(`SplitViewStage.${gutter.id}.commit`, err)
+                  );
                 };
                 return (
                   <div
@@ -660,134 +736,19 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                         commitGutterValue(gutter.maxVal);
                       }
                     }}
-                    onPointerDown={(e) => {
-                      if (e.button !== 0) return;
-                      const vp = viewportRef.current;
-                      if (!vp) return;
-                      const rect = vp.getBoundingClientRect();
-                      if (rect.width <= 0 || rect.height <= 0) return;
-                      e.preventDefault();
-                      splitDragCleanupRef.current?.();
-                      const dividerEl = e.currentTarget;
-                      const pointerId = e.pointerId;
-                      try {
-                        dividerEl.setPointerCapture(pointerId);
-                      } catch {
-                        // ignore synthetic events
-                      }
-                      let raf = 0;
-                      let dragging = true;
-                      const initialVal = gutter.valueNow;
-                      let pendingVal = initialVal;
-                      let lastSentVal = initialVal;
-                      let ipcInFlight = false;
-                      let moved = false;
-
-                      const sendLiveVal = (val: number) => {
-                        if (val === lastSentVal) return;
-                        lastSentVal = val;
-                        ipcInFlight = true;
-                        void sendGutterRatio(val)
-                          .catch(() => {})
-                          .finally(() => {
-                            ipcInFlight = false;
-                            if (dragging && pendingVal !== lastSentVal) {
-                              sendLiveVal(pendingVal);
-                            }
-                          });
-                      };
-
-                      const applyRatioFrame = () => {
-                        raf = 0;
-                        setLiveMultiRatios({ [gutter.ratioKey]: pendingVal });
-                        dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingVal * 100)));
-                        if (dragging && !ipcInFlight && pendingVal !== lastSentVal) {
-                          sendLiveVal(pendingVal);
-                        }
-                      };
-
-                      const onMove = (ev: PointerEvent) => {
-                        if (ev.pointerId !== pointerId) return;
-                        const raw = isVerticalGutter
-                          ? isDocumentRtl()
-                            ? (rect.right - ev.clientX) / rect.width
-                            : (ev.clientX - rect.left) / rect.width
-                          : (ev.clientY - rect.top) / rect.height;
-                        const next = Number(
-                          Math.max(gutter.minVal, Math.min(gutter.maxVal, raw)).toFixed(3)
-                        );
-                        if (next !== pendingVal) {
-                          moved = true;
-                          pendingVal = next;
-                        }
-                        if (!raf) {
-                          raf = window.requestAnimationFrame(applyRatioFrame);
-                        }
-                      };
-                      const cleanup = () => {
-                        dragging = false;
-                        if (raf) {
-                          window.cancelAnimationFrame(raf);
-                          raf = 0;
-                        }
-                        window.removeEventListener('pointermove', onMove, true);
-                        window.removeEventListener('pointerup', onUp, true);
-                        window.removeEventListener('pointercancel', onCancel, true);
-                        window.removeEventListener('blur', onCancel);
-                        try {
-                          if (dividerEl.hasPointerCapture?.(pointerId)) {
-                            dividerEl.releasePointerCapture(pointerId);
-                          }
-                        } catch {
-                          // ignore
-                        }
-                        if (splitDragCleanupRef.current === cleanup) {
-                          splitDragCleanupRef.current = null;
-                        }
-                      };
-                      const onUp = (ev: PointerEvent) => {
-                        if (ev.pointerId !== pointerId) return;
-                        const finalVal = pendingVal;
-                        const didMove = moved && (finalVal !== initialVal || lastSentVal !== finalVal);
-                        cleanup();
-                        setLiveMultiRatios(null);
-                        if (didMove) {
-                          dividerEl.setAttribute('aria-valuenow', String(Math.round(finalVal * 100)));
-                          if (lastSentVal !== finalVal) {
-                            lastSentVal = finalVal;
-                            commitGutterValue(finalVal);
-                          }
-                        } else {
-                          dividerEl.setAttribute(
-                            'aria-valuenow',
-                            String(Math.round(initialVal * 100))
-                          );
-                        }
-                      };
-                      const onCancel = (ev?: Event) => {
-                        if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
-                          return;
-                        }
-                        const needsRollback = lastSentVal !== initialVal;
-                        cleanup();
-                        setLiveMultiRatios(null);
-                        dividerEl.setAttribute(
-                          'aria-valuenow',
-                          String(Math.round(initialVal * 100))
-                        );
-                        if (needsRollback) {
-                          lastSentVal = initialVal;
-                          commitGutterValue(initialVal);
-                        }
-                      };
-                      splitDragCleanupRef.current = cleanup;
-                      window.addEventListener('pointermove', onMove, true);
-                      window.addEventListener('pointerup', onUp, true);
-                      window.addEventListener('pointercancel', onCancel, true);
-                      window.addEventListener('blur', onCancel);
-                    }}
+                    onPointerDown={(e) =>
+                      startGutterDrag(e, {
+                        orientation: gutter.orientation,
+                        cssVarName: gutter.cssVarName,
+                        initialVal: gutter.valueNow,
+                        minVal: gutter.minVal,
+                        maxVal: gutter.maxVal,
+                        sendRatio: sendGutterRatio,
+                        scope: `SplitViewStage.${gutter.id}`,
+                      })
+                    }
                     style={gutter.style}
-                    className={`group absolute z-20 flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors ${
+                    className={`group absolute z-chromeOverlay flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors ${
                       isVerticalGutter ? 'cursor-col-resize' : 'cursor-row-resize'
                     }`}
                   >
@@ -806,8 +767,6 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 );
               })
             )
-          )}
-            </>
           )}
 
           {/* Dynamic-offset Reader View mounted cleanly inside viewport */}

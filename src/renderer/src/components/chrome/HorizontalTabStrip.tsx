@@ -1,6 +1,8 @@
 import React, { useMemo } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Layers, Plus } from 'lucide-react';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { useI18n } from '../../i18n';
+import { moveTabByOffset } from '../../hooks/useTabDrag';
 import { TabDragGhost, TabHoverCard } from '../TabHoverCard';
 import { TabGroupContextMenu } from '../TabGroupContextMenu';
 import { useHorizontalTabStrip } from './horizontal-tabs/useHorizontalTabStrip';
@@ -23,6 +25,13 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
   ({ capsule = false, className = '' }) => {
     const { t } = useI18n();
     const s = useHorizontalTabStrip();
+    const effectiveShortcuts = useMemo(
+      () => resolveEffectiveShortcuts(s.settings.shortcutOverrides),
+      [s.settings.shortcutOverrides]
+    );
+    const newTabShortcut = effectiveShortcuts['tab.new'] || 'Ctrl+T';
+    const tabSearchShortcut = effectiveShortcuts['tab.search'] || 'Ctrl+Shift+A';
+    const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
 
     const renderedHorizontalItems = useMemo(
       () =>
@@ -143,22 +152,22 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     return (
       <>
         <div
-          className={`relative z-10 flex flex-1 h-full ${
+          className={`relative flex flex-1 h-full ${
             capsule ? 'items-center min-w-[96px] gap-1' : 'items-end min-w-0 gap-0.5'
           } ${className}`}
         >
-          {s.scrollState.canLeft && (
+          {(isRtl ? s.scrollState.canRight : s.scrollState.canLeft) && (
             <button
               type="button"
-              aria-label={t('tabs.scrollLeft')}
-              title={t('tabs.scrollLeft')}
+              aria-label={isRtl ? t('tabs.scrollRight') : t('tabs.scrollLeft')}
+              title={isRtl ? t('tabs.scrollRight') : t('tabs.scrollLeft')}
               onClick={() =>
                 s.tabStripRef.current?.scrollBy({
-                  left: -220,
+                  left: isRtl ? 220 : -220,
                   behavior: s.ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              className={`app-no-drag btn-ghost w-6 min-w-6 min-h-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
@@ -172,7 +181,9 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               if (!el || el.scrollWidth <= el.clientWidth) return;
               if (Math.abs(e.deltaY) > 0) {
                 e.preventDefault();
-                el.scrollLeft += e.deltaY;
+                const rtl =
+                  typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+                el.scrollLeft += rtl ? -e.deltaY : e.deltaY;
               }
             }}
             onAuxClick={async (e) => {
@@ -190,7 +201,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             {s.externalDropPreview.active && (
               <div
                 aria-hidden="true"
-                className={`pointer-events-none absolute w-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-30 ${
+                className={`pointer-events-none absolute w-0.5 bg-accent rounded-full shadow-ae-focus z-chromeOverlay ${
                   capsule ? 'top-1.5 bottom-1.5' : 'top-1 bottom-1'
                 }`}
                 style={{
@@ -204,6 +215,38 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               aria-orientation="horizontal"
               aria-label={t('tabs.tabListLabel')}
               onKeyDown={(e) => {
+                const strip = s.tabStripRef.current;
+                if (!strip) return;
+                const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+                if (!current) return;
+                const currentTabId = current.closest<HTMLElement>('[data-tab-id]')?.dataset.tabId;
+                const rtl =
+                  typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+
+                // UX-04: Delete closes the focused non-pinned tab
+                if (e.key === 'Delete' && currentTabId) {
+                  const targetTab = s.stripTabs.find((item) => item.id === currentTabId);
+                  if (targetTab && !targetTab.isPinned) {
+                    e.preventDefault();
+                    void s.handleClose(targetTab.id);
+                  }
+                  return;
+                }
+
+                // UX-04: Alt+Shift+ArrowLeft/Right reorders the focused tab (mirrored in RTL)
+                if (
+                  e.altKey &&
+                  e.shiftKey &&
+                  (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+                  currentTabId
+                ) {
+                  e.preventDefault();
+                  const offset =
+                    e.key === 'ArrowRight' ? (rtl ? -1 : 1) : rtl ? 1 : -1;
+                  moveTabByOffset(s.stripTabs, currentTabId, offset, s.handleReorder);
+                  return;
+                }
+
                 if (
                   e.key !== 'ArrowLeft' &&
                   e.key !== 'ArrowRight' &&
@@ -212,19 +255,25 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 ) {
                   return;
                 }
-                const strip = s.tabStripRef.current;
-                if (!strip) return;
                 const tabsEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
                 if (tabsEls.length === 0) return;
-                const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
-                const idx = current ? tabsEls.indexOf(current) : -1;
+                const idx = tabsEls.indexOf(current);
                 if (idx === -1) return;
                 e.preventDefault();
                 let nextIdx = idx;
-                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabsEls.length;
-                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabsEls.length) % tabsEls.length;
-                else if (e.key === 'Home') nextIdx = 0;
-                else if (e.key === 'End') nextIdx = tabsEls.length - 1;
+                if (e.key === 'ArrowRight') {
+                  nextIdx = rtl
+                    ? (idx - 1 + tabsEls.length) % tabsEls.length
+                    : (idx + 1) % tabsEls.length;
+                } else if (e.key === 'ArrowLeft') {
+                  nextIdx = rtl
+                    ? (idx + 1) % tabsEls.length
+                    : (idx - 1 + tabsEls.length) % tabsEls.length;
+                } else if (e.key === 'Home') {
+                  nextIdx = 0;
+                } else if (e.key === 'End') {
+                  nextIdx = tabsEls.length - 1;
+                }
                 tabsEls[nextIdx]?.focus();
               }}
               className={
@@ -262,12 +311,12 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             <button
               type="button"
               aria-label={t('tabs.newTab')}
-              title={`${t('tabs.newTab')} (Ctrl+T)`}
+              title={`${t('tabs.newTab')} (${newTabShortcut})`}
               onClick={async () => {
                 await s.api.tabs.create({ activate: true });
                 s.focusOmnibox();
               }}
-              className={`app-no-drag sticky end-0 z-20 btn-ghost w-7 h-7 rounded-ae-lg bg-[var(--aether-tonal-surface-low)]/95 text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 ${
+              className={`app-no-drag sticky end-0 z-chromeOverlay btn-ghost w-7 h-7 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface-low)_95%,transparent)] text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 ${
                 capsule ? 'ms-0.5' : 'mb-[3px] ms-1'
               }`}
             >
@@ -279,7 +328,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 data-tab-search-trigger="true"
                 aria-label={t('tabs.searchTabs')}
                 aria-expanded={s.activePopover === 'tab-search'}
-                title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+                title={`${t('tabs.searchTabs')} (${tabSearchShortcut})`}
                 onClick={() =>
                   s.setActivePopover(s.activePopover === 'tab-search' ? 'none' : 'tab-search')
                 }
@@ -293,18 +342,18 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               </button>
             )}
           </div>
-          {s.scrollState.canRight && (
+          {(isRtl ? s.scrollState.canLeft : s.scrollState.canRight) && (
             <button
               type="button"
-              aria-label={t('tabs.scrollRight')}
-              title={t('tabs.scrollRight')}
+              aria-label={isRtl ? t('tabs.scrollLeft') : t('tabs.scrollRight')}
+              title={isRtl ? t('tabs.scrollLeft') : t('tabs.scrollRight')}
               onClick={() =>
                 s.tabStripRef.current?.scrollBy({
-                  left: 220,
+                  left: isRtl ? -220 : 220,
                   behavior: s.ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              className={`app-no-drag btn-ghost w-6 min-w-6 min-h-6 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >

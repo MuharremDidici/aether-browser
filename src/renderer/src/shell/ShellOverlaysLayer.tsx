@@ -1,13 +1,15 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Route, X } from 'lucide-react';
 import type { SpaceRouteEventPayload } from '@shared/types';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
 import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
+import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
 import { createTl, useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
 import { getLocalizedWorkspaceName } from '../utils/workspace';
 import { ToastContainer } from '../components/ToastContainer';
 import { CapabilityGate } from '../store/CapabilityGate';
+import { ChromeErrorBoundary } from './ChromeErrorBoundary';
 import {
   BoostPopover,
   BrowserMenuPopover,
@@ -60,6 +62,15 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
     const [prompt, setPrompt] = useState<SpaceRoutePromptPayload | null>(null);
     const [busy, setBusy] = useState(false);
 
+    const workspacesRef = useRef(workspaces);
+    const tRef = useRef(t);
+    const tlRef = useRef(tl);
+    useLayoutEffect(() => {
+      workspacesRef.current = workspaces;
+      tRef.current = t;
+      tlRef.current = tl;
+    });
+
     useEffect(() => {
       const unsubPrompt = api.on.spaceRoutePrompt?.((raw) => {
         if (!raw?.tabId || !raw?.targetWorkspaceId || !raw?.url) return;
@@ -67,14 +78,14 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
       });
       const unsubRouted = api.on.spaceRouted?.((raw) => {
         if (!raw?.targetWorkspaceId || !raw?.url) return;
-        const targetWs = workspaces.find((w) => w.id === raw.targetWorkspaceId);
+        const targetWs = workspacesRef.current.find((w) => w.id === raw.targetWorkspaceId);
         const name =
           raw.targetWorkspaceName?.trim() ||
-          (targetWs ? getLocalizedWorkspaceName(targetWs, t) : raw.targetWorkspaceId);
+          (targetWs ? getLocalizedWorkspaceName(targetWs, tRef.current) : raw.targetWorkspaceId);
         const safeUrl = isSafeNavigationUrl(raw.url) ? raw.url : '';
         const host = safeUrl ? getHostname(safeUrl) || safeUrl : raw.url;
         showToast(
-          tl('spaces.routedToast', `Routed ${host} to ${name}`, { host, name }),
+          tlRef.current('spaces.routedToast', `Routed ${host} to ${name}`, { host, name }),
           'info'
         );
       });
@@ -82,7 +93,18 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
         unsubPrompt?.();
         unsubRouted?.();
       };
-    }, [api, workspaces, t, tl, showToast]);
+    }, [api, showToast]);
+
+    useEffect(() => {
+      if (isFullScreen || !prompt) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || busy || hasActiveFocusTrap()) return;
+        e.preventDefault();
+        setPrompt(null);
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isFullScreen, prompt, busy]);
 
     useEffect(() => {
       if (typeof window !== 'undefined') {
@@ -125,7 +147,8 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
         aria-label={tl('spaces.routePromptAria', 'Switch Space confirmation')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in fixed bottom-12 end-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
+        style={{ insetInlineEnd: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
+        className="aether-pop-in fixed bottom-24 z-chromeOverlay w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
       >
         <div className="flex items-start gap-2.5">
           <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
@@ -226,46 +249,6 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
 
     return (
       <div ref={overlayRegionRef} className="contents">
-        <div id="aether-floating-layer" className="contents" />
-        <Suspense fallback={null}>
-          {/* CommandPalette, TabSearchPopover and TranslatePopover remain accessible in F11 Fullscreen */}
-          {commandPaletteOpen && <CommandPalette />}
-          {activePopover === 'tab-search' && <TabSearchPopover />}
-          {activePopover === 'translate' && <TranslatePopover />}
-
-          {allowChromeOverlays && (
-            <>
-              {activePopover === 'site-info' && <SiteInfoPopover />}
-              {activePopover === 'shield' && <ShieldPopover />}
-              {activePopover === 'eco' && <EcoPopover />}
-              {activePopover === 'tunnel' && <TunnelPopover />}
-              {activePopover === 'workspace' && <WorkspacePopover />}
-              {activePopover === 'menu' && <BrowserMenuPopover />}
-              {activePopover === 'boost' && <BoostPopover />}
-              {activePopover === 'focus-timer' && <FocusTimerPopover />}
-              {activePopover === 'media' && <MediaHubPopover />}
-              {activePopover === 'screenshot' && <ScreenshotPopover />}
-              {activePopover === 'password' && <PasswordPopover />}
-              {activePopover === 'downloads' && <DownloadsPopover />}
-              {activePopover === 'control-center' && <ControlCenterPopover />}
-              {qrModalOpen && <QrCodeModal />}
-              {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
-              {visualSwitcherOpen && <VisualTabSwitcher />}
-              {clearDataModalOpen && <ClearDataModal />}
-              {tabContextMenu && <TabContextMenu />}
-              {glanceOpen && (
-                <CapabilityGate feature="glanceEnabled">
-                  <GlanceOverlay />
-                </CapabilityGate>
-              )}
-              <CheckpointModalRegion />
-              {showOnboarding && <OnboardingModal />}
-              <PermissionPromptRegion isFullScreen={false} />
-              <UpdateBannerRegion isFullScreen={false} />
-            </>
-          )}
-        </Suspense>
-
         {/* Fullscreen (F11) top-edge hover reveal, dismissible F11 hint, and floating FindBar */}
         <FullscreenChromeOverlay
           isFullScreen={isFullScreen}
@@ -283,20 +266,26 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
             data-cutout-interactive="true"
             className="fixed top-3 end-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden"
           >
-            <Suspense fallback={null}>
-              <FindBar />
-            </Suspense>
+            <ChromeErrorBoundary scope="zen-findbar">
+              <Suspense fallback={null}>
+                <FindBar />
+              </Suspense>
+            </ChromeErrorBoundary>
           </div>
         )}
 
         {/* Zen Mode 2.0 Floating Hover Command Island */}
-        <Suspense fallback={null}>{!isFullScreen && zenMode && <ZenCommandIsland />}</Suspense>
+        <ChromeErrorBoundary scope="zen-island">
+          <Suspense fallback={null}>{!isFullScreen && zenMode && <ZenCommandIsland />}</Suspense>
+        </ChromeErrorBoundary>
 
-        {/* Mouse Gesture HUD (lazy-loaded only when gestures are enabled) */}
+        {/* Mouse Gesture HUD capped at z-chromeOverlay tier (35) */}
         {mouseGesturesEnabled && (
-          <Suspense fallback={null}>
-            <MouseGestureOverlay isFullScreen={isFullScreen} />
-          </Suspense>
+          <div className="fixed inset-0 pointer-events-none z-chromeOverlay">
+            <Suspense fallback={null}>
+              <MouseGestureOverlay isFullScreen={isFullScreen} />
+            </Suspense>
+          </div>
         )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}
@@ -310,11 +299,61 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
         {/* Compact Inline Vault Autofill Pill/Banner */}
         <InlineAutofillRegion isFullScreen={isFullScreen} />
 
-        {/* Space Auto-Router Ask confirmation card */}
+        {/* Space Auto-Router Ask confirmation card (stacks above ToastContainer offset) */}
         <SpaceRoutePromptRegion isFullScreen={isFullScreen} />
 
-        {/* Lightweight Bottom-Right Toast Stack */}
-        {allowChromeOverlays && <ToastContainer />}
+        {/* Floating portal container mounted AFTER chrome overlays (DES-02); only ToastContainer stays above */}
+        <div id="aether-floating-layer" className="contents" />
+
+        <ChromeErrorBoundary scope="overlays-popovers" resetKey={activePopover}>
+          <Suspense fallback={null}>
+            {/* CommandPalette, TabSearchPopover and TranslatePopover remain accessible in F11 Fullscreen */}
+            {commandPaletteOpen && <CommandPalette />}
+            {activePopover === 'tab-search' && <TabSearchPopover />}
+            {activePopover === 'translate' && <TranslatePopover />}
+
+            {allowChromeOverlays && (
+              <>
+                {activePopover === 'site-info' && <SiteInfoPopover />}
+                {activePopover === 'shield' && <ShieldPopover />}
+                {activePopover === 'eco' && <EcoPopover />}
+                {activePopover === 'tunnel' && <TunnelPopover />}
+                {activePopover === 'workspace' && <WorkspacePopover />}
+                {activePopover === 'menu' && <BrowserMenuPopover />}
+                {activePopover === 'boost' && <BoostPopover />}
+                {activePopover === 'focus-timer' && <FocusTimerPopover />}
+                {activePopover === 'media' && <MediaHubPopover />}
+                {activePopover === 'screenshot' && <ScreenshotPopover />}
+                {activePopover === 'password' && <PasswordPopover />}
+                {activePopover === 'downloads' && <DownloadsPopover />}
+                {activePopover === 'control-center' && <ControlCenterPopover />}
+                {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
+                {tabContextMenu && <TabContextMenu />}
+                {glanceOpen && (
+                  <CapabilityGate feature="glanceEnabled">
+                    <GlanceOverlay />
+                  </CapabilityGate>
+                )}
+                {showOnboarding && <OnboardingModal />}
+                <UpdateBannerRegion isFullScreen={false} />
+              </>
+            )}
+          </Suspense>
+        </ChromeErrorBoundary>
+
+        {/* Critical prompts and user modals stay mounted even in F11 Fullscreen (UX-01) */}
+        <ChromeErrorBoundary scope="overlays-modals">
+          <Suspense fallback={null}>
+            {qrModalOpen && <QrCodeModal />}
+            {visualSwitcherOpen && <VisualTabSwitcher />}
+            {clearDataModalOpen && <ClearDataModal />}
+            <CheckpointModalRegion />
+            <PermissionPromptRegion isFullScreen={false} />
+          </Suspense>
+        </ChromeErrorBoundary>
+
+        {/* Lightweight Bottom-Right Toast Stack (always mounted even in F11 Fullscreen, UX-01) */}
+        <ToastContainer />
       </div>
     );
   }

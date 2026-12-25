@@ -150,7 +150,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               onMouseEnter={() => onHover(idx)}
               className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-ae-xl text-start transition-colors ${
                 idx === selectedIndex
-                  ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-indigo)]/20 text-chrome'
+                  ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_20%,transparent)] text-chrome'
                   : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
               }`}
             >
@@ -201,7 +201,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]/75 text-micro font-mono text-chrome-muted select-none">
+      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] text-micro font-mono text-chrome-muted select-none">
         <div className="flex items-center gap-3 min-w-0 truncate">
           <span className="inline-flex items-center gap-1">
             <kbd className="aether-kbd">↑↓</kbd>

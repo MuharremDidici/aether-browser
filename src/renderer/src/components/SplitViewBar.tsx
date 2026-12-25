@@ -1,8 +1,9 @@
 import React, { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   Bot,
-  Check,
   ChevronDown,
   Columns2,
   Columns3,
@@ -11,7 +12,6 @@ import {
   Plus,
   Rows2,
   Rows3,
-  Search,
   X,
 } from 'lucide-react';
 import type { SplitLayoutPreset, SplitPaneSlot, Tab, Workspace } from '@shared/types';
@@ -34,8 +34,8 @@ import {
 } from './panels/ai/aiChatUtils';
 import { buildReplacedPaneSlots, isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
-import { AnchoredPopover, type AnchorRectLike } from './AnchoredPopover';
-import { SiteFavicon } from './chrome/SiteFavicon';
+import type { AnchorRectLike } from './AnchoredPopover';
+import { SplitPanePickerPopover } from './chrome/split-view/SplitPanePickerPopover';
 import { getLocalizedWorkspaceName } from './TabItem';
 
 interface SplitLayoutMeta {
@@ -55,7 +55,7 @@ const SPLIT_LAYOUT_PRESETS: ReadonlyArray<SplitLayoutMeta> = [
   { id: 'grid-4', paneCount: 4, labelKey: 'split.layoutGrid4', icon: <Grid2x2 className="w-3 h-3" /> },
 ];
 
-export function getRequiredPaneCount(layout: SplitLayoutPreset): number {
+function getRequiredPaneCount(layout: SplitLayoutPreset): number {
   switch (layout) {
     case 'grid-4':
       return 4;
@@ -71,23 +71,6 @@ export function getRequiredPaneCount(layout: SplitLayoutPreset): number {
   }
 }
 
-function getTabSubtitle(url: string): string {
-  if (!url) return '';
-  if (isInternalUrl(url)) return url;
-  const host = getHostname(url);
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
-      const display = `${host}${path}`;
-      return display || url;
-    }
-  } catch {
-    // Fall back to hostname/raw URL below
-  }
-  return host || url;
-}
-
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
@@ -100,6 +83,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const listboxId = useId();
+  const synthesizeDescId = useId();
 
   const [pickerPaneIndex, setPickerPaneIndex] = useState<number | null>(null);
   const [pickerAnchorRect, setPickerAnchorRect] = useState<AnchorRectLike | null>(null);
@@ -289,6 +273,23 @@ export const SplitViewBar: React.FC = React.memo(() => {
     await handleSelectLayout(nextPreset);
   };
 
+  const handleSwapAdjacentPanes = async (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= currentSlots.length || fromIdx === toIdx) return;
+    const nextSlots = currentSlots.map((slot) => ({ ...slot }));
+    const tmp = nextSlots[fromIdx]!;
+    nextSlots[fromIdx] = nextSlots[toIdx]!;
+    nextSlots[toIdx] = tmp;
+    try {
+      if (api.splitView.setPanes) {
+        await api.splitView.setPanes(nextSlots);
+      } else if (fromIdx <= 1 && toIdx <= 1) {
+        await api.splitView.swap();
+      }
+    } catch {
+      notifyActionFailed();
+    }
+  };
+
   const handleActivatePane = async (index: number, tab?: Tab) => {
     try {
       if (index === 0 || index === 1) {
@@ -396,7 +397,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
       .map((tab) => `${getDisplayTabTitle(tab, t)} (${tab.url})`);
     const prompt =
       extraPanes.length > 0
-        ? `${basePrompt} Also compare: ${extraPanes.join(', ')}.`
+        ? `${basePrompt} ${t('split.alsoCompare', { items: extraPanes.join(', ') })}`
         : basePrompt;
     setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
     try {
@@ -426,10 +427,6 @@ export const SplitViewBar: React.FC = React.memo(() => {
   resolvedPanes.forEach((p, idx) => {
     if (p.tab?.id) paneAssignedIndexByTabId.set(p.tab.id, idx);
   });
-  const activeOptionId =
-    pickerPaneIndex !== null && safeHighlightedIndex >= 0
-      ? `${listboxId}-option-${safeHighlightedIndex}`
-      : undefined;
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -476,6 +473,9 @@ export const SplitViewBar: React.FC = React.memo(() => {
     }
   };
 
+  const focusInsetClass =
+    'focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent';
+
   return (
     <div className="px-2 pt-1 shrink-0">
       <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 min-h-8 py-1 px-2.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-micro surface-specular overflow-hidden">
@@ -516,13 +516,13 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
             return (
               <React.Fragment key={`pane-${idx}`}>
-                {idx === 1 && (
+                {resolvedPanes.length === 2 && idx === 1 && (
                   <button
                     type="button"
                     onClick={() => api.splitView.swap()}
                     aria-label={t('split.swap')}
                     title={t('split.swap')}
-                    className="btn-ghost w-6 h-6 text-chrome-secondary hover:text-chrome shrink-0"
+                    className={`btn-ghost w-6 h-6 min-w-6 min-h-6 text-chrome-secondary hover:text-chrome shrink-0 ${focusInsetClass}`}
                   >
                     <ArrowLeftRight className="w-3.5 h-3.5" />
                   </button>
@@ -543,7 +543,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                         ? `${paneTooltip} · ${getLocalizedWorkspaceName(pane.ws, t)}`
                         : paneTooltip
                     }
-                    className={`min-w-0 flex-1 ps-2.5 pe-1 py-0.5 truncate text-start inline-flex items-center gap-1.5 ${
+                    className={`min-w-0 flex-1 ps-2.5 pe-1 py-0.5 truncate text-start inline-flex items-center gap-1.5 ${focusInsetClass} ${
                       isPaneActive ? 'font-semibold' : ''
                     }`}
                   >
@@ -557,6 +557,28 @@ export const SplitViewBar: React.FC = React.memo(() => {
                       {panePrefix}: {paneTitle}
                     </span>
                   </button>
+                  {resolvedPanes.length > 2 && idx > 0 && (
+                    <button
+                      type="button"
+                      aria-label={t('split.swapWithPrev')}
+                      title={t('split.swapWithPrev')}
+                      onClick={() => void handleSwapAdjacentPanes(idx, idx - 1)}
+                      className={`w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-s border-chrome/50 ${focusInsetClass}`}
+                    >
+                      <ArrowLeft className="w-3 h-3 rtl:rotate-180" aria-hidden="true" />
+                    </button>
+                  )}
+                  {resolvedPanes.length > 2 && idx < resolvedPanes.length - 1 && (
+                    <button
+                      type="button"
+                      aria-label={t('split.swapWithNext')}
+                      title={t('split.swapWithNext')}
+                      onClick={() => void handleSwapAdjacentPanes(idx, idx + 1)}
+                      className={`w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-s border-chrome/50 ${focusInsetClass}`}
+                    >
+                      <ArrowRight className="w-3 h-3 rtl:rotate-180" aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     ref={(el) => {
                       pickerTriggerRefs.current[idx] = el;
@@ -569,7 +591,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                     aria-controls={pickerPaneIndex === idx ? listboxId : undefined}
                     title={t('split.changePaneTab')}
                     onClick={(e) => handleTogglePanePicker(idx, e)}
-                    className="h-6 px-1.5 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-s border-chrome/50"
+                    className={`w-6 h-6 min-w-6 min-h-6 px-1 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-s border-chrome/50 ${focusInsetClass}`}
                   >
                     <ChevronDown
                       className={`w-3 h-3 transition-transform ${
@@ -589,7 +611,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
               aria-label={t('split.addPane')}
               title={t('split.addPane')}
               onClick={() => void handleAddPane()}
-              className="btn-ghost w-6 h-6 text-chrome-secondary hover:text-chrome shrink-0"
+              className={`btn-ghost w-6 h-6 min-w-6 min-h-6 text-chrome-secondary hover:text-chrome shrink-0 ${focusInsetClass}`}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -598,23 +620,31 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
         <div className="flex items-center gap-1.5 shrink-0">
           {aiAllowed && (
-            <button
-              type="button"
-              disabled={hasProtectedPane}
-              aria-disabled={hasProtectedPane}
-              onClick={handleSynthesizeSplit}
-              title={
-                hasProtectedPane
-                  ? `${t('palette.aiSynthesizeSplit')} (${t('private.badge')})`
-                  : t('palette.aiSynthesizeSplit')
-              }
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold transition-opacity shrink-0 ${
-                hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
-              }`}
-            >
-              <Bot className="w-3 h-3" />
-              <span className="hidden md:inline">{t('split.synthesize')}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={hasProtectedPane}
+                aria-disabled={hasProtectedPane}
+                aria-describedby={hasProtectedPane ? synthesizeDescId : undefined}
+                onClick={handleSynthesizeSplit}
+                title={
+                  hasProtectedPane
+                    ? t('split.synthesizeDisabledPrivate')
+                    : t('palette.aiSynthesizeSplit')
+                }
+                className={`inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold transition-opacity shrink-0 ${focusInsetClass} ${
+                  hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
+                }`}
+              >
+                <Bot className="w-3 h-3" />
+                <span className="hidden md:inline">{t('split.synthesize')}</span>
+              </button>
+              {hasProtectedPane && (
+                <span id={synthesizeDescId} className="sr-only">
+                  {t('split.synthesizeDisabledPrivate')}
+                </span>
+              )}
+            </>
           )}
 
           {/* Layout Preset Switcher (2/3/4 panes) */}
@@ -633,7 +663,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                   aria-pressed={selected}
                   title={t(preset.labelKey)}
                   onClick={() => void handleSelectLayout(preset.id)}
-                  className={`w-6 h-5 rounded-full inline-flex items-center justify-center transition-colors ${
+                  className={`w-6 h-6 min-w-6 min-h-6 rounded-full inline-flex items-center justify-center transition-colors ${focusInsetClass} ${
                     selected
                       ? 'bg-accent-soft text-accent font-semibold'
                       : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -648,14 +678,18 @@ export const SplitViewBar: React.FC = React.memo(() => {
           <span className="hidden lg:inline text-micro text-chrome-muted me-0.5">
             {t('split.ratio')}
           </span>
-          <div className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5">
+          <div
+            role="group"
+            aria-label={t('split.ratio')}
+            className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
+          >
             {[0.35, 0.5, 0.65].map((r) => (
               <button
                 key={r}
                 type="button"
                 aria-pressed={Math.abs(splitView.ratio - r) < 0.05}
                 onClick={() => api.splitView.setRatio(r)}
-                className={`px-1.5 sm:px-2 py-0.5 rounded-full text-micro tabular-nums transition-colors ${
+                className={`min-h-6 min-w-6 px-1.5 sm:px-2 py-0.5 rounded-full text-micro tabular-nums transition-colors ${focusInsetClass} ${
                   Math.abs(splitView.ratio - r) < 0.05
                     ? 'bg-accent-soft text-accent font-semibold'
                     : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -674,7 +708,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
               setQuery('');
               void api.splitView.disable().catch(notifyActionFailed);
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-full hover:bg-[var(--aether-danger-bg)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] transition-colors"
+            className={`inline-flex items-center gap-1 min-w-6 min-h-6 px-2 py-1 rounded-full hover:bg-[var(--aether-danger-bg)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] transition-colors ${focusInsetClass}`}
           >
             <X className="w-3.5 h-3.5" />
             <span className="hidden sm:inline font-medium">{t('split.exit')}</span>
@@ -682,155 +716,26 @@ export const SplitViewBar: React.FC = React.memo(() => {
         </div>
       </div>
 
-      <AnchoredPopover
-        isOpen={pickerPaneIndex !== null}
-        onClose={() => closePopover(true)}
-        ariaLabel={t('split.selectTabForPane')}
-        anchorRect={pickerAnchorRect}
-        align="start"
-        side="bottom"
-        offset={6}
-        size="sm"
-        initialFocusRef={searchInputRef}
-        closeLabel={t('common.close')}
-        title={t('split.selectTabForPane')}
-        subtitle={
-          pickerCurrentPane?.tab ? getDisplayTabTitle(pickerCurrentPane.tab, t) : undefined
-        }
-        icon={<Columns2 className="w-4 h-4 text-accent" />}
-        headerExtra={
-          <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-micro font-mono tabular-nums text-chrome-muted">
-            {filteredTabs.length}
-          </span>
-        }
-        bodyClassName="flex flex-col flex-1 min-h-0 overflow-hidden"
-        footer={
-          pickerPaneIndex !== null ? (
-            <button
-              type="button"
-              onClick={() => void handleCreateTabInPane(pickerPaneIndex)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-accent-soft text-accent text-micro font-semibold hover:opacity-90"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t('split.newTabInPane')}</span>
-            </button>
-          ) : null
-        }
-      >
-        <div className="p-2 border-b border-[var(--aether-border)]/60 shrink-0">
-          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-ae-xl bg-tonal-tile border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
-            <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              role="combobox"
-              aria-expanded={pickerPaneIndex !== null}
-              aria-controls={listboxId}
-              aria-activedescendant={activeOptionId}
-              aria-autocomplete="list"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setHighlightedIndex(0);
-              }}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={t('split.searchTabsPlaceholder')}
-              aria-label={t('split.searchTabsPlaceholder')}
-              className="w-full min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
-            />
-          </div>
-        </div>
-
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label={t('split.selectTabForPane')}
-          className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 max-h-[280px]"
-        >
-          {filteredTabs.length === 0 ? (
-            <div className="px-3 py-6 text-center text-caption text-chrome-muted">
-              {t('split.noMatchingTabs')}
-            </div>
-          ) : (
-            pickerPaneIndex !== null &&
-            filteredTabs.map((candidate, idx) => {
-              const assignedPaneIdx = paneAssignedIndexByTabId.get(candidate.id);
-              const isCurrentPaneTab = assignedPaneIdx === pickerPaneIndex;
-              const isOtherPaneTab =
-                assignedPaneIdx !== undefined && assignedPaneIdx !== pickerPaneIndex;
-              const isHighlighted = idx === safeHighlightedIndex;
-              const ws = workspaceById.get(candidate.workspaceId);
-              const wsColor = ws
-                ? normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color)
-                : 'var(--aether-tonal-indigo)';
-              const title = getDisplayTabTitle(candidate, t);
-              const subtitle = getTabSubtitle(candidate.url);
-
-              return (
-                <button
-                  key={candidate.id}
-                  id={`${listboxId}-option-${idx}`}
-                  ref={(el) => {
-                    optionRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={isCurrentPaneTab}
-                  disabled={isCurrentPaneTab}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  onClick={() => {
-                    if (!isCurrentPaneTab) {
-                      void handleAssignTabToPane(pickerPaneIndex, candidate.id);
-                    }
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-xl text-start transition-colors ${
-                    isCurrentPaneTab
-                      ? 'bg-accent-soft text-accent font-semibold'
-                      : isHighlighted
-                        ? 'bg-[var(--aether-tonal-surface-high)] text-chrome'
-                        : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: wsColor }}
-                      aria-hidden="true"
-                    />
-                    <SiteFavicon
-                      src={candidate.favicon}
-                      className="w-4 h-4 rounded-ae-sm object-contain shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-caption font-medium text-chrome truncate">{title}</div>
-                      {subtitle && (
-                        <div className="text-micro text-chrome-muted truncate font-mono">
-                          {subtitle}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {isCurrentPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
-                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{t('split.currentPaneBadge')}</span>
-                    </span>
-                  ) : isOtherPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-micro font-medium shrink-0">
-                      <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>{t('split.swapWithOtherPane')}</span>
-                    </span>
-                  ) : candidate.isHibernated ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-micro font-medium shrink-0">
-                      {t('tabsBoard.sleepingLabel')}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </AnchoredPopover>
+      <SplitPanePickerPopover
+        pickerPaneIndex={pickerPaneIndex}
+        pickerAnchorRect={pickerAnchorRect}
+        pickerCurrentTab={pickerCurrentPane?.tab}
+        listboxId={listboxId}
+        query={query}
+        onChangeQuery={setQuery}
+        filteredTabs={filteredTabs}
+        safeHighlightedIndex={safeHighlightedIndex}
+        onHighlightIndex={setHighlightedIndex}
+        paneAssignedIndexByTabId={paneAssignedIndexByTabId}
+        workspaceById={workspaceById}
+        searchInputRef={searchInputRef}
+        optionRefs={optionRefs}
+        onSearchKeyDown={handleSearchKeyDown}
+        onAssignTab={(paneIdx, tabId) => void handleAssignTabToPane(paneIdx, tabId)}
+        onCreateTabInPane={(paneIdx) => void handleCreateTabInPane(paneIdx)}
+        onClose={closePopover}
+        t={t}
+      />
     </div>
   );
 });

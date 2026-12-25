@@ -50,7 +50,11 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag aether-aura-caption aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
+      className={`app-drag aether-aura-caption aether-mica-header relative z-chromeOverlay h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid ${
+        verticalTabsCollapsed
+          ? 'grid-cols-[minmax(max-content,1fr)_minmax(120px,560px)_minmax(max-content,1fr)]'
+          : 'grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
+      } items-center gap-2 select-none overflow-x-clip overflow-y-visible`}
     >
       <div className="flex items-center gap-1.5 min-w-0 justify-self-start">
         {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed to avoid duplication */}
@@ -72,7 +76,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
               className="w-2 h-2 rounded-full shrink-0"
               style={{ backgroundColor: wsColor }}
             />
-            <span className="truncate max-w-[76px] sm:max-w-[116px]">
+            <span className="truncate max-w-[56px] sm:max-w-[116px]">
               {getLocalizedWorkspaceName(activeWorkspace, t)}
             </span>
           </button>
@@ -118,7 +122,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
       </div>
 
       {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden z-20">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden">
           <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}

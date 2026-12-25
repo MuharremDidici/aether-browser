@@ -4,7 +4,7 @@ import type { SplitViewState, Tab, TabGroup } from '@shared/types';
 import { segmentUnpinnedIntoIslands } from '../../../store/tabIslands';
 import type { ActiveTabDragState } from '../../../hooks/useTabDrag';
 
-export const VERTICAL_WIDTH_KEY = 'aether.verticalTabsWidth';
+const VERTICAL_WIDTH_KEY = 'aether.verticalTabsWidth';
 export const DEFAULT_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailDefaultWidth;
 export const MIN_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailMinWidth;
 export const MAX_VERTICAL_WIDTH = LAYOUT_TOKENS.verticalRailMaxWidth;
@@ -168,6 +168,7 @@ export interface VerticalTabRowSharedProps {
   onClose: (id: string) => void;
   onToggleMute: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, tabId: string) => void;
+  onReorder?: (fromId: string, toId: string, placeAfter: boolean) => void | Promise<void>;
   onPointerDownTab: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   onHoverStart: (tab: Tab, rect: DOMRect) => void;
   onHoverEnd: (tabId: string) => void;

@@ -427,7 +427,7 @@ export const VisualTabSwitcher: React.FC = () => {
           <div className="flex items-center gap-2.5 shrink-0 min-w-0">
             <Layers className="w-4 h-4 text-accent shrink-0" />
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold leading-tight">{t('tabsBoard.title')}</div>
+              <div className="text-subhead font-semibold leading-tight">{t('tabsBoard.title')}</div>
               <div className="text-micro text-chrome-muted tabular-nums whitespace-nowrap">
                 {t('tabsBoard.summary', {
                   total: String(filteredTabs.length),
@@ -446,14 +446,14 @@ export const VisualTabSwitcher: React.FC = () => {
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder={t('switcher.filterPlaceholder')}
               aria-label={t('switcher.filterPlaceholder')}
-              className="w-full bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
+              className="w-full bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
             />
             {filterQuery && (
               <button
                 type="button"
                 aria-label={t('common.clear')}
                 onClick={() => setFilterQuery('')}
-                className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome"
+                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome"
               >
                 <X className="w-3 h-3" />
               </button>

@@ -1,4 +1,5 @@
 import { lazy } from 'react';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 export const Titlebar = lazy(() =>
   import('../components/Titlebar').then((m) => ({ default: m.Titlebar }))
@@ -86,7 +87,7 @@ export function preloadHotMenus(): void {
   if (hotMenusPreloaded) return;
   hotMenusPreloaded = true;
   for (const load of HOT_MENU_LOADERS) {
-    void load().catch(() => {});
+    void load().catch((err) => logIgnoredError('lazyComponents.preloadHotMenus', err));
   }
 }
 

@@ -44,6 +44,7 @@ export interface ShortcutShellState {
   splitLayout: SplitLayoutPreset;
   splitMaxPanes: number;
   globalLauncherEnabled: boolean;
+  defaultZoomFactor: number;
 }
 
 export interface ShortcutRunnerDeps {
@@ -204,7 +205,6 @@ export async function executeShortcutAction(
       break;
     }
     case 'nav.focusOmnibox':
-    case 'nav.focus-omnibox':
       if (s.isFullScreen) {
         window.dispatchEvent(
           new CustomEvent('aether:fullscreen-reveal-chrome', {
@@ -292,7 +292,6 @@ export async function executeShortcutAction(
       break;
     }
     case 'view.readerMode':
-    case 'tools.readerMode':
       await toggleReaderMode();
       break;
     case 'view.zoomIn':
@@ -311,8 +310,13 @@ export async function executeShortcutAction(
       break;
     case 'view.zoomReset':
       if (s.activeTabId) {
-        await api.tabs.setZoom(s.activeTabId, 1);
-        showToast(`${tr('menu.zoom')} 100%`, 'info');
+        const rawDefault = s.defaultZoomFactor;
+        const target =
+          typeof rawDefault === 'number' && Number.isFinite(rawDefault)
+            ? Math.max(MIN_ZOOM_FACTOR, Math.min(MAX_ZOOM_FACTOR, Number(rawDefault.toFixed(2))))
+            : 1;
+        await api.tabs.setZoom(s.activeTabId, target);
+        showToast(`${tr('menu.zoom')} ${Math.round(target * 100)}%`, 'info');
       }
       break;
     case 'window.new':
@@ -322,7 +326,6 @@ export async function executeShortcutAction(
       await api.window.toggleFullScreen();
       break;
     case 'app.settings':
-    case 'view.settings':
       await openInternalPage('settings');
       break;
     case 'tools.findInPage':
