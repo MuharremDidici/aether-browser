@@ -74,10 +74,47 @@ pub(super) fn validate_segment(seg: &str, label: &str) -> Result<String, String>
         || trimmed == "."
         || trimmed == ".."
         || trimmed.len() > 160
+        || trimmed.ends_with('.')
         || trimmed.contains(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'])
         || trimmed.chars().any(char::is_control)
     {
         return Err(format!("Invalid {label} segment for BYOC sync"));
+    }
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CLOCK$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(format!("Reserved Windows name rejected for BYOC {label}"));
     }
     Ok(trimmed.to_string())
 }
@@ -163,8 +200,13 @@ pub struct SyncCheckpointV2 {
 
 fn build_checkpoint_v2_aad(ckpt: &SyncCheckpointV2) -> Vec<u8> {
     format!(
-        "aether-sync:checkpoint-v2:{}:{}:{}:{}",
-        ckpt.namespace_id, ckpt.created_by_device_id, ckpt.hlc.physical_ms, ckpt.hlc.logical
+        "aether-sync:checkpoint-v2:{}:{}:{}:{}:{}:{}",
+        ckpt.namespace_id.len(),
+        ckpt.namespace_id,
+        ckpt.created_by_device_id.len(),
+        ckpt.created_by_device_id,
+        ckpt.hlc.physical_ms,
+        ckpt.hlc.logical
     )
     .into_bytes()
 }

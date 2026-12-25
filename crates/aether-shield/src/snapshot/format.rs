@@ -207,10 +207,33 @@ pub(super) fn ct_eq_32(a: &[u8], b: &[u8; 32]) -> bool {
             == 0
 }
 
+fn is_safe_snapshot_filename(filename: &str) -> bool {
+    if filename.is_empty()
+        || filename.contains(['/', '\\', ':', '\0'])
+        || filename.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut comps = Path::new(filename).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 pub(super) fn collect_snapshot_file_meta(dir: &Path, filename: &str) -> SnapshotFileMeta {
+    if !is_safe_snapshot_filename(filename) {
+        return SnapshotFileMeta {
+            filename: String::new(),
+            exists: false,
+            len: 0,
+            mtime_secs: 0,
+            mtime_nanos: 0,
+        };
+    }
     let path = dir.join(filename);
-    match std::fs::metadata(&path) {
-        Ok(meta) => {
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.file_type().is_symlink() => {
             let (mtime_secs, mtime_nanos) = meta
                 .modified()
                 .ok()
@@ -225,7 +248,7 @@ pub(super) fn collect_snapshot_file_meta(dir: &Path, filename: &str) -> Snapshot
                 mtime_nanos,
             }
         }
-        Err(_) => SnapshotFileMeta {
+        _ => SnapshotFileMeta {
             filename: filename.to_string(),
             exists: false,
             len: 0,
@@ -249,6 +272,9 @@ pub(super) fn warm_meta_matches_disk(
         }
     }
     warm_meta.files.iter().all(|expected| {
+        if !is_safe_snapshot_filename(&expected.filename) {
+            return false;
+        }
         let current = collect_snapshot_file_meta(dir, &expected.filename);
         current.exists == expected.exists
             && current.len == expected.len

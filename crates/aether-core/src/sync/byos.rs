@@ -44,7 +44,10 @@ pub fn validate_sync_endpoint_syntax(raw_url: &str) -> Result<(url::Url, String,
         .map(str::trim)
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "Sync endpoint URL must include a hostname".to_string())?;
-    let host_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let host_lower = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host_lower == "localhost"
         || host_lower.ends_with(".localhost")
         || host_lower.ends_with(".local")
@@ -77,6 +80,7 @@ pub fn validate_sync_endpoint_url(raw_url: &str) -> Result<ValidatedSyncEndpoint
         .host_str()
         .ok_or_else(|| "Sync endpoint URL missing host".to_string())?
         .trim_matches(['[', ']'])
+        .trim_end_matches('.')
         .to_string();
 
     let resolved: Vec<SocketAddr> = (host.as_str(), port)
@@ -134,8 +138,12 @@ fn build_byos_ureq_agent(
         .timeout(Duration::from_secs(BYOS_HTTP_TIMEOUT_SECS));
 
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        let proxy = ureq::Proxy::new(raw_proxy)
-            .map_err(|e| format!("Invalid local tunnel proxy URL: {e}"))?;
+        let proxy = ureq::Proxy::new(raw_proxy).map_err(|e| {
+            format!(
+                "Invalid local tunnel proxy URL: {}",
+                crate::byoc_sync::redact_proxy_error(&e.to_string(), raw_proxy)
+            )
+        })?;
         builder = builder.proxy(proxy);
     } else {
         let expected_netloc = if endpoint.host.contains(':') {

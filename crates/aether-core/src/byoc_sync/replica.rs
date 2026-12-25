@@ -609,11 +609,15 @@ pub fn sync_byoc_roundtrip<T: ByocSyncTransport>(
 
     let mut ckpts = transport.list_checkpoint_paths()?;
     ckpts.sort();
-    if let Some(latest_ckpt_path) = ckpts.last().cloned() {
-        let raw = transport.get_checkpoint_bytes(&latest_ckpt_path)?;
+    for ckpt_path in ckpts {
+        if state.applied_delta_paths.contains(&ckpt_path) {
+            continue;
+        }
+        let raw = transport.get_checkpoint_bytes(&ckpt_path)?;
         let ckpt = unseal_checkpoint_v2(&raw, enc_key)?;
         state.apply_checkpoint(&ckpt, now_ms)?;
-        report.checkpoint_applied = Some(latest_ckpt_path);
+        state.applied_delta_paths.insert(ckpt_path.clone());
+        report.checkpoint_applied = Some(ckpt_path);
     }
 
     let delta_paths = transport.list_delta_paths()?;

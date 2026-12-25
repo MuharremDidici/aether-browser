@@ -165,13 +165,15 @@ function aetherPreventXhr(needle) {
     var n = needle ? String(needle) : '';
     var origOpen = XMLHttpRequest.prototype.open;
     var origSend = XMLHttpRequest.prototype.send;
+    var blockedXhrs = new WeakSet();
     XMLHttpRequest.prototype.open = function(m, url) {
       var u = String(url || '');
-      this.__aetherBlockXhr = !n || u.indexOf(n) !== -1;
+      if (!n || u.indexOf(n) !== -1) blockedXhrs.add(this);
+      else blockedXhrs.delete(this);
       return origOpen.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function() {
-      if (this.__aetherBlockXhr) return;
+      if (blockedXhrs.has(this)) return;
       return origSend.apply(this, arguments);
     };
   } catch (_) {}
@@ -193,11 +195,7 @@ pub(super) const WEBRTC_IF_JS: &str = r#"
 function aetherWebRtcIf(needle) {
   try {
     var n = needle ? String(needle) : '';
-    var re = null;
-    if (n.length >= 2 && n.charAt(0) === '/' && n.lastIndexOf('/') > 0) {
-      var last = n.lastIndexOf('/');
-      try { re = new RegExp(n.slice(1, last), n.slice(last + 1)); } catch (_) {}
-    }
+    // Only literal substring matching is allowed to prevent ReDoS from untrusted filter lists.
     var wrap = function(Orig) {
       if (typeof Orig !== 'function') return Orig;
       var Wrapped = function(config, constraints) {
@@ -206,7 +204,7 @@ function aetherWebRtcIf(needle) {
         }
         var serialized = '';
         try { serialized = JSON.stringify(config || {}); } catch (_) { serialized = String(config || ''); }
-        if (re ? re.test(serialized) : serialized.indexOf(n) !== -1) {
+        if (serialized.indexOf(n) !== -1) {
           throw new Error('WebRTC disabled by Aether Shield');
         }
         return new Orig(config, constraints);

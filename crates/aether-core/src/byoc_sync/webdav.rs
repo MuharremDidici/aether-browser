@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::io::Read;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -19,11 +20,25 @@ const WEBDAV_TIMEOUT_SECS: u64 = 15;
 const MAX_WEBDAV_XML_BYTES: usize = 4 * 1024 * 1024;
 
 /// Authentication method for [`ByocWebDavTransport`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ByocWebDavAuth {
     None,
     Basic { username: String, password: String },
     Bearer(String),
+}
+
+impl fmt::Debug for ByocWebDavAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => f.write_str("ByocWebDavAuth::None"),
+            Self::Basic { username, .. } => f
+                .debug_struct("ByocWebDavAuth::Basic")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .finish(),
+            Self::Bearer(_) => f.write_str("ByocWebDavAuth::Bearer(<redacted>)"),
+        }
+    }
 }
 
 impl Drop for ByocWebDavAuth {
@@ -162,31 +177,6 @@ impl ByocWebDavTransport {
     pub fn validate_url_syntax(raw_url: &str) -> Result<String, String> {
         let (_, normalized, _) = validate_sync_endpoint_syntax(raw_url)?;
         Ok(normalized)
-    }
-
-    /// Validates DNS resolution of a WebDAV URL against SSRF rules.
-    pub fn validate_url_and_dns(raw_url: &str) -> Result<Vec<SocketAddr>, String> {
-        let (parsed, _, port) = validate_sync_endpoint_syntax(raw_url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| "WebDAV URL missing host".to_string())?
-            .trim_matches(['[', ']']);
-        let addrs: Vec<SocketAddr> = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| format!("Failed to resolve WebDAV DNS: {e}"))?
-            .collect();
-        if addrs.is_empty() {
-            return Err("WebDAV DNS resolved to zero addresses".to_string());
-        }
-        for addr in &addrs {
-            if is_ssrf_blocked_ip(addr.ip()) {
-                return Err(format!(
-                    "WebDAV endpoint resolved to blocked IP {} (SSRF guard)",
-                    addr.ip()
-                ));
-            }
-        }
-        Ok(addrs)
     }
 
     fn apply_headers(&self, mut req: ureq::Request) -> ureq::Request {
@@ -681,7 +671,7 @@ fn redact_proxy_url_userinfo(raw: &str) -> String {
     "<redacted>".to_string()
 }
 
-fn redact_proxy_error(raw_err: &str, raw_proxy: &str) -> String {
+pub(crate) fn redact_proxy_error(raw_err: &str, raw_proxy: &str) -> String {
     let mut out = raw_err.to_string();
     let trimmed_proxy = raw_proxy.trim();
     if !trimmed_proxy.is_empty() {

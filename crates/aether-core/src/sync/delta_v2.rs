@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use crate::models::Bookmark;
 
 use super::crypto::{constant_time_eq, derive_sync_format_key};
-use super::persistence::hex_encode_bytes;
+use crate::crypto_util::hex_encode;
 use super::sanitize::{is_safe_synced_url, sanitize_delta_v2_fields, sanitize_synced_favicon};
 use super::types::default_true;
 use super::{MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN};
@@ -288,7 +288,7 @@ pub fn migrate_flat_bookmarks_to_tree(
                 .entry(folder_name.to_string())
                 .or_insert_with(|| {
                     let digest = Sha256::digest(folder_name.as_bytes());
-                    let id = format!("bmf-{}", hex_encode_bytes(&digest[..8]));
+                    let id = format!("bmf-{}", hex_encode(&digest[..8]));
                     let idx_num = folder_child_counts.entry(None).or_insert(0);
                     let frac = format!("{:06}", *idx_num);
                     *idx_num += 1;
@@ -543,8 +543,14 @@ pub fn byoc_delta_rel_path(
 
 fn build_delta_v2_aad(delta: &SyncDeltaV2) -> Vec<u8> {
     format!(
-        "aether-sync:delta-v2:{}:{}:{}:{}:{}",
-        delta.namespace_id, delta.device_id, delta.seq, delta.hlc.physical_ms, delta.hlc.logical
+        "aether-sync:delta-v2:{}:{}:{}:{}:{}:{}:{}",
+        delta.namespace_id.len(),
+        delta.namespace_id,
+        delta.device_id.len(),
+        delta.device_id,
+        delta.seq,
+        delta.hlc.physical_ms,
+        delta.hlc.logical
     )
     .into_bytes()
 }
@@ -677,6 +683,7 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
 }
 
 /// Generates a 6-character Crockford Base32 pairing code (`0-9A-HJKMNP-TV-Z`) using `OsRng`.
+#[cfg(test)]
 pub fn generate_pairing_code() -> String {
     let mut rnd = [0u8; 6];
     OsRng.fill_bytes(&mut rnd);

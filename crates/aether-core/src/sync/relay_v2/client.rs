@@ -191,7 +191,13 @@ pub fn seal_send_tab_payload(
         .map_err(|e| format!("Failed to initialize Send-Tab AES-256-GCM: {e}"))?;
     let mut nonce_bytes = [0u8; SYNC_NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
-    let aad = format!("aether-sync:v2:send-tab:{}", payload.id);
+    let target_dev = payload.target_device_id.as_deref().unwrap_or("");
+    let aad = format!(
+        "aether-sync:v2:send-tab:{}:{}:{}",
+        payload.id.len(),
+        payload.id,
+        target_dev
+    );
     let ciphertext = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
@@ -217,6 +223,9 @@ pub fn open_send_tab_payload(
 ) -> Result<SendTabPayload, String> {
     let upload: RelaySendTabUpload = serde_json::from_value(item.payload.clone())
         .map_err(|e| format!("Invalid Send-Tab relay envelope: {e}"))?;
+    if upload.target_device_id != item.target_device_id {
+        return Err("Send-Tab relay envelope target_device_id mismatch".to_string());
+    }
     let nonce_bytes = B64
         .decode(upload.nonce_b64.trim())
         .map_err(|e| format!("Invalid Send-Tab nonce base64: {e}"))?;
@@ -230,7 +239,13 @@ pub fn open_send_tab_payload(
     let send_tab_key = derive_sync_format_key(enc_key, b"aether-sync:v2:send-tab-key");
     let cipher = Aes256Gcm::new_from_slice(&*send_tab_key)
         .map_err(|e| format!("Failed to initialize Send-Tab AES-256-GCM: {e}"))?;
-    let aad = format!("aether-sync:v2:send-tab:{}", upload.id);
+    let target_dev = upload.target_device_id.as_deref().unwrap_or("");
+    let aad = format!(
+        "aether-sync:v2:send-tab:{}:{}:{}",
+        upload.id.len(),
+        upload.id,
+        target_dev
+    );
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(
@@ -244,8 +259,11 @@ pub fn open_send_tab_payload(
     );
     let parsed: SendTabPayload = serde_json::from_slice(&plaintext)
         .map_err(|e| format!("Invalid decrypted Send-Tab JSON: {e}"))?;
-    if parsed.id != upload.id || !is_safe_synced_url(&parsed.url, true) {
-        return Err("Decrypted Send-Tab failed ID or URL safety check".to_string());
+    if parsed.id != upload.id
+        || parsed.target_device_id != upload.target_device_id
+        || !is_safe_synced_url(&parsed.url, true)
+    {
+        return Err("Decrypted Send-Tab failed ID, target_device_id, or URL safety check".to_string());
     }
     Ok(parsed)
 }
@@ -300,9 +318,19 @@ impl SyncRelayV2Client {
             .timeout(Duration::from_secs(RELAY_TIMEOUT_SECS));
 
         let base_url = if let Some(raw_proxy) = active_proxy {
-            let (_, normalized, _) = validate_relay_url_syntax(raw_relay_url, allow_loopback_http)?;
-            let proxy =
-                ureq::Proxy::new(raw_proxy).map_err(|e| format!("Invalid relay proxy URL: {e}"))?;
+            if allow_loopback_http {
+                return Err(
+                    "allow_loopback_http cannot be enabled when a proxy URL is configured"
+                        .to_string(),
+                );
+            }
+            let (_, normalized, _) = validate_relay_url_syntax(raw_relay_url, false)?;
+            let proxy = ureq::Proxy::new(raw_proxy).map_err(|e| {
+                format!(
+                    "Invalid relay proxy URL: {}",
+                    crate::byoc_sync::redact_proxy_error(&e.to_string(), raw_proxy)
+                )
+            })?;
             builder = builder.proxy(proxy);
             normalized
         } else {

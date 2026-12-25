@@ -1,0 +1,1 @@
+[{"id":"t1","name":"Digest","skillId":"research","scheduleExpr":"*/5 * * * *","workspaceId":"ws-default","maxSteps":4,"maxDurationSecs":60,"allowedOrigins":["https://example.com"],"enabled":true,"lastRunStatus":"idle"}]

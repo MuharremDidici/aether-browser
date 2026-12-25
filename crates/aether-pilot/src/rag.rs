@@ -196,7 +196,22 @@ fn cosine_similarity_i8(a: &[i8; RAG_EMBED_DIM], b: &[i8; RAG_EMBED_DIM]) -> f64
 }
 
 fn is_forbidden_workspace(workspace_id: &str) -> bool {
-    workspace_id.trim().eq_ignore_ascii_case("ws-private")
+    let lower = workspace_id.trim().to_ascii_lowercase();
+    lower == "ws-private" || lower.starts_with("private:")
+}
+
+fn is_safe_note_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    is_http_or_https_url(trimmed)
+        || trimmed
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("aether://"))
 }
 
 fn validate_doc_privacy_and_url(
@@ -213,7 +228,11 @@ fn validate_doc_privacy_and_url(
     if doc.id.trim().is_empty() {
         return Err("RAG document id cannot be empty".to_string());
     }
-    if doc.kind != RagDocKind::Note && !is_http_or_https_url(&doc.url) {
+    if doc.kind == RagDocKind::Note {
+        if !is_safe_note_url(&doc.url) {
+            return Err("RAG Note URL must be empty, http://, https://, or aether://".to_string());
+        }
+    } else if !is_http_or_https_url(&doc.url) {
         return Err(format!(
             "RAG {:?} document requires http:// or https:// URL",
             doc.kind

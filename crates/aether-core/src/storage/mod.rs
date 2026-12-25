@@ -51,6 +51,9 @@ const STARTUP_SENSITIVE_FILES: &[&str] = &[
     "sync_v2_byoc.json",
     "profiles.json",
     "extensions.json",
+    "mcp-bridge.json",
+    "pilot_memory.json",
+    "pilot_rag_index.json",
 ];
 
 /// Crash-safe debounced async JSON persistence layer in `%APPDATA%/AetherBrowser`.

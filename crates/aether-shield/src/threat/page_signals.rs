@@ -92,9 +92,19 @@ fn page_signal_patterns() -> &'static PageSignalPatterns {
 /// payloads (Unicode tag steganography, hidden DOM/comment injection, explicit override
 /// phrases) and fake tech-support scam lockscreen indicators.
 pub fn detect_suspicious_page_signals(text_or_html: &str) -> SuspiciousPageReport {
+    const MAX_SCAN_BYTES: usize = 256 * 1024;
     if text_or_html.trim().is_empty() {
         return SuspiciousPageReport::default();
     }
+    let text_or_html = if text_or_html.len() > MAX_SCAN_BYTES {
+        let mut end = MAX_SCAN_BYTES;
+        while end > 0 && !text_or_html.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text_or_html[..end]
+    } else {
+        text_or_html
+    };
 
     let patterns = page_signal_patterns();
     let mut signals: Vec<SuspiciousSignal> = Vec::new();

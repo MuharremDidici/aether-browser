@@ -269,7 +269,10 @@ const rawAudioBuf = new Float32Array(64);
 function AudioBuffer() {{}}
 AudioBuffer.prototype.getChannelData = function() {{ return rawAudioBuf; }};
 
+const injectAntiFp = () => {{
 {js}
+}};
+injectAntiFp();
 
 assert.strictEqual(
   Object.getOwnPropertyNames(window).some((k) => k.includes('__aether')),
@@ -279,7 +282,11 @@ assert.strictEqual(
   Object.getOwnPropertyNames(Function.prototype.toString).some((k) => k.includes('__aether')),
   false
 );
-assert.strictEqual(Symbol.keyFor(Object.getOwnPropertySymbols(window)[0]), undefined);
+assert.strictEqual(Object.getOwnPropertySymbols(window).length, 0);
+// Re-injecting the exact same session script must be a no-op (double-inject guard).
+const prevToString = Function.prototype.toString;
+injectAntiFp();
+assert.strictEqual(Function.prototype.toString, prevToString);
 
 const gl = new WebGLRenderingContext();
 assert.strictEqual(gl.getParameter(0x9245), 'Google Inc. (ANGLE)');

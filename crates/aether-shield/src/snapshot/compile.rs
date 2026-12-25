@@ -145,6 +145,7 @@ fn is_untrusted_exception_or_badfilter(line: &str) -> bool {
         || trimmed.contains("#@$#")
         || trimmed.contains("#@?#")
         || trimmed.contains("#@+#")
+        || trimmed.contains("#@%#")
         || has_badfilter_option(trimmed)
 }
 

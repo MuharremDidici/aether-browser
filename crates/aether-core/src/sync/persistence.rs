@@ -146,7 +146,7 @@ pub fn wipe_sync_state_file(data_dir: &Path) {
 
 /// Seals a 32-byte `sync_root_key` with Windows DPAPI (`dpapi:v1:`) for local `sync.state.json`.
 pub fn seal_root_key_dpapi(root_key: &[u8; SYNC_KEY_LEN]) -> Result<String, String> {
-    let hex_key = Zeroizing::new(hex_encode_bytes(root_key));
+    let hex_key = Zeroizing::new(crate::crypto_util::hex_encode(root_key));
     encrypt_secret(&hex_key)
 }
 
@@ -164,14 +164,6 @@ pub fn seal_bearer_token_dpapi(token: &str) -> Result<String, String> {
 /// Unseals a DPAPI-protected BYOS bearer token.
 pub fn unseal_bearer_token_dpapi(stored: &str) -> Result<Zeroizing<String>, String> {
     Ok(Zeroizing::new(decrypt_secret(stored)?))
-}
-
-pub(super) fn hex_encode_bytes(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
 }
 
 fn hex_decode_32(hex_str: &str) -> Result<Zeroizing<[u8; 32]>, String> {

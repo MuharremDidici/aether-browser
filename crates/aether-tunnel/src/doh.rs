@@ -161,7 +161,10 @@ impl DohEndpoint {
                     raw_custom_url: stripped_template.to_string(),
                 })
             }
-            _ => Ok(Self::cloudflare()),
+            "" | "cloudflare" => Ok(Self::cloudflare()),
+            other => Err(DohError::InvalidProviderUrl(format!(
+                "unknown DoH provider '{other}'"
+            ))),
         }
     }
 
@@ -293,6 +296,7 @@ impl Drop for InFlightGuard<'_> {
 /// ECH encryption are not yet wired into transport connectors.
 pub struct DohResolver {
     endpoint: RwLock<DohEndpoint>,
+    config_error: RwLock<Option<DohError>>,
     cache: DnsCache,
     bootstrap_cache: DnsCache,
     ech_cache: EchConfigCache,
@@ -309,11 +313,12 @@ pub struct DohResolver {
 }
 
 impl DohResolver {
-    pub fn new(provider: &str, custom_url: &str) -> Self {
-        let endpoint = DohEndpoint::from_config(provider, custom_url)
-            .unwrap_or_else(|_| DohEndpoint::cloudflare());
-        Self {
+    /// Creates a validated `DohResolver`, failing closed on unknown provider IDs or invalid custom URLs.
+    pub fn try_new(provider: &str, custom_url: &str) -> Result<Self, DohError> {
+        let endpoint = DohEndpoint::from_config(provider, custom_url)?;
+        Ok(Self {
             endpoint: RwLock::new(endpoint),
+            config_error: RwLock::new(None),
             cache: DnsCache::new(),
             bootstrap_cache: DnsCache::new(),
             ech_cache: EchConfigCache::new(),
@@ -327,6 +332,54 @@ impl DohResolver {
             queries_total: AtomicU64::new(0),
             cache_hits: AtomicU64::new(0),
             last_latency_ms: AtomicU64::new(u64::MAX),
+        })
+    }
+
+    /// Backwards-compatible constructor that fails closed internally (returning `DohError` on
+    /// every lookup) instead of silently falling back to Cloudflare on invalid configuration.
+    pub fn new(provider: &str, custom_url: &str) -> Self {
+        match DohEndpoint::from_config(provider, custom_url) {
+            Ok(endpoint) => Self {
+                endpoint: RwLock::new(endpoint),
+                config_error: RwLock::new(None),
+                cache: DnsCache::new(),
+                bootstrap_cache: DnsCache::new(),
+                ech_cache: EchConfigCache::new(),
+                cname_cache: CnameChainCache::new(),
+                tls: build_strict_tls_connector(),
+                conn_pool: DohConnPool::new(),
+                tx_id_fallback: AtomicU16::new(1),
+                enabled: AtomicBool::new(true),
+                provider_generation: AtomicU64::new(1),
+                in_flight: Mutex::new(HashMap::new()),
+                queries_total: AtomicU64::new(0),
+                cache_hits: AtomicU64::new(0),
+                last_latency_ms: AtomicU64::new(u64::MAX),
+            },
+            Err(err) => Self {
+                endpoint: RwLock::new(DohEndpoint {
+                    provider_id: provider.trim().to_ascii_lowercase(),
+                    hostname: String::new(),
+                    port: 443,
+                    path: String::new(),
+                    bootstrap_ips: Vec::new(),
+                    raw_custom_url: custom_url.trim().to_string(),
+                }),
+                config_error: RwLock::new(Some(err)),
+                cache: DnsCache::new(),
+                bootstrap_cache: DnsCache::new(),
+                ech_cache: EchConfigCache::new(),
+                cname_cache: CnameChainCache::new(),
+                tls: build_strict_tls_connector(),
+                conn_pool: DohConnPool::new(),
+                tx_id_fallback: AtomicU16::new(1),
+                enabled: AtomicBool::new(false),
+                provider_generation: AtomicU64::new(1),
+                in_flight: Mutex::new(HashMap::new()),
+                queries_total: AtomicU64::new(0),
+                cache_hits: AtomicU64::new(0),
+                last_latency_ms: AtomicU64::new(u64::MAX),
+            },
         }
     }
 
@@ -420,6 +473,10 @@ impl DohResolver {
         if let Ok(mut guard) = self.endpoint.write() {
             *guard = next;
         }
+        if let Ok(mut err_guard) = self.config_error.write() {
+            *err_guard = None;
+        }
+        self.enabled.store(true, Ordering::Release);
         self.provider_generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
         self.bootstrap_cache.clear();
@@ -503,6 +560,11 @@ impl DohResolver {
             break candidate_owner;
         };
 
+        if let Ok(err_guard) = self.config_error.read() {
+            if let Some(ref err) = *err_guard {
+                return Err(err.clone());
+            }
+        }
         let endpoint = self
             .endpoint
             .read()
@@ -531,6 +593,11 @@ impl DohResolver {
 
     /// Performs an uncached DoH query to verify DoH connectivity & TLS verification, returning latency in ms.
     pub async fn health_check(&self) -> Result<u64, DohError> {
+        if let Ok(err_guard) = self.config_error.read() {
+            if let Some(ref err) = *err_guard {
+                return Err(err.clone());
+            }
+        }
         let endpoint = self
             .endpoint
             .read()

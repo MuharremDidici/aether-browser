@@ -456,7 +456,12 @@ impl WorkspaceLaneRouter {
                 return tok;
             }
             if guard.len() >= MAX_WORKSPACE_ISOLATION_ENTRIES {
-                guard.clear();
+                // Evict a bounded quarter of entries instead of resetting every workspace token.
+                let evict_count = (MAX_WORKSPACE_ISOLATION_ENTRIES / 4).max(1);
+                let to_remove: Vec<_> = guard.keys().take(evict_count).cloned().collect();
+                for k in to_remove {
+                    guard.remove(&k);
+                }
             }
             let tok = IsolationToken::new();
             guard.insert(key, tok);
@@ -487,7 +492,12 @@ impl WorkspaceLaneRouter {
                 return tok;
             }
             if guard.len() >= MAX_WORKSPACE_ISOLATION_ENTRIES {
-                guard.clear();
+                // Evict a bounded quarter of entries instead of resetting every workspace token.
+                let evict_count = (MAX_WORKSPACE_ISOLATION_ENTRIES / 4).max(1);
+                let to_remove: Vec<_> = guard.keys().take(evict_count).cloned().collect();
+                for k in to_remove {
+                    guard.remove(&k);
+                }
             }
             let tok = IsolationToken::new();
             guard.insert(composite, tok);

@@ -64,7 +64,12 @@ fuzz_target!(|data: &[u8]| {
             ..SyncDeltaV2::default()
         };
         if let Ok(mut sealed) = seal_delta_v2(&delta, &key) {
-            let idx = usize::from(data[0]) % sealed.len();
+            let pos = if data.len() >= 2 {
+                usize::from(u16::from_le_bytes([data[0], data[1]]))
+            } else {
+                usize::from(data[0])
+            };
+            let idx = pos % sealed.len();
             sealed[idx] ^= data[0].max(1);
             assert!(
                 unseal_delta_v2(&sealed, &key).is_err(),
@@ -89,7 +94,12 @@ fuzz_target!(|data: &[u8]| {
             snapshot: None,
         };
         if let Ok(mut sealed) = seal_checkpoint_v2(&ckpt, &key) {
-            let idx = usize::from(data[0]) % sealed.len();
+            let pos = if data.len() >= 2 {
+                usize::from(u16::from_le_bytes([data[0], data[1]]))
+            } else {
+                usize::from(data[0])
+            };
+            let idx = pos % sealed.len();
             sealed[idx] ^= data[0].max(1);
             assert!(
                 unseal_checkpoint_v2(&sealed, &key).is_err(),

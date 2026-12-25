@@ -87,11 +87,33 @@ pub(super) fn decrypt_bytes_with_entropy(
 pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let expected = if path.is_dir() { 0o700 } else { 0o600 };
-        std::fs::metadata(path)
-            .map(|m| (m.permissions().mode() & 0o777) == expected)
-            .unwrap_or(false)
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        let expected = if meta.is_dir() { 0o700 } else { 0o600 };
+        // On Linux/macOS, re-verify inode identity through an opened handle without following symlinks.
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(target_os = "linux")]
+        opts.custom_flags(0o0400000); // O_NOFOLLOW
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+        match opts.open(path) {
+            Ok(file) => match file.metadata() {
+                Ok(opened) => {
+                    opened.dev() == meta.dev()
+                        && opened.ino() == meta.ino()
+                        && !opened.file_type().is_symlink()
+                        && (opened.permissions().mode() & 0o777) == expected
+                }
+                Err(_) => false,
+            },
+            Err(_) => false,
+        }
     }
     #[cfg(not(unix))]
     {
@@ -103,9 +125,36 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
 pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if path.is_dir() { 0o700 } else { 0o600 };
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let meta = std::fs::symlink_metadata(path).map_err(|e| {
+            format!("Failed to inspect metadata on {}: {e}", path.display())
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to modify permissions on symlink {}",
+                path.display()
+            ));
+        }
+        let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(target_os = "linux")]
+        opts.custom_flags(0o0400000); // O_NOFOLLOW
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+        let file = opts.open(path).map_err(|e| {
+            format!("Failed to open {} without following symlinks: {e}", path.display())
+        })?;
+        let opened = file.metadata().map_err(|e| {
+            format!("Failed to inspect open handle metadata on {}: {e}", path.display())
+        })?;
+        if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return Err(format!(
+                "Path {} changed concurrently during permission hardening",
+                path.display()
+            ));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| {
             format!(
                 "Failed to set {mode:o} permissions on {}: {e}",
                 path.display()

@@ -314,7 +314,13 @@ impl TorEngine {
                 return token;
             }
             if guard.len() >= MAX_ISOLATION_ENTRIES {
-                guard.clear();
+                // Evict a bounded quarter of entries rather than wiping all active circuit tokens.
+                let evict_count = (MAX_ISOLATION_ENTRIES / 4).max(1);
+                let to_remove: Vec<(Option<String>, String)> =
+                    guard.keys().take(evict_count).cloned().collect();
+                for k in to_remove {
+                    guard.remove(&k);
+                }
             }
             let token = IsolationToken::new();
             guard.insert(key, token);

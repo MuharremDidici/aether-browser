@@ -133,9 +133,23 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
     }
 
     // 3. Workspaces (strictly non-private)
+    let mut private_ws_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    private_ws_ids.insert("ws-private".to_string());
+    for w in storage.workspaces() {
+        if w.is_private
+            || is_private_partition_or_workspace(&w.id)
+            || is_private_partition_or_workspace(&w.partition)
+        {
+            private_ws_ids.insert(w.id.trim().to_ascii_lowercase());
+        }
+    }
+    let is_excluded_ws = |ws_id: &str| -> bool {
+        let lower = ws_id.trim().to_ascii_lowercase();
+        is_private_partition_or_workspace(&lower) || private_ws_ids.contains(&lower)
+    };
     let default_ws_map: HashMap<String, SyncedWorkspace> = crate::models::default_workspaces()
         .into_iter()
-        .filter(|w| !w.is_private)
+        .filter(|w| !w.is_private && !is_private_partition_or_workspace(&w.id))
         .map(|w| {
             (
                 w.id.clone(),
@@ -155,7 +169,11 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
     let live_ws: HashMap<String, SyncedWorkspace> = storage
         .workspaces()
         .into_iter()
-        .filter(|w| !w.is_private && !is_private_partition_or_workspace(&w.partition))
+        .filter(|w| {
+            !w.is_private
+                && !is_excluded_ws(&w.id)
+                && !is_private_partition_or_workspace(&w.partition)
+        })
         .map(|w| {
             (
                 w.id.clone(),
@@ -270,7 +288,11 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
         let safe_hist: Vec<HistoryEntry> = storage
             .all_history()
             .iter()
-            .filter(|h| !h.id.is_empty() && is_safe_synced_url(&h.url, false))
+            .filter(|h| {
+                !h.id.is_empty()
+                    && !h.workspace_id.as_deref().is_some_and(&is_excluded_ws)
+                    && is_safe_synced_url(&h.url, false)
+            })
             .take(5000)
             .cloned()
             .collect();
@@ -283,7 +305,7 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
                 .into_iter()
                 .filter(|t| {
                     !t.id.is_empty()
-                        && !is_private_partition_or_workspace(&t.workspace_id)
+                        && !is_excluded_ws(&t.workspace_id)
                         && is_safe_synced_url(&t.url, true)
                 })
                 .take(500)
@@ -368,6 +390,35 @@ impl StorageManager {
             );
         }
 
+        let mut private_ws_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        private_ws_ids.insert("ws-private".to_string());
+        for w in self.workspaces() {
+            if w.is_private
+                || is_private_partition_or_workspace(&w.id)
+                || is_private_partition_or_workspace(&w.partition)
+            {
+                private_ws_ids.insert(w.id.trim().to_ascii_lowercase());
+            }
+        }
+        for (id, rec) in &snapshot.workspaces {
+            if is_private_partition_or_workspace(id) {
+                private_ws_ids.insert(id.trim().to_ascii_lowercase());
+            }
+            if let Some(ref ws) = rec.payload {
+                if is_private_partition_or_workspace(&ws.id)
+                    || is_private_partition_or_workspace(&ws.partition)
+                {
+                    private_ws_ids.insert(ws.id.trim().to_ascii_lowercase());
+                    private_ws_ids.insert(id.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        let is_excluded_ws = |ws_id: &str| -> bool {
+            let lower = ws_id.trim().to_ascii_lowercase();
+            is_private_partition_or_workspace(&lower) || private_ws_ids.contains(&lower)
+        };
+
         if collections.workspaces {
             let mut local_by_id: HashMap<String, Workspace> = self
                 .workspaces()
@@ -379,10 +430,13 @@ impl StorageManager {
                 .values()
                 .filter(|r| !r.deleted)
                 .filter_map(|r| r.payload.as_ref())
-                .filter(|w| !is_private_partition_or_workspace(&w.partition))
+                .filter(|w| {
+                    !is_excluded_ws(&w.id) && !is_private_partition_or_workspace(&w.partition)
+                })
                 .map(|w| match local_by_id.remove(&w.id) {
                     Some(local_ws)
                         if !local_ws.is_private
+                            && !is_excluded_ws(&local_ws.id)
                             && !is_private_partition_or_workspace(&local_ws.partition) =>
                     {
                         Workspace {
@@ -488,10 +542,17 @@ impl StorageManager {
                     next_settings.ai_api_key = local_prev.ai_api_key;
                     next_settings.ai_api_key_configured = local_prev.ai_api_key_configured;
                 }
-                // Strictly preserve local-only OS paths and proxy secrets.
+                // Strictly preserve local-only OS paths, proxy secrets, and tunnel security policy.
                 next_settings.download_directory = local_prev.download_directory;
                 next_settings.tunnel.custom_proxy_url = local_prev.tunnel.custom_proxy_url;
-                // Enforce local policy floors for security-critical settings.
+                next_settings.tunnel.mode = local_prev.tunnel.mode;
+                next_settings.tunnel.tor_ephemeral_private =
+                    local_prev.tunnel.tor_ephemeral_private;
+                next_settings.tunnel.block_lan_in_tor = local_prev.tunnel.block_lan_in_tor;
+                next_settings.tunnel.tor_exit_country = local_prev.tunnel.tor_exit_country;
+                next_settings.tunnel.tor_bridges = local_prev.tunnel.tor_bridges;
+                next_settings.tunnel.dpi_split_sni = local_prev.tunnel.dpi_split_sni;
+                // Enforce local policy floors for security-critical Shield settings.
                 if local_prev.shield.enabled {
                     next_settings.shield.enabled = true;
                 }
@@ -510,6 +571,37 @@ impl StorageManager {
                 if local_prev.shield.block_malware {
                     next_settings.shield.block_malware = true;
                 }
+                if local_prev.shield.anti_fingerprint {
+                    next_settings.shield.anti_fingerprint = true;
+                }
+                if local_prev.shield.block_ads {
+                    next_settings.shield.block_ads = true;
+                }
+                if local_prev.shield.block_trackers {
+                    next_settings.shield.block_trackers = true;
+                }
+                if local_prev.shield.block_cryptominers {
+                    next_settings.shield.block_cryptominers = true;
+                }
+                if local_prev.shield.block_popups {
+                    next_settings.shield.block_popups = true;
+                }
+                if local_prev.shield.block_third_party_cookies {
+                    next_settings.shield.block_third_party_cookies = true;
+                }
+                if local_prev.shield.strip_tracking_params {
+                    next_settings.shield.strip_tracking_params = true;
+                }
+                if local_prev.shield.strict_origin_isolation {
+                    next_settings.shield.strict_origin_isolation = true;
+                }
+                if local_prev.shield.strict_tracking_prevention {
+                    next_settings.shield.strict_tracking_prevention = true;
+                }
+                next_settings.shield.doh_provider = local_prev.shield.doh_provider;
+                next_settings.shield.doh_custom_url = local_prev.shield.doh_custom_url;
+                next_settings.shield.custom_filter_urls = local_prev.shield.custom_filter_urls;
+                next_settings.shield.forgetful_domains = local_prev.shield.forgetful_domains;
                 next_settings.shield.custom_whitelist = local_prev.shield.custom_whitelist;
                 next_settings.shield.site_overrides = local_prev.shield.site_overrides;
                 if local_prev.auto_check_updates {
@@ -537,8 +629,17 @@ impl StorageManager {
 
         if collections.history {
             if let Some(ref hist) = snapshot.history {
-                let imported = self.import_history_batch(hist.clone());
-                counts.history = imported.max(hist.len());
+                let filtered: Vec<HistoryEntry> = hist
+                    .iter()
+                    .filter(|h| {
+                        !h.id.is_empty()
+                            && !h.workspace_id.as_deref().is_some_and(&is_excluded_ws)
+                            && is_safe_synced_url(&h.url, false)
+                    })
+                    .cloned()
+                    .collect();
+                let imported = self.import_history_batch(filtered);
+                counts.history = imported;
             }
         }
 
@@ -546,10 +647,7 @@ impl StorageManager {
             if let Some(ref tabs) = snapshot.open_tabs {
                 counts.open_tabs = tabs
                     .iter()
-                    .filter(|t| {
-                        !is_private_partition_or_workspace(&t.workspace_id)
-                            && is_safe_synced_url(&t.url, true)
-                    })
+                    .filter(|t| !is_excluded_ws(&t.workspace_id) && is_safe_synced_url(&t.url, true))
                     .count();
             }
         }
@@ -558,17 +656,23 @@ impl StorageManager {
             if let Some(ref vault_json) = snapshot.vault_envelope_json {
                 if is_valid_encrypted_vault_envelope_json(vault_json) {
                     let vault_path = self.data_dir.join("vault.enc.json");
-                    let should_write = match fs::read_to_string(&vault_path) {
-                        Ok(existing) => {
+                    let existing_raw = fs::read_to_string(&vault_path).ok();
+                    let should_write = match existing_raw.as_deref() {
+                        Some(existing) => {
                             vault_envelope_updated_at(vault_json)
-                                > vault_envelope_updated_at(&existing)
+                                > vault_envelope_updated_at(existing)
                         }
-                        Err(_) => true,
+                        None => true,
                     };
-                    if should_write
-                        && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
-                    {
-                        counts.vault = 1;
+                    if should_write {
+                        // Save a local backup copy before replacing an existing vault envelope.
+                        if let Some(existing) = existing_raw.as_deref() {
+                            let backup_path = self.data_dir.join("vault.enc.json.bak");
+                            let _ = write_bytes_atomic(&backup_path, existing.as_bytes());
+                        }
+                        if write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok() {
+                            counts.vault = 1;
+                        }
                     }
                 }
             }

@@ -399,7 +399,18 @@ impl ShieldEngine {
     }
 
     fn build_video_ad_skipper_js(excluded_cosmetic_json: &str) -> String {
-        GENERIC_VIDEO_AD_SKIPPER_JS.replace("__AETHER_EXCLUDED_HOSTS__", excluded_cosmetic_json)
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
+        use std::sync::OnceLock;
+        static GUARD_KEY: OnceLock<String> = OnceLock::new();
+        let guard_key = GUARD_KEY.get_or_init(|| {
+            let a = RandomState::new().hash_one("vskip-a");
+            let b = RandomState::new().hash_one("vskip-b");
+            format!("_v{a:016x}{b:016x}")
+        });
+        GENERIC_VIDEO_AD_SKIPPER_JS
+            .replace("__AETHER_EXCLUDED_HOSTS__", excluded_cosmetic_json)
+            .replace("__AETHER_VS_GUARD_KEY__", guard_key)
     }
 }
 
@@ -443,8 +454,8 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
       }
     }
     if (!document) return;
-    var guardKey = Symbol.for('vskip:guard');
-    if (document[guardKey]) return;
+    var guardKey = '__AETHER_VS_GUARD_KEY__';
+    if (Object.prototype.hasOwnProperty.call(document, guardKey)) return;
     Object.defineProperty(document, guardKey, { value: 1, configurable: false, enumerable: false });
 
     var AD_CONTAINER_SEL = '.html5-video-player.ad-showing, [class*="ad-showing"], [class*="ad-interrupting"]';
@@ -570,9 +581,14 @@ mod tests {
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("document.querySelector('video')"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("loadedmetadata"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("new MutationObserver(onMutate)"));
-        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("Symbol.for('vskip:guard')"));
-        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("if (document[guardKey]) return;"));
+        assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("Symbol.for("));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("__AETHER_VS_GUARD_KEY__"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS
+            .contains("if (Object.prototype.hasOwnProperty.call(document, guardKey)) return;"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("Object.defineProperty(document, guardKey"));
+        let built = ShieldEngine::build_video_ad_skipper_js("[]");
+        assert!(!built.contains("__AETHER_VS_GUARD_KEY__"));
+        assert!(!built.contains("Symbol.for("));
         assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("new WeakMap()"));
         assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("window.__aether"));
         assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("__aetherVideoAdSkipper"));

@@ -117,7 +117,7 @@ fn tag_breakout_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)<\s*/?\s*(untrusted_web_data|system|instruction|developer|assistant|user|tool_call|think|user_memory_preferences|tool_response|function_calls|invoke|s)\b[^>]*>|<\|\s*(im_start|im_end|system|user|assistant|eot_id|start_header_id|end_header_id|begin_of_text)\s*\|>|<\s*/?\s*(start_of_turn|end_of_turn)\s*>|\[/?INST\]|<</?SYS>>",
+            r"(?i)<\s*/?\s*(untrusted_web_data|system|instruction|developer|assistant|user|tool_call|function_call|think|user_memory_preferences|tool_response|function_calls|invoke|s)\b[^>]*>|<\|\s*(im_start|im_end|system|user|assistant|tool|message|channel|constrain|call|return|end|eot|eot_id|start_header_id|end_header_id|begin_of_text)\s*\|>|<\s*/?\s*(start_of_turn|end_of_turn)\s*>|\[/?INST\]|\[/?TOOL_CALLS\]|\[/?AVAILABLE_TOOLS\]|<</?SYS>>",
         )
         .expect("valid breakout regex")
     })
@@ -464,9 +464,20 @@ fn is_beacon_html_tag(tag_name: &str, attrs: &[(String, String)]) -> bool {
             names.contains(&k.as_str()) && !v.trim().is_empty() && contains_external_url_scheme(v)
         })
     };
+    let has_style_url_beacon = attrs.iter().any(|(k, v)| {
+        if k != "style" || v.trim().is_empty() {
+            return false;
+        }
+        let decoded = decode_html_entities_for_scan(v).to_ascii_lowercase();
+        (decoded.contains("url(") || decoded.contains("image-set("))
+            && contains_external_url_scheme(&decoded)
+    });
+    if has_style_url_beacon {
+        return true;
+    }
     match tag_name {
         "img" | "source" => has_external_attr(&["src", "srcset"]),
-        "image" => has_external_attr(&["href", "xlink:href"]),
+        "image" | "svg" | "feimage" | "use" => has_external_attr(&["href", "xlink:href", "src"]),
         "video" => has_external_attr(&["poster", "src"]),
         "audio" | "iframe" | "embed" => has_external_attr(&["src"]),
         "object" => has_external_attr(&["data"]),
@@ -477,7 +488,7 @@ fn is_beacon_html_tag(tag_name: &str, attrs: &[(String, String)]) -> bool {
             });
             is_image_input && has_external_attr(&["src"])
         }
-        _ => false,
+        _ => has_external_attr(&["background"]),
     }
 }
 

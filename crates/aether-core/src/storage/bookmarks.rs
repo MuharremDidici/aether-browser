@@ -60,6 +60,7 @@ impl StorageManager {
         if !is_valid_bookmark_url(&clean_url) {
             return Err("Invalid bookmark URL: only http://, https://, and aether:// are allowed".into());
         }
+        let clean_favicon = crate::sync::sanitize_synced_favicon(&favicon);
         let bookmarks = Arc::make_mut(&mut self.bookmarks);
         if let Some(existing) = bookmarks.iter_mut().find(|b| b.url == clean_url) {
             if !title.is_empty() {
@@ -69,7 +70,7 @@ impl StorageManager {
                 existing.folder = folder;
             }
             if favicon.is_some() {
-                existing.favicon = favicon;
+                existing.favicon = clean_favicon;
             }
             let clone = existing.clone();
             self.writer.schedule_arc(
@@ -87,7 +88,7 @@ impl StorageManager {
                 title
             },
             url: clean_url,
-            favicon,
+            favicon: clean_favicon,
             folder: if folder.is_empty() {
                 "Bookmarks Bar".into()
             } else {

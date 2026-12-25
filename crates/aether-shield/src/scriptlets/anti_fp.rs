@@ -27,14 +27,23 @@ pub fn build_anti_fingerprint_script_with_exclusions(
 ) -> String {
     let seed_lo = (session_seed & 0xffff_ffff) as u32;
     let seed_hi = ((session_seed >> 32) & 0xffff_ffff) as u32;
+    let mut guard_mix = session_seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    guard_mix = (guard_mix ^ (guard_mix >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    guard_mix = (guard_mix ^ (guard_mix >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    guard_mix ^= guard_mix >> 31;
+    let fp_guard_key = format!("_p{guard_mix:016x}");
+    let mut ts_mix = guard_mix.wrapping_add(0x517c_c1b7_2722_0a95);
+    ts_mix = (ts_mix ^ (ts_mix >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    ts_mix ^= ts_mix >> 31;
+    let ts_guard_key = format!("_t{ts_mix:016x}");
     let excluded_json = serde_json::to_string(excluded_hosts).unwrap_or_else(|_| "[]".to_string());
     let suffixes_json = public_suffixes_json();
     format!(
         r#"(function(){{
   try {{
     if (document.contentType && !document.contentType.includes('html') && !document.contentType.includes('xml')) return;
-    var fpGuardSym = typeof Symbol === 'function' ? Symbol() : null;
-    if (fpGuardSym && window[fpGuardSym]) return;
+    var fpGuardKey = '{fp_guard_key}';
+    if (Object.prototype.hasOwnProperty.call(window, fpGuardKey)) return;
 
     // Never tamper with prototypes on user-whitelisted sites, strict auth/SSO, or CAPTCHA challenge origins
     var excludedHosts = {excluded_json};
@@ -68,18 +77,16 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     }};
     if (isExcludedHost(excludedHosts) || isExcludedHost(authChallengeHosts)) return;
 
-    if (fpGuardSym) {{
-      try {{ Object.defineProperty(window, fpGuardSym, {{ value: true, enumerable: false, configurable: false }}); }} catch (_) {{}}
-    }}
+    try {{ Object.defineProperty(window, fpGuardKey, {{ value: true, enumerable: false, configurable: false }}); }} catch (_) {{}}
 
     // Preserve native [native code] signature on patched prototype methods
     var nativeNames = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
     var maskedToStrings = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
-    var maskedToStringSym = typeof Symbol === 'function' ? Symbol() : null;
+    var maskedToStringKey = '{ts_guard_key}';
     try {{
       if (nativeNames
           && !(maskedToStrings && maskedToStrings.has(Function.prototype.toString))
-          && !(maskedToStringSym && Function.prototype.toString[maskedToStringSym])) {{
+          && !Object.prototype.hasOwnProperty.call(Function.prototype.toString, maskedToStringKey)) {{
         var origFnToString = Function.prototype.toString;
         var wrappedToString = function toString() {{
           var maskedName = nativeNames.get(this);
@@ -90,9 +97,7 @@ pub fn build_anti_fingerprint_script_with_exclusions(
         }};
         nativeNames.set(wrappedToString, 'toString');
         if (maskedToStrings) maskedToStrings.add(wrappedToString);
-        if (maskedToStringSym) {{
-          try {{ Object.defineProperty(wrappedToString, maskedToStringSym, {{ value: true, enumerable: false }}); }} catch (_) {{}}
-        }}
+        try {{ Object.defineProperty(wrappedToString, maskedToStringKey, {{ value: true, enumerable: false, configurable: false }}); }} catch (_) {{}}
         Object.defineProperty(Function.prototype, 'toString', {{
           value: wrappedToString,
           writable: true,

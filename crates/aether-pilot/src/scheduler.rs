@@ -468,13 +468,20 @@ impl BoundedScheduler {
             .ok_or_else(|| SchedulerError::NotFound(id.to_string()))?;
         if paused {
             task.enabled = false;
-            task.last_run_status = ScheduledTaskStatus::Paused;
+            // Preserve PausedForCheckpoint so pausing and later resuming cannot bypass HITL approval.
+            if task.last_run_status != ScheduledTaskStatus::PausedForCheckpoint {
+                task.last_run_status = ScheduledTaskStatus::Paused;
+            }
         } else {
             task.enabled = true;
-            // Preserve PausedForCheckpoint so unpausing never bypasses an unresolved HITL checkpoint.
+            // Preserve PausedForCheckpoint (or any unresolved checkpoint reason) so unpausing
+            // never bypasses an unresolved HITL checkpoint.
             if task.last_run_status == ScheduledTaskStatus::Paused {
-                task.last_run_status = ScheduledTaskStatus::Idle;
-                task.pending_checkpoint_reason = None;
+                if task.pending_checkpoint_reason.is_some() {
+                    task.last_run_status = ScheduledTaskStatus::PausedForCheckpoint;
+                } else {
+                    task.last_run_status = ScheduledTaskStatus::Idle;
+                }
             }
         }
         Ok(task.clone())
@@ -603,12 +610,19 @@ impl BoundedScheduler {
             .tasks
             .get_mut(id)
             .ok_or_else(|| SchedulerError::NotFound(id.to_string()))?;
+        if task.last_run_status == ScheduledTaskStatus::PausedForCheckpoint
+            && task.pending_checkpoint_reason.is_some()
+        {
+            task.last_run_at_unix = Some(now_unix);
+            return Ok(task.clone());
+        }
         task.last_run_status = status;
         task.last_run_at_unix = Some(now_unix);
         if matches!(
             status,
             ScheduledTaskStatus::Completed | ScheduledTaskStatus::Idle
-        ) {
+        ) && task.pending_checkpoint_reason.is_none()
+        {
             task.pending_checkpoint_reason = None;
         }
         Ok(task.clone())
@@ -689,6 +703,60 @@ mod tests {
     }
 
     #[test]
+    fn pause_and_resume_preserves_checkpoint_status_and_reason() {
+        let mut sched = BoundedScheduler::new();
+        sched.upsert(sample_task("cp-task", "every:10m")).unwrap();
+        sched.begin_run("cp-task", 1_000).unwrap();
+        let status = sched
+            .apply_headless_policy_decision(
+                "cp-task",
+                &UnifiedPolicyDecision::RequiresCheckpoint {
+                    tier: RiskTier::Tier2MediumConfirm,
+                    reason: "Needs human approval before posting".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(status, ScheduledTaskStatus::PausedForCheckpoint);
+
+        let paused = sched.set_paused("cp-task", true).unwrap();
+        assert!(!paused.enabled);
+        assert_eq!(
+            paused.last_run_status,
+            ScheduledTaskStatus::PausedForCheckpoint
+        );
+        assert_eq!(
+            paused.pending_checkpoint_reason.as_deref(),
+            Some("Needs human approval before posting")
+        );
+
+        let resumed = sched.set_paused("cp-task", false).unwrap();
+        assert!(resumed.enabled);
+        assert_eq!(
+            resumed.last_run_status,
+            ScheduledTaskStatus::PausedForCheckpoint
+        );
+        assert_eq!(
+            resumed.pending_checkpoint_reason.as_deref(),
+            Some("Needs human approval before posting")
+        );
+        assert!(sched
+            .evaluate_due_tasks(2_000, PilotPosture::Pilot)
+            .is_empty());
+
+        let finished = sched
+            .finish_run("cp-task", ScheduledTaskStatus::Completed, 2_001)
+            .unwrap();
+        assert_eq!(
+            finished.last_run_status,
+            ScheduledTaskStatus::PausedForCheckpoint
+        );
+        assert_eq!(
+            finished.pending_checkpoint_reason.as_deref(),
+            Some("Needs human approval before posting")
+        );
+    }
+
+    #[test]
     fn status_serializes_paused_checkpoint_and_scheduler_enforces_bounds() {
         let val = serde_json::to_value(ScheduledTaskStatus::PausedForCheckpoint).unwrap();
         assert_eq!(val, serde_json::json!("paused-checkpoint"));
@@ -753,15 +821,25 @@ mod tests {
             Some("Needs approval")
         );
 
-        // Explicit completion/reset clears checkpoint state, then normal Pause/Resume transitions to Idle.
+        // finish_run must NOT clear an unresolved checkpoint reason while PausedForCheckpoint.
         sched
             .finish_run("daily-1", ScheduledTaskStatus::Completed, 5000)
             .unwrap();
-        assert!(sched
-            .get("daily-1")
-            .unwrap()
-            .pending_checkpoint_reason
-            .is_none());
+        assert_eq!(
+            sched.get("daily-1").unwrap().last_run_status,
+            ScheduledTaskStatus::PausedForCheckpoint
+        );
+        assert_eq!(
+            sched
+                .get("daily-1")
+                .unwrap()
+                .pending_checkpoint_reason
+                .as_deref(),
+            Some("Needs approval")
+        );
+
+        // Once explicitly cleared via task update, normal Pause/Resume transitions to Idle.
+        sched.upsert(sample_task("daily-1", "every:10m")).unwrap();
         sched.set_paused("daily-1", true).unwrap();
         assert_eq!(
             sched.get("daily-1").unwrap().last_run_status,

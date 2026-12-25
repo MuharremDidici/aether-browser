@@ -366,6 +366,11 @@ pub async fn connect_via_upstream_ports_with_policy_typed(
     {
         return Err(UpstreamConnectError::Other("Invalid tunnel target".into()));
     }
+    if crate::security::is_onion_host(clean_target) {
+        return Err(UpstreamConnectError::Other(
+            "Onion (.onion) targets must be routed over Tor, not an upstream proxy".into(),
+        ));
+    }
     if clean_target.parse::<IpAddr>().is_err() && !is_valid_hostname(clean_target) {
         return Err(UpstreamConnectError::Other(
             "Invalid tunnel target hostname".into(),
@@ -789,7 +794,7 @@ async fn http_connect_handshake(
 
 fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(bytes.len()));
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {

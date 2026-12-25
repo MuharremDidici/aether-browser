@@ -2,27 +2,35 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use aether_vault::{origins_match, origins_match_exact, PasswordVault};
 use libfuzzer_sys::fuzz_target;
 
-fn fuzz_vault_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("aether-fuzz-vault-{}", std::process::id()))
+fn fuzz_vault_dir() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("aether-fuzz-vault-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    })
 }
 
 fuzz_target!(|data: &[u8]| {
     let dir = fuzz_vault_dir();
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::create_dir_all(&dir);
+    let vault_path = dir.join("vault.enc.json");
+    let lockout_path = dir.join("vault.lockout.json");
 
     let (vault_bytes, lockout_bytes) = match data.windows(4).position(|w| w == b"\n---") {
         Some(pos) => (&data[..pos], Some(&data[pos + 4..])),
         None => (data, None),
     };
 
-    let _ = fs::write(dir.join("vault.enc.json"), vault_bytes);
+    let _ = fs::write(&vault_path, vault_bytes);
     if let Some(lockout) = lockout_bytes {
-        let _ = fs::write(dir.join("vault.lockout.json"), lockout);
+        let _ = fs::write(&lockout_path, lockout);
+    } else {
+        let _ = fs::remove_file(&lockout_path);
     }
 
     // Verify adversarial KDF bounds fail closed before running expensive scrypt.
@@ -50,6 +58,4 @@ fuzz_target!(|data: &[u8]| {
     let _ = origins_match(&s, "https://example.com");
     let _ = origins_match_exact(&s, "https://example.com");
     let _ = PasswordVault::generate_totp(&s, 1_700_000_000);
-
-    let _ = fs::remove_dir_all(&dir);
 });

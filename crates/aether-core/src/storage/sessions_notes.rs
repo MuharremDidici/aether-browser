@@ -58,13 +58,14 @@ impl StorageManager {
             return Err("Invalid reading list URL: only http:// and https:// are allowed".into());
         }
         let clean_title: String = title.chars().filter(|c| !c.is_control()).collect();
+        let clean_favicon = crate::sync::sanitize_synced_favicon(&favicon);
         let list = Arc::make_mut(&mut self.reading_list);
         if let Some(existing) = list.iter_mut().find(|i| i.url == clean_url) {
             if !clean_title.is_empty() {
                 existing.title = clean_title;
             }
             if favicon.is_some() {
-                existing.favicon = favicon;
+                existing.favicon = clean_favicon;
             }
             let clone = existing.clone();
             self.writer.schedule_arc(
@@ -82,7 +83,7 @@ impl StorageManager {
                 clean_title
             },
             url: clean_url,
-            favicon,
+            favicon: clean_favicon,
             added_at: now_millis(),
             is_read: false,
         };

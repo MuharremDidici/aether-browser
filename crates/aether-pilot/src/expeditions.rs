@@ -109,15 +109,22 @@ impl ExpeditionManager {
         goal: &str,
         max_steps: u32,
     ) -> Result<Expedition, ExpeditionError> {
+        const MAX_EXPEDITIONS: usize = 64;
+        const MAX_EXPEDITION_STEPS: u32 = 100;
+        if self.expeditions.len() >= MAX_EXPEDITIONS {
+            return Err(ExpeditionError::InvalidSpec(format!(
+                "maximum of {MAX_EXPEDITIONS} expeditions reached"
+            )));
+        }
         if goal.trim().is_empty() {
             return Err(ExpeditionError::InvalidSpec(
                 "expedition goal cannot be empty".to_string(),
             ));
         }
-        if max_steps == 0 {
-            return Err(ExpeditionError::InvalidSpec(
-                "expedition max_steps must be >= 1".to_string(),
-            ));
+        if max_steps == 0 || max_steps > MAX_EXPEDITION_STEPS {
+            return Err(ExpeditionError::InvalidSpec(format!(
+                "expedition max_steps must be between 1 and {MAX_EXPEDITION_STEPS}"
+            )));
         }
         let id = Uuid::new_v4().to_string();
         let exp = Expedition {

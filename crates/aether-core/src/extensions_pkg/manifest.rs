@@ -234,14 +234,20 @@ pub fn build_update_check_url(
     }
     let mut parsed = Url::parse(update_url.trim())
         .map_err(|e| format!("Invalid update_url '{update_url}': {e}"))?;
+    #[cfg(test)]
     let is_loopback_http = parsed.scheme() == "http"
         && matches!(
-            parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+            parsed
+                .host_str()
+                .map(|h| h.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase())
+                .as_deref(),
             Some("127.0.0.1" | "localhost" | "::1")
         );
+    #[cfg(not(test))]
+    let is_loopback_http = false;
     if parsed.scheme() != "https" && !is_loopback_http {
         return Err(format!(
-            "update_url must use https:// (or loopback http:// for tests), got '{}'",
+            "update_url must use https://, got '{}'",
             parsed.scheme()
         ));
     }
@@ -335,10 +341,18 @@ fn extract_xml_attr(tag: &str, attr: &str) -> Option<String> {
 
 /// Parses `<gupdate><app appid="..."><updatecheck codebase="..." version="..."/></app></gupdate>` XML.
 pub fn parse_cws_update_manifest_xml(xml: &str) -> Vec<CwsUpdateManifestEntry> {
+    const MAX_UPDATE_XML_BYTES: usize = 1024 * 1024;
+    const MAX_UPDATE_XML_ENTRIES: usize = 64;
+    if xml.len() > MAX_UPDATE_XML_BYTES {
+        return Vec::new();
+    }
     let mut entries = Vec::new();
     let mut current_app_id: Option<String> = None;
     let mut pos = 0usize;
-    while let Some(lt) = xml[pos..].find('<') {
+    while entries.len() < MAX_UPDATE_XML_ENTRIES {
+        let Some(lt) = xml[pos..].find('<') else {
+            break;
+        };
         let start = pos + lt + 1;
         let Some(gt_rel) = xml[start..].find('>') else {
             break;
@@ -356,7 +370,13 @@ pub fn parse_cws_update_manifest_xml(xml: &str) -> Vec<CwsUpdateManifestEntry> {
                 extract_xml_attr(tag, "codebase"),
                 extract_xml_attr(tag, "version"),
             ) {
-                if !codebase.is_empty() && !version.is_empty() {
+                let valid_codebase = Url::parse(codebase.trim()).is_ok_and(|u| {
+                    u.scheme().eq_ignore_ascii_case("https")
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.host_str().is_some_and(|h| !h.is_empty())
+                });
+                if valid_codebase && !version.is_empty() {
                     entries.push(CwsUpdateManifestEntry {
                         app_id,
                         version,
