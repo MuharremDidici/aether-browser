@@ -291,7 +291,9 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
     expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedWindow');
     expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedTab');
 
-    const updaterSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates/aether-app/src/updater.rs'), 'utf8');
+    const updaterSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/updater.rs')
+    );
     expect(updaterSrc).toContain('--apply-update');
     expect(updaterSrc).toContain('.redirects(0)');
     expect(updaterSrc).not.toContain('cmd.exe');

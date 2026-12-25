@@ -234,7 +234,6 @@ pub(crate) fn sweep_expired_cert_bypass_epoch_at(now: Instant) -> Option<u64> {
 
 /// Prunes expired temporary TLS certificate bypasses and returns `Some(new_epoch)` only when
 /// at least one entry expired and advanced the clear epoch since the previous sweep.
-#[allow(dead_code)]
 pub fn sweep_expired_cert_bypass_epoch() -> Option<u64> {
     sweep_expired_cert_bypass_epoch_at(Instant::now())
 }
@@ -293,7 +292,6 @@ pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(w
 pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(_webview: &W) {}
 
 /// Clears WebView2's cached `ALWAYS_ALLOW` server certificate error actions on a `TabWebView`.
-#[allow(dead_code)]
 pub fn clear_server_cert_error_actions_on_webview(wv: &crate::browser::TabWebView) {
     clear_server_certificate_error_actions(wv);
 }

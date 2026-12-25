@@ -166,13 +166,9 @@ pub(super) const SYNCED_SETTINGS_KEYS: &[&str] = &[
     "aiPosture",
     "studioPalette",
     "tabStripScope",
-    "unifiedGroupBySpace",
     "sidebarAutoHide",
-    "compactTopBarAutoHide",
     "todayAutoArchiveHours",
-    "littleAetherEnabled",
     "globalLauncherEnabled",
-    "toolbarSlots",
     "gestureBindings",
     "aetherMods",
 ];

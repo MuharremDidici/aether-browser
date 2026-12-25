@@ -22,13 +22,14 @@
 
 ## 2. Workspace & Verification Baseline (`v4.6.1`)
 
-| Metric | Verified Status (Wave 3 QA Branch) |
+| Metric | Verified Status (`master`, Wave 4.5 Closure) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`, edition 2024) |
-| **Rust `ipc_sync` Suite (`cargo test --offline -p aether-app ipc_sync`)** | **12 passed**, `0` failed, `0` ignored (`523` filtered out; full `cargo test --workspace` refreshed at post-Wave-3 merge gate) |
-| **Frontend Test Suite (`pnpm run test`)** | **529 passed**, `2` skipped across **68** Vitest files |
-| **Static Checks** | `pnpm run typecheck` (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) — exit `0` |
-| **Fuzzing Targets (`fuzz/`)** | `4` `cargo-fuzz` / libFuzzer targets on base (`fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`) |
+| **Rust Workspace (`cargo test --offline --workspace`)** | **1,010 passed**, `0` failed, `3` ignored (`45` suites; `aether-app` bin: `542` passed, `3` ignored); `clippy -W clippy::all`: `0` warnings |
+| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **532 passed**, `2` skipped across **68** Vitest files · **`test:build`: `3/3` passed (`0` skipped)** |
+| **Sync-Relay Worker (`sync_relay.test.mjs`)** | **9 passed**, `0` failed |
+| **Static Checks** | `pnpm run tokens:check`, `pnpm run build:renderer`, `pnpm run typecheck` (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) — exit `0` |
+| **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`542` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
 | **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` (118 pruned dead keys absent) |
 
 *(For historical Windows 11 single-engine profiling methodology and resource governance notes, see [PERFORMANCE.md](PERFORMANCE.md).)*

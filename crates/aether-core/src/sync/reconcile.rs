@@ -429,7 +429,7 @@ impl StorageManager {
             }
             next_ws.sort_by(|a, b| a.id.cmp(&b.id));
             counts.workspaces = next_ws.len();
-            self.save_workspaces(next_ws);
+            let _ = self.save_workspaces(next_ws);
         }
 
         if collections.settings {

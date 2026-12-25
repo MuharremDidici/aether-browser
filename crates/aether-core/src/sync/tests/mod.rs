@@ -149,7 +149,7 @@ fn snapshot_strips_secrets_local_paths_private_workspaces_and_unsafe_urls() {
         external_agent_policy: "read-only".into(),
         routing_rules: Vec::new(),
     });
-    storage.save_workspaces(ws);
+    storage.save_workspaces(ws).unwrap();
     storage.add_bookmark(
         "Safe".into(),
         "https://example.org".into(),

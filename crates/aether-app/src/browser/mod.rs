@@ -689,6 +689,12 @@ impl BrowserEngine {
         self.emit("event:settings-updated", json!(settings));
     }
 
+    pub(crate) fn clear_expired_cert_error_actions(&self) {
+        for wv in self.tab_state.tab_webviews.values() {
+            webview2_hooks::security_cert::clear_server_cert_error_actions_on_webview(wv);
+        }
+    }
+
     pub(super) fn emit(&self, channel: &str, payload: Value) {
         if let Some(window_id) = self.window_id {
             let _ = self.proxy.send_event(UserEvent::EmitEvent {
