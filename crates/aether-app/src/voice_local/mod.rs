@@ -435,6 +435,7 @@ pub(super) fn run_local_whisper(
     wav_bytes: &ZeroedBytes,
     model_id: &'static str,
     expected_gen: u64,
+    spawned_run_id: &mut Option<u64>,
 ) -> Result<String, String> {
     let temp_wav = TempWavGuard::create(wav_bytes.as_slice())?;
     let mut cmd = Command::new(binary_path);
@@ -479,6 +480,7 @@ pub(super) fn run_local_whisper(
         ctrl.capturing = true;
         ctrl.error = None;
         ctrl.active_child = Some(child);
+        *spawned_run_id = Some(run_id);
         Ok((run_id, stdout, stderr))
     })?;
     let stdout_handle =
@@ -498,25 +500,34 @@ pub(super) fn run_local_whisper(
             match proc.try_wait() {
                 Ok(Some(status)) => {
                     ctrl.active_child = None;
-                    ctrl.active_run_id = None;
                     Ok(Some(status))
                 }
                 Ok(None) => {
                     if Instant::now() >= deadline {
+                        let msg = "Local Whisper transcription timed out".to_string();
                         ctrl.kill_active_child();
+                        ctrl.zero_audio_buffer();
                         ctrl.active_run_id = None;
                         ctrl.enabled = false;
                         ctrl.capturing = false;
-                        return Err("Local Whisper transcription timed out".to_string());
+                        if ctrl.posture_gen == expected_gen {
+                            ctrl.error = Some(msg.clone());
+                        }
+                        return Err(msg);
                     }
                     Ok(None)
                 }
                 Err(err) => {
+                    let msg = format!("Failed while waiting on local Whisper: {err}");
                     ctrl.kill_active_child();
+                    ctrl.zero_audio_buffer();
                     ctrl.active_run_id = None;
                     ctrl.enabled = false;
                     ctrl.capturing = false;
-                    Err(format!("Failed while waiting on local Whisper: {err}"))
+                    if ctrl.posture_gen == expected_gen {
+                        ctrl.error = Some(msg.clone());
+                    }
+                    Err(msg)
                 }
             }
         });
@@ -545,13 +556,30 @@ pub(super) fn run_local_whisper(
         zeroize::Zeroize::zeroize(&mut stdout_bytes);
         zeroize::Zeroize::zeroize(&mut stderr_bytes);
         compiler_fence(Ordering::SeqCst);
-        return Err(if err_snippet.is_empty() {
+        let err_msg = if err_snippet.is_empty() {
             format!("Local Whisper exited with status {exit_status}")
         } else {
             format!("Local Whisper failed: {err_snippet}")
+        };
+        with_controller(|ctrl| {
+            if ctrl.active_run_id == Some(run_id) {
+                ctrl.zero_audio_buffer();
+                ctrl.active_run_id = None;
+                ctrl.enabled = false;
+                ctrl.capturing = false;
+                if ctrl.posture_gen == expected_gen {
+                    ctrl.error = Some(err_msg.clone());
+                }
+            }
         });
+        return Err(err_msg);
     }
 
+    with_controller(|ctrl| {
+        if ctrl.active_run_id == Some(run_id) {
+            ctrl.active_run_id = None;
+        }
+    });
     let raw_text = String::from_utf8_lossy(&stdout_bytes);
     let cleaned: String = raw_text.trim().chars().take(MAX_TRANSCRIPT_CHARS).collect();
     zeroize::Zeroize::zeroize(&mut stdout_bytes);
@@ -707,7 +735,15 @@ pub(crate) fn voice_start(
     }
 
     let expected_gen = with_controller(|ctrl| ctrl.posture_gen);
-    let result = run_local_whisper(&binary_path, &model_path, &wav_bytes, model_id, expected_gen);
+    let mut spawned_run_id = None;
+    let result = run_local_whisper(
+        &binary_path,
+        &model_path,
+        &wav_bytes,
+        model_id,
+        expected_gen,
+        &mut spawned_run_id,
+    );
     wav_bytes.zero_and_clear();
     drop(wav_bytes);
 
@@ -742,10 +778,18 @@ pub(crate) fn voice_start(
         }
         Err(err) => {
             let state = with_controller(|ctrl| {
-                ctrl.zero_audio_buffer();
-                ctrl.capturing = false;
-                if ctrl.enabled {
-                    ctrl.error = Some(err.clone());
+                let owns_state = match spawned_run_id {
+                    Some(run_id) => ctrl.active_run_id == Some(run_id),
+                    None => ctrl.active_run_id.is_none() && ctrl.posture_gen == expected_gen,
+                };
+                if owns_state {
+                    ctrl.zero_audio_buffer();
+                    ctrl.active_run_id = None;
+                    ctrl.enabled = false;
+                    ctrl.capturing = false;
+                    if ctrl.posture_gen == expected_gen {
+                        ctrl.error = Some(err.clone());
+                    }
                 }
                 ctrl.snapshot(data_dir, false)
             });

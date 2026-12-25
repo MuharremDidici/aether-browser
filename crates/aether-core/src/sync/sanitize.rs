@@ -16,7 +16,9 @@ pub fn is_private_partition_or_workspace(raw: &str) -> bool {
     lower == "ws-private" || lower.starts_with("private:")
 }
 
-fn collect_private_workspace_ids(snapshot: &SyncSnapshot) -> std::collections::HashSet<String> {
+pub(crate) fn collect_private_workspace_ids(
+    snapshot: &SyncSnapshot,
+) -> std::collections::HashSet<String> {
     let mut ids = std::collections::HashSet::new();
     ids.insert("ws-private".to_string());
     for (id, rec) in &snapshot.workspaces {
@@ -111,17 +113,29 @@ pub fn sanitize_sync_note_text(raw: &str, max_len: usize) -> String {
 }
 
 /// Sanitizes non-bookmark Sync v2 fields (`tasks.url`, `extensions.update_url`, `notes`,
-/// and `private:` workspace references) on both export and import.
+/// and `private:` / built-in private workspace references) on both export and import.
 pub fn sanitize_delta_v2_fields(
     notes: &mut Vec<SyncedNote>,
     tasks: &mut Vec<SyncedTask>,
     extensions: &mut Vec<SyncedExtensionManifest>,
 ) {
+    let private_ws_ids = std::collections::HashSet::new();
+    sanitize_delta_v2_fields_with_private_workspaces(notes, tasks, extensions, &private_ws_ids);
+}
+
+/// Sanitizes non-bookmark Sync v2 fields, also excluding notes/tasks scoped to custom private
+/// workspace IDs collected from an accompanying snapshot/checkpoint `workspaces` map.
+pub fn sanitize_delta_v2_fields_with_private_workspaces(
+    notes: &mut Vec<SyncedNote>,
+    tasks: &mut Vec<SyncedTask>,
+    extensions: &mut Vec<SyncedExtensionManifest>,
+    private_workspace_ids: &std::collections::HashSet<String>,
+) {
     notes.retain(|n| {
         !n.id.trim().is_empty()
             && n.workspace_id
                 .as_deref()
-                .is_none_or(|ws| !is_private_partition_or_workspace(ws))
+                .is_none_or(|ws| !is_excluded_workspace_id(ws, private_workspace_ids))
     });
     for note in notes.iter_mut() {
         note.title = sanitize_sync_note_text(&note.title, MAX_SYNCED_TITLE_LEN);
@@ -132,7 +146,7 @@ pub fn sanitize_delta_v2_fields(
         !t.id.trim().is_empty()
             && t.workspace_id
                 .as_deref()
-                .is_none_or(|ws| !is_private_partition_or_workspace(ws))
+                .is_none_or(|ws| !is_excluded_workspace_id(ws, private_workspace_ids))
     });
     for task in tasks.iter_mut() {
         task.title = sanitize_sync_note_text(&task.title, MAX_SYNCED_TITLE_LEN);

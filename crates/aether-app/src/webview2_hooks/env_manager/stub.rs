@@ -88,11 +88,18 @@ impl SharedTabEnvManager {
     pub fn invalidate_chrome_env_if_exited(&mut self) -> bool {
         false
     }
-    pub fn invalidate_direct_env(&mut self) {}
-    pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
-        false
+    pub fn invalidate_direct_env(&mut self) -> Option<AetherWebView> {
+        None
     }
-    pub fn invalidate_tunneled_env(&mut self) {}
+    pub fn invalidate_direct_env_if_exited(&mut self) -> (bool, Option<AetherWebView>) {
+        (false, None)
+    }
+    pub fn invalidate_tunneled_env(&mut self) -> Option<AetherWebView> {
+        None
+    }
+    pub fn invalidate_tunneled_env_if_exited(&mut self) -> (bool, Option<AetherWebView>) {
+        (false, None)
+    }
     pub fn shutdown_direct_env_and_wait(&mut self, _timeout: Duration) -> bool {
         true
     }

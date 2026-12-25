@@ -51,8 +51,10 @@ fn take_for_shutdown_helpers_return_empty_when_idle_and_never_mix_env_invalidati
     assert!(mgr.take_direct_env_for_shutdown().is_none());
     assert!(mgr.take_tunneled_env_for_shutdown().is_none());
     assert!(mgr.take_all_for_shutdown().is_empty());
-    assert!(!mgr.invalidate_direct_env_if_exited());
-    assert!(!mgr.invalidate_tunneled_env_if_exited());
+    let (direct_exited, direct_spare) = mgr.invalidate_direct_env_if_exited();
+    let (tunneled_exited, tunneled_spare) = mgr.invalidate_tunneled_env_if_exited();
+    assert!(!direct_exited && direct_spare.is_none());
+    assert!(!tunneled_exited && tunneled_spare.is_none());
     assert!(!mgr.invalidate_chrome_env_if_exited());
 }
 

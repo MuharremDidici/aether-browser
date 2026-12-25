@@ -1171,3 +1171,76 @@ fn space_route_test_excludes_blocked_workspaces() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+
+    let locked_ws = aether_core::models::Workspace {
+        id: "ws-locked".into(),
+        name: "Locked".into(),
+        icon: "lock".into(),
+        color: "#222222".into(),
+        partition: "persist:ws-locked".into(),
+        is_private: false,
+        strict_isolation: false,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: true,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "read-only".into(),
+        routing_rules: Vec::new(),
+    };
+    engine.tab_state.workspaces.push(locked_ws);
+    engine.tabs.push(make_test_tab("t-locked", "ws-locked", 1));
+
+    // Direct target locked workspace fails closed.
+    let err_direct = engine
+        .handle_glance_open(
+            &[json!({ "url": "https://example.com", "workspaceId": "ws-locked" })],
+            &window,
+        )
+        .expect_err("locked workspace must reject glance:open");
+    assert!(err_direct.to_ascii_lowercase().contains("locked"));
+    assert!(engine.glance.is_none());
+
+    // Parent tab in locked workspace also fails closed even with an unlocked workspaceId override.
+    let err_parent = engine
+        .handle_glance_open(
+            &[json!({
+                "url": "https://example.com",
+                "parentTabId": "t-locked",
+                "workspaceId": "ws-default"
+            })],
+            &window,
+        )
+        .expect_err("locked parent tab workspace must reject glance:open");
+    assert!(err_parent.to_ascii_lowercase().contains("locked"));
+    assert!(engine.glance.is_none());
+
+    // Promoting a private Glance must create a private tab, even if a public workspaceId is supplied.
+    let mut priv_tab = make_test_tab("t-priv", "ws-private", 2);
+    priv_tab.is_private = true;
+    engine.tabs.push(priv_tab);
+    engine.glance = Some(GlanceState {
+        is_open: true,
+        url: "https://private.example/article".into(),
+        title: "Private".into(),
+        parent_tab_id: Some("t-priv".into()),
+        workspace_id: "ws-private".into(),
+        favicon_url: None,
+        opened_at: 10,
+    });
+    let promoted = engine
+        .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-default" })], &window)
+        .expect("promote private glance succeeds");
+    assert_eq!(promoted["tab"]["isPrivate"], json!(true));
+    assert!(engine.glance.is_none());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

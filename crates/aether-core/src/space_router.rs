@@ -181,51 +181,49 @@ fn detect_oauth_sso_reason(
             return Some(format!("oauth-custom-host:{pat}"));
         }
     }
+    let host_is_known_sso = || is_known_sso_host(host_lower, oauth_guard);
     if let Some(query) = parsed.query() {
         let q_lower = query.to_ascii_lowercase();
-        let host_is_known_sso = oauth_guard.extra_sso_hosts.iter().any(|c| {
-            let pat = c.trim().to_ascii_lowercase();
-            if pat.is_empty() {
-                return false;
-            }
-            if let Some(suffix) = pat.strip_prefix("*.") {
-                host_matches_subdomain_or_exact(host_lower, suffix, false)
-            } else {
-                host_lower == pat
-            }
-        }) || host_matches_subdomain_or_exact(host_lower, "okta.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "auth0.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "onelogin.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "duosecurity.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "pingidentity.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "login.microsoft.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "login.live.com", false)
-            || host_matches_subdomain_or_exact(host_lower, "appleid.apple.com", false)
-            || host_lower.starts_with("sso.")
-            || host_lower.starts_with("idp.")
-            || host_lower.starts_with("auth.")
-            || host_lower.starts_with("login.");
-        if host_is_known_sso && has_query_param_prefix(&q_lower, "redirect_uri=") {
+        if host_is_known_sso() && has_query_param_prefix(&q_lower, "redirect_uri=") {
             return Some("oauth-param:redirect_uri=".to_string());
         }
-        if host_is_known_sso && has_query_param_prefix(&q_lower, "samlrequest=") {
+        if host_is_known_sso() && has_query_param_prefix(&q_lower, "samlrequest=") {
             return Some("sso-param:SAMLRequest=".to_string());
         }
     }
     if let Some(fragment) = parsed.fragment() {
         let f_lower = fragment.to_ascii_lowercase();
-        let host_is_known_sso = host_lower.starts_with("sso.")
-            || host_lower.starts_with("idp.")
-            || host_lower.starts_with("auth.")
-            || host_lower.starts_with("login.");
-        if host_is_known_sso && has_query_param_prefix(&f_lower, "redirect_uri=") {
+        if host_is_known_sso() && has_query_param_prefix(&f_lower, "redirect_uri=") {
             return Some("oauth-fragment:redirect_uri=".to_string());
         }
-        if host_is_known_sso && has_query_param_prefix(&f_lower, "samlrequest=") {
+        if host_is_known_sso() && has_query_param_prefix(&f_lower, "samlrequest=") {
             return Some("sso-fragment:SAMLRequest=".to_string());
         }
     }
     None
+}
+
+fn is_known_sso_host(host_lower: &str, oauth_guard: &OAuthGuardConfig) -> bool {
+    oauth_guard.extra_sso_hosts.iter().any(|c| {
+        let pat = c.trim().to_ascii_lowercase();
+        if pat.is_empty() {
+            return false;
+        }
+        if let Some(suffix) = pat.strip_prefix("*.") {
+            host_matches_subdomain_or_exact(host_lower, suffix, false)
+        } else {
+            host_lower == pat
+        }
+    }) || OAUTH_EXACT_HOSTS.contains(&host_lower)
+        || OAUTH_SUFFIX_DOMAINS
+            .iter()
+            .any(|suffix| host_matches_subdomain_or_exact(host_lower, suffix, false))
+        || host_matches_subdomain_or_exact(host_lower, "onelogin.com", false)
+        || host_matches_subdomain_or_exact(host_lower, "duosecurity.com", false)
+        || host_matches_subdomain_or_exact(host_lower, "pingidentity.com", false)
+        || host_matches_subdomain_or_exact(host_lower, "login.microsoft.com", false)
+        || host_matches_subdomain_or_exact(host_lower, "login.live.com", false)
+        || host_matches_subdomain_or_exact(host_lower, "appleid.apple.com", false)
 }
 
 fn has_query_param_prefix(query_lower: &str, needle: &str) -> bool {
@@ -592,7 +590,10 @@ mod tests {
                 100,
             ),
         ];
-        let guard = OAuthGuardConfig::default();
+        let guard = OAuthGuardConfig {
+            extra_sso_hosts: vec!["sso.example.com".into(), "idp.example.com".into()],
+            ..Default::default()
+        };
 
         let sso_urls = [
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=123",
@@ -602,6 +603,7 @@ mod tests {
             "https://dev-tenant.auth0.com/authorize?scope=openid",
             "https://sso.example.com/auth?foo=1&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb",
             "https://idp.example.com/saml?SAMLRequest=PHNhbWxw",
+            "https://sso.example.com/cb#redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb",
         ];
 
         for u in sso_urls {
@@ -695,15 +697,20 @@ mod tests {
         ];
         let guard = OAuthGuardConfig::default();
 
-        // Arbitrary host with `redirect_uri=` must NOT bypass Space routing.
-        let decision = SpaceRouter::evaluate(
+        // Arbitrary hosts (even with generic login./auth./sso./idp. prefixes) must NOT bypass Space routing.
+        for non_sso in [
             "https://evil-shop.example/checkout?redirect_uri=https%3A%2F%2Ffoo.example",
-            "ws-personal",
-            Some("tab-1"),
-            &rules,
-            &guard,
-        );
-        assert!(matches!(decision, SpaceRouteDecision::Route { .. }));
+            "https://login.evil.example/cb?redirect_uri=https%3A%2F%2Ffoo.example",
+            "https://auth.evil.example/cb?SAMLRequest=PHNhbWxw",
+            "https://sso.evil.example/cb#redirect_uri=https%3A%2F%2Ffoo.example",
+            "https://idp.evil.example/cb#SAMLRequest=PHNhbWxw",
+        ] {
+            let decision = SpaceRouter::evaluate(non_sso, "ws-personal", Some("tab-1"), &rules, &guard);
+            assert!(
+                matches!(decision, SpaceRouteDecision::Route { .. }),
+                "expected Route for untrusted host {non_sso}, got {decision:?}"
+            );
+        }
 
         // Bracketed IPv6 domain rule with port matches cleanly.
         let v6_decision = SpaceRouter::evaluate(

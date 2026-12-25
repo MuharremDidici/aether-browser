@@ -226,6 +226,18 @@ impl BrowserEngine {
                     .map(|t| t.workspace_id.clone())
             })
             .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let parent_ws_id = parent_tab_id
+            .as_deref()
+            .and_then(|pid| self.tabs.iter().find(|t| t.id == pid))
+            .map(|t| t.workspace_id.as_str());
+        {
+            let locked_ws = self.locked_workspace_ids();
+            if locked_ws.contains(workspace_id.as_str())
+                || parent_ws_id.is_some_and(|pws| locked_ws.contains(pws))
+            {
+                return Err("Workspace is locked; unlock it before opening Glance".to_string());
+            }
+        }
         let parent_is_private = parent_tab_id
             .as_deref()
             .and_then(|pid| self.tabs.iter().find(|t| t.id == pid))
@@ -297,14 +309,35 @@ impl BrowserEngine {
             .map(String::from)
             .or_else(|| active_glance.as_ref().map(|g| g.workspace_id.clone()))
             .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
-        let parent_id = active_glance.and_then(|g| g.parent_tab_id);
+        let parent_id = active_glance.as_ref().and_then(|g| g.parent_tab_id.clone());
+        let glance_ws_id = active_glance.as_ref().map(|g| g.workspace_id.as_str());
+        let parent_is_private = parent_id
+            .as_deref()
+            .and_then(|pid| self.tabs.iter().find(|t| t.id == pid))
+            .is_some_and(|t| t.is_private)
+            || self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_id)
+                .is_some_and(|w| w.is_private || w.id == "ws-private")
+            || ws_id == "ws-private"
+            || glance_ws_id.is_some_and(|gws| {
+                gws == "ws-private"
+                    || self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == gws)
+                        .is_some_and(|w| w.is_private || w.id == "ws-private")
+            });
         let tab = self.create_tab(
             Some(url),
             Some(ws_id),
             parent_id,
             true,
             false,
-            None,
+            Some(parent_is_private),
             None,
             window,
         );

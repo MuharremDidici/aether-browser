@@ -233,15 +233,18 @@ impl BrowserEngine {
                 let env_mgr = self
                     .runtime
                     .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
-                let stale_spare = {
+                let (stale_spare, extra_spare) = {
                     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
                     let spare = mgr.take_spare_webview();
-                    if (mode == TunnelMode::Off && !has_lanes) || effective_port == 0 {
-                        mgr.invalidate_tunneled_env();
-                    }
-                    spare
+                    let extra = if (mode == TunnelMode::Off && !has_lanes) || effective_port == 0 {
+                        mgr.invalidate_tunneled_env()
+                    } else {
+                        None
+                    };
+                    (spare, extra)
                 };
                 drop(stale_spare);
+                drop(extra_spare);
             }
             self.reconcile_sidebar_tunnel_env(sidebar_mode, effective_port, window);
             return;

@@ -267,15 +267,16 @@ impl SharedTabEnvManager {
         exited
     }
 
-    pub fn invalidate_direct_env(&mut self) {
+    #[must_use = "drop the returned spare WebView outside the env manager lock"]
+    pub fn invalidate_direct_env(&mut self) -> Option<AetherWebView> {
         self.direct_env_gen = self.direct_env_gen.wrapping_add(1);
-        if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
-            self.spare = None;
-        }
+        let spare = self.take_spare_for_env(false);
         self.direct_env = None;
+        spare
     }
 
-    pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
+    #[must_use = "drop any returned spare WebView outside the env manager lock"]
+    pub fn invalidate_direct_env_if_exited(&mut self) -> (bool, Option<AetherWebView>) {
         let live = self.live_direct_controllers.load(Ordering::Acquire);
         let in_flight = self.direct_in_flight.load(Ordering::Acquire);
         let exited = in_flight == 0
@@ -283,21 +284,24 @@ impl SharedTabEnvManager {
                 .direct_env
                 .as_ref()
                 .is_some_and(|m| managed_env_has_exited(m, live));
-        if exited {
-            self.invalidate_direct_env();
-        }
-        exited
+        let spare = if exited {
+            self.invalidate_direct_env()
+        } else {
+            None
+        };
+        (exited, spare)
     }
 
-    pub fn invalidate_tunneled_env(&mut self) {
+    #[must_use = "drop the returned spare WebView outside the env manager lock"]
+    pub fn invalidate_tunneled_env(&mut self) -> Option<AetherWebView> {
         self.tunneled_env_gen = self.tunneled_env_gen.wrapping_add(1);
-        if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
-            self.spare = None;
-        }
+        let spare = self.take_spare_for_env(true);
         self.tunneled_env = None;
+        spare
     }
 
-    pub fn invalidate_tunneled_env_if_exited(&mut self) -> bool {
+    #[must_use = "drop any returned spare WebView outside the env manager lock"]
+    pub fn invalidate_tunneled_env_if_exited(&mut self) -> (bool, Option<AetherWebView>) {
         let live = self.live_tunneled_controllers.load(Ordering::Acquire);
         let in_flight = self.tunneled_in_flight.load(Ordering::Acquire);
         let exited = in_flight == 0
@@ -305,10 +309,12 @@ impl SharedTabEnvManager {
                 .tunneled_env
                 .as_ref()
                 .is_some_and(|(_, m)| managed_env_has_exited(m, live));
-        if exited {
-            self.invalidate_tunneled_env();
-        }
-        exited
+        let spare = if exited {
+            self.invalidate_tunneled_env()
+        } else {
+            None
+        };
+        (exited, spare)
     }
 
     /// Extracts the isolated Chrome UI environment for lock-free Win32 shutdown pumping
@@ -468,12 +474,19 @@ impl SharedTabEnvManager {
 
     fn prepare_direct_env_plan(
         &mut self,
+        stale_spares: &mut Vec<AetherWebView>,
     ) -> Result<Result<ICoreWebView2Environment, EnvCreatePlan>, String> {
-        self.invalidate_direct_env_if_exited();
+        let (_, spare) = self.invalidate_direct_env_if_exited();
+        if let Some(s) = spare {
+            stale_spares.push(s);
+        }
         if let Some(ref managed) = self.direct_env {
             return Ok(Ok(managed.env.clone()));
         }
-        self.invalidate_tunneled_env_if_exited();
+        let (_, spare) = self.invalidate_tunneled_env_if_exited();
+        if let Some(s) = spare {
+            stale_spares.push(s);
+        }
         let mut shutdown_handles = Vec::new();
         if let Some(h) = self.take_tunneled_env_for_shutdown() {
             shutdown_handles.push(h);
@@ -506,14 +519,21 @@ impl SharedTabEnvManager {
     fn prepare_tunneled_env_plan(
         &mut self,
         proxy_port: u16,
+        stale_spares: &mut Vec<AetherWebView>,
     ) -> Result<Result<ICoreWebView2Environment, EnvCreatePlan>, String> {
-        self.invalidate_tunneled_env_if_exited();
+        let (_, spare) = self.invalidate_tunneled_env_if_exited();
+        if let Some(s) = spare {
+            stale_spares.push(s);
+        }
         if let Some((cached_port, ref managed)) = self.tunneled_env {
             if cached_port == proxy_port && proxy_port > 0 {
                 return Ok(Ok(managed.env.clone()));
             }
         }
-        self.invalidate_direct_env_if_exited();
+        let (_, spare) = self.invalidate_direct_env_if_exited();
+        if let Some(s) = spare {
+            stale_spares.push(s);
+        }
         let mut shutdown_handles = Vec::new();
         if self.tunneled_env.is_some() {
             if let Some(h) = self.take_tunneled_env_for_shutdown() {
@@ -552,7 +572,10 @@ impl SharedTabEnvManager {
     /// Lazily initializes and returns the single shared Direct WebView2 environment.
     #[cfg(test)]
     pub fn ensure_direct_env(&mut self) -> Result<ICoreWebView2Environment, String> {
-        match self.prepare_direct_env_plan()? {
+        let mut stale_spares = Vec::new();
+        let res = self.prepare_direct_env_plan(&mut stale_spares);
+        drop(stale_spares);
+        match res? {
             Ok(env) => Ok(env),
             Err(plan) => {
                 let (chosen_dir, env) = create_env_from_plan(plan)?;
@@ -574,7 +597,10 @@ impl SharedTabEnvManager {
         &mut self,
         proxy_port: u16,
     ) -> Result<ICoreWebView2Environment, String> {
-        match self.prepare_tunneled_env_plan(proxy_port)? {
+        let mut stale_spares = Vec::new();
+        let res = self.prepare_tunneled_env_plan(proxy_port, &mut stale_spares);
+        drop(stale_spares);
+        match res? {
             Ok(env) => Ok(env),
             Err(plan) => {
                 let (chosen_dir, env) = create_env_from_plan(plan)?;
@@ -954,19 +980,22 @@ fn ensure_tab_env_unlocked(
     use_tunneled: bool,
     proxy_port: u16,
 ) -> Result<(ICoreWebView2Environment, bool, u64, InFlightEnvGuard), String> {
-    let (plan, start_gen, in_flight) = {
+    let (plan_res, start_gen, in_flight, stale_spares) = {
         let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
         let guard = InFlightEnvGuard::acquire(mgr.in_flight_for(use_tunneled));
         let start_gen = mgr.env_gen_for(use_tunneled);
+        let mut stale_spares = Vec::new();
         let prepared = if use_tunneled {
-            mgr.prepare_tunneled_env_plan(proxy_port)?
+            mgr.prepare_tunneled_env_plan(proxy_port, &mut stale_spares)
         } else {
-            mgr.prepare_direct_env_plan()?
+            mgr.prepare_direct_env_plan(&mut stale_spares)
         };
-        match prepared {
-            Ok(env) => return Ok((env, true, start_gen, guard)),
-            Err(plan) => (plan, start_gen, guard),
-        }
+        (prepared, start_gen, guard, stale_spares)
+    };
+    drop(stale_spares);
+    let plan = match plan_res? {
+        Ok(env) => return Ok((env, true, start_gen, in_flight)),
+        Err(plan) => plan,
     };
     let (chosen_dir, created_env) = create_env_from_plan(plan)?;
     let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
@@ -1013,13 +1042,11 @@ fn invalidate_tab_env_if_idle(env_mgr: &Mutex<SharedTabEnvManager>, use_tunneled
             mgr.direct_in_flight.load(Ordering::Acquire)
         };
         if live == 0 && in_flight == 0 {
-            let spare = mgr.take_spare_for_env(use_tunneled);
             if use_tunneled {
-                mgr.invalidate_tunneled_env();
+                mgr.invalidate_tunneled_env()
             } else {
-                mgr.invalidate_direct_env();
+                mgr.invalidate_direct_env()
             }
-            spare
         } else {
             None
         }

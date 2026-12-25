@@ -89,6 +89,7 @@ pub struct DetachedLiveTab {
     pub certificate: Option<CertificateSummary>,
     pub(crate) media_state: Option<TabMediaState>,
     pub has_password_form: bool,
+    pub proxy_port: u16,
     pub workspaces: Vec<Workspace>,
     pub insets: ChromeLayoutInsets,
 }

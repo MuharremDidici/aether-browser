@@ -345,4 +345,11 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
         .expect_err("hidden live node must fail TOCTOU");
         assert!(err.contains("no longer visible"));
     }
+
+    // `safeValue` must apply autocomplete/name/label sensitive redaction across INPUT, TEXTAREA, and SELECT.
+    let extract_js = build_ax_tree_extract_script(64);
+    assert!(extract_js.contains("tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT'"));
+    assert!(extract_js.contains("labelledByText"));
+    assert!(extract_js.contains("recovery[\\s_-]*key"));
+    assert!(extract_js.contains("one-time-code"));
 }

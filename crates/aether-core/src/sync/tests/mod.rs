@@ -1021,6 +1021,42 @@ fn s1_1_ws_private_never_syncs_export_or_import() {
     assert!(notes.is_empty());
     assert!(tasks.is_empty());
 
+    // Custom private workspace IDs lacking a `private:` prefix are also excluded when supplied.
+    let mut custom_priv = std::collections::HashSet::new();
+    custom_priv.insert("ws-stealth".to_string());
+    let mut custom_notes = vec![SyncedNote {
+        id: "n-custom".into(),
+        title: "Stealth Note".into(),
+        body_markdown: "hidden".into(),
+        workspace_id: Some("ws-stealth".into()),
+        pinned: false,
+        tags: vec![],
+        created_at: 1,
+        updated_at: HlcTimestamp::default(),
+        deleted: false,
+    }];
+    let mut custom_tasks = vec![SyncedTask {
+        id: "t-custom".into(),
+        title: "Stealth Task".into(),
+        completed: false,
+        due_at: None,
+        workspace_id: Some("WS-STEALTH".into()),
+        url: None,
+        priority: 0,
+        created_at: 1,
+        updated_at: HlcTimestamp::default(),
+        deleted: false,
+    }];
+    let mut custom_exts = Vec::new();
+    sanitize_delta_v2_fields_with_private_workspaces(
+        &mut custom_notes,
+        &mut custom_tasks,
+        &mut custom_exts,
+        &custom_priv,
+    );
+    assert!(custom_notes.is_empty());
+    assert!(custom_tasks.is_empty());
+
     // Import side also strips ws-private across workspaces/history/open_tabs.
     let mut incoming = SyncSnapshot::default();
     incoming.workspaces.insert(
