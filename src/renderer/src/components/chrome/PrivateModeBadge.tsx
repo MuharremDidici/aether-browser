@@ -126,7 +126,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           align={align}
           side={side}
           ariaLabel={t('newtab.privateBannerTitle')}
-          widthClassName="w-80 max-w-[calc(100vw-16px)]"
+          size="sm"
           className="border border-[var(--aether-private-border)]"
         >
           <div className="p-4 space-y-3.5 text-caption">

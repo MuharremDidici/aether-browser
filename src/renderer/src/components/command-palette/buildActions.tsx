@@ -25,7 +25,7 @@ import type {
 } from '@shared/types';
 import type { ActivePopover } from '../../store/types';
 import { setControlCenterAnchorSource } from '../popovers/usePopoverAnchor';
-import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
+import { handoffAiPrompt } from '../../utils/aiPromptHandoff';
 import { buildNavigationPaletteActions } from './buildNavigationActions';
 import type { PaletteAction } from './types';
 
@@ -96,6 +96,7 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
 
   const cmdCat = t('menu.commandPalette');
   const aiCat = t('palette.sectionAi');
+  const isPrivateContext = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
   const splitLeftTab = splitViewShowing
     ? visibleTabs.find((x) => x.id === splitView.leftTabId)
     : undefined;
@@ -116,8 +117,15 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
                 kind: 'ai' as const,
                 icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
                 run: () => {
-                  setPrivatePendingAiPrompt(t('palette.aiSummarize3'), activeTab.id);
-                  setSidebarPanel('ai');
+                  handoffAiPrompt({
+                    prompt: t('palette.aiSummarize3'),
+                    isPrivate: isPrivateContext,
+                    submit: true,
+                    tabId: activeTab.id,
+                    includeContext: !isPrivateContext,
+                    contextTabIds: isPrivateContext ? [] : [activeTab.id],
+                    setSidebarPanel,
+                  });
                 },
               },
             ]
@@ -138,8 +146,18 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
                     rightTitle: splitRightTab.title || splitRightTab.url,
                     rightUrl: splitRightTab.url,
                   });
-                  setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
-                  setSidebarPanel('ai');
+                  const splitIsPrivate =
+                    isPrivateContext ||
+                    Boolean(splitLeftTab.isPrivate || splitRightTab.isPrivate);
+                  handoffAiPrompt({
+                    prompt,
+                    isPrivate: splitIsPrivate,
+                    submit: true,
+                    tabId: activeTab?.id ?? null,
+                    includeContext: !splitIsPrivate,
+                    contextTabIds: splitIsPrivate ? [] : [splitLeftTab.id, splitRightTab.id],
+                    setSidebarPanel,
+                  });
                 },
               },
             ]
@@ -158,11 +176,14 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
                     .slice(0, 6)
                     .map((item) => `- ${item.title || item.url}`)
                     .join('\n');
-                  setPrivatePendingAiPrompt(
-                    `${t('palette.aiSynthesizeTabs')}:\n${tabList}`,
-                    activeTab?.id ?? null
-                  );
-                  setSidebarPanel('ai');
+                  handoffAiPrompt({
+                    prompt: `${t('palette.aiSynthesizeTabs')}:\n${tabList}`,
+                    isPrivate: isPrivateContext,
+                    submit: true,
+                    tabId: activeTab?.id ?? null,
+                    includeContext: false,
+                    setSidebarPanel,
+                  });
                 },
               },
             ]
@@ -314,14 +335,6 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
       run: () => api.settings.update({ framedCanvas: !(settings.framedCanvas ?? true) }),
     },
     toggleVerticalAction,
-    {
-      id: 'cmd-split-view',
-      label: splitViewShowing ? t('split.exit') : t('toolbar.splitView'),
-      category: cmdCat,
-      shortcut: sc('view.splitView'),
-      icon: <Columns2 className="w-4 h-4" />,
-      run: () => (splitViewShowing ? api.splitView.disable() : api.splitView.enable(activeTab?.id)),
-    },
     ...buildNavigationPaletteActions({
       api,
       isWebPage,

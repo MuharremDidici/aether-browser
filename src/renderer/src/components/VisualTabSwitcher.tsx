@@ -1,15 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
-import {
-  Kanban,
-  Layers,
-  LayoutGrid,
-  Moon,
-  Search,
-  Volume2,
-  Wand2,
-  X,
-} from 'lucide-react';
 import type { Tab, TabGroupColor } from '@shared/types';
 import {
   useActiveTab,
@@ -19,18 +9,20 @@ import {
   useTabsList,
   useToast,
 } from '../store/useBrowserStore';
-import { tl, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import {
-  fuzzyMatch,
-  getDisplayTabTitle,
-  getHostname,
-  isInternalUrl,
-} from '../utils/format';
-import { getGroupColorHex } from '../utils/theme';
+import { useLatestRef } from '../hooks/useLatestRef';
+import { useModalInert } from '../hooks/useModalInert';
+import { fuzzyMatch, getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
+import { DEFAULT_FALLBACK_COLOR, SHARED_DIAL_COLORS, getGroupColorHex } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { VisualTabBoardView } from './VisualTabBoardView';
 import { VisualTabGridCard } from './VisualTabGridCard';
+import {
+  VisualTabSwitcherFilters,
+  VisualTabSwitcherHeader,
+} from './VisualTabSwitcherChrome';
 
 const AUTO_GROUP_PALETTE: TabGroupColor[] = [
   'cyan',
@@ -65,8 +57,7 @@ export const VisualTabSwitcher: React.FC = () => {
   const gridRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const boardCardRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
-  const activeTabIdRef = useRef(activeTabId);
-  activeTabIdRef.current = activeTabId;
+  const activeTabIdRef = useLatestRef(activeTabId);
 
   const filteredTabs = useMemo(() => {
     let base = tabs;
@@ -96,33 +87,118 @@ export const VisualTabSwitcher: React.FC = () => {
       .map((x) => x.tab);
   }, [tabs, scopeFilter, filterQuery, t]);
 
-  const filteredTabsRef = useRef(filteredTabs);
-  filteredTabsRef.current = filteredTabs;
-  const boardOrderRef = useRef<Tab[]>([]);
-  const boardColumnTabsRef = useRef<Tab[][]>([]);
-  const boardTabIndexMapRef = useRef<Map<string, number>>(new Map());
-  const viewModeRef = useRef(viewMode);
-  viewModeRef.current = viewMode;
-  const selectedIdxRef = useRef(selectedIdx);
-  selectedIdxRef.current = selectedIdx;
+  const filteredTabsRef = useLatestRef(filteredTabs);
+  const viewModeRef = useLatestRef(viewMode);
+  const selectedIdxRef = useLatestRef(selectedIdx);
 
-  const switchViewMode = useCallback((nextMode: 'board' | 'grid') => {
-    if (nextMode === viewModeRef.current) return;
-    const prevList =
-      viewModeRef.current === 'board' ? boardOrderRef.current : filteredTabsRef.current;
-    const currentTabId = prevList[selectedIdxRef.current]?.id ?? activeTabIdRef.current;
-    const nextList = nextMode === 'board' ? boardOrderRef.current : filteredTabsRef.current;
-    const remappedIdx = currentTabId
-      ? nextList.findIndex((tab) => tab.id === currentTabId)
-      : -1;
-    setViewMode(nextMode);
-    setSelectedIdx(remappedIdx >= 0 ? remappedIdx : 0);
-  }, []);
+  const sleepingCount = useMemo(
+    () => filteredTabs.filter((tab) => tab.isHibernated || tab.isSuspended).length,
+    [filteredTabs]
+  );
+
+  const boardColumns = useMemo(() => {
+    const groupMap = new Map(tabGroups.map((g) => [g.id, g]));
+    const cols: Array<{ id: string; title: string; colorHex: string; tabs: Tab[] }> = [];
+    const groupedBuckets = new Map<string, Tab[]>();
+    const ungrouped: Tab[] = [];
+
+    for (const tab of filteredTabs) {
+      if (tab.groupId && groupMap.has(tab.groupId)) {
+        const list = groupedBuckets.get(tab.groupId) ?? [];
+        list.push(tab);
+        groupedBuckets.set(tab.groupId, list);
+      } else {
+        ungrouped.push(tab);
+      }
+    }
+
+    for (const [groupId, list] of groupedBuckets.entries()) {
+      const grp = groupMap.get(groupId);
+      if (!grp || list.length === 0) continue;
+      cols.push({
+        id: `grp-${grp.id}`,
+        title: grp.name,
+        colorHex: getGroupColorHex(grp.color),
+        tabs: list,
+      });
+    }
+
+    if (ungrouped.length > 0) {
+      const byWorkspace = new Map<string, Tab[]>();
+      for (const tab of ungrouped) {
+        const key = tab.workspaceId || 'default';
+        const list = byWorkspace.get(key) ?? [];
+        list.push(tab);
+        byWorkspace.set(key, list);
+      }
+      if (byWorkspace.size > 1) {
+        for (const [wsId, list] of byWorkspace.entries()) {
+          const ws = workspaces.find((w) => w.id === wsId);
+          cols.push({
+            id: `ws-${wsId}`,
+            title: ws ? getLocalizedWorkspaceName(ws, t) : t('tabsBoard.ungrouped'),
+            colorHex: ws ? getGroupColorHex(ws.color) : DEFAULT_FALLBACK_COLOR,
+            tabs: list,
+          });
+        }
+      } else {
+        cols.push({
+          id: 'ungrouped',
+          title: t('tabsBoard.ungrouped'),
+          colorHex: SHARED_DIAL_COLORS[5],
+          tabs: ungrouped,
+        });
+      }
+    }
+    return cols;
+  }, [filteredTabs, tabGroups, workspaces, t]);
+
+  const { orderedBoardTabs, boardColumnTabs } = useMemo(() => {
+    const out: Tab[] = [];
+    const colTabs: Tab[][] = [];
+    for (const col of boardColumns) {
+      const featured = col.tabs.find((item) => item.id === activeTabId) ?? col.tabs[0];
+      if (!featured) continue;
+      const orderedCol: Tab[] = [featured];
+      for (const item of col.tabs) {
+        if (item.id !== featured.id) orderedCol.push(item);
+      }
+      colTabs.push(orderedCol);
+      out.push(...orderedCol);
+    }
+    return { orderedBoardTabs: out, boardColumnTabs: colTabs };
+  }, [boardColumns, activeTabId]);
+
+  const boardTabIndexMap = useMemo(
+    () => new Map(orderedBoardTabs.map((tab, idx) => [tab.id, idx])),
+    [orderedBoardTabs]
+  );
+
+  const boardOrderRef = useLatestRef(orderedBoardTabs);
+  const boardColumnTabsRef = useLatestRef(boardColumnTabs);
+  const boardTabIndexMapRef = useLatestRef(boardTabIndexMap);
+
+  const switchViewMode = useCallback(
+    (nextMode: 'board' | 'grid') => {
+      if (nextMode === viewModeRef.current) return;
+      const prevList =
+        viewModeRef.current === 'board' ? boardOrderRef.current : filteredTabsRef.current;
+      const currentTabId = prevList[selectedIdxRef.current]?.id ?? activeTabIdRef.current;
+      const nextList = nextMode === 'board' ? boardOrderRef.current : filteredTabsRef.current;
+      const remappedIdx = currentTabId
+        ? nextList.findIndex((tab) => tab.id === currentTabId)
+        : -1;
+      setViewMode(nextMode);
+      setSelectedIdx(remappedIdx >= 0 ? remappedIdx : 0);
+    },
+    [viewModeRef, boardOrderRef, filteredTabsRef, selectedIdxRef, activeTabIdRef]
+  );
 
   useFocusTrap(visualSwitcherOpen, dialogRef, {
     initialFocusRef: searchInputRef,
     onEscape: () => setVisualSwitcherOpen(false),
   });
+  useModalInert(visualSwitcherOpen, dialogRef);
 
   const getGridCols = useCallback((): number => {
     if (gridRef.current) {
@@ -169,7 +245,7 @@ export const VisualTabSwitcher: React.FC = () => {
       searchInputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [visualSwitcherOpen]);
+  }, [visualSwitcherOpen, viewModeRef, boardOrderRef, filteredTabsRef, activeTabIdRef]);
 
   useEffect(() => {
     if (!visualSwitcherOpen || filteredTabs.length === 0) return;
@@ -188,7 +264,7 @@ export const VisualTabSwitcher: React.FC = () => {
       return;
     }
     cardRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [visualSwitcherOpen, selectedIdx, viewMode]);
+  }, [visualSwitcherOpen, selectedIdx, viewMode, boardOrderRef]);
 
   const activateTabById = useCallback(
     async (tabId: string, workspaceId?: string) => {
@@ -249,7 +325,9 @@ export const VisualTabSwitcher: React.FC = () => {
               const nextColIdx = (curCol + logicalDelta + cols.length) % cols.length;
               const targetCol = cols[nextColIdx]!;
               const targetTab = targetCol[Math.min(curRow, targetCol.length - 1)];
-              const targetIdx = targetTab ? boardTabIndexMapRef.current.get(targetTab.id) : undefined;
+              const targetIdx = targetTab
+                ? boardTabIndexMapRef.current.get(targetTab.id)
+                : undefined;
               if (targetIdx !== undefined) {
                 moveSelection(targetIdx, activeList);
                 return;
@@ -257,7 +335,10 @@ export const VisualTabSwitcher: React.FC = () => {
             }
           }
         }
-        moveSelection((selectedIdx + logicalDelta + activeList.length) % activeList.length, activeList);
+        moveSelection(
+          (selectedIdx + logicalDelta + activeList.length) % activeList.length,
+          activeList
+        );
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const step = inSearchInput || viewModeRef.current === 'board' ? 1 : getGridCols();
@@ -277,97 +358,17 @@ export const VisualTabSwitcher: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [visualSwitcherOpen, selectedIdx, activateTabById, getGridCols]);
-
-  const sleepingCount = useMemo(
-    () => filteredTabs.filter((tab) => tab.isHibernated || tab.isSuspended).length,
-    [filteredTabs]
-  );
-
-  const boardColumns = useMemo(() => {
-    const groupMap = new Map(tabGroups.map((g) => [g.id, g]));
-    const cols: Array<{
-      id: string;
-      title: string;
-      colorHex: string;
-      tabs: Tab[];
-    }> = [];
-    const groupedBuckets = new Map<string, Tab[]>();
-    const ungrouped: Tab[] = [];
-
-    for (const tab of filteredTabs) {
-      if (tab.groupId && groupMap.has(tab.groupId)) {
-        const list = groupedBuckets.get(tab.groupId) ?? [];
-        list.push(tab);
-        groupedBuckets.set(tab.groupId, list);
-      } else {
-        ungrouped.push(tab);
-      }
-    }
-
-    for (const [groupId, list] of groupedBuckets.entries()) {
-      const grp = groupMap.get(groupId);
-      if (!grp || list.length === 0) continue;
-      cols.push({
-        id: `grp-${grp.id}`,
-        title: grp.name,
-        colorHex: getGroupColorHex(grp.color),
-        tabs: list,
-      });
-    }
-
-    if (ungrouped.length > 0) {
-      const byWorkspace = new Map<string, Tab[]>();
-      for (const tab of ungrouped) {
-        const key = tab.workspaceId || 'default';
-        const list = byWorkspace.get(key) ?? [];
-        list.push(tab);
-        byWorkspace.set(key, list);
-      }
-      if (byWorkspace.size > 1) {
-        for (const [wsId, list] of byWorkspace.entries()) {
-          const ws = workspaces.find((w) => w.id === wsId);
-          cols.push({
-            id: `ws-${wsId}`,
-            title: ws ? getLocalizedWorkspaceName(ws, t) : t('tabsBoard.ungrouped'),
-            colorHex: ws ? getGroupColorHex(ws.color) : '#6366f1',
-            tabs: list,
-          });
-        }
-      } else {
-        cols.push({
-          id: 'ungrouped',
-          title: t('tabsBoard.ungrouped'),
-          colorHex: '#0d9488',
-          tabs: ungrouped,
-        });
-      }
-    }
-    return cols;
-  }, [filteredTabs, tabGroups, workspaces, t]);
-
-  const { orderedBoardTabs, boardColumnTabs } = useMemo(() => {
-    const out: Tab[] = [];
-    const colTabs: Tab[][] = [];
-    for (const col of boardColumns) {
-      const featured = col.tabs.find((item) => item.id === activeTabId) ?? col.tabs[0];
-      if (!featured) continue;
-      const orderedCol: Tab[] = [featured];
-      for (const item of col.tabs) {
-        if (item.id !== featured.id) orderedCol.push(item);
-      }
-      colTabs.push(orderedCol);
-      out.push(...orderedCol);
-    }
-    return { orderedBoardTabs: out, boardColumnTabs: colTabs };
-  }, [boardColumns, activeTabId]);
-  boardOrderRef.current = orderedBoardTabs;
-  boardColumnTabsRef.current = boardColumnTabs;
-  const boardTabIndexMap = useMemo(
-    () => new Map(orderedBoardTabs.map((tab, idx) => [tab.id, idx])),
-    [orderedBoardTabs]
-  );
-  boardTabIndexMapRef.current = boardTabIndexMap;
+  }, [
+    visualSwitcherOpen,
+    selectedIdx,
+    activateTabById,
+    getGridCols,
+    viewModeRef,
+    boardOrderRef,
+    filteredTabsRef,
+    boardColumnTabsRef,
+    boardTabIndexMapRef,
+  ]);
 
   const handleAutoGroup = useCallback(async () => {
     if (groupingBusy) return;
@@ -415,6 +416,33 @@ export const VisualTabSwitcher: React.FC = () => {
 
   if (!visualSwitcherOpen) return null;
 
+  const notifyFailed = () => showToast(t('common.actionFailed'), 'error');
+  const handleToggleMute = (tabId: string) =>
+    fireAndForgetIpc(api.tabs.toggleMute(tabId), {
+      label: 'VisualTabSwitcher.toggleMute',
+      notify: notifyFailed,
+    });
+  const handleToggleHibernate = (tab: Tab) =>
+    fireAndForgetIpc(tab.isHibernated ? api.tabs.wake(tab.id) : api.tabs.hibernate(tab.id), {
+      label: 'VisualTabSwitcher.toggleHibernate',
+      notify: notifyFailed,
+    });
+  const handleCloseTab = (tabId: string) =>
+    fireAndForgetIpc(api.tabs.close(tabId), {
+      label: 'VisualTabSwitcher.closeTab',
+      notify: notifyFailed,
+    });
+  const handleOpenSplit = (tabId: string) => {
+    void (async () => {
+      try {
+        await api.splitView.enable(undefined, tabId);
+        setVisualSwitcherOpen(false);
+      } catch {
+        notifyFailed();
+      }
+    })();
+  };
+
   const modalNode = (
     <div
       className="fixed inset-0 z-modal flex items-center justify-center p-6"
@@ -432,226 +460,42 @@ export const VisualTabSwitcher: React.FC = () => {
         className="aether-pop-in w-full max-w-[1080px] max-h-[82vh] flex flex-col rounded-ae-2xl bg-tonal-surface-low border border-chrome shadow-ae-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 border-b border-chrome shrink-0">
-          <div className="flex items-center gap-2.5 shrink-0 min-w-0">
-            <Layers className="w-4 h-4 text-accent shrink-0" />
-            <div className="min-w-0">
-              <div className="text-subhead font-semibold leading-tight">{t('tabsBoard.title')}</div>
-              <div className="text-micro text-chrome-muted tabular-nums whitespace-nowrap">
-                {t('tabsBoard.summary', {
-                  total: String(filteredTabs.length),
-                  groups: String(boardColumns.length),
-                  sleeping: String(sleepingCount),
-                })}
-              </div>
-            </div>
-          </div>
+        <VisualTabSwitcherHeader
+          totalTabs={filteredTabs.length}
+          columnCount={boardColumns.length}
+          sleepingCount={sleepingCount}
+          filterQuery={filterQuery}
+          viewMode={viewMode}
+          groupingBusy={groupingBusy}
+          searchInputRef={searchInputRef}
+          viewTablistRef={viewTablistRef}
+          onChangeFilterQuery={setFilterQuery}
+          onSwitchViewMode={switchViewMode}
+          onSleepIdle={() => {
+            void (async () => {
+              try {
+                const count = await api.tabs.hibernateInactive();
+                showToast(
+                  count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                  'success'
+                );
+              } catch {
+                notifyFailed();
+              }
+            })();
+          }}
+          onAutoGroup={() => void handleAutoGroup()}
+          onClose={() => setVisualSwitcherOpen(false)}
+          t={t}
+        />
 
-          <div className="flex-1 min-w-[140px] max-w-[240px] flex items-center gap-1.5 h-8 px-2.5 rounded-ae-lg bg-chrome-bg border border-chrome focus-within:border-accent">
-            <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-            <input
-              ref={searchInputRef}
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder={t('switcher.filterPlaceholder')}
-              aria-label={t('switcher.filterPlaceholder')}
-              className="w-full bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
-            />
-            {filterQuery && (
-              <button
-                type="button"
-                aria-label={t('common.clear')}
-                onClick={() => setFilterQuery('')}
-                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div
-              ref={viewTablistRef}
-              role="tablist"
-              aria-label={t('tabsBoard.title')}
-              onKeyDown={(e) => {
-                if (
-                  e.key !== 'ArrowLeft' &&
-                  e.key !== 'ArrowRight' &&
-                  e.key !== 'Home' &&
-                  e.key !== 'End'
-                ) {
-                  return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
-                const modes: ReadonlyArray<'board' | 'grid'> = ['board', 'grid'];
-                let nextMode: 'board' | 'grid';
-                if (e.key === 'Home') {
-                  nextMode = 'board';
-                } else if (e.key === 'End') {
-                  nextMode = 'grid';
-                } else {
-                  const visualDelta = e.key === 'ArrowRight' ? 1 : -1;
-                  const logicalDelta = isDocumentRtl() ? -visualDelta : visualDelta;
-                  const curIdx = modes.indexOf(viewMode);
-                  const nextIdx = Math.max(0, Math.min(modes.length - 1, curIdx + logicalDelta));
-                  nextMode = modes[nextIdx] ?? viewMode;
-                }
-                switchViewMode(nextMode);
-                e.currentTarget
-                  .querySelector<HTMLButtonElement>(`#aether-switcher-tab-${nextMode}`)
-                  ?.focus();
-              }}
-              className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-surface border border-chrome"
-            >
-              <button
-                id="aether-switcher-tab-board"
-                type="button"
-                role="tab"
-                aria-label={tl(t, 'tabsBoard.viewBoard', 'Board view')}
-                aria-selected={viewMode === 'board'}
-                aria-controls="aether-switcher-tabpanel-board"
-                tabIndex={viewMode === 'board' ? 0 : -1}
-                onClick={() => switchViewMode('board')}
-                title={tl(t, 'tabsBoard.viewBoard', 'Board view')}
-                className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
-                  viewMode === 'board'
-                    ? 'bg-tonal-surface-lowest text-chrome shadow-ae-rest'
-                    : 'text-chrome-muted hover:text-chrome'
-                }`}
-              >
-                <Kanban className="w-3 h-3" />
-                <span className="hidden lg:inline">{tl(t, 'tabsBoard.viewBoard', 'Board view')}</span>
-              </button>
-              <button
-                id="aether-switcher-tab-grid"
-                type="button"
-                role="tab"
-                aria-label={tl(t, 'tabsBoard.viewGrid', 'Grid view')}
-                aria-selected={viewMode === 'grid'}
-                aria-controls="aether-switcher-tabpanel-grid"
-                tabIndex={viewMode === 'grid' ? 0 : -1}
-                onClick={() => switchViewMode('grid')}
-                title={tl(t, 'tabsBoard.viewGrid', 'Grid view')}
-                className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
-                  viewMode === 'grid'
-                    ? 'bg-tonal-surface-lowest text-chrome shadow-ae-rest'
-                    : 'text-chrome-muted hover:text-chrome'
-                }`}
-              >
-                <LayoutGrid className="w-3 h-3" />
-                <span className="hidden lg:inline">{tl(t, 'tabsBoard.viewGrid', 'Grid view')}</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const count = await api.tabs.hibernateInactive();
-                  showToast(
-                    count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-                    'success'
-                  );
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                }
-              }}
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold whitespace-nowrap shrink-0 transition-opacity duration-ae-micro ease-ae-out"
-            >
-              <Moon className="w-3 h-3" />
-              <span>{t('tabsBoard.sleepIdle')}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={groupingBusy}
-              onClick={() => void handleAutoGroup()}
-              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-accent text-accent-fg hover:opacity-95 disabled:opacity-60 text-micro font-semibold whitespace-nowrap shrink-0 transition-opacity duration-ae-micro ease-ae-out"
-            >
-              <Wand2 className="w-3 h-3" />
-              <span>{t('tabsBoard.autoGroup')}</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setVisualSwitcherOpen(false)}
-              className="btn-ghost w-7 h-7 shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Workspace & State Filter Pills */}
-        <div className="flex items-center gap-1.5 px-5 py-2 border-b border-chrome bg-chrome-bg/50 overflow-x-auto no-scrollbar shrink-0">
-          <button
-            type="button"
-            aria-pressed={scopeFilter === 'all'}
-            onClick={() => setScopeFilter('all')}
-            className={`px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
-              scopeFilter === 'all'
-                ? 'bg-accent text-[var(--aether-accent-fg)] border-transparent font-semibold'
-                : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            {t('switcher.allWorkspaces')} ({tabs.length})
-          </button>
-
-          {workspaces.map((ws) => {
-            const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
-            if (count === 0) return null;
-            const hex = getGroupColorHex(ws.color);
-            const active = scopeFilter === ws.id;
-            return (
-              <button
-                key={ws.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setScopeFilter(ws.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
-                  active
-                    ? 'bg-accent-soft border-accent text-accent font-semibold'
-                    : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: hex }} />
-                <span>{getLocalizedWorkspaceName(ws, t)}</span>
-                <span className="text-chrome-muted tabular-nums">{count}</span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            aria-pressed={scopeFilter === 'audible'}
-            onClick={() => setScopeFilter('audible')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
-              scopeFilter === 'audible'
-                ? 'bg-accent-soft border-accent text-accent font-semibold'
-                : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
-            <span>{t('switcher.audibleOnly')}</span>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={scopeFilter === 'sleeping'}
-            onClick={() => setScopeFilter('sleeping')}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-micro font-medium border shrink-0 transition-colors ${
-              scopeFilter === 'sleeping'
-                ? 'bg-accent-soft border-accent text-accent font-semibold'
-                : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
-            <span>{t('switcher.sleepingOnly')}</span>
-          </button>
-        </div>
+        <VisualTabSwitcherFilters
+          tabs={tabs}
+          workspaces={workspaces}
+          scopeFilter={scopeFilter}
+          onSelectScope={setScopeFilter}
+          t={t}
+        />
 
         {viewMode === 'board' ? (
           <VisualTabBoardView
@@ -663,89 +507,45 @@ export const VisualTabSwitcher: React.FC = () => {
             selectedIdx={selectedIdx}
             onSelectIdx={setSelectedIdx}
             onActivateTab={(tabId, wsId) => void activateTabById(tabId, wsId)}
-            onToggleMute={(tabId) => {
-              void api.tabs
-                .toggleMute(tabId)
-                .catch(() => showToast(t('common.actionFailed'), 'error'));
-            }}
-            onToggleHibernate={(tab) => {
-              const op = tab.isHibernated
-                ? api.tabs.wake(tab.id)
-                : api.tabs.hibernate(tab.id);
-              void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-            }}
-            onOpenSplit={(tabId) => {
-              void (async () => {
-                try {
-                  await api.splitView.enable(undefined, tabId);
-                  setVisualSwitcherOpen(false);
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                }
-              })();
-            }}
-            onCloseTab={(tabId) => {
-              void api.tabs
-                .close(tabId)
-                .catch(() => showToast(t('common.actionFailed'), 'error'));
-            }}
+            onToggleMute={handleToggleMute}
+            onToggleHibernate={handleToggleHibernate}
+            onOpenSplit={handleOpenSplit}
+            onCloseTab={handleCloseTab}
             t={t}
           />
         ) : (
-        <div
-          ref={gridRef}
-          id="aether-switcher-tabpanel-grid"
-          role="tabpanel"
-          aria-labelledby="aether-switcher-tab-grid"
-          className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
-        >
-          {filteredTabs.length === 0 ? (
-            <div className="col-span-full py-12 text-center text-body text-chrome-muted">
-              {t('switcher.noMatches')}
-            </div>
-          ) : (
-            filteredTabs.map((tab, idx) => (
-              <VisualTabGridCard
-                key={tab.id}
-                tab={tab}
-                ws={workspaces.find((w) => w.id === tab.workspaceId)}
-                selected={idx === selectedIdx}
-                cardRef={(el) => {
-                  cardRefs.current[idx] = el;
-                }}
-                t={t}
-                onSelect={() => setSelectedIdx(idx)}
-                onActivate={() => void activateTabById(tab.id, tab.workspaceId)}
-                onToggleMute={() => {
-                  void api.tabs
-                    .toggleMute(tab.id)
-                    .catch(() => showToast(t('common.actionFailed'), 'error'));
-                }}
-                onToggleHibernate={() => {
-                  const op = tab.isHibernated
-                    ? api.tabs.wake(tab.id)
-                    : api.tabs.hibernate(tab.id);
-                  void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-                }}
-                onOpenSplit={() => {
-                  void (async () => {
-                    try {
-                      await api.splitView.enable(undefined, tab.id);
-                      setVisualSwitcherOpen(false);
-                    } catch {
-                      showToast(t('common.actionFailed'), 'error');
-                    }
-                  })();
-                }}
-                onClose={() => {
-                  void api.tabs
-                    .close(tab.id)
-                    .catch(() => showToast(t('common.actionFailed'), 'error'));
-                }}
-              />
-            ))
-          )}
-        </div>
+          <div
+            ref={gridRef}
+            id="aether-switcher-tabpanel-grid"
+            role="tabpanel"
+            aria-labelledby="aether-switcher-tab-grid"
+            className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
+          >
+            {filteredTabs.length === 0 ? (
+              <div className="col-span-full py-12 text-center text-body text-chrome-muted">
+                {t('switcher.noMatches')}
+              </div>
+            ) : (
+              filteredTabs.map((tab, idx) => (
+                <VisualTabGridCard
+                  key={tab.id}
+                  tab={tab}
+                  ws={workspaces.find((w) => w.id === tab.workspaceId)}
+                  selected={idx === selectedIdx}
+                  cardRef={(el) => {
+                    cardRefs.current[idx] = el;
+                  }}
+                  t={t}
+                  onSelect={() => setSelectedIdx(idx)}
+                  onActivate={() => void activateTabById(tab.id, tab.workspaceId)}
+                  onToggleMute={() => handleToggleMute(tab.id)}
+                  onToggleHibernate={() => handleToggleHibernate(tab)}
+                  onOpenSplit={() => handleOpenSplit(tab.id)}
+                  onClose={() => handleCloseTab(tab.id)}
+                />
+              ))
+            )}
+          </div>
         )}
       </div>
     </div>

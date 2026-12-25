@@ -8,6 +8,8 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
 import { parseSafeReaderBlocks } from './reader/readerParser';
 import {
@@ -110,6 +112,7 @@ export const ReaderOverlay: React.FC = () => {
       setReaderContent(null);
     },
   });
+  useModalInert(Boolean(readerContent), dialogRef);
 
   useEffect(() => {
     if (readerContent) {
@@ -221,9 +224,11 @@ export const ReaderOverlay: React.FC = () => {
   };
 
   const openArticleLink = (href: string) => {
-    void api.tabs
-      .create({ url: href, activate: true })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
+    fireAndForgetIpc(api.tabs.create({ url: href, activate: true }), {
+      label: 'ReaderOverlay.openArticleLink',
+      notify: (msg, tone) => showToast(msg, tone),
+      errorMessage: t('common.actionFailed'),
+    });
   };
 
   const handleExit = () => {

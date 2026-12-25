@@ -17,7 +17,7 @@ import {
   shouldFetchRemoteOmniboxSuggestions,
 } from './omniboxUtils';
 import { useCapabilities, useOverlayActions } from '../../store/useBrowserStore';
-import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
+import { handoffAiPrompt } from '../../utils/aiPromptHandoff';
 
 interface UseOmniboxSubmitParams {
   api: AetherAPI;
@@ -75,25 +75,14 @@ export function useOmniboxSubmit({
       const prompt = rawPrompt.trim();
       const activeTab = activeTabId ? tabs.find((tab) => tab.id === activeTabId) : undefined;
       const isPrivate = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-      if (prompt) {
-        if (isPrivate) {
-          setPrivatePendingAiPrompt(prompt, activeTabId);
-        } else {
-          try {
-            sessionStorage.setItem('aether.ai.pendingPrompt', prompt);
-          } catch {
-            setPrivatePendingAiPrompt(prompt, activeTabId);
-          }
-        }
-      }
-      setSidebarPanel('ai');
-      if (prompt && typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('aether:ai-submit-prompt', {
-            detail: { prompt, includeContext: true },
-          })
-        );
-      }
+      handoffAiPrompt({
+        prompt,
+        isPrivate,
+        submit: true,
+        tabId: activeTabId,
+        includeContext: !isPrivate,
+        setSidebarPanel,
+      });
     },
     [activeTabId, activeWorkspace?.isPrivate, setSidebarPanel, tabs]
   );

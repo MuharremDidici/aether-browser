@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import type { Tab } from '@shared/types';
 import { getDisplayTabTitle } from '../utils/format';
 import { useI18n } from '../i18n';
@@ -83,6 +83,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     onHoverEnd,
   }) => {
     const { t } = useI18n();
+    const pointerActivatedTabIdRef = useRef<string | null>(null);
 
     const title = getDisplayTabTitle(tab, t);
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
@@ -110,10 +111,24 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         clearTabSelection();
       }
       if (!isActive) {
+        pointerActivatedTabIdRef.current = tab.id;
         onActivate(tab.id);
       }
       onPointerDownTab?.(e, tab);
     };
+
+    const handleClickActivate = useCallback(
+      (tabId: string) => {
+        if (pointerActivatedTabIdRef.current === tabId) {
+          pointerActivatedTabIdRef.current = null;
+          return;
+        }
+        if (!isActive) {
+          onActivate(tabId);
+        }
+      },
+      [isActive, onActivate]
+    );
 
     const handleAuxClick = (e: React.MouseEvent) => {
       if (e.button === 1 && !tab.isPinned) {
@@ -165,7 +180,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           onMouseLeave={handleMouseLeave}
           onContextMenu={onContextMenu}
           onTriggerKeyDown={handleTriggerKeyDown}
-          onActivate={onActivate}
+          onActivate={handleClickActivate}
           onClose={onClose}
           onToggleMute={onToggleMute}
           t={t}

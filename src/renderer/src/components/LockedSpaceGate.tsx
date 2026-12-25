@@ -3,6 +3,8 @@ import { Fingerprint, Lock, Settings, ShieldCheck, VenetianMask } from 'lucide-r
 import type { Workspace } from '@shared/types';
 import { useApi, useSidebarState, useTabsList, useToast } from '../store/useBrowserStore';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
@@ -34,6 +36,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   const trapActive = Boolean(ws && isLocked && sidebarPanel !== 'settings');
   // Relax focus trap only while the user opened the Settings sidebar escape hatch.
   useFocusTrap(trapActive, dialogRef);
+  useModalInert(trapActive, dialogRef);
 
   const handleUnlock = useCallback(async () => {
     if (!ws || unlocking) return;
@@ -119,7 +122,13 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             <button
               type="button"
               disabled={unlocking}
-              onClick={() => void api.workspaces.switch(fallbackUnlockedWs.id)}
+              onClick={() =>
+                fireAndForgetIpc(api.workspaces.switch(fallbackUnlockedWs.id), {
+                  label: 'LockedSpaceGate.switchWorkspace',
+                  notify: (msg, tone) => showToast(msg, tone),
+                  errorMessage: t('common.actionFailed'),
+                })
+              }
               className="aether-btn-secondary w-full py-1.5 px-3 rounded-ae-xl text-caption"
             >
               {getLocalizedWorkspaceName(fallbackUnlockedWs, t)}
@@ -138,11 +147,13 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
               <button
                 type="button"
                 disabled={unlocking}
-                onClick={() => {
-                  void api.window
-                    .newWindow({ isPrivate: true })
-                    .catch(() => showToast(t('common.actionFailed'), 'error'));
-                }}
+                onClick={() =>
+                  fireAndForgetIpc(api.window.newWindow({ isPrivate: true }), {
+                    label: 'LockedSpaceGate.newPrivateWindow',
+                    notify: (msg, tone) => showToast(msg, tone),
+                    errorMessage: t('common.actionFailed'),
+                  })
+                }
                 className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-micro"
               >
                 <VenetianMask className="w-3.5 h-3.5 shrink-0" />

@@ -15,6 +15,7 @@ import { useApi, useToast } from '../../../store/useBrowserStore';
 import { tl, useI18n } from '../../../i18n';
 import { isSafeNavigationUrl } from '../../../utils/format';
 import { getGroupColorHex } from '../../../utils/theme';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { VERTICAL_ROW_CONTAINMENT, type VerticalTabRowSharedProps } from './types';
 import { VerticalTabRow } from './VerticalTabRow';
 
@@ -185,7 +186,12 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
             <button
               type="button"
               aria-expanded={!folder.collapsed}
-              onClick={() => void api.folders?.upsert({ ...folder, collapsed: !folder.collapsed })}
+              onClick={() =>
+                fireAndForgetIpc(
+                  api.folders?.upsert({ ...folder, collapsed: !folder.collapsed }),
+                  { label: 'VerticalFoldersSection.toggleCollapse' }
+                )
+              }
               title={isLive && folder.liveConfig ? folder.liveConfig.feedUrl : folder.name}
               className={`flex items-center gap-1.5 flex-1 min-w-0 rounded-ae-lg border border-transparent text-micro font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
                 verticalTabsCollapsed ? 'justify-center px-0 h-8 w-9 mx-auto' : 'h-8 px-2'
@@ -249,7 +255,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 className="btn-ghost w-6 h-6 rounded-ae-md text-chrome-muted hover:text-chrome shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100"
               >
                 <RefreshCw
-                  className={`w-3 h-3 ${refreshingFolderId === folder.id ? 'animate-spin' : ''}`}
+                  className={`w-3 h-3 ${refreshingFolderId === folder.id ? 'animate-spin motion-reduce:animate-none' : ''}`}
                   strokeWidth={1.75}
                 />
               </button>

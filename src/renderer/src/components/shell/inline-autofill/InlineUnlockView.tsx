@@ -77,7 +77,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
       <div className="space-y-3 py-1">
         <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
           <Loader2
-            className="w-4 h-4 text-[var(--aether-tonal-indigo)] animate-spin shrink-0"
+            className="w-4 h-4 text-[var(--aether-tonal-indigo)] animate-spin motion-reduce:animate-none shrink-0"
             aria-hidden="true"
           />
           <span className="text-caption font-medium text-chrome">
@@ -137,7 +137,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           className="w-full h-9 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           {busy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
           ) : (
             <Unlock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           )}
@@ -189,7 +189,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 >
                   {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
                   ) : (
                     <Unlock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   )}
@@ -232,7 +232,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             className="w-full h-9 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             {busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
             ) : (
               <Fingerprint className="w-4 h-4 shrink-0" aria-hidden="true" />
             )}
@@ -284,7 +284,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 >
                   {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
                   ) : (
                     <Unlock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   )}
@@ -340,7 +340,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           className="w-full h-9 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           {busy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
           ) : (
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           )}
@@ -422,7 +422,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
               className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               {busy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
               )}
@@ -498,7 +498,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           className="flex-1 h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           {busy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : isSetup ? (
             <Lock className="w-3.5 h-3.5" aria-hidden="true" />
           ) : (

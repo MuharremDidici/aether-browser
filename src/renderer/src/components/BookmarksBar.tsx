@@ -3,12 +3,8 @@ import {
   Bookmark as BookmarkIcon,
   ChevronDown,
   ChevronsRight,
-  Copy,
-  ExternalLink,
   Folder,
   FolderOpen,
-  Pencil,
-  Trash2,
 } from 'lucide-react';
 import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
 import type { Bookmark } from '@shared/types';
@@ -22,38 +18,15 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
+import { normalizeHttpUrl } from '../utils/urlValidation';
 import { AnchoredPopover } from './AnchoredPopover';
-import { FloatingLayerPortal } from './FloatingLayerPortal';
-import { ModalShell } from './ModalShell';
+import { BookmarksBarContextMenu, BookmarksBarEditModal } from './BookmarksBarOverlays';
 import { SiteFavicon } from './chrome/SiteFavicon';
 
 export function validateBookmarkUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.hostname ? parsed.toString() : null;
-      }
-      if (parsed.protocol === 'aether:') {
-        return parsed.toString();
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-  if (/\s/.test(trimmed)) return null;
-  try {
-    const candidate = new URL(`https://${trimmed}`);
-    if (!candidate.hostname || (!candidate.hostname.includes('.') && candidate.hostname !== 'localhost')) {
-      return null;
-    }
-    return candidate.toString();
-  } catch {
-    return null;
-  }
+  return normalizeHttpUrl(raw, { allowAether: true });
 }
 
 const BookmarkFavicon: React.FC<{ src?: string; className?: string }> = ({
@@ -97,6 +70,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   useFocusTrap(Boolean(ctxMenu), ctxMenuRef, {
     onEscape: () => setCtxMenu(null),
   });
+  useModalInert(Boolean(ctxMenu), ctxMenuRef);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
@@ -142,10 +116,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   }, [bookmarks]);
 
   const folderBookmarks = useMemo(
-    () =>
-      openFolder
-        ? bookmarks.filter((b) => (b.folder || '').trim() === openFolder)
-        : [],
+    () => (openFolder ? bookmarks.filter((b) => (b.folder || '').trim() === openFolder) : []),
     [bookmarks, openFolder]
   );
 
@@ -174,7 +145,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
       ...folderEls.map((el) => el.offsetWidth || 100),
     ];
     const gap = 4;
-    const horizontalChrome = 28; // px-2.5 + gap buffers
+    const horizontalChrome = 28;
     const moreBtnReserve = 52;
     const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth);
     const availWithMore = Math.max(0, availWithoutMore - moreBtnReserve);
@@ -183,7 +154,6 @@ export const BookmarksBar: React.FC = React.memo(() => {
     for (let i = 0; i < itemWidths.length; i++) {
       totalAll += (i > 0 ? gap : 0) + itemWidths[i]!;
     }
-
     if (totalAll <= availWithoutMore) {
       setVisibleCount(itemWidths.length);
       return;
@@ -242,7 +212,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
 
   const handleOpenBackground = useCallback(
     (url: string) => {
-      void api.tabs.create({ url, activate: false });
+      fireAndForgetIpc(api.tabs.create({ url, activate: false }), {
+        label: 'BookmarksBar.openBackground',
+      });
     },
     [api]
   );
@@ -255,9 +227,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
         return;
       }
       if (activeTabId) {
-        void api.tabs.navigate(activeTabId, url);
+        fireAndForgetIpc(api.tabs.navigate(activeTabId, url), {
+          label: 'BookmarksBar.navigate',
+        });
       } else {
-        void api.tabs.create({ url, activate: true });
+        fireAndForgetIpc(api.tabs.create({ url, activate: true }), {
+          label: 'BookmarksBar.openTab',
+        });
       }
     },
     [activeTabId, api, handleOpenBackground]
@@ -328,122 +304,11 @@ export const BookmarksBar: React.FC = React.memo(() => {
     items[nextIdx]?.focus();
   };
 
-  const renderContextMenu = () => {
-    if (!ctxMenu) return null;
-    const menuLeft =
-      clampedCtxPos?.left ?? Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 200));
-    const menuTop =
-      clampedCtxPos?.top ?? Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 170));
-    return (
-      <FloatingLayerPortal>
-        <div
-          className="fixed inset-0 z-popover"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setCtxMenu(null);
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setCtxMenu(null);
-          }}
-        >
-          <div
-            ref={ctxMenuRef}
-            tabIndex={-1}
-            role="menu"
-            aria-label={ctxMenu.bm.title || t('bookmarks.title')}
-            data-aether-cutout="true"
-            data-cutout-interactive="true"
-            className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-1.5 space-y-0.5 text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            style={{
-              left: menuLeft,
-              top: menuTop,
-            }}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={handleCtxMenuKeyDown}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => {
-                void api.tabs.create({ url: ctxMenu.bm.url, activate: true });
-                setCtxMenu(null);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-chrome-muted" />
-              {t('bookmarks.openNewTab')}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => openEditModal(ctxMenu.bm)}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5 text-chrome-muted" />
-              {t('common.edit')}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={async () => {
-                if (ctxActionBusyRef.current) return;
-                const url = ctxMenu.bm.url;
-                setCtxMenu(null);
-                ctxActionBusyRef.current = true;
-                try {
-                  await navigator.clipboard.writeText(url);
-                  showToast(t('bookmarks.copyUrl'), 'info');
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                } finally {
-                  ctxActionBusyRef.current = false;
-                }
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5 text-chrome-muted" />
-              {t('bookmarks.copyUrl')}
-            </button>
-            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={async () => {
-                if (ctxActionBusyRef.current) return;
-                const bmId = ctxMenu.bm.id;
-                setCtxMenu(null);
-                ctxActionBusyRef.current = true;
-                try {
-                  await api.bookmarks.remove(bmId);
-                  await refreshBookmarks();
-                  showToast(t('bookmarks.deleteBookmark'), 'info');
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                } finally {
-                  ctxActionBusyRef.current = false;
-                }
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-danger-bg)] focus-visible:bg-[var(--aether-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[var(--aether-danger-fg)] text-start transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {t('bookmarks.deleteBookmark')}
-            </button>
-          </div>
-        </div>
-      </FloatingLayerPortal>
-    );
-  };
-
   return (
     <div
       ref={barRef}
       className="aether-bookmarks-bar relative flex items-center h-8 px-2.5 gap-1 bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
     >
-      {/* Hidden measurement strip so dynamic ResizeObserver overflow never flickers */}
       {(allBarBookmarks.length > 0 || folderNames.length > 0) && (
         <div
           ref={measureRef}
@@ -475,9 +340,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
       )}
 
       {allBarBookmarks.length === 0 && folderNames.length === 0 ? (
-        <span className="text-micro text-chrome-muted px-1">
-          {t('bookmarks.barEmpty')}
-        </span>
+        <span className="text-micro text-chrome-muted px-1">{t('bookmarks.barEmpty')}</span>
       ) : (
         <>
           {barBookmarks.map((bm) => (
@@ -526,7 +389,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
                     : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
                 }`}
               >
-                <Folder className={`w-3.5 h-3.5 shrink-0 ${isOpen ? 'text-[var(--aether-tonal-on-teal-soft)]' : 'text-[var(--aether-tonal-teal)]'}`} />
+                <Folder
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isOpen
+                      ? 'text-[var(--aether-tonal-on-teal-soft)]'
+                      : 'text-[var(--aether-tonal-teal)]'
+                  }`}
+                />
                 <span className="truncate">{folderName}</span>
                 <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
               </button>
@@ -567,13 +436,12 @@ export const BookmarksBar: React.FC = React.memo(() => {
         </button>
       </div>
 
-      {/* Folder Dropdown Popover */}
       <AnchoredPopover
         isOpen={openFolder !== null}
         onClose={() => setOpenFolder(null)}
         anchorRef={openFolderRef}
         align="start"
-        widthClassName="w-64 max-w-[calc(100vw-16px)]"
+        size="sm"
         ariaLabel={openFolder ?? t('bookmarks.folder')}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
@@ -617,13 +485,12 @@ export const BookmarksBar: React.FC = React.memo(() => {
         </div>
       </AnchoredPopover>
 
-      {/* Overflow Bookmarks & Folders Popover (>>) */}
       <AnchoredPopover
         isOpen={overflowOpen && totalOverflowCount > 0}
         onClose={() => setOverflowOpen(false)}
         anchorRef={overflowBtnRef}
         align="end"
-        widthClassName="w-64 max-w-[calc(100vw-16px)]"
+        size="sm"
         ariaLabel={t('bookmarks.more')}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
@@ -682,76 +549,66 @@ export const BookmarksBar: React.FC = React.memo(() => {
         </div>
       </AnchoredPopover>
 
-      {renderContextMenu()}
+      <BookmarksBarContextMenu
+        ctxMenu={ctxMenu}
+        clampedCtxPos={clampedCtxPos}
+        ctxMenuRef={ctxMenuRef}
+        onClose={() => setCtxMenu(null)}
+        onKeyDown={handleCtxMenuKeyDown}
+        onOpenNewTab={(url) => {
+          fireAndForgetIpc(api.tabs.create({ url, activate: true }), {
+            label: 'BookmarksBar.ctxOpenNewTab',
+          });
+          setCtxMenu(null);
+        }}
+        onEdit={openEditModal}
+        onCopyUrl={(url) => {
+          if (ctxActionBusyRef.current) return;
+          setCtxMenu(null);
+          ctxActionBusyRef.current = true;
+          void navigator.clipboard
+            .writeText(url)
+            .then(() => showToast(t('bookmarks.copyUrl'), 'info'))
+            .catch(() => showToast(t('common.actionFailed'), 'error'))
+            .finally(() => {
+              ctxActionBusyRef.current = false;
+            });
+        }}
+        onDelete={(bmId) => {
+          if (ctxActionBusyRef.current) return;
+          setCtxMenu(null);
+          ctxActionBusyRef.current = true;
+          void api.bookmarks
+            .remove(bmId)
+            .then(() => refreshBookmarks())
+            .then(() => showToast(t('bookmarks.deleteBookmark'), 'info'))
+            .catch(() => showToast(t('common.actionFailed'), 'error'))
+            .finally(() => {
+              ctxActionBusyRef.current = false;
+            });
+        }}
+        t={t}
+      />
 
-      <ModalShell
-        isOpen={editingBm !== null}
+      <BookmarksBarEditModal
+        editingBm={editingBm}
+        editTitle={editTitle}
+        editUrl={editUrl}
+        editFolder={editFolder}
+        editUrlError={editUrlError}
+        onChangeTitle={setEditTitle}
+        onChangeUrl={(val) => {
+          setEditUrl(val);
+          if (editUrlError) setEditUrlError('');
+        }}
+        onChangeFolder={setEditFolder}
+        onSubmit={(e) => void handleSaveEdit(e)}
         onClose={() => {
           setEditingBm(null);
           setEditUrlError('');
         }}
-        ariaLabel={t('bookmarks.editBookmark')}
-        title={t('bookmarks.editBookmark')}
-        icon={<Pencil className="w-4 h-4 text-accent" />}
-        closeLabel={t('common.close')}
-        scrim
-      >
-        <form onSubmit={(e) => void handleSaveEdit(e)} className="p-4 space-y-3 text-caption">
-          <label className="block space-y-1">
-            <span className="text-micro text-chrome-muted">{t('bookmarks.titlePlaceholder')}</span>
-            <input
-              autoFocus
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-micro text-chrome-muted">URL</span>
-            <input
-              value={editUrl}
-              onChange={(e) => {
-                setEditUrl(e.target.value);
-                if (editUrlError) setEditUrlError('');
-              }}
-              className={`w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome font-mono focus-visible:outline-none focus-visible:ring-2 ${
-                editUrlError
-                  ? 'ring-1 ring-[var(--aether-danger-border)] focus-visible:ring-[var(--aether-danger-fg)]'
-                  : 'focus-visible:ring-[var(--aether-tonal-indigo)]'
-              }`}
-            />
-            {editUrlError && (
-              <span className="block text-micro text-[var(--aether-danger-fg)]">{editUrlError}</span>
-            )}
-          </label>
-          <label className="block space-y-1">
-            <span className="text-micro text-chrome-muted">{t('bookmarks.folderPlaceholder')}</span>
-            <input
-              value={editFolder}
-              onChange={(e) => setEditFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
-            />
-          </label>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingBm(null);
-                setEditUrlError('');
-              }}
-              className="px-3 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome font-medium transition-colors"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              className="px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 transition-opacity"
-            >
-              {t('common.save')}
-            </button>
-          </div>
-        </form>
-      </ModalShell>
+        t={t}
+      />
     </div>
   );
 });

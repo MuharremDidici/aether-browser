@@ -1,12 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { KEYBOARD_SHORTCUTS } from '@shared/constants';
-import type { BrowserSettings } from '@shared/types';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useSettingsCore } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-
-type ExtendedGestureSettings = BrowserSettings & {
-  gestureTrailEnabled?: boolean;
-};
 
 const DEFAULT_GESTURE_BINDINGS: Record<string, string> = {
   L: 'nav.back',
@@ -24,15 +20,12 @@ export const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.me
   ({ isFullScreen }) => {
     const { settings } = useSettingsCore();
     const { t } = useI18n();
-    const tRef = useRef(t);
-    tRef.current = t;
+    const tRef = useLatestRef(t);
     const [gestureHud, setGestureHud] = useState<string | null>(null);
     const [trailPoints, setTrailPoints] = useState<Array<{ x: number; y: number }>>([]);
-    const extSettings = settings as ExtendedGestureSettings;
     const trailAllowed =
-      extSettings.gestureTrailEnabled !== false && settings.eco?.mode !== 'ultra-eco';
-    const trailAllowedRef = useRef(trailAllowed);
-    trailAllowedRef.current = trailAllowed;
+      settings.gestureTrailEnabled !== false && settings.eco?.mode !== 'ultra-eco';
+    const trailAllowedRef = useLatestRef(trailAllowed);
 
     const effectiveBindings = useMemo(() => {
       const merged: Record<string, string> = { ...DEFAULT_GESTURE_BINDINGS };
@@ -49,8 +42,7 @@ export const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.me
       }
       return merged;
     }, [settings.gestureBindings]);
-    const bindingsRef = useRef(effectiveBindings);
-    bindingsRef.current = effectiveBindings;
+    const bindingsRef = useLatestRef(effectiveBindings);
 
     const gestureRef = useRef<{
       active: boolean;

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Layers, Plus } from 'lucide-rea
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { isRtlLocaleCode, useI18n } from '../../i18n';
 import { moveTabByOffset } from '../../hooks/useTabDrag';
+import { getSplitPaneTabIds } from '../../utils/splitView';
 import { TabDragGhost, TabHoverCard } from '../TabHoverCard';
 import { TabGroupContextMenu } from '../TabGroupContextMenu';
 import { useHorizontalTabStrip } from './horizontal-tabs/useHorizontalTabStrip';
@@ -370,9 +371,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             orientation="horizontal"
             workspace={s.workspaces.find((w) => w.id === s.hoveredTab!.workspaceId) ?? null}
             isInSplit={
-              s.splitView.enabled &&
-              (s.splitView.leftTabId === s.hoveredTab.id ||
-                s.splitView.rightTabId === s.hoveredTab.id)
+              s.splitView.enabled && getSplitPaneTabIds(s.splitView).includes(s.hoveredTab.id)
             }
           />
         )}

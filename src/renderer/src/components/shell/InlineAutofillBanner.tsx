@@ -9,6 +9,7 @@ import type {
 } from '@shared/security-types';
 import { useActiveTab, useApi, useTabsActions, useToast, useVaultAutofill } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { computeInlineAnchorStyle } from './inline-autofill/anchorPosition';
 import { InlinePickerList, buildPickerItems } from './inline-autofill/InlinePickerList';
@@ -53,7 +54,6 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     const cardRef = useRef<HTMLDivElement>(null);
     const masterInputRef = useRef<HTMLInputElement>(null);
     const mountedRef = useRef(true);
-    const activePromptKeyRef = useRef('');
     const helloAttemptedKeyRef = useRef('');
     const switchedToPasswordRef = useRef(false);
     const totpTimerRef = useRef<number | null>(null);
@@ -83,7 +83,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     const promptKey = inlineAutofillPrompt
       ? `${inlineAutofillPrompt.tabId}|${inlineAutofillPrompt.origin}|${inlineAutofillPrompt.kind}|${inlineAutofillPrompt.locked ? '1' : '0'}|${inlineAutofillPrompt.initialized ?? 'u'}|${inlineAutofillPrompt.protectionMode ?? 'u'}|${inlineAutofillPrompt.anchorRect ? `${inlineAutofillPrompt.anchorRect.x},${inlineAutofillPrompt.anchorRect.top},${inlineAutofillPrompt.anchorRect.y}` : 'none'}`
       : '';
-    activePromptKeyRef.current = promptKey;
+    const activePromptKeyRef = useLatestRef(promptKey);
 
     const targetTabId = inlineAutofillPrompt?.tabId || activeTabId || undefined;
     const isEffectivelyLocked = Boolean(inlineAutofillPrompt?.locked && unlockedData === null);
@@ -570,6 +570,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
 
         {isEffectivelyLocked ? (
           <InlineUnlockView
+            key={promptKey}
             isSetup={isSetupMode}
             protectionMode={effectiveProtectionMode}
             verifyingHello={verifyingHello}

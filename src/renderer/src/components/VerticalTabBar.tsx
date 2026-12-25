@@ -18,8 +18,10 @@ import {
 } from '../store/useBrowserStore';
 import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { useTabDrag, type TabDropTarget } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { getSplitPaneTabIds } from '../utils/splitView';
 import { shouldReduceMotionForEco } from '../utils/theme';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -76,10 +78,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   const listRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
-  const activeTabIdRef = useRef(activeTabId);
-  activeTabIdRef.current = activeTabId;
-  const workspaceTabsRef = useRef(workspaceTabs);
-  workspaceTabsRef.current = workspaceTabs;
+  const activeTabIdRef = useLatestRef(activeTabId);
+  const workspaceTabsRef = useLatestRef(workspaceTabs);
   const userToggledRef = useRef(false);
 
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
@@ -159,7 +159,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   );
   const handleDragHoverChange = useCallback(
     (active: boolean) => {
-      void api.tabs.dragHover(active);
+      fireAndForgetIpc(api.tabs.dragHover(active), { label: 'VerticalTabBar.dragHover' });
     },
     [api]
   );
@@ -175,8 +175,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     onDragHoverChange: handleDragHoverChange,
   });
 
-  const isDraggingRef = useRef(false);
-  isDraggingRef.current = Boolean(dragState);
+  const isDraggingRef = useLatestRef(Boolean(dragState));
   const { hoverInfo, handleHoverStart, handleHoverEnd } = useVerticalTabHover({
     listRef,
     suppressed: Boolean(
@@ -215,19 +214,29 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     (id: string) => {
       clearTabSelection();
       closeAllOverlays(activeTabIdRef.current);
-      api.tabs.activate(id);
+      fireAndForgetIpc(api.tabs.activate(id), { label: 'VerticalTabBar.activateTab' });
     },
-    [api, closeAllOverlays]
+    [api, closeAllOverlays, activeTabIdRef]
   );
   const handleMultiSelect = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => {
       if (e.shiftKey) selectTabRange(listState.allVisibleTabIds, tab.id, activeTabIdRef.current);
       else if (e.ctrlKey || e.metaKey) toggleTabSelection(tab.id, activeTabIdRef.current);
     },
-    [listState.allVisibleTabIds]
+    [listState.allVisibleTabIds, activeTabIdRef]
   );
-  const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
-  const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
+  const handleClose = useCallback(
+    (id: string) => {
+      fireAndForgetIpc(api.tabs.close(id), { label: 'VerticalTabBar.closeTab' });
+    },
+    [api]
+  );
+  const handleToggleMute = useCallback(
+    (id: string) => {
+      fireAndForgetIpc(api.tabs.toggleMute(id), { label: 'VerticalTabBar.toggleMute' });
+    },
+    [api]
+  );
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, tabId: string) => {
       e.preventDefault();

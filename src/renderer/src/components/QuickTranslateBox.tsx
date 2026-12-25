@@ -81,6 +81,16 @@ export function useQuickTranslate({
 
   useEffect(() => {
     if (isBlockedByPolicy) {
+      quickReqSeqRef.current += 1;
+      setQuickBusy(false);
+      setQuickInput('');
+      setQuickResult('');
+      setQuickDetectedLang('');
+      setQuickProvider('');
+      setQuickCached(false);
+      setQuickTruncated(false);
+      setQuickError(null);
+      setCopiedQuick(false);
       clearQuickTranslateDraft();
     } else {
       setQuickTranslateDraft({
@@ -324,7 +334,7 @@ export const TranslateStatusBanners: React.FC<{
       >
         <div className="flex items-center justify-between gap-2 text-micro font-semibold">
           <span className="flex items-center gap-1.5 min-w-0">
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
             <span className="truncate tabular-nums">
               {progressTotal > 0
                 ? t('translate.progress', { count: progressCount, total: progressTotal })
@@ -581,7 +591,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
         disabled={isBlockedByPolicy || quickBusy || !quickInput.trim()}
         className="aether-btn-secondary shrink-0 px-3 py-1.5 text-micro rounded-ae-md"
       >
-        {quickBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+        {quickBusy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />}
         <span>{t('translate.translateBtn')}</span>
       </button>
     </div>

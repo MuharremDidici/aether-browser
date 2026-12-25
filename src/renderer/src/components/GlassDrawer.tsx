@@ -29,6 +29,7 @@ import {
   normalizeHexColor,
   shouldReduceMotionForEco,
 } from '../utils/theme';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
 const DrawerMemoryBadge: React.FC = () => {
@@ -119,7 +120,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   type="button"
                   aria-pressed={isActive}
                   onClick={() => {
-                    void api.workspaces.switch(ws.id);
+                    fireAndForgetIpc(api.workspaces.switch(ws.id), {
+                      label: 'GlassDrawer.switchWorkspace',
+                    });
                   }}
                   className={`flex items-center gap-1.5 px-2 py-1.5 rounded-ae-xl text-start transition-[background-color,color,box-shadow] ${
                     isActive
@@ -190,7 +193,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
                     type="button"
                     aria-current={isActive ? 'page' : undefined}
                     onClick={() => {
-                      void api.tabs.activate(tab.id);
+                      fireAndForgetIpc(api.tabs.activate(tab.id), {
+                        label: 'GlassDrawer.activateTab',
+                      });
                     }}
                     className="flex items-center gap-2 min-w-0 flex-1 text-start"
                   >
@@ -217,7 +222,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void api.tabs.close(tab.id);
+                        fireAndForgetIpc(api.tabs.close(tab.id), {
+                          label: 'GlassDrawer.closeTab',
+                        });
                       }}
                       aria-label={t('tabs.closeTab')}
                       className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-6 h-6 min-w-6 min-h-6 rounded-ae-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-opacity shrink-0"
@@ -261,12 +268,15 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    void api.tabs.create({
-                      url: item.url,
-                      workspaceId: activeWorkspaceId,
-                      isPrivate: isPrivateWorkspace,
-                      activate: true,
-                    });
+                    fireAndForgetIpc(
+                      api.tabs.create({
+                        url: item.url,
+                        workspaceId: activeWorkspaceId,
+                        isPrivate: isPrivateWorkspace,
+                        activate: true,
+                      }),
+                      { label: 'GlassDrawer.openReadingItem' }
+                    );
                   }}
                   className="w-full flex items-start gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
                 >

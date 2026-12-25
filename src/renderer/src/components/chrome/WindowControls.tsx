@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApi, useWindowState } from '../../store/useBrowserStore';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { useI18n } from '../../i18n';
 
 export interface WindowControlsProps {
@@ -28,7 +29,9 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           type="button"
           aria-label={t('titlebar.minimize')}
           title={t('titlebar.minimize')}
-          onClick={() => void api.window.minimize()}
+          onClick={() =>
+            fireAndForgetIpc(api.window.minimize(), { label: 'WindowControls.minimize' })
+          }
           className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors duration-ae-instant ease-ae-out`}
         >
           <svg
@@ -47,7 +50,11 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           data-aether-max-button="true"
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
-          onClick={() => void api.window.toggleMaximize()}
+          onClick={() =>
+            fireAndForgetIpc(api.window.toggleMaximize(), {
+              label: 'WindowControls.toggleMaximize',
+            })
+          }
           className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors duration-ae-instant ease-ae-out`}
         >
           {windowState.isMaximized ? (
@@ -99,7 +106,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           type="button"
           aria-label={t('common.close')}
           title={t('common.close')}
-          onClick={() => void api.window.close()}
+          onClick={() => fireAndForgetIpc(api.window.close(), { label: 'WindowControls.close' })}
           className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-white hover:bg-[#C42B1C] active:bg-[#B22216] transition-colors duration-ae-instant ease-ae-out`}
         >
           <svg

@@ -13,9 +13,9 @@ import {
   useApi,
   usePopoverState,
   useSettingsCore,
-  useTabsList,
   useToast,
   useTranslateStates,
+  useWorkspaceSummary,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import {
@@ -49,7 +49,7 @@ export const TranslatePopover: React.FC = () => {
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = usePopoverState();
   const { activeTab, activeTabId } = useActiveTab();
-  const { activeWorkspace } = useTabsList();
+  const { activeWorkspace } = useWorkspaceSummary();
   const { translateStates } = useTranslateStates();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
@@ -428,7 +428,7 @@ export const TranslatePopover: React.FC = () => {
                 disabled
                 className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold opacity-75"
               >
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                 {t('translate.translating')}
               </button>
               <button
@@ -449,7 +449,7 @@ export const TranslatePopover: React.FC = () => {
                 className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
               >
                 {localBusy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                 ) : (
                   <Languages className="w-3.5 h-3.5" />
                 )}

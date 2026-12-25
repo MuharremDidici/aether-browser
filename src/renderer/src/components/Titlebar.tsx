@@ -1,10 +1,10 @@
 import React from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import { useActiveTab, useApi, usePopoverState, useSettingsCore, useTabsList } from '../store/useBrowserStore';
+import { useActiveTab, useApi, usePopoverState, useSettingsCore, useWorkspaceSummary } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { SHARED_DIAL_COLORS, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -15,7 +15,7 @@ export const Titlebar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { activeTab } = useActiveTab();
-  const { activeWorkspace } = useTabsList();
+  const { activeWorkspace } = useWorkspaceSummary();
   const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
 
@@ -24,7 +24,7 @@ export const Titlebar: React.FC = React.memo(() => {
 
   const workspaceColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#2563eb';
+    : SHARED_DIAL_COLORS[0];
 
   const handleTitlebarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
@@ -45,7 +45,7 @@ export const Titlebar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleTitlebarMouseDown}
-      className="aether-titlebar relative app-drag flex items-center min-w-0 h-[40px] ps-2 pe-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible"
+      className="aether-titlebar relative isolate app-drag flex items-center min-w-0 h-[40px] ps-2 pe-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible"
     >
       {/* Bottom 1px hairline behind the tab strip so active tab fuses seamlessly into Toolbar */}
       <div

@@ -1,9 +1,8 @@
-import React, { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useContext, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Camera,
   ChevronDown,
-  ChevronsRight,
   Columns2,
   Download,
   GlobeLock,
@@ -26,8 +25,9 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import {
-  getContrastTextColor,
+  SHARED_DIAL_COLORS,
   getGroupColorHex,
   normalizeHexColor,
   shouldReduceMotionForEco,
@@ -45,11 +45,18 @@ import {
   FocusTimerPill,
   NavButton,
   OverflowItem,
-  renderProfileAvatar,
   renderWorkspaceIcon,
   ToolbarExtensionStrip,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import {
+  MediaHubToolbarButton,
+  ToolbarLoadingBar,
+  ToolbarOverflowButton,
+  ToolbarProfileAvatarButton,
+  useMediaTabCount,
+  useResponsiveOverflowDismiss,
+} from './chrome/ToolbarShared';
 import { WindowControls } from './chrome/WindowControls';
 
 const LazyProfileSwitcherPopover = lazy(() =>
@@ -81,21 +88,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const profileBtnRef = useRef<HTMLButtonElement>(null);
   const lastWheelWorkspaceSwitchRef = useRef<number>(0);
 
-  const mediaTabCount = useMemo(
-    () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
-    [tabs]
-  );
+  const mediaTabCount = useMediaTabCount(tabs);
 
-  useEffect(() => {
-    if (!overflowMenuOpen) return;
-    const onResize = () => {
-      if (window.innerWidth >= 1080) {
-        setOverflowMenuOpen(false);
-      }
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [overflowMenuOpen]);
+  useResponsiveOverflowDismiss(overflowMenuOpen, 1080, setOverflowMenuOpen);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
@@ -113,7 +108,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const workspaceColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#2563eb';
+    : SHARED_DIAL_COLORS[0];
 
   const cycleWorkspaceByWheel = (e: React.WheelEvent<HTMLButtonElement>) => {
     if (workspaces.length < 2) return;
@@ -125,7 +120,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     const delta = e.deltaY > 0 ? 1 : -1;
     const next = workspaces[(idx + delta + workspaces.length) % workspaces.length];
     if (next && next.id !== activeWorkspaceId) {
-      void api.workspaces.switch(next.id);
+      fireAndForgetIpc(api.workspaces.switch(next.id), {
+        label: 'UnifiedIslandBar.cycleWorkspace',
+      });
     }
   };
 
@@ -135,7 +132,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const moreToolsLabel = t('toolbar.moreTools');
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
-  const avatarBg = activeProfile?.avatarColor || '#2563eb';
 
   return (
     <header
@@ -191,29 +187,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <div className="relative flex items-center gap-1 shrink-0">
         <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
-        {mediaTabCount > 0 && (
-          <span className="hidden min-[1080px]:inline-flex items-center">
-            <button
-              type="button"
-              aria-label={t('media.title')}
-              aria-expanded={activePopover === 'media'}
-              title={t('media.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'media' ? 'none' : 'media')
-              }
-              className={`btn-ghost relative w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-                activePopover === 'media'
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                  : 'text-[var(--aether-tonal-teal)]'
-              }`}
-            >
-              <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-micro font-mono font-bold text-[var(--aether-tonal-on-teal)] flex items-center justify-center tabular-nums">
-                {mediaTabCount}
-              </span>
-            </button>
-          </span>
-        )}
+        <MediaHubToolbarButton
+          mediaTabCount={mediaTabCount}
+          label={t('media.title')}
+          activePopover={activePopover}
+          onToggle={() => setActivePopover(activePopover === 'media' ? 'none' : 'media')}
+          wrapperClassName="hidden min-[1080px]:inline-flex items-center"
+        />
         {tunnelActive && (
           <span className="hidden min-[1080px]:inline-flex items-center">
             <TunnelStatusButton compactLabelBreakpoint="2xl" />
@@ -221,21 +201,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         )}
         <DownloadsBadgeButton hideWhenIdle className="hidden min-[1080px]:inline-flex" />
 
-        <span className="inline-flex min-[1080px]:hidden items-center">
-          <button
-            ref={overflowBtnRef}
-            type="button"
-            aria-label={moreToolsLabel}
-            aria-expanded={overflowMenuOpen}
-            title={moreToolsLabel}
-            onClick={() => setOverflowMenuOpen((o) => !o)}
-            className={`btn-ghost w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-              overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
-            }`}
-          >
-            <ChevronsRight className="w-4 h-4 rtl:rotate-180" />
-          </button>
-        </span>
+        <ToolbarOverflowButton
+          buttonRef={overflowBtnRef}
+          label={moreToolsLabel}
+          open={overflowMenuOpen}
+          onToggle={() => setOverflowMenuOpen((o) => !o)}
+          wrapperClassName="inline-flex min-[1080px]:hidden items-center"
+        />
 
         <ControlCenterPill anchorSource="island" size="md" labelBreakpoint="2xl" />
 
@@ -250,32 +222,17 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         </NavButton>
 
         {hasMultipleProfiles && (
-          <button
-            ref={profileBtnRef}
-            type="button"
-            data-popover-trigger="profiles"
-            aria-label={t('profiles.title')}
-            aria-expanded={profileMenuOpen}
-            title={
-              activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
-            }
-            onClick={() => {
+          <ToolbarProfileAvatarButton
+            buttonRef={profileBtnRef}
+            activeProfile={activeProfile}
+            label={t('profiles.title')}
+            open={profileMenuOpen}
+            onToggle={() => {
               setOverflowMenuOpen(false);
               setActivePopover('none');
               setProfileMenuOpen((v) => !v);
             }}
-            className={`app-no-drag w-7 h-7 rounded-full border border-chrome flex items-center justify-center text-micro font-semibold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
-              profileMenuOpen
-                ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
-                : 'hover:border-chrome-strong'
-            }`}
-            style={{
-              backgroundColor: avatarBg,
-              color: getContrastTextColor(avatarBg),
-            }}
-          >
-            {renderProfileAvatar(activeProfile)}
-          </button>
+          />
         )}
 
         <NavButton
@@ -298,7 +255,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClose={() => setOverflowMenuOpen(false)}
         anchorRef={overflowBtnRef}
         align="end"
-        widthClassName="w-64 max-w-[calc(100vw-16px)]"
+        size="sm"
         ariaLabel={moreToolsLabel}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
@@ -359,9 +316,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             onClick={() => {
               setOverflowMenuOpen(false);
               if (splitViewShowing) {
-                void api.splitView.disable();
+                fireAndForgetIpc(api.splitView.disable(), {
+                  label: 'UnifiedIslandBar.splitDisable',
+                });
               } else {
-                void api.splitView.enable(activeTab?.id);
+                fireAndForgetIpc(api.splitView.enable(activeTab?.id), {
+                  label: 'UnifiedIslandBar.splitEnable',
+                });
               }
             }}
           />
@@ -386,11 +347,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         </Suspense>
       )}
 
-      {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden">
-          <div className="h-full bg-accent rounded-full aether-loading-bar" />
-        </div>
-      )}
+      <ToolbarLoadingBar isLoading={activeTab?.isLoading} />
     </header>
   );
 });

@@ -1,20 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Contrast,
-  Crosshair,
-  Download,
-  EyeOff,
-  Info,
-  Loader2,
-  Moon,
-  Plus,
-  RotateCcw,
-  Sun,
-  Type,
-  Undo2,
-  Upload,
-  Wand2,
-} from 'lucide-react';
+import { Contrast, EyeOff, Info, Moon, RotateCcw, Sun, Type, Wand2 } from 'lucide-react';
 import {
   isCapabilityEnabled,
   useActiveTab,
@@ -32,10 +17,15 @@ import {
   type SiteBoostConfig,
 } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useLatestRef } from '../hooks/useLatestRef';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import { AnchoredPopover } from './AnchoredPopover';
+import { BoostAiAndCssSections, BoostZapperSection } from './BoostPopoverSections';
 import { ToggleSwitch } from './ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
-import { logIgnoredError } from '../utils/logIgnoredError';
+
+const MAX_BOOST_IMPORT_BYTES = 256 * 1024;
 
 const BOOST_FONT_OPTIONS: ReadonlyArray<{ value: string; label?: string; labelKey?: string }> = [
   { value: '', labelKey: 'boost.fontDefault' },
@@ -82,11 +72,16 @@ export const BoostPopover: React.FC = () => {
   const cssTextareaRef = useRef<HTMLTextAreaElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const prevOriginRef = useRef(origin);
-  const pendingCssRef = useRef<{ origin: string; config: SiteBoostConfig; tabId: string | null } | null>(null);
-  const updateSiteBoostRef = useRef(updateSiteBoost);
-  updateSiteBoostRef.current = updateSiteBoost;
-  const currentRef = useRef(current);
-  currentRef.current = current;
+  const prevTabIdRef = useRef(activeTabId);
+  const pendingCssRef = useRef<{
+    origin: string;
+    config: SiteBoostConfig;
+    tabId: string | null;
+  } | null>(null);
+  const updateSiteBoostRef = useLatestRef(updateSiteBoost);
+  const currentRef = useLatestRef(current);
+  const zapperActiveRef = useLatestRef(zapperActive);
+  const activeTabIdRef = useLatestRef(activeTabId);
 
   useEffect(() => {
     const unsub = api.on.zapperSelected?.((payload) => {
@@ -100,8 +95,8 @@ export const BoostPopover: React.FC = () => {
           const nextSelectors = payload.config?.hiddenSelectors
             ? Array.from(new Set([...existing, ...payload.config.hiddenSelectors]))
             : [...existing, payload.selector];
-          void updateSiteBoostRef
-            .current(
+          fireAndForgetIpc(
+            updateSiteBoostRef.current(
               origin,
               {
                 ...cur,
@@ -110,19 +105,28 @@ export const BoostPopover: React.FC = () => {
                 hiddenSelectors: nextSelectors,
               },
               activeTabId
-            )
-            .catch((err) => logIgnoredError('BoostPopover.zapperSelected', err));
+            ),
+            { label: 'BoostPopover.zapperSelected' }
+          );
         }
       }
     });
     return () => {
       unsub?.();
     };
-  }, [api, origin, activeTabId]);
+  }, [api, origin, activeTabId, currentRef, updateSiteBoostRef]);
 
   useEffect(() => {
     const originChanged = prevOriginRef.current !== origin;
+    const prevTabId = prevTabIdRef.current;
     prevOriginRef.current = origin;
+    prevTabIdRef.current = activeTabId;
+    if (originChanged && zapperActiveRef.current) {
+      fireAndForgetIpc(api.boosts.stopZapper?.(prevTabId ?? undefined), {
+        label: 'BoostPopover.stopZapperOriginChange',
+      });
+      setZapperActive(false);
+    }
     if (!originChanged) {
       if (
         cssTimerRef.current !== null ||
@@ -133,10 +137,15 @@ export const BoostPopover: React.FC = () => {
       }
     }
     setCssDraft(current.customCss);
-  }, [origin, current.customCss]);
+  }, [api, origin, activeTabId, current.customCss, zapperActiveRef]);
 
   useEffect(() => {
     return () => {
+      if (zapperActiveRef.current) {
+        fireAndForgetIpc(api.boosts.stopZapper?.(activeTabIdRef.current ?? undefined), {
+          label: 'BoostPopover.stopZapperUnmount',
+        });
+      }
       if (cssTimerRef.current !== null) {
         window.clearTimeout(cssTimerRef.current);
         cssTimerRef.current = null;
@@ -149,7 +158,7 @@ export const BoostPopover: React.FC = () => {
           .catch((err) => logIgnoredError('BoostPopover.flushPendingCss', err));
       }
     };
-  }, []);
+  }, [api, zapperActiveRef, activeTabIdRef, updateSiteBoostRef]);
 
   if (!isOpen) return null;
 
@@ -162,8 +171,9 @@ export const BoostPopover: React.FC = () => {
       cssTimerRef.current = null;
     }
     pendingCssRef.current = null;
-    void updateSiteBoost(origin, { ...current, customCss: cssDraft, ...patch }, activeTabId).catch(
-      (err) => logIgnoredError('BoostPopover.patchBoost', err)
+    fireAndForgetIpc(
+      updateSiteBoost(origin, { ...current, customCss: cssDraft, ...patch }, activeTabId),
+      { label: 'BoostPopover.patchBoost' }
     );
   };
 
@@ -187,9 +197,9 @@ export const BoostPopover: React.FC = () => {
     cssTimerRef.current = window.setTimeout(() => {
       cssTimerRef.current = null;
       pendingCssRef.current = null;
-      void updateSiteBoost(origin, nextConfig, activeTabId).catch((err) =>
-        logIgnoredError('BoostPopover.updateCssDraft', err)
-      );
+      fireAndForgetIpc(updateSiteBoost(origin, nextConfig, activeTabId), {
+        label: 'BoostPopover.updateCssDraft',
+      });
     }, 200);
   };
 
@@ -217,14 +227,16 @@ export const BoostPopover: React.FC = () => {
     const next = !zapperActive;
     setZapperActive(next);
     if (next) {
-      void api.boosts.startZapper?.(activeTabId ?? undefined).catch(() => {
-        setZapperActive(false);
-        showToast(t('common.actionFailed'), 'error');
+      fireAndForgetIpc(api.boosts.startZapper?.(activeTabId ?? undefined), {
+        label: 'BoostPopover.startZapper',
+        onError: () => setZapperActive(false),
+        notify: (msg, tone) => showToast(msg, tone),
+        errorMessage: t('common.actionFailed'),
       });
     } else {
-      void api.boosts
-        .stopZapper?.(activeTabId ?? undefined)
-        .catch((err) => logIgnoredError('BoostPopover.stopZapper', err));
+      fireAndForgetIpc(api.boosts.stopZapper?.(activeTabId ?? undefined), {
+        label: 'BoostPopover.stopZapper',
+      });
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
@@ -252,9 +264,7 @@ export const BoostPopover: React.FC = () => {
 
   const handleRemoveHiddenSelector = (selector: string) => {
     if (!origin) return;
-    patchBoost({
-      hiddenSelectors: hiddenSelectors.filter((s) => s !== selector),
-    });
+    patchBoost({ hiddenSelectors: hiddenSelectors.filter((s) => s !== selector) });
   };
 
   const handleClearHiddenSelectors = () => {
@@ -293,13 +303,21 @@ export const BoostPopover: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !origin) return;
+    if (file.size > MAX_BOOST_IMPORT_BYTES) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<SiteBoostConfig>;
+      if (text.length > MAX_BOOST_IMPORT_BYTES) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      const parsed: unknown = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Invalid .aetherboost');
       }
-      const normalized = normalizeBoostConfig(origin, parsed);
+      const normalized = normalizeBoostConfig(origin, parsed as Partial<SiteBoostConfig>);
       setCssDraft(normalized.customCss);
       await updateSiteBoost(origin, normalized, activeTabId);
       showToast(t('common.save'), 'success');
@@ -350,7 +368,7 @@ export const BoostPopover: React.FC = () => {
           type="button"
           disabled={isDisabled}
           onClick={() => void handleReset()}
-          className="aether-btn-secondary w-full py-1.5 text-micro rounded-ae-md"
+          className="aether-btn-secondary w-full py-1.5 text-caption rounded-ae-md"
         >
           <RotateCcw className="w-3.5 h-3.5 text-chrome-muted" />
           {t('boost.reset')}
@@ -359,13 +377,12 @@ export const BoostPopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-2.5">
         {isDisabled && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted">
             <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
             <span>{t('siteInfo.internal')}</span>
           </div>
         )}
 
-        {/* Quick One-Click Presets */}
         <div className={`space-y-1.5 ${isDisabled ? 'opacity-45 pointer-events-none' : ''}`}>
           <div className="aether-section-label">{t('boost.presets')}</div>
           <div className="grid grid-cols-3 gap-1.5">
@@ -373,7 +390,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('dark')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.forceDark && !current.sepiaTint
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -386,7 +403,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('warm')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.sepiaTint && !current.forceDark
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -399,7 +416,7 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('focus')}
-              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-micro font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.grayscale && current.hideImages
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                   : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
@@ -411,7 +428,6 @@ export const BoostPopover: React.FC = () => {
           </div>
         </div>
 
-        {/* Visual Toggles */}
         <div
           className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2.5 text-caption transition-opacity ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
@@ -474,7 +490,6 @@ export const BoostPopover: React.FC = () => {
           </div>
         </div>
 
-        {/* Font Size Scale & Font Family */}
         <div
           className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2.5 ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
@@ -507,7 +522,7 @@ export const BoostPopover: React.FC = () => {
             className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
           />
           <label className="block space-y-1 pt-1 border-t border-[var(--aether-border)]">
-            <span className="text-micro font-medium text-chrome-secondary block">
+            <span className="text-caption font-medium text-chrome-secondary block">
               {t('boost.fontFamily')}
             </span>
             <select
@@ -515,7 +530,7 @@ export const BoostPopover: React.FC = () => {
               disabled={isDisabled}
               value={current.fontFamily ?? ''}
               onChange={(e) => handleFontFamilyChange(e.target.value)}
-              className="aether-input w-full px-2.5 py-1.5 text-micro"
+              className="aether-input w-full px-2.5 py-1.5 text-caption"
             >
               {BOOST_FONT_OPTIONS.map((opt) => (
                 <option key={opt.value || 'default'} value={opt.value}>
@@ -526,196 +541,34 @@ export const BoostPopover: React.FC = () => {
           </label>
         </div>
 
-        {/* Element Zapper & Hidden Selectors */}
-        <div
-          className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-2 ${
-            isDisabled ? 'opacity-45 pointer-events-none' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              disabled={isDisabled}
-              aria-pressed={zapperActive}
-              onClick={handleToggleZapper}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-colors ${
-                zapperActive
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-[var(--aether-tonal-surface)] text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
-              }`}
-            >
-              <Crosshair className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('boost.elementZapper')}</span>
-            </button>
-            <span className="text-micro font-mono text-chrome-muted">
-              {t('boost.hiddenElementsCount', { count: hiddenSelectors.length })}
-            </span>
-          </div>
+        <BoostZapperSection
+          isDisabled={isDisabled}
+          zapperActive={zapperActive}
+          selectorInput={selectorInput}
+          hiddenSelectors={hiddenSelectors}
+          onToggleZapper={handleToggleZapper}
+          onChangeSelectorInput={setSelectorInput}
+          onAddHiddenSelector={handleAddHiddenSelector}
+          onRemoveHiddenSelector={handleRemoveHiddenSelector}
+          onClearHiddenSelectors={handleClearHiddenSelectors}
+          t={t}
+        />
 
-          {zapperActive && (
-            <div className="space-y-1.5">
-              <p className="text-micro text-[var(--aether-tonal-teal)]">
-                {t('boost.elementZapperActive')}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  aria-label={t('boost.elementZapper')}
-                  value={selectorInput}
-                  onChange={(e) => setSelectorInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddHiddenSelector(selectorInput);
-                    }
-                  }}
-                  placeholder=".ad-banner, #cookie-wall"
-                  className="aether-input flex-1 min-w-0 px-2 py-1 text-micro font-mono"
-                />
-                <button
-                  type="button"
-                  disabled={!selectorInput.trim()}
-                  aria-label={t('common.add')}
-                  onClick={() => handleAddHiddenSelector(selectorInput)}
-                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {hiddenSelectors.length > 0 && (
-            <div className="space-y-1 pt-1 border-t border-[var(--aether-border)]">
-              <div className="max-h-24 overflow-y-auto space-y-1">
-                {hiddenSelectors.map((sel) => (
-                  <div
-                    key={sel}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro"
-                  >
-                    <code className="font-mono text-chrome-secondary truncate flex-1 min-w-0">
-                      {sel}
-                    </code>
-                    <button
-                      type="button"
-                      aria-label={`${t('common.undo')}: ${sel}`}
-                      onClick={() => handleRemoveHiddenSelector(sel)}
-                      className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome font-medium shrink-0"
-                    >
-                      <Undo2 className="w-3 h-3" />
-                      <span>{t('common.undo')}</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={handleClearHiddenSelectors}
-                className="text-micro font-medium text-[var(--aether-tonal-indigo)] hover:underline"
-              >
-                {t('boost.clearZapped')}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Gated AI Boost Generator (hidden when aiPosture === 'pure') */}
-        {aiBoostEnabled && (
-          <div
-            className={`rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 space-y-1.5 ${
-              isDisabled ? 'opacity-45 pointer-events-none' : ''
-            }`}
-          >
-            <div className="aether-section-label flex items-center gap-1">
-              <Wand2 className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
-              <span>{t('boost.generateAi')}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                disabled={isDisabled || generatingAi}
-                aria-label={t('boost.aiPromptPlaceholder')}
-                value={aiPrompt}
-                onChange={(e) => setAiPrompt(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleGenerateAiBoost();
-                  }
-                }}
-                placeholder={t('boost.aiPromptPlaceholder')}
-                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro"
-              />
-              <button
-                type="button"
-                disabled={isDisabled || generatingAi || !aiPrompt.trim()}
-                aria-label={t('boost.generateAi')}
-                onClick={() => void handleGenerateAiBoost()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold disabled:opacity-45 shrink-0"
-              >
-                {generatingAi ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wand2 className="w-3.5 h-3.5" />
-                )}
-                <span>{t('boost.generateAi')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Custom CSS Mini-Editor (200ms debounced) + .aetherboost Export/Import */}
-        <div
-          className={`space-y-1.5 ${
-            isDisabled ? 'opacity-45 pointer-events-none' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <label className="aether-section-label block">{t('boost.customCss')}</label>
-            <div className="flex items-center gap-1">
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".aetherboost,.json,application/json"
-                aria-label={t('boost.importAria')}
-                onChange={(e) => void handleImportBoostFile(e)}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={isDisabled}
-                title={t('boost.exportAria')}
-                aria-label={t('boost.exportAria')}
-                onClick={handleExportBoost}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
-              >
-                <Download className="w-3 h-3" />
-                <span>.aetherboost</span>
-              </button>
-              <button
-                type="button"
-                disabled={isDisabled}
-                title={t('boost.importAria')}
-                aria-label={t('boost.importAria')}
-                onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
-              >
-                <Upload className="w-3 h-3" />
-                <span>{t('importer.importBtn')}</span>
-              </button>
-            </div>
-          </div>
-          <textarea
-            ref={cssTextareaRef}
-            rows={3}
-            disabled={isDisabled}
-            aria-label={t('boost.customCss')}
-            value={cssDraft}
-            onChange={(e) => handleCssChange(e.target.value)}
-            placeholder="body { max-width: 900px; margin: auto; }"
-            className="aether-input w-full p-2.5 text-micro font-mono resize-none select-text disabled:cursor-not-allowed"
-          />
-        </div>
+        <BoostAiAndCssSections
+          aiBoostEnabled={aiBoostEnabled}
+          isDisabled={isDisabled}
+          generatingAi={generatingAi}
+          aiPrompt={aiPrompt}
+          cssDraft={cssDraft}
+          importInputRef={importInputRef}
+          cssTextareaRef={cssTextareaRef}
+          onChangeAiPrompt={setAiPrompt}
+          onGenerateAi={() => void handleGenerateAiBoost()}
+          onImportBoostFile={(e) => void handleImportBoostFile(e)}
+          onExportBoost={handleExportBoost}
+          onChangeCss={handleCssChange}
+          t={t}
+        />
       </div>
     </AnchoredPopover>
   );

@@ -37,6 +37,13 @@ export const ClearDataModal: React.FC = () => {
         downloads: clearDownloads,
         closedTabs: clearClosedTabs,
       });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('aether:browsing-data-cleared', {
+            detail: { history: clearHistory },
+          })
+        );
+      }
       setClearDataModalOpen(false);
       showToast(t('clearData.doneToast'), 'success');
     } catch {
@@ -69,7 +76,7 @@ export const ClearDataModal: React.FC = () => {
             <select
               value={range}
               onChange={(e) => setRange(e.target.value as typeof range)}
-              className="w-full px-3 py-2 rounded-ae-md bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="aether-input w-full px-3 py-2 text-chrome"
             >
               <option value="hour">{t('history.lastHour')}</option>
               <option value="day">{t('history.last24Hours')}</option>
@@ -132,7 +139,7 @@ export const ClearDataModal: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={() => setClearDataModalOpen(false)}
-            className="px-3.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-caption font-medium shadow-ae-rest transition-colors disabled:opacity-50"
+            className="aether-btn-secondary px-3.5 py-2 text-caption"
           >
             {t('common.cancel')}
           </button>
@@ -140,9 +147,9 @@ export const ClearDataModal: React.FC = () => {
             type="button"
             disabled={!hasAnySelected || busy}
             onClick={() => void handleClear()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90 transition-opacity disabled:opacity-40"
+            className="aether-btn-danger px-4 py-2 text-caption"
           >
-            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />}
             <span>{t('settings.clearDataBtn')}</span>
           </button>
         </div>

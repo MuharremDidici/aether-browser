@@ -5,6 +5,7 @@ import type { TabGroup, TabGroupColor } from '@shared/types';
 import { useApi, useOverlayActions, useTabsList, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
 import { getGroupColorHex } from '../utils/theme';
 import { GROUP_COLOR_I18N_KEYS } from '../utils/workspace';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
@@ -30,6 +31,7 @@ export const TabGroupContextMenu: React.FC<{
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
 
   useFocusTrap(Boolean(state), menuRef, { onEscape: onClose });
+  useModalInert(Boolean(state), menuRef);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
@@ -53,12 +55,13 @@ export const TabGroupContextMenu: React.FC<{
       left: Math.max(8, Math.min(state.x, vw - r.width - 8)),
       top: Math.max(8, Math.min(state.y, vh - r.height - 8)),
     });
-  }, [state]);
+  }, [state, confirmCloseGroup]);
 
   if (!state) return null;
 
   const { group } = state;
   const groupTabs = workspaceTabs.filter((tab) => tab.groupId === group.id);
+  const closableIds = groupTabs.filter((x) => !x.isPinned).map((x) => x.id);
 
   const handleRename = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,7 +94,6 @@ export const TabGroupContextMenu: React.FC<{
   };
 
   const handleCloseGroup = async () => {
-    const closableIds = groupTabs.filter((x) => !x.isPinned).map((x) => x.id);
     try {
       if (closableIds.length > 0) {
         await api.tabs.closeMany(closableIds);
@@ -197,7 +199,7 @@ export const TabGroupContextMenu: React.FC<{
           {confirmCloseGroup ? (
             <div className="px-2 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] space-y-1.5">
               <div className="text-micro font-semibold text-[var(--aether-danger-fg)]">
-                {t('tabGroup.closeGroupConfirm', { count: groupTabs.length })}
+                {t('tabGroup.closeGroupConfirm', { count: closableIds.length })}
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -224,7 +226,7 @@ export const TabGroupContextMenu: React.FC<{
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>
-                {t('common.close')} (<span className="font-mono tabular-nums">{groupTabs.length}</span>)
+                {t('common.close')} (<span className="font-mono tabular-nums">{closableIds.length}</span>)
               </span>
             </button>
           )}

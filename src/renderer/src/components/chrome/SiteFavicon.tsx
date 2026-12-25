@@ -577,7 +577,7 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
       <Loader2
         aria-hidden="true"
         className={`${framed ? iconSizeClass : (className ?? iconSizeClass)} text-accent shrink-0 ${
-          reducedMotion ? '' : 'animate-spin'
+          reducedMotion ? '' : 'animate-spin motion-reduce:animate-none'
         }`.trim()}
         strokeWidth={1.75}
       />

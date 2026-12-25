@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Clock, RotateCw, X } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
-import { useActiveTab, useApi, useOverlayActions, useTabsList } from '../../store/useBrowserStore';
+import {
+  useActiveTab,
+  useApi,
+  useOverlayActions,
+  useWorkspaceSummary,
+} from '../../store/useBrowserStore';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { SiteFavicon } from './SiteFavicon';
@@ -20,7 +26,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
   ({ children, className = '' }) => {
     const api = useApi();
     const { activeTab, activeTabId } = useActiveTab();
-    const { activeWorkspace, activeWorkspaceId } = useTabsList();
+    const { activeWorkspace, activeWorkspaceId } = useWorkspaceSummary();
     const { registerDismissHandler } = useOverlayActions();
     const { t } = useI18n();
 
@@ -30,6 +36,16 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
     const forwardBtnRef = useRef<HTMLButtonElement>(null);
     const longPressTimerRef = useRef<number | null>(null);
     const longPressTriggeredRef = useRef(false);
+    const navHistorySeqRef = useRef(0);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        navHistorySeqRef.current += 1;
+      };
+    }, []);
 
     const clearLongPress = useCallback(() => {
       if (longPressTimerRef.current !== null) {
@@ -47,19 +63,23 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
 
     const openNavHistoryMenu = useCallback(
       async (dir: 'back' | 'forward') => {
+        const seq = ++navHistorySeqRef.current;
         setNavHistoryMenu(dir);
         try {
           let items: HistoryEntry[] = [];
           if (activeTabId && api.tabs.getNavHistory) {
             items = await api.tabs.getNavHistory(activeTabId, dir);
           }
+          if (!mountedRef.current || navHistorySeqRef.current !== seq) return;
           const isPrivateSession = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
           if (items.length === 0 && !isPrivateSession) {
             const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
             items = await api.history.query('', 12, wsFilter);
           }
+          if (!mountedRef.current || navHistorySeqRef.current !== seq) return;
           setNavHistoryItems(items);
         } catch {
+          if (!mountedRef.current || navHistorySeqRef.current !== seq) return;
           setNavHistoryItems([]);
         }
       },
@@ -108,7 +128,9 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                 longPressTriggeredRef.current = false;
                 return;
               }
-              if (activeTabId) void api.tabs.goBack(activeTabId);
+              if (activeTabId) {
+                fireAndForgetIpc(api.tabs.goBack(activeTabId), { label: 'NavigationCluster.goBack' });
+              }
             }}
           >
             <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
@@ -135,7 +157,11 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                 longPressTriggeredRef.current = false;
                 return;
               }
-              if (activeTabId) void api.tabs.goForward(activeTabId);
+              if (activeTabId) {
+                fireAndForgetIpc(api.tabs.goForward(activeTabId), {
+                  label: 'NavigationCluster.goForward',
+                });
+              }
             }}
           >
             <ArrowRight className="w-4 h-4 rtl:rotate-180" />
@@ -145,8 +171,14 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
             label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
             onClick={(e) => {
               if (!activeTabId) return;
-              if (activeTab?.isLoading) void api.tabs.stop(activeTabId);
-              else void api.tabs.reload(activeTabId, e.shiftKey || e.ctrlKey || e.metaKey);
+              if (activeTab?.isLoading) {
+                fireAndForgetIpc(api.tabs.stop(activeTabId), { label: 'NavigationCluster.stop' });
+              } else {
+                fireAndForgetIpc(
+                  api.tabs.reload(activeTabId, e.shiftKey || e.ctrlKey || e.metaKey),
+                  { label: 'NavigationCluster.reload' }
+                );
+              }
             }}
             onMouseDown={(e) => {
               if (e.button === 1) e.preventDefault();
@@ -154,7 +186,9 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
             onAuxClick={(e) => {
               if (e.button === 1 && activeTabId) {
                 e.preventDefault();
-                void api.tabs.duplicate(activeTabId);
+                fireAndForgetIpc(api.tabs.duplicate(activeTabId), {
+                  label: 'NavigationCluster.duplicate',
+                });
               }
             }}
           >
@@ -170,10 +204,13 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
 
         <AnchoredPopover
           isOpen={navHistoryMenu !== null}
-          onClose={() => setNavHistoryMenu(null)}
+          onClose={() => {
+            navHistorySeqRef.current += 1;
+            setNavHistoryMenu(null);
+          }}
           anchorRef={navHistoryMenu === 'forward' ? forwardBtnRef : backBtnRef}
           align="start"
-          widthClassName="w-72 max-w-[calc(100vw-16px)]"
+          size="sm"
           ariaLabel={t('history.title')}
           title={t('history.title')}
           icon={<Clock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
@@ -189,11 +226,17 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                   onClick={(e) => {
                     setNavHistoryMenu(null);
                     if (e.ctrlKey || e.metaKey) {
-                      void api.tabs.create({ url: entry.url, activate: false });
+                      fireAndForgetIpc(api.tabs.create({ url: entry.url, activate: false }), {
+                        label: 'NavigationCluster.historyNewTab',
+                      });
                     } else if (activeTabId) {
-                      void api.tabs.navigate(activeTabId, entry.url);
+                      fireAndForgetIpc(api.tabs.navigate(activeTabId, entry.url), {
+                        label: 'NavigationCluster.historyNavigate',
+                      });
                     } else {
-                      void api.tabs.create({ url: entry.url, activate: true });
+                      fireAndForgetIpc(api.tabs.create({ url: entry.url, activate: true }), {
+                        label: 'NavigationCluster.historyCreate',
+                      });
                     }
                   }}
                   onMouseDown={(e) => {
@@ -203,7 +246,9 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                     if (e.button === 1) {
                       e.preventDefault();
                       setNavHistoryMenu(null);
-                      void api.tabs.create({ url: entry.url, activate: false });
+                      fireAndForgetIpc(api.tabs.create({ url: entry.url, activate: false }), {
+                        label: 'NavigationCluster.historyAuxCreate',
+                      });
                     }
                   }}
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"

@@ -111,7 +111,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleReject()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md border border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90 disabled:opacity-45"
+            className="aether-btn-danger px-3 py-1.5 text-caption"
           >
             <X className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointReject')}</span>
@@ -120,7 +120,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleApprove()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
+            className="aether-btn-primary px-3.5 py-1.5 text-caption"
           >
             <Check className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointApprove')}</span>

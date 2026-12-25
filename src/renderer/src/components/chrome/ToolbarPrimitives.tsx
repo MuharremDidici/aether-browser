@@ -249,7 +249,7 @@ export const DownloadsBadgeButton: React.FC<{
         {hasActive && (
           <svg
             className={`absolute inset-0 w-6 h-6 ${
-              isIndeterminate ? (ecoReducedMotion ? '' : 'animate-spin') : '-rotate-90'
+              isIndeterminate ? (ecoReducedMotion ? '' : 'animate-spin motion-reduce:animate-none') : '-rotate-90'
             }`}
             viewBox="0 0 24 24"
           >
@@ -464,7 +464,7 @@ const PinnedExtensionActionButton: React.FC<{
         onClose={() => setMenuOpen(false)}
         anchorRef={btnRef}
         align="end"
-        widthClassName="w-56 max-w-[calc(100vw-16px)]"
+        size="sm"
         ariaLabel={ext.name}
       >
         <div className="p-2 space-y-1.5 text-caption text-chrome">

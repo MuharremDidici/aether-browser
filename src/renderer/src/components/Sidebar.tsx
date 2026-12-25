@@ -14,6 +14,7 @@ import {
   useToast,
 } from '../store/useBrowserStore';
 import { createTl, useI18n } from '../i18n';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { ErrorBoundary } from './ErrorBoundary';
 import {
@@ -150,8 +151,8 @@ export const Sidebar: React.FC = React.memo(() => {
     useCoalescedResizeIpc(resizeSidebarApp);
 
   const enabledApps = (settings.sidebarApps ?? []).filter((a) => a.enabled);
-  const showRail = !railCollapsed && (railPinned || enabledApps.length > 0);
   const isPanelOpen = sidebarPanel !== 'none';
+  const showRail = !railCollapsed && (railPinned || isPanelOpen || sidebarAppState.appId !== null);
   const isDockedAppOpen = Boolean(sidebarAppState.open) && !isPanelOpen;
   const clampedDockedWidth = clampDockedAppWidth(sidebarAppState.width);
   const effectiveDockedWidth = dockedDragWidth ?? clampedDockedWidth;
@@ -243,7 +244,7 @@ export const Sidebar: React.FC = React.memo(() => {
 
   const handleToggleCompanionPanel = (panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
     if (sidebarAppState.open) {
-      void closeSidebarApp();
+      fireAndForgetIpc(closeSidebarApp(), { label: 'Sidebar.closeDockedApp' });
     }
     toggleSidebarPanel(panel);
   };
@@ -343,7 +344,10 @@ export const Sidebar: React.FC = React.memo(() => {
   const hasActivePanelTab = panelTabs.some((pt) => pt.id === sidebarPanel);
 
   return (
-    <div ref={sidebarContainerRef} className={`flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}>
+    <div
+      ref={sidebarContainerRef}
+      className={`isolate flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}
+    >
       {isPanelOpen && (
         <aside
           aria-label={t('toolbar.sidebar')}
@@ -457,12 +461,19 @@ export const Sidebar: React.FC = React.memo(() => {
           }}
           onOpenExternal={() => {
             if (!sidebarAppState.url) return;
-            void api.tabs.create({
-              url: sidebarAppState.url,
-              workspaceId: activeWorkspaceId,
-              isPrivate: Boolean(activeWorkspace?.isPrivate),
-              activate: true,
-            });
+            fireAndForgetIpc(
+              api.tabs.create({
+                url: sidebarAppState.url,
+                workspaceId: activeWorkspaceId,
+                isPrivate: Boolean(activeWorkspace?.isPrivate),
+                activate: true,
+              }),
+              {
+                label: 'Sidebar.openDockedExternal',
+                notify: (msg, tone) => showToast(msg, tone),
+                errorMessage: t('common.actionFailed'),
+              }
+            );
           }}
           onClose={() => void closeSidebarApp()}
           onResizeWidth={(w) => void resizeSidebarApp(w)}

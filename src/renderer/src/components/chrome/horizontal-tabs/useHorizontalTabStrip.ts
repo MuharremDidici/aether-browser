@@ -16,8 +16,11 @@ import {
   useTabIslands,
 } from '../../../store/tabIslands';
 import { startWindowDrag } from '../../../services/aetherClient';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import { useTabDrag } from '../../../hooks/useTabDrag';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import {
+  SHARED_DIAL_COLORS,
   getGroupColorHex,
   normalizeHexColor,
   shouldReduceMotionForEco,
@@ -53,8 +56,7 @@ export function useHorizontalTabStrip() {
   const selectedTabIds = useSelectedTabIds();
 
   const tabStripRef = useRef<HTMLDivElement>(null);
-  const activeTabIdRef = useRef(activeTabId);
-  activeTabIdRef.current = activeTabId;
+  const activeTabIdRef = useLatestRef(activeTabId);
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
   const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
@@ -127,7 +129,7 @@ export function useHorizontalTabStrip() {
 
   const workspaceColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#2563eb';
+    : SHARED_DIAL_COLORS[0];
   const workspaceColorById = useMemo(() => {
     const map = new Map<string, string>();
     for (const ws of workspaces) {
@@ -152,7 +154,7 @@ export function useHorizontalTabStrip() {
 
   const handleDragHoverChange = useCallback(
     (active: boolean) => {
-      void api.tabs.dragHover(active);
+      fireAndForgetIpc(api.tabs.dragHover(active), { label: 'useHorizontalTabStrip.dragHover' });
     },
     [api]
   );
@@ -167,15 +169,15 @@ export function useHorizontalTabStrip() {
     onDragHoverChange: handleDragHoverChange,
   });
 
-  const dragStateRef = useRef(dragState);
-  dragStateRef.current = dragState;
-  const hoverSuppressedRef = useRef(false);
-  hoverSuppressedRef.current = Boolean(
-    dragState ||
-      activePopover !== 'none' ||
-      tabContextMenu !== null ||
-      groupContextMenu !== null ||
-      omniboxDropdownOpen
+  const dragStateRef = useLatestRef(dragState);
+  const hoverSuppressedRef = useLatestRef(
+    Boolean(
+      dragState ||
+        activePopover !== 'none' ||
+        tabContextMenu !== null ||
+        groupContextMenu !== null ||
+        omniboxDropdownOpen
+    )
   );
 
   useEffect(() => {
@@ -262,12 +264,18 @@ export function useHorizontalTabStrip() {
   }, []);
 
   const groupMap = useMemo(() => {
+    const visibleWorkspaceIds = new Set<string>([activeWorkspaceId]);
+    if (isUnifiedStrip) {
+      for (const tab of stripTabs) {
+        if (tab.workspaceId) visibleWorkspaceIds.add(tab.workspaceId);
+      }
+    }
     const map = new Map<string, TabGroup>();
     for (const g of tabGroups) {
-      if (g.workspaceId === activeWorkspaceId) map.set(g.id, g);
+      if (visibleWorkspaceIds.has(g.workspaceId)) map.set(g.id, g);
     }
     return map;
-  }, [tabGroups, activeWorkspaceId]);
+  }, [tabGroups, activeWorkspaceId, isUnifiedStrip, stripTabs]);
 
   const pinnedTabs = useMemo(() => stripTabs.filter((tab) => tab.isPinned), [stripTabs]);
   const unpinnedTabs = useMemo(() => stripTabs.filter((tab) => !tab.isPinned), [stripTabs]);
@@ -398,9 +406,9 @@ export function useHorizontalTabStrip() {
     (id: string) => {
       clearTabSelection();
       closeAllOverlays(activeTabIdRef.current);
-      api.tabs.activate(id);
+      fireAndForgetIpc(api.tabs.activate(id), { label: 'useHorizontalTabStrip.activateTab' });
     },
-    [api, closeAllOverlays]
+    [api, closeAllOverlays, activeTabIdRef]
   );
 
   const handleMultiSelect = useCallback(
@@ -411,11 +419,21 @@ export function useHorizontalTabStrip() {
         toggleTabSelection(tab.id, activeTabIdRef.current);
       }
     },
-    [allVisibleTabIds]
+    [allVisibleTabIds, activeTabIdRef]
   );
 
-  const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
-  const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
+  const handleClose = useCallback(
+    (id: string) => {
+      fireAndForgetIpc(api.tabs.close(id), { label: 'useHorizontalTabStrip.closeTab' });
+    },
+    [api]
+  );
+  const handleToggleMute = useCallback(
+    (id: string) => {
+      fireAndForgetIpc(api.tabs.toggleMute(id), { label: 'useHorizontalTabStrip.toggleMute' });
+    },
+    [api]
+  );
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, tabId: string) => {
       e.preventDefault();

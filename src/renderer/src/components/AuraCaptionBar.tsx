@@ -9,8 +9,8 @@ import {
   useOverlayActions,
   usePopoverState,
   useSidebarState,
-  useTabsList,
   useTunnel,
+  useWorkspaceSummary,
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { Omnibox } from './Omnibox';
@@ -32,7 +32,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const api = useApi();
   const { tunnelStatus } = useTunnel();
   const { activeTab, activeTabId } = useActiveTab();
-  const { activeWorkspace } = useTabsList();
+  const { activeWorkspace } = useWorkspaceSummary();
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const { activePopover, setActivePopover } = usePopoverState();
   const { verticalTabsCollapsed } = useSidebarState();
