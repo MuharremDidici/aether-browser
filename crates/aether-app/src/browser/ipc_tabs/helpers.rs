@@ -202,6 +202,48 @@ pub fn toggle_pin_and_reposition(
     Some(tab)
 }
 
+fn snap_insert_outside_other_group(
+    tabs: &[aether_core::models::Tab],
+    item: &aether_core::models::Tab,
+    from_idx: usize,
+    mut insert_at: usize,
+    place_after: bool,
+) -> usize {
+    if insert_at == 0 || insert_at >= tabs.len() {
+        return insert_at;
+    }
+    let left = &tabs[insert_at - 1];
+    let right = &tabs[insert_at];
+    if left.workspace_id == item.workspace_id
+        && left.is_pinned == item.is_pinned
+        && right.workspace_id == item.workspace_id
+        && right.is_pinned == item.is_pinned
+    {
+        if let (Some(lg), Some(rg)) = (left.group_id.as_deref(), right.group_id.as_deref()) {
+            if lg == rg && item.group_id.as_deref() != Some(lg) {
+                if insert_at > from_idx || place_after {
+                    while insert_at < tabs.len()
+                        && tabs[insert_at].workspace_id == item.workspace_id
+                        && tabs[insert_at].is_pinned == item.is_pinned
+                        && tabs[insert_at].group_id.as_deref() == Some(lg)
+                    {
+                        insert_at += 1;
+                    }
+                } else {
+                    while insert_at > 0
+                        && tabs[insert_at - 1].workspace_id == item.workspace_id
+                        && tabs[insert_at - 1].is_pinned == item.is_pinned
+                        && tabs[insert_at - 1].group_id.as_deref() == Some(lg)
+                    {
+                        insert_at -= 1;
+                    }
+                }
+            }
+        }
+    }
+    insert_at
+}
+
 pub fn reorder_tab_in_list(
     tabs: &mut Vec<aether_core::models::Tab>,
     from_id: &str,
@@ -231,11 +273,18 @@ pub fn reorder_tab_in_list(
             } else {
                 raw_to_idx
             };
-            let insert_at = if place_after {
+            let raw_insert_at = if place_after {
                 adj_to_idx + 1
             } else {
                 adj_to_idx
-            };
+            }
+            .min(tabs.len());
+            let insert_at =
+                snap_insert_outside_other_group(tabs, &item, from_idx, raw_insert_at, place_after);
+            if insert_at == from_idx {
+                tabs.insert(from_idx, item);
+                return false;
+            }
             tabs.insert(insert_at.min(tabs.len()), item);
             true
         }
@@ -253,11 +302,13 @@ pub fn reorder_tab_in_list(
             };
             let last_sib = matching_positions.last().copied().unwrap_or(first_sib);
             let clamped = idx.clamp(first_sib, last_sib + 1).min(tabs.len());
-            if clamped == from_idx {
+            let insert_at =
+                snap_insert_outside_other_group(tabs, &item, from_idx, clamped, place_after);
+            if insert_at == from_idx {
                 tabs.insert(from_idx, item);
                 return false;
             }
-            tabs.insert(clamped, item);
+            tabs.insert(insert_at.min(tabs.len()), item);
             true
         }
     }
@@ -388,4 +439,89 @@ pub(crate) fn extract_error_page_retry_url(error_url: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_tab_in_list;
+    use aether_core::models::Tab;
+
+    fn mk_grouped_tab(id: &str, group_id: Option<&str>) -> Tab {
+        Tab {
+            id: id.into(),
+            url: format!("https://{id}.example.com"),
+            title: id.into(),
+            favicon: String::new(),
+            workspace_id: "ws-1".into(),
+            group_id: group_id.map(String::from),
+            island_id: None,
+            is_pinned: false,
+            is_private: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            is_pip: false,
+            is_hibernated: false,
+            is_suspended: false,
+            media_paused: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: 1.0,
+            last_active_at: 0,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            blocked_count: None,
+            parent_tab_id: None,
+            scroll_y: None,
+            thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
+        }
+    }
+
+    fn ids(tabs: &[Tab]) -> Vec<&str> {
+        tabs.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn reorder_external_tab_into_group_middle_snaps_to_boundary() {
+        // Dragging X upward before B (inside Test=[A,B,C]) snaps before A.
+        let mut tabs = vec![
+            mk_grouped_tab("A", Some("Test")),
+            mk_grouped_tab("B", Some("Test")),
+            mk_grouped_tab("C", Some("Test")),
+            mk_grouped_tab("X", None),
+        ];
+        assert!(reorder_tab_in_list(&mut tabs, "X", Ok("B"), false));
+        assert_eq!(ids(&tabs), vec!["X", "A", "B", "C"]);
+
+        // Dragging X downward before B snaps after C.
+        assert!(reorder_tab_in_list(&mut tabs, "X", Ok("B"), false));
+        assert_eq!(ids(&tabs), vec!["A", "B", "C", "X"]);
+
+        // Dragging X with place_after=true onto B from right snaps after C (same slot -> false).
+        assert!(!reorder_tab_in_list(&mut tabs, "X", Ok("B"), true));
+        assert_eq!(ids(&tabs), vec!["A", "B", "C", "X"]);
+
+        // Numeric index targeting middle of Test snaps before A when moving up.
+        assert!(reorder_tab_in_list(&mut tabs, "X", Err(1), false));
+        assert_eq!(ids(&tabs), vec!["X", "A", "B", "C"]);
+
+        // Numeric index targeting middle of Test snaps after C when moving down.
+        assert!(reorder_tab_in_list(&mut tabs, "X", Err(2), false));
+        assert_eq!(ids(&tabs), vec!["A", "B", "C", "X"]);
+    }
+
+    #[test]
+    fn reorder_within_same_group_is_not_snapped_out() {
+        let mut tabs = vec![
+            mk_grouped_tab("A", Some("Test")),
+            mk_grouped_tab("B", Some("Test")),
+            mk_grouped_tab("C", Some("Test")),
+        ];
+        assert!(reorder_tab_in_list(&mut tabs, "C", Ok("B"), false));
+        assert_eq!(ids(&tabs), vec!["A", "C", "B"]);
+    }
 }

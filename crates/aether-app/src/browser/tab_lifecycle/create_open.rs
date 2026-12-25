@@ -151,8 +151,13 @@ impl BrowserEngine {
             last_touched_at: now_millis(),
         };
 
-        let insert_idx =
-            compute_tab_insert_index(&self.tabs, &ws, is_pinned, opener_tab_id.as_deref());
+        let insert_idx = compute_tab_insert_index(
+            &self.tabs,
+            &ws,
+            is_pinned,
+            opener_tab_id.as_deref(),
+            tab.group_id.as_deref(),
+        );
         let outgoing_id = if activate {
             self.tab_state.active_tab_id.clone()
         } else {
@@ -311,7 +316,8 @@ impl BrowserEngine {
             folder_id: None,
             last_touched_at: now_millis(),
         };
-        let insert_idx = compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id));
+        let insert_idx =
+            compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id), None);
         if self.html_fullscreen {
             self.exit_html_fullscreen_if_active(window);
         }
