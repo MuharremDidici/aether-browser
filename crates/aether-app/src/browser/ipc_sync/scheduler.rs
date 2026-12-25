@@ -44,7 +44,7 @@ pub(super) fn current_burn_generation(data_dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn bump_burn_generation(data_dir: &Path) {
+pub(super) fn bump_burn_generation(data_dir: &Path) {
     let key = burn_gen_key(data_dir);
     let mut map = BURN_GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = map.entry(key).or_insert(0);

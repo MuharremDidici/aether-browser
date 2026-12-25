@@ -407,6 +407,20 @@ fn inspect_http_response_headers(header_bytes: &[u8]) -> Result<(HttpBodyFraming
     Ok((framing, server_wants_close))
 }
 
+fn parse_strict_ascii_usize(raw: &str) -> Option<usize> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<usize>().ok()
+}
+
+fn parse_strict_http_status_code(raw: &str) -> Option<u16> {
+    if raw.len() != 3 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok()
+}
+
 pub(super) fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError> {
     let headers_str = std::str::from_utf8(header_bytes)
         .map_err(|_| DohError::Transport("non-UTF8 DoH HTTP headers".into()))?;
@@ -419,9 +433,8 @@ pub(super) fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFramin
             if name_lc == "transfer-encoding" && val_lc.contains("chunked") {
                 is_chunked = true;
             } else if name_lc == "content-length" {
-                let len = val_lc
-                    .parse::<usize>()
-                    .map_err(|_| DohError::Transport("invalid DoH Content-Length".into()))?;
+                let len = parse_strict_ascii_usize(&val_lc)
+                    .ok_or_else(|| DohError::Transport("invalid DoH Content-Length".into()))?;
                 if len > MAX_DOH_RESPONSE_BYTES {
                     return Err(DohError::Transport(
                         "DoH Content-Length exceeds 64 KiB cap".into(),
@@ -468,7 +481,7 @@ fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
     let status_code: u16 = status_line
         .split_whitespace()
         .nth(1)
-        .and_then(|s| s.parse().ok())
+        .and_then(parse_strict_http_status_code)
         .ok_or_else(|| DohError::Transport("invalid HTTP status line".into()))?;
 
     if status_code != 200 {
@@ -650,4 +663,21 @@ pub fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
 pub(super) fn base64url_encode_no_pad(input: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(input)
+}
+
+#[cfg(test)]
+mod w6_header_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_headers_reject_leading_plus_and_non_ascii_digits() {
+        assert!(inspect_http_framing(b"HTTP/1.1 200 OK\r\nContent-Length: +10").is_err());
+        assert!(inspect_http_framing(b"HTTP/1.1 200 OK\r\nContent-Length: 10a").is_err());
+        assert!(matches!(
+            inspect_http_framing(b"HTTP/1.1 200 OK\r\nContent-Length: 12").unwrap(),
+            HttpBodyFraming::ContentLength(12)
+        ));
+        assert!(parse_http_doh_response(b"HTTP/1.1 +200 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+        assert!(parse_http_doh_response(b"HTTP/1.1 20 OK\r\nContent-Length: 0\r\n\r\n").is_err());
+    }
 }

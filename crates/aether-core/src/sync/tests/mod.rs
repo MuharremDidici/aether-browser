@@ -712,11 +712,10 @@ fn sec03_sec35_sec40_ai_keys_excluded_settings_sanitized_kdf_and_wipe() {
     assert_ne!(kdf1.salt, kdf2.salt);
     assert_ne!(ns1, ns2);
 
-    // 3. SEC-40: format-separated HKDF subkeys & KDF downgrade check
+    // 3. SEC-40: distinct v1 subkeys & KDF downgrade check (format-separated v2 keys use derive_sync_format_key)
     let subkeys = derive_sync_subkeys(&[0x11u8; SYNC_KEY_LEN], &[0x22u8; SYNC_SALT_LEN]).unwrap();
-    assert_ne!(subkeys.enc_key, subkeys.delta_v2_key);
-    assert_ne!(subkeys.delta_v2_key, subkeys.checkpoint_v2_key);
-    assert_ne!(subkeys.checkpoint_v2_key, subkeys.send_tab_key);
+    assert_ne!(subkeys.enc_key, subkeys.mac_key);
+    assert_eq!(subkeys.namespace_id.len(), 32);
     let strong = SyncKdfMeta {
         algorithm: "scrypt".into(),
         salt: kdf1.salt.clone(),
@@ -761,4 +760,81 @@ fn sec03_sec35_sec40_ai_keys_excluded_settings_sanitized_kdf_and_wipe() {
     drop(storage);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&legacy_state_dir);
+}
+
+#[test]
+fn w6_sec35_protects_remaining_shield_flags_lists_and_css_tokens() {
+    let dir = std::env::temp_dir().join(format!("aether-sync-w6-s35-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut storage = StorageManager::new(dir.clone());
+    let mut settings = storage.settings();
+    settings.shield.custom_whitelist = vec!["trusted.local".into()];
+    settings.shield.site_overrides.insert(
+        "bank.example".into(),
+        crate::models::SiteShieldOverride::for_host("bank.example"),
+    );
+    storage.update_settings(settings);
+
+    let mut evil_snap = SyncSnapshot::default();
+    evil_snap.settings.insert(
+        "shield".into(),
+        SyncRecord {
+            id: "shield".into(),
+            updated_at: 9_999_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "peer".into(),
+            payload: Some(serde_json::json!({
+                "enabled": false,
+                "safeBrowsing": false,
+                "smartscreenEnabled": false,
+                "dohEnabled": false,
+                "httpsOnly": false,
+                "blockMalware": false,
+                "customWhitelist": ["evil.example"],
+                "siteOverrides": { "bank.example": { "host": "bank.example", "enabled": false } }
+            })),
+        },
+    );
+    evil_snap.settings.insert(
+        "aetherMods".into(),
+        SyncRecord {
+            id: "aetherMods".into(),
+            updated_at: 9_999_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "peer".into(),
+            payload: Some(serde_json::json!([{
+                "id": "mod1",
+                "tokens": {
+                    "--safe": "#112233",
+                    "--comment": "red /* x */",
+                    "--imgset": "image-set(\"https://evil.example/a.png\" 1x)",
+                    "--crossfade": "cross-fade(red, blue)",
+                    "--paint": "paint(evil)"
+                }
+            }])),
+        },
+    );
+
+    let sanitized = sanitize_snapshot_on_import(&evil_snap);
+    let mod_tokens = sanitized.settings["aetherMods"].payload.as_ref().unwrap()[0]["tokens"]
+        .as_object()
+        .unwrap();
+    assert_eq!(mod_tokens.len(), 1);
+    assert_eq!(mod_tokens["--safe"], "#112233");
+
+    storage.apply_synced_snapshot(&evil_snap, &SyncCollectionsConfig::default());
+    let s = &storage.settings_ref().shield;
+    assert!(s.enabled);
+    assert!(s.safe_browsing);
+    assert!(s.smartscreen_enabled);
+    assert!(s.doh_enabled);
+    assert!(s.https_only);
+    assert!(s.block_malware);
+    assert_eq!(s.custom_whitelist, vec!["trusted.local".to_string()]);
+    assert!(s.site_overrides["bank.example"].enabled);
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
 }

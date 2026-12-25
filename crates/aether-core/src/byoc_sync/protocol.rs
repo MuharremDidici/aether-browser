@@ -11,9 +11,10 @@ use zeroize::Zeroizing;
 
 use crate::sync::{
     constant_time_eq, derive_sync_format_key, is_safe_synced_url, sanitize_delta_v2_fields,
-    sanitize_snapshot_on_import, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
-    SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule, SyncedTask,
-    SyncedVaultEntry, MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN,
+    sanitize_snapshot_on_import, sanitize_synced_favicon, BookmarkNode, BookmarkNodeKind,
+    HlcTimestamp, SendTabPayload, SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry,
+    SyncedSpaceRule, SyncedTask, SyncedVaultEntry, MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN,
+    SYNC_NONCE_LEN,
 };
 
 pub const BYOC_ROOT_DIR: &str = "AetherSyncV2";
@@ -187,6 +188,7 @@ fn sanitize_checkpoint_v2(ckpt: &mut SyncCheckpointV2) {
         } else {
             node.url = None;
         }
+        node.favicon = sanitize_synced_favicon(&node.favicon);
         true
     });
     ckpt.send_tab_inbox

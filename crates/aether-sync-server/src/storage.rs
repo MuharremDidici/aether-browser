@@ -143,6 +143,8 @@ pub(super) struct NamespaceMeta {
     pub(super) checkpoint_etag: Option<String>,
     pub(super) checkpoint_bytes: usize,
     pub(super) send_tab_head_seq: u64,
+    #[serde(default)]
+    pub(super) updated_at_ms: u64,
     pub(super) deltas: BTreeMap<u64, DeltaMeta>,
     /// Legacy in-meta inbox retained for read migration only; never written back into `meta.json`.
     #[serde(default, skip_serializing)]

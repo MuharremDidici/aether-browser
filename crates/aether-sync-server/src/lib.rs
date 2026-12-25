@@ -62,6 +62,9 @@ pub const DEFAULT_MAX_DELTA_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_PULL_RAW_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_OPEN_NAMESPACES: usize = 1000;
+pub const DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+const OPEN_NAMESPACE_EVICT_BATCH: usize = 16;
+const NAMESPACE_TOUCH_INTERVAL_MS: u64 = 60 * 60 * 1000;
 pub const DEFAULT_MAX_NS_DELTAS: usize = 10_000;
 pub const DEFAULT_MAX_NS_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_NS_RATE_PER_IP_LIMIT: usize = 300;
@@ -87,6 +90,7 @@ pub struct SyncServerConfig {
     pub max_checkpoint_bytes: usize,
     pub max_pull_raw_bytes: usize,
     pub max_open_namespaces: usize,
+    pub open_namespace_idle_ttl_secs: u64,
     pub max_ns_deltas: usize,
     pub max_ns_bytes: usize,
     pub ns_rate_per_ip_limit: usize,
@@ -122,6 +126,7 @@ impl SyncServerConfig {
             max_checkpoint_bytes: DEFAULT_MAX_CHECKPOINT_BYTES,
             max_pull_raw_bytes: DEFAULT_MAX_PULL_RAW_BYTES,
             max_open_namespaces: DEFAULT_MAX_OPEN_NAMESPACES,
+            open_namespace_idle_ttl_secs: DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS,
             max_ns_deltas: DEFAULT_MAX_NS_DELTAS,
             max_ns_bytes: DEFAULT_MAX_NS_BYTES,
             ns_rate_per_ip_limit: DEFAULT_NS_RATE_PER_IP_LIMIT,
@@ -509,12 +514,19 @@ impl SyncServerState {
 
         let presented_mac =
             self.hmac_hex(format!("aether-sync:v2:bearer:{ns}:{bearer}").as_bytes());
-        if let Some(meta) = self.load_ns_meta(ns) {
+        let now = self.now_ms();
+        if let Some(mut meta) = self.load_ns_meta(ns) {
             if !ct_eq_bytes(presented_mac.as_bytes(), meta.auth_hmac.as_bytes()) {
                 return Err(json_error(
                     StatusCode::FORBIDDEN,
                     "invalid bearer credential",
                 ));
+            }
+            if meta.updated_at_ms == 0
+                || now.saturating_sub(meta.updated_at_ms) >= NAMESPACE_TOUCH_INTERVAL_MS
+            {
+                meta.updated_at_ms = now;
+                let _ = self.save_ns_meta(ns, &meta);
             }
             return Ok(meta);
         }
@@ -537,10 +549,15 @@ impl SyncServerState {
         if self.config.capability_secret.is_none()
             && self.open_ns_count.load(Ordering::Acquire) >= self.config.max_open_namespaces
         {
-            return Err(json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "open namespace limit reached; configure AETHER_SYNC_CAPABILITY_SECRET",
-            ));
+            let evicted = self.evict_idle_open_namespaces(now, OPEN_NAMESPACE_EVICT_BATCH);
+            if evicted == 0
+                && self.open_ns_count.load(Ordering::Acquire) >= self.config.max_open_namespaces
+            {
+                return Err(json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "open namespace limit reached; configure AETHER_SYNC_CAPABILITY_SECRET",
+                ));
+            }
         }
 
         let meta = NamespaceMeta {
@@ -551,12 +568,112 @@ impl SyncServerState {
             checkpoint_etag: None,
             checkpoint_bytes: 0,
             send_tab_head_seq: 0,
+            updated_at_ms: now,
             deltas: BTreeMap::new(),
             send_tab_inbox: Vec::new(),
         };
         self.save_ns_meta(ns, &meta)?;
         self.open_ns_count.fetch_add(1, Ordering::AcqRel);
         Ok(meta)
+    }
+
+    /// Evicts abandoned open-mode namespaces whose last activity is older than
+    /// `open_namespace_idle_ttl_secs` (mirroring the Worker relay's idle eviction).
+    /// Must be called while holding `self.ns_create_lock`.
+    fn evict_idle_open_namespaces(&self, now_ms: u64, max_to_evict: usize) -> usize {
+        let idle_ttl_ms = self
+            .config
+            .open_namespace_idle_ttl_secs
+            .max(1)
+            .saturating_mul(1000);
+        let cutoff_ms = now_ms.saturating_sub(idle_ttl_ms);
+        let ns_root = self.config.data_dir.join("namespaces");
+        let Ok(entries) = fs::read_dir(&ns_root) else {
+            return 0;
+        };
+
+        let mut candidates: Vec<(u64, String, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let meta_path = dir.join("meta.json");
+            if !meta_path.is_file() {
+                continue;
+            }
+            let Some(ns_id) = dir.file_name().and_then(|n| n.to_str()).map(String::from) else {
+                continue;
+            };
+            if !validate_path_segment(&ns_id) {
+                continue;
+            }
+            let Ok(raw) = fs::read(&meta_path) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_slice::<NamespaceMeta>(&raw) else {
+                continue;
+            };
+            let last_active_ms = if meta.updated_at_ms > 0 {
+                meta.updated_at_ms
+            } else {
+                fs::metadata(&meta_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            };
+            if last_active_ms <= cutoff_ms {
+                candidates.push((last_active_ms, ns_id, dir));
+            }
+        }
+        candidates.sort_by_key(|(ts, _, _)| *ts);
+
+        let mut evicted = 0usize;
+        for (_, ns_id, dir) in candidates {
+            if evicted >= max_to_evict {
+                break;
+            }
+            // Skip any namespace that may currently be locked by an in-flight request.
+            let active_lock = match self.ns_locks.try_read() {
+                Ok(guard) => guard.get(&ns_id).cloned(),
+                Err(_) => continue,
+            };
+            let held_guard = match active_lock.as_ref() {
+                Some(m) => match m.try_lock() {
+                    Ok(g) => Some(g),
+                    Err(_) => continue,
+                },
+                None => None,
+            };
+            // Re-verify meta freshness after acquiring the namespace mutex (if present).
+            if let Some(meta) = self.load_ns_meta(&ns_id) {
+                let refreshed = if meta.updated_at_ms > 0 {
+                    meta.updated_at_ms
+                } else {
+                    0
+                };
+                if refreshed > cutoff_ms {
+                    drop(held_guard);
+                    continue;
+                }
+            }
+            if fs::remove_dir_all(&dir).is_ok() {
+                evicted += 1;
+                let mut cur = self.open_ns_count.load(Ordering::Acquire);
+                while cur > 0 {
+                    match self.open_ns_count.compare_exchange_weak(
+                        cur,
+                        cur - 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => cur = actual,
+                    }
+                }
+            }
+            drop(held_guard);
+        }
+        evicted
     }
 }
 
@@ -960,4 +1077,36 @@ async fn dispatch_request(req: ParsedRequest, state: &Arc<SyncServerState>) -> H
     }
 
     json_error(StatusCode::NOT_FOUND, "not found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_mode_evicts_idle_namespaces_instead_of_wedging() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-sync-srv-evict-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+        cfg.max_open_namespaces = 2;
+        cfg.open_namespace_idle_ttl_secs = 60;
+        let state = SyncServerState::new(cfg).unwrap();
+
+        state.set_test_clock_ms(1_000_000);
+        assert!(state.authorize_ns("ns_alpha", "tok-a", true).is_ok());
+        assert!(state.authorize_ns("ns_beta", "tok-b", true).is_ok());
+        // Still fresh -> 3rd namespace hits 429.
+        assert_eq!(
+            state.authorize_ns("ns_gamma", "tok-c", true).unwrap_err().status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Advance clock past idle TTL (60s) -> idle namespaces evicted, 3rd succeeds!
+        state.set_test_clock_ms(1_061_000);
+        assert!(state.authorize_ns("ns_gamma", "tok-c", true).is_ok());
+        assert!(state.authorize_ns("ns_alpha", "tok-a", false).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -135,42 +135,47 @@ pub(crate) fn create_pairing_core(
     ttl_secs: Option<u64>,
     proxy_url: Option<&str>,
 ) -> Result<Value, String> {
-    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = load_sync_state(data_dir);
-    let mut tier_cfg = load_sync_tier_config(data_dir);
-
-    let effective_relay_url = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
-    let allow_loopback = allow_loopback_override
-        .or(tier_cfg.relay_allow_loopback_http)
-        .unwrap_or(false);
+    let start_burn_gen = current_burn_generation(data_dir);
+    let (effective_relay_url, allow_loopback, existing_key_meta, has_key_configured) = {
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = load_sync_state(data_dir);
+        let tier_cfg = load_sync_tier_config(data_dir);
+        let relay = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
+        let loopback = allow_loopback_override
+            .or(tier_cfg.relay_allow_loopback_http)
+            .unwrap_or(false);
+        let existing_meta = match (
+            state.encrypted_root_key.as_deref(),
+            state.kdf.as_ref(),
+            state.namespace_id.as_deref(),
+        ) {
+            (Some(enc), Some(kdf), Some(ns)) => Some((enc.to_string(), kdf.clone(), ns.to_string())),
+            _ => None,
+        };
+        (relay, loopback, existing_meta, state.has_key_configured())
+    };
 
     if let Some(raw_relay) = effective_relay_url {
         let (_, normalized_relay, _) = validate_relay_url_syntax(&raw_relay, allow_loopback)?;
         let client = SyncRelayV2Client::new(&normalized_relay, allow_loopback, proxy_url)?;
 
-        // Ensure the initiator has a valid scrypt KDF + DPAPI-sealed random root key.
-        let (_kdf, _root_key, namespace_id) = match (
-            state.encrypted_root_key.as_deref(),
-            state.kdf.as_ref(),
-            state.namespace_id.as_deref(),
-        ) {
-            (Some(enc), Some(existing_kdf), Some(existing_ns)) => {
-                validate_sync_kdf_meta(existing_kdf)?;
-                let rk = unseal_root_key_dpapi(enc)?;
-                (existing_kdf.clone(), rk, existing_ns.to_string())
+        // Prepare key material and perform outbound relay HTTP call WITHOUT holding SYNC_STATE_IO_LOCK.
+        let (pending_new_key, namespace_id) = match existing_key_meta {
+            Some((enc, existing_kdf, existing_ns)) => {
+                validate_sync_kdf_meta(&existing_kdf)?;
+                let _ = unseal_root_key_dpapi(&enc)?;
+                (None, existing_ns)
             }
-            _ => {
+            None => {
                 let salt = random_sync_salt();
                 let new_kdf = SyncKdfMeta::new_scrypt(&salt);
                 let rk = random_sync_root_key();
                 let subkeys = derive_sync_subkeys(&rk, &salt)?;
                 let sealed_root = seal_root_key_dpapi(&rk)?;
-                state.kdf = Some(new_kdf.clone());
-                state.namespace_id = Some(subkeys.namespace_id.clone());
-                state.encrypted_root_key = Some(sealed_root);
-                state.last_error = None;
-                save_sync_state(data_dir, &state)?;
-                (new_kdf, rk, subkeys.namespace_id)
+                (
+                    Some((new_kdf, subkeys.namespace_id.clone(), sealed_root)),
+                    subkeys.namespace_id,
+                )
             }
         };
 
@@ -186,20 +191,44 @@ pub(crate) fn create_pairing_core(
         let sealed_secret = seal_bearer_token_dpapi(&pairing_secret)?;
         let sealed_sk_a = seal_root_key_dpapi(&kp_a.secret)?;
 
-        tier_cfg.tier = "tier1-spake2".to_string();
-        tier_cfg.relay_url = Some(normalized_relay.clone());
-        tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
-        tier_cfg.pairing_room_id = Some(room.room_id.clone());
-        tier_cfg.pairing_mode = Some("relay-x25519-e2ee".to_string());
-        tier_cfg.encrypted_pairing_room_token = Some(sealed_room_token);
-        tier_cfg.encrypted_pairing_secret = Some(sealed_secret);
-        tier_cfg.encrypted_pairing_sk_a = Some(sealed_sk_a);
-        tier_cfg.pairing_expires_at_ms = Some(clamped_expires_at_ms);
-        save_sync_tier_config(data_dir, &tier_cfg)?;
-        update_auto_sync_cache_from_state(data_dir, &state);
+        let (enriched, final_ns) = {
+            let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if current_burn_generation(data_dir) != start_burn_gen {
+                return Err("Pairing canceled because sync state was wiped.".to_string());
+            }
+            let mut state = load_sync_state(data_dir);
+            let mut tier_cfg = load_sync_tier_config(data_dir);
 
-        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
-        let enriched = enrich_sync_status_json(data_dir, &status);
+            let final_ns = if let Some((new_kdf, new_ns, sealed_root)) = pending_new_key {
+                if !state.has_key_configured() {
+                    state.kdf = Some(new_kdf);
+                    state.namespace_id = Some(new_ns.clone());
+                    state.encrypted_root_key = Some(sealed_root);
+                    state.last_error = None;
+                    save_sync_state(data_dir, &state)?;
+                    new_ns
+                } else {
+                    state.namespace_id.clone().unwrap_or(namespace_id)
+                }
+            } else {
+                state.namespace_id.clone().unwrap_or(namespace_id)
+            };
+
+            tier_cfg.tier = "tier1-spake2".to_string();
+            tier_cfg.relay_url = Some(normalized_relay.clone());
+            tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
+            tier_cfg.pairing_room_id = Some(room.room_id.clone());
+            tier_cfg.pairing_mode = Some("relay-x25519-e2ee".to_string());
+            tier_cfg.encrypted_pairing_room_token = Some(sealed_room_token);
+            tier_cfg.encrypted_pairing_secret = Some(sealed_secret);
+            tier_cfg.encrypted_pairing_sk_a = Some(sealed_sk_a);
+            tier_cfg.pairing_expires_at_ms = Some(clamped_expires_at_ms);
+            save_sync_tier_config(data_dir, &tier_cfg)?;
+            update_auto_sync_cache_from_state(data_dir, &state);
+
+            let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+            (enrich_sync_status_json(data_dir, &status), final_ns)
+        };
         return Ok(json!({
             "ok": true,
             "code": pairing_secret.as_str(),
@@ -213,14 +242,14 @@ pub(crate) fn create_pairing_core(
             "ttlSecs": room.ttl_secs,
             "maxAttempts": room.max_attempts,
             "mode": "relay-x25519-e2ee",
-            "saltFingerprint": &namespace_id[..namespace_id.len().min(16)],
+            "saltFingerprint": &final_ns[..final_ns.len().min(16)],
             "status": enriched,
         }));
     }
 
     // Offline pairing: NEVER derive a root key from a 6-char 30-bit code, and NEVER return a
     // fresh random secret alongside an unrelated existing namespace_id.
-    if state.has_key_configured() {
+    if has_key_configured {
         return Err(
             "A sync key is already configured. Configure a Sync v2 Relay URL to pair a device, or use your existing 256-bit recovery secret."
                 .to_string(),
@@ -235,25 +264,40 @@ pub(crate) fn create_pairing_core(
     let root_key = derive_sync_root_key(&recovery, &salt, kdf.log_n, kdf.r, kdf.p)?;
     let subkeys = derive_sync_subkeys(&root_key, &salt)?;
     let sealed_root = seal_root_key_dpapi(&root_key)?;
-    state.kdf = Some(kdf);
-    state.namespace_id = Some(subkeys.namespace_id.clone());
-    state.encrypted_root_key = Some(sealed_root);
-    state.last_error = None;
-    save_sync_state(data_dir, &state)?;
 
-    tier_cfg.tier = "tier1-spake2".to_string();
-    tier_cfg.pairing_room_id = None;
-    tier_cfg.pairing_mode = Some("offline-recovery-secret".to_string());
-    tier_cfg.clear_pending_pairing_secrets();
-    let _ = save_sync_tier_config(data_dir, &tier_cfg);
-    update_auto_sync_cache_from_state(data_dir, &state);
+    let (enriched, ns) = {
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if current_burn_generation(data_dir) != start_burn_gen {
+            return Err("Pairing canceled because sync state was wiped.".to_string());
+        }
+        let mut state = load_sync_state(data_dir);
+        if state.has_key_configured() {
+            return Err(
+                "A sync key is already configured. Configure a Sync v2 Relay URL to pair a device, or use your existing 256-bit recovery secret."
+                    .to_string(),
+            );
+        }
+        let mut tier_cfg = load_sync_tier_config(data_dir);
+        state.kdf = Some(kdf);
+        state.namespace_id = Some(subkeys.namespace_id.clone());
+        state.encrypted_root_key = Some(sealed_root);
+        state.last_error = None;
+        save_sync_state(data_dir, &state)?;
 
-    let ns = state
-        .namespace_id
-        .as_deref()
-        .unwrap_or(&subkeys.namespace_id);
-    let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
-    let enriched = enrich_sync_status_json(data_dir, &status);
+        tier_cfg.tier = "tier1-spake2".to_string();
+        tier_cfg.pairing_room_id = None;
+        tier_cfg.pairing_mode = Some("offline-recovery-secret".to_string());
+        tier_cfg.clear_pending_pairing_secrets();
+        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        update_auto_sync_cache_from_state(data_dir, &state);
+
+        let ns = state
+            .namespace_id
+            .clone()
+            .unwrap_or_else(|| subkeys.namespace_id.clone());
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        (enrich_sync_status_json(data_dir, &status), ns)
+    };
     Ok(json!({
         "ok": true,
         "code": recovery.as_str(),
@@ -390,29 +434,7 @@ pub(crate) fn complete_pairing_initiator_core(
     Ok(true)
 }
 
-/// Joins a pairing session (relay X25519 E2EE or offline 256-bit recovery secret).
-#[allow(dead_code)]
-pub(crate) fn join_pairing_core(
-    data_dir: &std::path::Path,
-    raw_secret: &str,
-    room_id_override: Option<&str>,
-    room_token_override: Option<&str>,
-    relay_url_override: Option<&str>,
-    allow_loopback_override: Option<bool>,
-    proxy_url: Option<&str>,
-) -> Result<Value, String> {
-    join_pairing_core_with_wait(
-        data_dir,
-        raw_secret,
-        room_id_override,
-        room_token_override,
-        relay_url_override,
-        allow_loopback_override,
-        proxy_url,
-        Duration::from_secs(20),
-    )
-}
-
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn join_pairing_core_with_wait(
     data_dir: &std::path::Path,
@@ -651,7 +673,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let burn_gen = current_burn_generation(&data_dir);
             let watcher_room: Option<(String, u64)>;
             let payload = match create_pairing_core(
@@ -703,7 +728,19 @@ impl BrowserEngine {
             if let Some((room_id, expires_at_ms)) = watcher_room {
                 spawn_pairing_watcher(data_dir, room_id, expires_at_ms, proxy_url, burn_gen);
             }
-        });
+        }) {
+            let status =
+                load_sync_state(&err_data_dir).to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "error": format!("Pairing worker unavailable: {pool_err}"),
+                    "status": enrich_sync_status_json(&err_data_dir, &status),
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 
@@ -749,7 +786,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match join_pairing_core_inner(
                 &data_dir,
                 &raw_code,
@@ -792,7 +832,25 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let status =
+                load_sync_state(&err_data_dir).to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+            let mut err_val = json!(error_operation_result(
+                status.clone(),
+                format!("Pairing worker unavailable: {pool_err}")
+            ));
+            if let Some(obj) = err_val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: err_val,
+            });
+        }
         IpcReply::Deferred
     }
 }

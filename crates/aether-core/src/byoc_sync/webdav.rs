@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use zeroize::{Zeroize, Zeroizing};
@@ -81,6 +82,7 @@ pub struct ByocWebDavTransport {
     agent: ureq::Agent,
     auth: ByocWebDavAuth,
     no_lan_header: bool,
+    checkpoint_etags: Mutex<HashMap<String, String>>,
 }
 
 impl ByocWebDavTransport {
@@ -133,6 +135,7 @@ impl ByocWebDavTransport {
             agent: builder.build(),
             auth,
             no_lan_header: active_proxy.is_some(),
+            checkpoint_etags: Mutex::new(HashMap::new()),
         })
     }
 
@@ -147,6 +150,7 @@ impl ByocWebDavTransport {
             agent,
             auth,
             no_lan_header: false,
+            checkpoint_etags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -292,6 +296,16 @@ impl ByocWebDavTransport {
                 resp.status()
             ));
         }
+        if let Some(etag) = resp
+            .header("ETag")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        {
+            if let Ok(mut map) = self.checkpoint_etags.lock() {
+                map.insert(rel_path.to_string(), etag);
+            }
+        }
         let mut bytes = Vec::new();
         resp.into_reader()
             .take((MAX_SYNC_BUNDLE_BYTES + 1) as u64)
@@ -332,6 +346,16 @@ impl ByocWebDavTransport {
                         resp.status()
                     ))
                 } else {
+                    if let Some(etag) = resp
+                        .header("ETag")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                    {
+                        if let Ok(mut map) = self.checkpoint_etags.lock() {
+                            map.insert(rel_path.to_string(), etag);
+                        }
+                    }
                     Ok(())
                 }
             }
@@ -424,8 +448,14 @@ impl ByocSyncTransport for ByocWebDavTransport {
     }
 
     fn put_checkpoint_bytes(&self, rel_path: &str, bytes: &[u8]) -> Result<(), String> {
-        // Append-only checkpoint naming prevents silent overwrites on concurrent compaction.
-        self.put_object_bytes(rel_path, bytes, true, None)
+        // Use If-Match CAS when an ETag was previously observed for this path; otherwise
+        // enforce append-only creation semantics via If-None-Match: *.
+        let observed_etag = self
+            .checkpoint_etags
+            .lock()
+            .ok()
+            .and_then(|map| map.get(rel_path).cloned());
+        self.put_checkpoint_bytes_if_match(rel_path, bytes, observed_etag.as_deref())
     }
 
     fn get_checkpoint_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
@@ -476,11 +506,32 @@ fn strip_xml_comments(xml: &str) -> String {
 }
 
 fn decode_basic_xml_entities(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[..semi];
+            let replacement = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => None,
+            };
+            if let Some(ch) = replacement {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_href_tag_name(full_tag: &str) -> bool {

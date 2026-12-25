@@ -302,8 +302,7 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result
     Ok(())
 }
 
-/// Derives `enc_key`, `mac_key`, per-format AES-256-GCM subkeys (`delta_v2_key`,
-/// `checkpoint_v2_key`, `send_tab_key`), and opaque 32-hex `namespace_id` from
+/// Derives `enc_key`, `mac_key`, and opaque 32-hex `namespace_id` from
 /// `sync_root_key` + `sync_salt`.
 pub fn derive_sync_subkeys(
     sync_root_key: &[u8; SYNC_KEY_LEN],
@@ -320,23 +319,6 @@ pub fn derive_sync_subkeys(
     let mut mac_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
     hkdf_sha256_expand(&prk, b"aether-sync:v1:envelope-mac", &mut *mac_key)?;
 
-    let mut delta_v2_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
-    hkdf_sha256_expand(&prk, b"aether-sync:v2:delta-aes-256-gcm", &mut *delta_v2_key)?;
-
-    let mut checkpoint_v2_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
-    hkdf_sha256_expand(
-        &prk,
-        b"aether-sync:v2:checkpoint-aes-256-gcm",
-        &mut *checkpoint_v2_key,
-    )?;
-
-    let mut send_tab_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
-    hkdf_sha256_expand(
-        &prk,
-        b"aether-sync:v2:send-tab-aes-256-gcm",
-        &mut *send_tab_key,
-    )?;
-
     let mut ns_raw = [0u8; 16];
     hkdf_sha256_expand(&prk, b"aether-sync:v1:byos-namespace-id", &mut ns_raw)?;
     let mut namespace_id = String::with_capacity(32);
@@ -347,9 +329,6 @@ pub fn derive_sync_subkeys(
     Ok(SyncSubkeys {
         enc_key,
         mac_key,
-        delta_v2_key,
-        checkpoint_v2_key,
-        send_tab_key,
         namespace_id,
     })
 }

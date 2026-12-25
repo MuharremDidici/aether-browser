@@ -10,8 +10,8 @@ use super::super::{BrowserEngine, IpcMessage, IpcReply};
 pub(super) use pairing::cancel_active_pairing_watcher;
 #[cfg(test)]
 pub(crate) use pairing::{
-    complete_pairing_initiator_core, create_pairing_core, join_pairing_core,
-    join_pairing_core_with_wait, MAX_PAIRING_WATCHER_TTL_MS,
+    complete_pairing_initiator_core, create_pairing_core, join_pairing_core_with_wait,
+    MAX_PAIRING_WATCHER_TTL_MS,
 };
 #[cfg(test)]
 pub(crate) use send_tab::{poll_sent_tabs_relay_core, send_tab_relay_core};

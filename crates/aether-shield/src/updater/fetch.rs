@@ -59,6 +59,46 @@ pub(super) fn redact_proxy_url(raw: &str) -> String {
     "<invalid-proxy>".to_string()
 }
 
+fn redact_error_with_proxy(raw_err: &str, proxy_url: Option<&str>) -> String {
+    let mut out = raw_err.to_string();
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe_proxy = redact_proxy_url(raw_proxy);
+        if out.contains(raw_proxy) {
+            out = out.replace(raw_proxy, &safe_proxy);
+        }
+        if let Ok(parsed) = url::Url::parse(raw_proxy) {
+            let user = parsed.username();
+            if !user.is_empty() {
+                out = out.replace(user, "***");
+            }
+            if let Some(pass) = parsed.password().filter(|p| !p.is_empty()) {
+                out = out.replace(pass, "***");
+            }
+        }
+    }
+    // Also scrub any generic `scheme://userinfo@` sequence formatted by ureq errors.
+    let mut scrubbed = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme = &rest[scheme_pos + 3..];
+        let seg_end = after_scheme
+            .find(['/', ' ', '\t', '\r', '\n', ')', ']', '"', '\''])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..seg_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            scrubbed.push_str(&rest[..scheme_pos + 3]);
+            scrubbed.push_str("***:***");
+            scrubbed.push_str(&authority[at_pos..]);
+            rest = &after_scheme[seg_end..];
+        } else {
+            scrubbed.push_str(&rest[..scheme_pos + 3 + seg_end]);
+            rest = &after_scheme[seg_end..];
+        }
+    }
+    scrubbed.push_str(rest);
+    scrubbed
+}
+
 fn cached_rule_count(prev: Option<&FilterListStatus>, file_path: &Path) -> usize {
     if let Some(count) = prev.map(|m| m.rule_count).filter(|&c| c > 0) {
         return count;
@@ -147,6 +187,7 @@ fn fetch_single_spec(
     spec: &OwnedFilterListSpec,
     prev: Option<&FilterListStatus>,
     check_proxied_dns: bool,
+    proxy_url: Option<&str>,
 ) -> SingleFetchResult {
     let mut local_errors = Vec::new();
     let file_path = cache_dir.join(format!("{}.txt", spec.id));
@@ -260,7 +301,13 @@ fn fetch_single_spec(
                 hops += 1;
             }
             Ok(resp) => break Ok(resp),
-            Err(err) => break Err(format!("Failed to download filter list {}: {err}", spec.id)),
+            Err(err) => {
+                let safe_err = redact_error_with_proxy(&err.to_string(), proxy_url);
+                break Err(format!(
+                    "Failed to download filter list {}: {safe_err}",
+                    spec.id
+                ));
+            }
         }
     };
 
@@ -477,12 +524,7 @@ fn update_owned_specs_inner(
             Err(err) => {
                 // Fail closed: NEVER fall back to direct clearnet when a proxy URL is invalid.
                 let safe_proxy = redact_proxy_url(raw_proxy);
-                let raw_err = err.to_string();
-                let safe_err = if raw_err.contains(raw_proxy) {
-                    raw_err.replace(raw_proxy, &safe_proxy)
-                } else {
-                    raw_err
-                };
+                let safe_err = redact_error_with_proxy(&err.to_string(), Some(raw_proxy));
                 errors.push(format!(
                     "Invalid filter updater proxy URL '{safe_proxy}': {safe_err}"
                 ));
@@ -532,7 +574,14 @@ fn update_owned_specs_inner(
                 }
                 let spec = &specs[idx];
                 let prev = saved_meta.iter().find(|m| m.id == spec.id);
-                let res = fetch_single_spec(&agent, cache_dir, spec, prev, check_proxied_dns);
+                let res = fetch_single_spec(
+                    &agent,
+                    cache_dir,
+                    spec,
+                    prev,
+                    check_proxied_dns,
+                    proxy_url,
+                );
                 if let Ok(mut guard) = results_mutex.lock() {
                     guard.push((idx, res));
                 }
@@ -626,5 +675,17 @@ mod tests {
 
         let garbage = redact_proxy_url("not-a-url-secret-uuid");
         assert!(!garbage.contains("secret-uuid"));
+        let err_redacted = redact_error_with_proxy(
+            "transport error via http://aether:super-secret@127.0.0.1:47189 refused",
+            Some("http://aether:super-secret@127.0.0.1:47189"),
+        );
+        assert!(!err_redacted.contains("super-secret"));
+        assert!(err_redacted.contains("127.0.0.1:47189"));
+        let generic_redacted = redact_error_with_proxy(
+            "proxy failed socks5://bob:pw123@proxy.example:1080 timeout",
+            None,
+        );
+        assert!(!generic_redacted.contains("pw123"));
+        assert!(!generic_redacted.contains("bob:"));
     }
 }

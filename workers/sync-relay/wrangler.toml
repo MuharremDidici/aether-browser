@@ -19,8 +19,10 @@ bucket_name = "aether-sync-v2"
 [[d1_databases]]
 binding = "SYNC_DB"
 database_name = "aether-sync-db"
-# REQUIRED BEFORE DEPLOY: Replace this placeholder with the ID returned by `wrangler d1 create aether-sync-db`
-# (CI/deploy pipelines should fail if database_id is still 00000000-0000-0000-0000-000000000000).
+# REQUIRED BEFORE DEPLOY (deploy-time override — do NOT commit a fake UUID):
+# Replace this placeholder with the real ID returned by `wrangler d1 create aether-sync-db`,
+# or override it at deploy time via CI substitution. CI/deploy pipelines should fail closed
+# if database_id is still 00000000-0000-0000-0000-000000000000.
 database_id = "00000000-0000-0000-0000-000000000000"
 
 # REQUIRED secret before deploying or serving requests (Worker fails closed with HTTP 500 if unset):

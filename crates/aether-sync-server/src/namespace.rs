@@ -83,6 +83,7 @@ pub(super) async fn handle_push_delta(
 
         let now = st.now_ms();
         meta.head_seq = meta.head_seq.saturating_add(1);
+        meta.updated_at_ms = now;
         let seq = meta.head_seq;
         let sha256_hex = hex_encode(&Sha256::digest(&delta_bytes));
 
@@ -396,6 +397,7 @@ pub(super) async fn handle_put_checkpoint(
         meta.checkpoint_etag = Some(next_etag.clone());
         meta.checkpoint_bytes = req.body.len();
         meta.compacted_before_seq = meta.compacted_before_seq.max(through_seq);
+        meta.updated_at_ms = now;
 
         st.save_ns_meta(&ns_owned, &meta)?;
 
@@ -500,6 +502,7 @@ pub(super) async fn handle_post_send_tab(
 
         save_send_tab_inbox(&st, &ns_owned, &inbox)?;
         meta.send_tab_inbox.clear();
+        meta.updated_at_ms = now;
         st.save_ns_meta(&ns_owned, &meta)?;
 
         Ok(json_resp(

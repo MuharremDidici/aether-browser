@@ -88,3 +88,12 @@ CREATE TABLE IF NOT EXISTS send_tab_inbox (
 
 CREATE INDEX IF NOT EXISTS idx_send_tab_ns_target_seq
   ON send_tab_inbox (namespace_id, target_device_id, seq);
+
+CREATE TABLE IF NOT EXISTS pending_r2_deletes (
+  r2_key TEXT PRIMARY KEY,
+  failed_at_ms INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_r2_deletes_failed
+  ON pending_r2_deletes (failed_at_ms);
