@@ -1633,8 +1633,11 @@ mod tests {
         assert!(parse_dns_wire_cname_chain(&pkt, 0x1234, "metrics.example").is_empty());
     }
 
+    static CNAME_DOH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn cname_doh_skips_when_proxy_or_tor_active_uses_random_tx_id_and_safe_204_headers() {
+        let _serial = CNAME_DOH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct ProxyReset;
         impl Drop for ProxyReset {
             fn drop(&mut self) {
@@ -1666,6 +1669,8 @@ mod tests {
     #[test]
     fn cname_doh_skips_when_any_workspace_has_active_tor_or_custom_proxy_lane() {
         use aether_tunnel::{WorkspaceLaneRouter, WorkspaceRouteMode, WorkspaceRoutePolicy};
+
+        let _serial = CNAME_DOH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         struct ResetGuard;
         impl Drop for ResetGuard {
