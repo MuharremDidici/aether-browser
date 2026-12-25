@@ -28,7 +28,7 @@ import {
   saveCustomAccentHex,
   shouldReduceMotionForEco,
 } from '../../utils/theme';
-import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useSettingsCore, useTabsList, useToast } from '../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
@@ -45,7 +45,8 @@ export const ThemeAppearanceSection: React.FC<{
 }> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets, onSettingSaved }) => {
   const api = useApi();
   const { settings, accentId, setAccentId, setCustomAccentHex } = useSettingsCore();
-  const { activeTab, activeWorkspace } = useTabsCore();
+  const { activeTab } = useActiveTab();
+  const { activeWorkspace } = useTabsList();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
 

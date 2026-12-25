@@ -18,12 +18,13 @@ import type {
   SitePermissionRecord,
 } from '@shared/security-types';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
   usePermissionPrompt,
+  usePopoverState,
   useSettingsCore,
   useSiteSecurity,
-  useTabsCore,
+  useTabsList,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -52,8 +53,9 @@ const PRIMARY_PERMISSION_TYPES: ReadonlySet<PermissionType> = new Set([
 export const SiteInfoPopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { activeTab, activeWorkspace } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { activeTab } = useActiveTab();
+  const { activeWorkspace } = useTabsList();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { toggleForgetfulDomain } = usePermissionPrompt();
   const { showToast } = useToast();

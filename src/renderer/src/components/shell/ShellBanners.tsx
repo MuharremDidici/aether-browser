@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
-import { useApi, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useTabsActions, useTabsList, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export interface ShellBannersProps {
@@ -12,8 +12,9 @@ export interface ShellBannersProps {
 export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
   ({ edgeToEdge, unresponsiveTabIds, onDismissHungTab }) => {
     const api = useApi();
-    const { activeTab, uncleanShutdown, bootstrapError, retryBootstrap, dismissCrashBanner } =
-      useTabsCore();
+    const { activeTab } = useActiveTab();
+    const { uncleanShutdown, bootstrapError } = useTabsList();
+    const { retryBootstrap, dismissCrashBanner } = useTabsActions();
     const { showToast } = useToast();
     const { t } = useI18n();
 

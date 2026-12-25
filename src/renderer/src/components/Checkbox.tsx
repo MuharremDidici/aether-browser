@@ -44,7 +44,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
         e.stopPropagation();
         if (!disabled) onChange(!checked);
       }}
-      className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm border transition-[background-color,border-color] duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] disabled:opacity-45 disabled:cursor-not-allowed ${
+      className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm border transition-[background-color,border-color] duration-ae-state shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] disabled:opacity-45 disabled:cursor-not-allowed ${
         isActive
           ? 'bg-[var(--aether-tonal-indigo)] border-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
           : 'bg-tonal-tile border-chrome-strong text-transparent hover:border-[var(--aether-tonal-indigo)]'

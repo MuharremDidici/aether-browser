@@ -4,10 +4,11 @@ import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { AetherMonogram } from './chrome/AetherMonogram';
 import type { ClosedTabEntry } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsList,
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -38,8 +39,9 @@ const TabSearchFavicon: React.FC<{
 export const TabSearchPopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { tabs, activeTab, activeTabId, workspaces, activeWorkspace, activeWorkspaceId } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { tabs, workspaces, activeWorkspace, activeWorkspaceId } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { showToast } = useToast();
   const { t } = useI18n();
   const tabSearchShortcut =

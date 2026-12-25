@@ -9,10 +9,11 @@ import {
 } from 'lucide-react';
 import type { TranslateErrorCode, TranslateRenderMode } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsList,
   useToast,
   useTranslateStates,
 } from '../store/useBrowserStore';
@@ -46,8 +47,9 @@ import {
 export const TranslatePopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { activeWorkspace } = useTabsList();
   const { translateStates } = useTranslateStates();
   const { showToast } = useToast();
   const { t, lang } = useI18n();

@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, use, useContext } from 'react';
 import type React from 'react';
 import { APP_VERSION, DEFAULT_TUNNEL_CONFIG } from '@shared/constants';
 export { DEFAULT_TUNNEL_CONFIG };
@@ -318,9 +318,8 @@ export function useOverlayCore(): OverlayCoreContextValue {
 }
 
 export function useOverlayActions(): OverlayActionsContextValue {
-  const ctx = useContext(OverlayActionsContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(OverlayActionsContext);
   if (legacy) {
     return {
       setSidebarPanel: legacy.setSidebarPanel,
@@ -347,33 +346,68 @@ export function useOverlayActions(): OverlayActionsContextValue {
       promoteGlanceToSplit: legacy.promoteGlanceToSplit ?? (async () => {}),
     };
   }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core) {
+    return {
+      setSidebarPanel: core.setSidebarPanel,
+      toggleSidebarPanel: core.toggleSidebarPanel,
+      setVerticalTabsCollapsed: core.setVerticalTabsCollapsed,
+      setGlassDrawerOpen: core.setGlassDrawerOpen ?? (() => {}),
+      setActivePopover: core.setActivePopover,
+      focusOmnibox: core.focusOmnibox,
+      setCommandPaletteOpen: core.setCommandPaletteOpen,
+      setFindBarOpen: core.setFindBarOpen,
+      setClearDataModalOpen: core.setClearDataModalOpen,
+      setZenMode: core.setZenMode,
+      setVisualSwitcherOpen: core.setVisualSwitcherOpen,
+      setQrModalOpen: core.setQrModalOpen,
+      setRegionCaptureOpen: core.setRegionCaptureOpen,
+      setReaderContent: core.setReaderContent,
+      setTabContextMenu: core.setTabContextMenu,
+      closeAllOverlays: core.closeAllOverlays,
+      registerDismissHandler: core.registerDismissHandler ?? (() => () => {}),
+      invalidateCutouts: core.invalidateCutouts ?? (() => {}),
+      openGlance: core.openGlance ?? (async () => {}),
+      closeGlance: core.closeGlance ?? (async () => {}),
+      promoteGlanceToTab: core.promoteGlanceToTab ?? (async () => {}),
+      promoteGlanceToSplit: core.promoteGlanceToSplit ?? (async () => {}),
+    };
+  }
   throw new Error('useOverlayActions must be used inside OverlayProvider');
 }
 
 export function usePopoverState(): PopoverStateContextValue {
-  const ctx = useContext(PopoverStateContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(PopoverStateContext);
   if (legacy) {
     return { activePopover: legacy.activePopover, setActivePopover: legacy.setActivePopover };
+  }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core) {
+    return { activePopover: core.activePopover, setActivePopover: core.setActivePopover };
   }
   throw new Error('usePopoverState must be used inside OverlayProvider');
 }
 
 export function useFindBarState(): FindBarStateContextValue {
-  const ctx = useContext(FindBarStateContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(FindBarStateContext);
   if (legacy) {
     return { findBarOpen: legacy.findBarOpen, setFindBarOpen: legacy.setFindBarOpen };
+  }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core) {
+    return { findBarOpen: core.findBarOpen, setFindBarOpen: core.setFindBarOpen };
   }
   throw new Error('useFindBarState must be used inside OverlayProvider');
 }
 
 export function useSidebarState(): SidebarStateContextValue {
-  const ctx = useContext(SidebarStateContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(SidebarStateContext);
   if (legacy) {
     return {
       sidebarPanel: legacy.sidebarPanel,
@@ -385,13 +419,25 @@ export function useSidebarState(): SidebarStateContextValue {
       setGlassDrawerOpen: legacy.setGlassDrawerOpen ?? (() => {}),
     };
   }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core) {
+    return {
+      sidebarPanel: core.sidebarPanel,
+      setSidebarPanel: core.setSidebarPanel,
+      toggleSidebarPanel: core.toggleSidebarPanel,
+      verticalTabsCollapsed: core.verticalTabsCollapsed,
+      setVerticalTabsCollapsed: core.setVerticalTabsCollapsed,
+      glassDrawerOpen: Boolean(core.glassDrawerOpen),
+      setGlassDrawerOpen: core.setGlassDrawerOpen ?? (() => {}),
+    };
+  }
   throw new Error('useSidebarState must be used inside OverlayProvider');
 }
 
 export function useGlanceState(): GlanceStateContextValue {
-  const ctx = useContext(GlanceStateContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(GlanceStateContext);
   if (legacy?.glance) {
     return {
       glance: legacy.glance,
@@ -401,13 +447,23 @@ export function useGlanceState(): GlanceStateContextValue {
       promoteGlanceToSplit: legacy.promoteGlanceToSplit ?? (async () => {}),
     };
   }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core?.glance) {
+    return {
+      glance: core.glance,
+      openGlance: core.openGlance ?? (async () => {}),
+      closeGlance: core.closeGlance ?? (async () => {}),
+      promoteGlanceToTab: core.promoteGlanceToTab ?? (async () => {}),
+      promoteGlanceToSplit: core.promoteGlanceToSplit ?? (async () => {}),
+    };
+  }
   throw new Error('useGlanceState must be used inside OverlayProvider');
 }
 
 export function useModalOverlayState(): ModalOverlayStateContextValue {
-  const ctx = useContext(ModalOverlayStateContext);
-  if (ctx) return ctx;
   const legacy = useContext(OverlayContext);
+  const ctx = useContext(ModalOverlayStateContext);
   if (legacy) {
     return {
       commandPaletteOpen: legacy.commandPaletteOpen,
@@ -421,13 +477,33 @@ export function useModalOverlayState(): ModalOverlayStateContextValue {
       hasOverlay: legacy.hasOverlay,
     };
   }
+  if (ctx) return ctx;
+  const core = use(OverlayCoreContext);
+  if (core) {
+    return {
+      commandPaletteOpen: core.commandPaletteOpen,
+      clearDataModalOpen: core.clearDataModalOpen,
+      zenMode: core.zenMode,
+      visualSwitcherOpen: core.visualSwitcherOpen,
+      qrModalOpen: core.qrModalOpen,
+      regionCaptureOpen: core.regionCaptureOpen,
+      readerContent: core.readerContent,
+      tabContextMenu: core.tabContextMenu,
+      hasOverlay: core.hasOverlay,
+    };
+  }
   throw new Error('useModalOverlayState must be used inside OverlayProvider');
 }
 
 export function useFullscreenState(): FullscreenStateContextValue {
+  const legacy = useContext(OverlayContext);
   const ctx = useContext(FullscreenStateContext);
+  if (legacy && typeof legacy.isFullscreen === 'boolean') {
+    return { isFullscreen: legacy.isFullscreen };
+  }
   if (ctx) return ctx;
-  return { isFullscreen: false };
+  const core = use(OverlayCoreContext);
+  return { isFullscreen: Boolean(core?.isFullscreen) };
 }
 
 export function useSettingsDispatch(): SettingsInternalDispatch {
@@ -499,7 +575,7 @@ export function useTabsCore(): TabsCoreContextValue {
 export function useTabsActions(): TabsActionsContextValue {
   const ctx = useContext(TabsActionsContext);
   if (ctx) return ctx;
-  const core = useContext(TabsCoreContext);
+  const core = use(TabsCoreContext);
   if (core) {
     return {
       retryBootstrap: core.retryBootstrap ?? (() => {}),
@@ -515,7 +591,7 @@ export function useTabsActions(): TabsActionsContextValue {
 export function useActiveTab(): ActiveTabContextValue {
   const ctx = useContext(ActiveTabContext);
   if (ctx) return ctx;
-  const core = useContext(TabsCoreContext);
+  const core = use(TabsCoreContext);
   if (core) {
     return { activeTabId: core.activeTabId, activeTab: core.activeTab };
   }
@@ -525,7 +601,7 @@ export function useActiveTab(): ActiveTabContextValue {
 export function useTabsList(): TabsListContextValue {
   const ctx = useContext(TabsListContext);
   if (ctx) return ctx;
-  const core = useContext(TabsCoreContext);
+  const core = use(TabsCoreContext);
   if (core) {
     return {
       ready: core.ready,

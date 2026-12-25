@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Layers, Plus } from 'lucide-react';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import { useI18n } from '../../i18n';
+import { isRtlLocaleCode, useI18n } from '../../i18n';
 import { moveTabByOffset } from '../../hooks/useTabDrag';
 import { TabDragGhost, TabHoverCard } from '../TabHoverCard';
 import { TabGroupContextMenu } from '../TabGroupContextMenu';
@@ -23,7 +23,7 @@ export interface HorizontalTabStripProps {
  */
 export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
   ({ capsule = false, className = '' }) => {
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
     const s = useHorizontalTabStrip();
     const effectiveShortcuts = useMemo(
       () => resolveEffectiveShortcuts(s.settings.shortcutOverrides),
@@ -31,7 +31,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     );
     const newTabShortcut = effectiveShortcuts['tab.new'] || 'Ctrl+T';
     const tabSearchShortcut = effectiveShortcuts['tab.search'] || 'Ctrl+Shift+A';
-    const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+    const isRtl = isRtlLocaleCode(lang);
 
     const renderedHorizontalItems = useMemo(
       () =>

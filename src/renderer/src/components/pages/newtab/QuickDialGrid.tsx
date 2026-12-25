@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import { useBookmarks, useTabsCore, useToast } from '../../../store/useBrowserStore';
+import { useBookmarks, useTabsList, useToast } from '../../../store/useBrowserStore';
 import { isSafeChromeImageSrc } from '../../../utils/format';
 import { getContrastTextColor } from '../../../utils/theme';
 import { DIAL_COLORS, normalizeQuickDialUrl, type QuickDial } from './ntpTypes';
@@ -37,7 +37,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
   const { t } = useI18n();
   const { showToast } = useToast();
   const { bookmarks } = useBookmarks();
-  const { tabs } = useTabsCore();
+  const { tabs } = useTabsList();
 
   const [addingDial, setAddingDial] = useState(false);
   const [newTitle, setNewTitle] = useState('');

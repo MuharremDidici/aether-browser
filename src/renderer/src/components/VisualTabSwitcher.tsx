@@ -11,7 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import type { Tab, TabGroupColor } from '@shared/types';
-import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
+import {
+  useActiveTab,
+  useApi,
+  useModalOverlayState,
+  useOverlayActions,
+  useTabsList,
+  useToast,
+} from '../store/useBrowserStore';
 import { tl, useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
@@ -41,8 +48,10 @@ function isDocumentRtl(): boolean {
 
 export const VisualTabSwitcher: React.FC = () => {
   const api = useApi();
-  const { tabs, tabGroups, activeTabId, activeWorkspaceId, workspaces } = useTabsCore();
-  const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlayCore();
+  const { tabs, tabGroups, activeWorkspaceId, workspaces } = useTabsList();
+  const { activeTabId } = useActiveTab();
+  const { visualSwitcherOpen } = useModalOverlayState();
+  const { setVisualSwitcherOpen } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);

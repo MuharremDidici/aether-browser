@@ -12,10 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useActiveTab,
   useApi,
   useDownloads,
-  useOverlayCore,
-  useTabsCore,
+  useOverlayActions,
+  usePopoverState,
   useToast,
 } from '../../store/useBrowserStore';
 import { useScreenshotState } from '../../store/providers/OverlayProviders';
@@ -47,9 +48,10 @@ export const ScreenshotPopover: React.FC = () => {
   const api = useApi();
   const { downloads } = useDownloads();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover, setRegionCaptureOpen } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { setRegionCaptureOpen } = useOverlayActions();
   const { lastScreenshot, setLastScreenshot } = useScreenshotState();
-  const { activeTabId } = useTabsCore();
+  const { activeTabId } = useActiveTab();
   const { t } = useI18n();
 
   const [capturing, setCapturing] = useState<'visible' | 'full' | null>(null);

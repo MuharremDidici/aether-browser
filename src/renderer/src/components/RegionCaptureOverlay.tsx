@@ -1,12 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ScreenshotClip } from '@shared/types';
-import {
-  useApi,
-  useOverlayCore,
-  useTabsCore,
-  useToast,
-} from '../store/useBrowserStore';
+import { useActiveTab, useApi, useModalOverlayState, useOverlayActions, useToast } from '../store/useBrowserStore';
 import { useScreenshotState } from '../store/providers/OverlayProviders';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -76,8 +71,9 @@ export const RegionCaptureOverlay: React.FC<{
   viewportRef?: React.RefObject<HTMLElement | null>;
 }> = ({ viewportRef }) => {
   const api = useApi();
-  const { activeTab, activeTabId } = useTabsCore();
-  const { regionCaptureOpen, setRegionCaptureOpen, setActivePopover } = useOverlayCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { regionCaptureOpen } = useModalOverlayState();
+  const { setRegionCaptureOpen, setActivePopover } = useOverlayActions();
   const { setLastScreenshot } = useScreenshotState();
   const { showToast } = useToast();
   const { t } = useI18n();

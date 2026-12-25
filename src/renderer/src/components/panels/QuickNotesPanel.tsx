@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useApi, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
@@ -39,7 +39,7 @@ export {
 
 export const QuickNotesPanel: React.FC = () => {
   const api = useApi();
-  const { activeTab } = useTabsCore();
+  const { activeTab } = useActiveTab();
   const { showToast } = useToast();
   const { t } = useI18n();
 

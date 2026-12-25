@@ -11,12 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { MediaSessionInfo } from '@shared/types';
-import {
-  useApi,
-  useOverlayCore,
-  useTabsCore,
-  useToast,
-} from '../../store/useBrowserStore';
+import { useApi, usePopoverState, useTabsList, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
@@ -55,8 +50,8 @@ export interface MediaHubPopoverProps {
 export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab }) => {
   const api = useApi();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { activeWorkspaceId } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { activeWorkspaceId } = useTabsList();
   const { t } = useI18n();
 
   const isOpen = activePopover === 'media';

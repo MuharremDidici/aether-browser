@@ -17,10 +17,11 @@ import {
 import type { SplitLayoutPreset, SplitPaneSlot, Tab, Workspace } from '@shared/types';
 import {
   ToastActionsContext,
+  useActiveTab,
   useApi,
   useCapabilities,
-  useOverlayCore,
-  useTabsCore,
+  useOverlayActions,
+  useTabsList,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
@@ -74,8 +75,9 @@ function getRequiredPaneCount(layout: SplitLayoutPreset): number {
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
-  const { splitView, tabs, workspaces, activeTab, activeWorkspaceId } = useTabsCore();
-  const { setSidebarPanel } = useOverlayCore();
+  const { splitView, tabs, workspaces, activeWorkspaceId } = useTabsList();
+  const { activeTab } = useActiveTab();
+  const { setSidebarPanel } = useOverlayActions();
   const toast = useContext(ToastActionsContext);
   const { t } = useI18n();
 
@@ -197,7 +199,17 @@ export const SplitViewBar: React.FC = React.memo(() => {
       setPickerPaneIndex(null);
       setQuery('');
       if (restoreFocus && triggerEl?.isConnected) {
-        triggerEl.focus();
+        if (!triggerEl.closest('[inert]')) {
+          triggerEl.focus();
+        } else {
+          // AnchoredPopover releases background `inert` during its close cleanup;
+          // wait one microtask so focus returns to the now-interactive trigger.
+          queueMicrotask(() => {
+            if (triggerEl.isConnected && !triggerEl.closest('[inert]')) {
+              triggerEl.focus();
+            }
+          });
+        }
       }
     },
     [pickerPaneIndex]

@@ -23,7 +23,7 @@ import {
   useFocusTimer,
   useMetrics,
   useShieldStats,
-  useTabsCore,
+  useTabsList,
   useTunnel,
 } from '../../../store/useBrowserStore';
 import { formatCountdown, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../../utils/format';
@@ -206,7 +206,7 @@ const DailyBriefCard: React.FC<{
 }> = React.memo(({ editing, onHide, onOpenAi }) => {
   const { t } = useI18n();
   const api = useApi();
-  const { workspaceTabs, activeWorkspace } = useTabsCore();
+  const { workspaceTabs, activeWorkspace } = useTabsList();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
 
   useEffect(() => {
@@ -427,7 +427,7 @@ const ContinueBrowsingCard: React.FC<{
 }> = React.memo(
   ({ editing, recentHistory, closedTabsCount, onHide, onOpenUrl, onReopenClosed }) => {
     const { t } = useI18n();
-    const { workspaceTabs } = useTabsCore();
+    const { workspaceTabs } = useTabsList();
 
     const previewItems = useMemo(() => {
       if (recentHistory.length > 0) {

@@ -7,7 +7,7 @@ import type {
   VaultHelloStatus,
   VaultProtectionMode,
 } from '@shared/security-types';
-import { useApi, useTabsCore, useToast, useVaultAutofill } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useTabsActions, useToast, useVaultAutofill } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { computeInlineAnchorStyle } from './inline-autofill/anchorPosition';
@@ -45,7 +45,8 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
       triggerInlineAutofill,
       dismissInlineAutofillPrompt,
     } = useVaultAutofill();
-    const { activeTabId, openInternalPage } = useTabsCore();
+    const { activeTabId } = useActiveTab();
+    const { openInternalPage } = useTabsActions();
     const { showToast } = useToast();
     const { t } = useI18n();
 

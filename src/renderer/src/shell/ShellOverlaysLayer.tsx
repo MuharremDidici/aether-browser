@@ -2,7 +2,7 @@ import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import { Route, X } from 'lucide-react';
 import type { SpaceRouteEventPayload } from '@shared/types';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
-import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useFullscreenState, useTabsList, useToast } from '../store/useBrowserStore';
 import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
 import { createTl, useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
@@ -55,7 +55,7 @@ type SpaceRoutePromptPayload = SpaceRouteEventPayload & {
 const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
   ({ isFullScreen }) => {
     const api = useApi();
-    const { workspaces } = useTabsCore();
+    const { workspaces } = useTabsList();
     const { showToast } = useToast();
     const { t } = useI18n();
     const tl = useMemo(() => createTl(t), [t]);
@@ -244,6 +244,8 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
     hasBlockingOverlay,
     glanceOpen = false,
   }) => {
+    const { isFullscreen: htmlFullscreen } = useFullscreenState();
+    const effectiveFullScreen = isFullScreen || htmlFullscreen;
     const allowChromeOverlays = !isFullScreen || fullscreenChromeRevealed;
     const keepFullscreenChromePinned = activePopover !== 'none' || tabContextMenu !== null;
 
@@ -283,13 +285,13 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
         {mouseGesturesEnabled && (
           <div className="fixed inset-0 pointer-events-none z-chromeOverlay">
             <Suspense fallback={null}>
-              <MouseGestureOverlay isFullScreen={isFullScreen} />
+              <MouseGestureOverlay isFullScreen={effectiveFullScreen} />
             </Suspense>
           </div>
         )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}
-        {!isFullScreen && (
+        {!effectiveFullScreen && (
           <StatusBarPill
             hasVisibleWebTab={hasVisibleWebTab}
             hasBlockingOverlay={hasBlockingOverlay}
@@ -297,10 +299,10 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
         )}
 
         {/* Compact Inline Vault Autofill Pill/Banner */}
-        <InlineAutofillRegion isFullScreen={isFullScreen} />
+        <InlineAutofillRegion isFullScreen={effectiveFullScreen} />
 
         {/* Space Auto-Router Ask confirmation card (stacks above ToastContainer offset) */}
-        <SpaceRoutePromptRegion isFullScreen={isFullScreen} />
+        <SpaceRoutePromptRegion isFullScreen={effectiveFullScreen} />
 
         {/* Floating portal container mounted AFTER chrome overlays (DES-02); only ToastContainer stays above */}
         <div id="aether-floating-layer" className="contents" />
@@ -335,7 +337,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
                   </CapabilityGate>
                 )}
                 {showOnboarding && <OnboardingModal />}
-                <UpdateBannerRegion isFullScreen={false} />
+                {!htmlFullscreen && <UpdateBannerRegion isFullScreen={false} />}
               </>
             )}
           </Suspense>

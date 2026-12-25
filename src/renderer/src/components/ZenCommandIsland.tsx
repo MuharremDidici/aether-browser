@@ -23,10 +23,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
+  useModalOverlayState,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useSidebarState,
+  useTabsList,
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -42,24 +46,12 @@ import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 export const ZenCommandIsland: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const {
-    tabs,
-    workspaceTabs,
-    activeTab,
-    activeTabId,
-    activeWorkspace,
-    splitView,
-  } = useTabsCore();
-  const {
-    zenMode,
-    setZenMode,
-    setCommandPaletteOpen,
-    sidebarPanel,
-    setSidebarPanel,
-    activePopover,
-    setActivePopover,
-    registerDismissHandler,
-  } = useOverlayCore();
+  const { tabs, workspaceTabs, activeWorkspace, splitView } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { zenMode } = useModalOverlayState();
+  const { setZenMode, setCommandPaletteOpen, registerDismissHandler } = useOverlayActions();
+  const { sidebarPanel, setSidebarPanel } = useSidebarState();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { showToast } = useToast();
   const { t } = useI18n();
   const translateStatesCtx = useContext(TranslateStatesContext);

@@ -15,7 +15,7 @@ import type {
   VaultSshKeySummary,
 } from '@shared/types';
 import { useI18n } from '../../../i18n';
-import { useApi, useTabsCore } from '../../../store/useBrowserStore';
+import { useApi, useTabsList } from '../../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../../../utils/workspace';
 import { formatRelativeDays } from '../../vault/vaultUtils';
 import { VaultApiSecretsSection } from './VaultApiSecretsSection';
@@ -35,7 +35,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
   onCountsLoaded,
 }) => {
   const api = useApi();
-  const { workspaces, activeWorkspaceId } = useTabsCore();
+  const { workspaces, activeWorkspaceId } = useTabsList();
   const { t } = useI18n();
 
   const initialWorkspaceId = activeWorkspaceId || workspaces[0]?.id || FALLBACK_WORKSPACE;

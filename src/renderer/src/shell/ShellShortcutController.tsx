@@ -8,15 +8,22 @@ import type { SplitLayoutPreset } from '@shared/types';
 import { normalizeBoostConfig } from '../services/aetherClient';
 import {
   SettingsDispatchContext,
+  useActiveTab,
   useApi,
   useBookmarksActions,
   useCapabilities,
+  useFindBarState,
+  useGlanceState,
+  useModalOverlayState,
   useOmniboxOverlayDispatch,
-  useOverlayCore,
+  useOverlayActions,
   usePermissionPrompt,
+  usePopoverState,
   useSettingsCore,
   useSidebarApp,
-  useTabsCore,
+  useSidebarState,
+  useTabsActions,
+  useTabsList,
   useTabsRef,
   useToast,
   useWindowState,
@@ -39,14 +46,9 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
     const { settings } = useSettingsCore();
     const settingsDispatch = useContext(SettingsDispatchContext);
     const { windowState } = useWindowState();
-    const {
-      activeTabId,
-      workspaces,
-      activeWorkspaceId,
-      splitView,
-      toggleReaderMode,
-      openInternalPage,
-    } = useTabsCore();
+    const { activeTabId } = useActiveTab();
+    const { workspaces, activeWorkspaceId, splitView } = useTabsList();
+    const { toggleReaderMode, openInternalPage } = useTabsActions();
     const tabsRef = useTabsRef();
     const { refreshBookmarks } = useBookmarksActions();
     const refreshBookmarksRef = useRef(refreshBookmarks);
@@ -57,28 +59,28 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       setSidebarPanel,
       glassDrawerOpen = false,
       setGlassDrawerOpen,
-      activePopover,
+    } = useSidebarState();
+    const { activePopover, setActivePopover } = usePopoverState();
+    const {
       commandPaletteOpen,
-      findBarOpen,
       clearDataModalOpen,
       zenMode,
-      setZenMode,
       visualSwitcherOpen,
-      setVisualSwitcherOpen,
       qrModalOpen,
       regionCaptureOpen,
       readerContent,
       tabContextMenu,
+    } = useModalOverlayState();
+    const { findBarOpen, setFindBarOpen } = useFindBarState();
+    const {
+      setZenMode,
+      setVisualSwitcherOpen,
       focusOmnibox,
-      setActivePopover,
       setCommandPaletteOpen,
-      setFindBarOpen,
       setClearDataModalOpen,
       closeAllOverlays,
-      glance,
-      openGlance,
-      closeGlance,
-    } = useOverlayCore();
+    } = useOverlayActions();
+    const { glance, openGlance, closeGlance } = useGlanceState();
     const { showToast } = useToast();
     const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
     const { sidebarAppState, closeSidebarApp } = useSidebarApp();

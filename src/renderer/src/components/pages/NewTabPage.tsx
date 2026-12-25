@@ -4,11 +4,13 @@ import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { NtpWidgetConfig } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
   useBookmarks,
-  useOverlayCore,
+  useOverlayActions,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -47,16 +49,10 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { setCommandPaletteOpen, setActivePopover, setSidebarPanel } = useOverlayCore();
-  const {
-    tabs,
-    activeTab,
-    activeTabId,
-    workspaces,
-    activeWorkspaceId,
-    activeWorkspace,
-    openInternalPage,
-  } = useTabsCore();
+  const { setCommandPaletteOpen, setActivePopover, setSidebarPanel } = useOverlayActions();
+  const { tabs, workspaces, activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
   const { bookmarks } = useBookmarks();
   const { t, lang } = useI18n();
 
@@ -397,7 +393,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-chrome-bg"
-          style={{ opacity: settings.highContrast ? 0.9 : 0.86 }}
+          style={{ opacity: settings.highContrast ? 0.9 : 0.88 }}
         />
       )}
 

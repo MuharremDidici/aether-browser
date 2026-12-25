@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { DetectedBrowser, ImportOptions, ImportResult } from '@shared/types';
 import type { VaultStatus } from '@shared/security-types';
-import { useApi, useBookmarks, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useBookmarks, useTabsActions, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { Checkbox } from '../Checkbox';
 import { SectionTitle, SettingCard } from './SettingsPrimitives';
@@ -36,7 +36,7 @@ export const AiAssistantSection: React.FC<{
 
 export const BrowserImporterSection: React.FC = () => {
   const api = useApi();
-  const { openInternalPage } = useTabsCore();
+  const { openInternalPage } = useTabsActions();
   const { showToast } = useToast();
   const { refreshBookmarks } = useBookmarks();
   const { t } = useI18n();

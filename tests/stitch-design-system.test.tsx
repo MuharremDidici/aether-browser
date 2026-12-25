@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TabsCoreTestProvider } from './helpers/tabsCoreTestWrapper';
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
@@ -20,7 +21,6 @@ import {
   BrowserProvider,
   SettingsCoreContext,
   type SettingsCoreContextValue,
-  TabsCoreContext,
   type TabsCoreContextValue,
   useOverlayCore,
 } from '../src/renderer/src/store/useBrowserStore';
@@ -271,12 +271,12 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
         <ApiContext.Provider value={api}>
           <BrowserProvider>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={tabsValue}>
+              <TabsCoreTestProvider value={tabsValue}>
                 <I18nProvider>
                   <OpenTrigger />
                   <CommandPalette />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </BrowserProvider>
         </ApiContext.Provider>
@@ -351,12 +351,12 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       render(
         <BrowserProvider>
           <ApiContext.Provider value={customApi}>
-            <TabsCoreContext.Provider value={tabsValue}>
+            <TabsCoreTestProvider value={tabsValue}>
               <I18nProvider>
                 <OpenSwitcher />
                 <VisualTabSwitcher />
               </I18nProvider>
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -410,12 +410,12 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
         <ApiContext.Provider value={baseApi}>
           <BrowserProvider>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={tabsValue}>
+              <TabsCoreTestProvider value={tabsValue}>
                 <I18nProvider>
                   <PanelSpy />
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </BrowserProvider>
         </ApiContext.Provider>

@@ -35,10 +35,14 @@ import { ProfilesContext, TranslateStatesContext } from '../../store/contexts';
 import { useInstalledPwas } from '../../store/providers/OverlayProviders';
 import { deriveTranslateStatus } from '../../utils/translate';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
+  useModalOverlayState,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
@@ -72,22 +76,22 @@ export const BrowserMenuPopover: React.FC = () => {
   const profilesCtx = useContext(ProfilesContext);
   const translateStatesCtx = useContext(TranslateStatesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
-  const { activeTab, activeTabId, activeWorkspaceId, openInternalPage, toggleReaderMode } =
-    useTabsCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { activeWorkspaceId } = useTabsList();
+  const { openInternalPage, toggleReaderMode } = useTabsActions();
   const installedPwas = useInstalledPwas();
+  const { activePopover, setActivePopover } = usePopoverState();
   const {
-    activePopover,
-    setActivePopover,
     setCommandPaletteOpen,
     setFindBarOpen,
     setClearDataModalOpen,
     setSidebarPanel,
-    zenMode,
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
-  } = useOverlayCore();
+  } = useOverlayActions();
+  const { zenMode } = useModalOverlayState();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);

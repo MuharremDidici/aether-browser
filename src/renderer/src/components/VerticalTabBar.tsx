@@ -3,12 +3,17 @@ import { MoreHorizontal, Search, X } from 'lucide-react';
 import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type { Tab, TabGroup } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
   useCapabilities,
+  useModalOverlayState,
   useOmniboxOverlay,
-  useOverlayCore,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useSidebarState,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../store/useBrowserStore';
 import { startWindowDrag } from '../services/aetherClient';
@@ -52,26 +57,18 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     tabFolders,
     tabStripScope,
     lockedWorkspaceIds,
-    activeTab,
-    activeTabId,
     tabGroups,
     workspaces,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
-    openInternalPage,
-  } = useTabsCore();
-  const {
-    verticalTabsCollapsed,
-    setVerticalTabsCollapsed,
-    activePopover,
-    setActivePopover,
-    tabContextMenu,
-    setTabContextMenu,
-    focusOmnibox,
-    closeAllOverlays,
-    invalidateCutouts,
-  } = useOverlayCore();
+  } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
+  const { verticalTabsCollapsed, setVerticalTabsCollapsed } = useSidebarState();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { tabContextMenu } = useModalOverlayState();
+  const { setTabContextMenu, focusOmnibox, closeAllOverlays, invalidateCutouts } = useOverlayActions();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const selectedTabIds = useSelectedTabIds();
   const { showToast } = useToast();

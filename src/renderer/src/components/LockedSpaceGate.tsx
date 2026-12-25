@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Fingerprint, Lock, Settings, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { Workspace } from '@shared/types';
-import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useSidebarState, useTabsList, useToast } from '../store/useBrowserStore';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
@@ -19,8 +19,8 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   onUnlocked,
 }) => {
   const api = useApi();
-  const { activeWorkspace, workspaces, lockedWorkspaceIds } = useTabsCore();
-  const { sidebarPanel, setSidebarPanel } = useOverlayCore();
+  const { activeWorkspace, workspaces, lockedWorkspaceIds } = useTabsList();
+  const { sidebarPanel, setSidebarPanel } = useSidebarState();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [unlocking, setUnlocking] = useState(false);

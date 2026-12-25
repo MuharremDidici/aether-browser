@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark as BookmarkIcon, Download, FolderPlus, Plus, Upload } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
 import * as sharedConstants from '@shared/constants';
-import { useApi, useBookmarks, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useBookmarks, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { openUrlInBrowser } from '../../utils/navigation';
 import { useVirtualList } from '../../hooks/useVirtualList';
@@ -49,7 +49,7 @@ function saveCustomFolders(list: string[]): void {
 
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
-  const { activeTabId } = useTabsCore();
+  const { activeTabId } = useActiveTab();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { showToast } = useToast();
   const { t } = useI18n();

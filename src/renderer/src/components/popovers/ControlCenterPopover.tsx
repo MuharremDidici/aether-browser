@@ -21,13 +21,17 @@ import {
 import { isSplitViewShowingForTab } from '../../utils/splitView';
 import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
   useAutofillOverlay,
   useMetrics,
-  useOverlayCore,
+  useModalOverlayState,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
   useShieldStats,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
@@ -55,19 +59,12 @@ export const ControlCenterPopover: React.FC = () => {
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const { tunnelStatus, quickToggleTunnel } = useTunnel();
-  const {
-    activeTab,
-    splitView,
-    toggleReaderMode,
-    openInternalPage,
-  } = useTabsCore();
-  const {
-    activePopover,
-    setActivePopover,
-    readerContent,
-    zenMode,
-    setZenMode,
-  } = useOverlayCore();
+  const { activeTab } = useActiveTab();
+  const { splitView } = useTabsList();
+  const { toggleReaderMode, openInternalPage } = useTabsActions();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { readerContent, zenMode } = useModalOverlayState();
+  const { setZenMode } = useOverlayActions();
   const { autofillState, passwordPrompt } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();

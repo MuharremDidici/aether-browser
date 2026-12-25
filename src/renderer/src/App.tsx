@@ -2,12 +2,18 @@ import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import type { ChromeLayoutInsets, SplitPaneSlot } from '@shared/types';
 import {
   BrowserProvider,
+  useActiveTab,
   useApi,
+  useFindBarState,
+  useGlanceState,
+  useModalOverlayState,
   useOmniboxOverlayDispatch,
-  useOverlayCore,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
   useSidebarApp,
-  useTabsCore,
+  useSidebarState,
+  useTabsList,
   useWindowState,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
@@ -52,21 +58,22 @@ const BrowserShell: React.FC = () => {
   const { sidebarAppState } = useSidebarApp();
   const {
     tabs,
-    activeTab,
     activeWorkspace,
     activeWorkspaceId,
     lockedWorkspaceIds = [],
     splitView,
-  } = useTabsCore();
+  } = useTabsList();
+  const { activeTab } = useActiveTab();
   const omniboxDispatch = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
     verticalTabsCollapsed,
     glassDrawerOpen = false,
     setGlassDrawerOpen,
-    activePopover,
+  } = useSidebarState();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const {
     commandPaletteOpen,
-    findBarOpen,
     clearDataModalOpen,
     zenMode,
     visualSwitcherOpen,
@@ -75,16 +82,17 @@ const BrowserShell: React.FC = () => {
     readerContent,
     tabContextMenu,
     hasOverlay,
-    glance,
-    setActivePopover,
+  } = useModalOverlayState();
+  const { findBarOpen, setFindBarOpen } = useFindBarState();
+  const { glance } = useGlanceState();
+  const {
     setCommandPaletteOpen,
-    setFindBarOpen,
     setClearDataModalOpen,
     setVisualSwitcherOpen,
     setQrModalOpen,
     setRegionCaptureOpen,
     setTabContextMenu,
-  } = useOverlayCore();
+  } = useOverlayActions();
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);

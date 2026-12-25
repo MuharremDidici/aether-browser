@@ -11,7 +11,7 @@ function useOptionalCloseLabel(): string {
 
 const INERT_DEPTH_ATTR = 'data-aether-inert-depth';
 
-function markBackgroundInert(activeNode: HTMLElement): () => void {
+export function markBackgroundInert(activeNode: HTMLElement): () => void {
   const marked: HTMLElement[] = [];
   let cursor: HTMLElement | null = activeNode;
   while (cursor && cursor !== document.body && cursor.parentElement) {
@@ -90,13 +90,6 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
-  useFocusTrap(isOpen, dialogRef, {
-    onEscape: closeDisabled ? undefined : onClose,
-    escapeDisabled: closeDisabled,
-    initialFocusRef,
-    autoFocus,
-  });
-
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
@@ -108,6 +101,13 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     };
   }, [isOpen]);
+
+  useFocusTrap(isOpen, dialogRef, {
+    onEscape: closeDisabled ? undefined : onClose,
+    escapeDisabled: closeDisabled,
+    initialFocusRef,
+    autoFocus,
+  });
 
   if (!isOpen) return null;
 
@@ -128,7 +128,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         tabIndex={-1}
         role={role}
         aria-modal="true"
-        aria-label={ariaLabel}
+        aria-label={title !== undefined ? undefined : ariaLabel}
         aria-labelledby={title !== undefined ? titleId : undefined}
         data-aether-cutout="true"
         data-cutout-interactive="true"

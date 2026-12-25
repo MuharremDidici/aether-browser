@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Shield, ShieldOff } from 'lucide-react';
 import {
+  useActiveTab,
   useApi,
   useBookmarks,
   useBoosts,
   useOmniboxOverlay,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
   useSiteSecurity,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
   useTranslateStates,
 } from '../store/useBrowserStore';
@@ -46,19 +48,13 @@ export const Omnibox: React.FC<{
   const api = useApi();
   const { settings } = useSettingsCore();
   const { boosts } = useBoosts();
-  const {
-    tabs,
-    activeTab,
-    activeTabId,
-    workspaces,
-    activeWorkspaceId,
-    activeWorkspace,
-    toggleReaderMode,
-  } = useTabsCore();
+  const { tabs, workspaces, activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { toggleReaderMode } = useTabsActions();
   const { activeSiteSecurity } = useSiteSecurity();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { translateStates } = useTranslateStates();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { omniboxDropdownOpen, setOmniboxDropdownOpen, omniboxFocusTrigger } =
     useOmniboxOverlay();
   const { showToast } = useToast();

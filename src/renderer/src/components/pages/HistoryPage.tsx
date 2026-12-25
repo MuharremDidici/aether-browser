@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Clock, Copy, ExternalLink, FilterX, Globe, Lock, Search, Trash2, X } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
-  useTabsCore,
+  useModalOverlayState,
+  useOverlayActions,
+  useTabsList,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -25,8 +27,10 @@ type HistoryVirtualRow =
 
 export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
-  const { activeTab, activeTabId, workspaces, activeWorkspaceId, activeWorkspace } = useTabsCore();
-  const { clearDataModalOpen, setClearDataModalOpen } = useOverlayCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { workspaces, activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { clearDataModalOpen } = useModalOverlayState();
+  const { setClearDataModalOpen } = useOverlayActions();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
@@ -463,7 +467,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('history.searchPlaceholder')}
             aria-label={t('history.searchPlaceholder')}
-            className="flex-1 min-w-0 bg-transparent text-body outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body focus-visible:outline-none placeholder:text-chrome-muted"
           />
           {search && (
             <button

@@ -505,6 +505,13 @@ describe('v4.6.0 10/10 Behavioral Regressions', () => {
                   findBarOpen: false,
                   setFindBarOpen: () => {},
                   closeAllOverlays: () => {},
+                  glance: {
+                    open: false,
+                    url: null,
+                    title: null,
+                    sourceTabId: null,
+                    loading: false,
+                  },
                 } as unknown as React.ContextType<typeof OverlayCoreContext>}
               >
                 <ToastActionsContext.Provider value={{ showToast: () => {}, dismissToast: () => {} }}>

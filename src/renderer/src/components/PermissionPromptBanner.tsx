@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PermissionDecision, PermissionType } from '@shared/security-types';
-import { useOverlayCore, usePermissionPrompt } from '../store/useBrowserStore';
+import { usePermissionPrompt, usePopoverState } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Checkbox } from './Checkbox';
 
@@ -60,7 +60,7 @@ function getPermissionMeta(
 
 export const PermissionPromptBanner: React.FC = () => {
   const { currentPrompt, pendingCount, respondPermissionPrompt } = usePermissionPrompt();
-  const { activePopover } = useOverlayCore();
+  const { activePopover } = usePopoverState();
   const { t } = useI18n();
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -1,12 +1,12 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Shield, X } from 'lucide-react';
-import { useOverlayCore, useToast, useToastList, type ToastTone } from '../store/useBrowserStore';
+import { type ToastTone, useSidebarState, useToast, useToastList } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const ToastContainer: React.FC = React.memo(() => {
   const { toasts } = useToastList();
   const { dismissToast } = useToast();
-  const { sidebarPanel } = useOverlayCore();
+  const { sidebarPanel } = useSidebarState();
   const { t } = useI18n();
 
   const renderIcon = (tone: ToastTone) => {

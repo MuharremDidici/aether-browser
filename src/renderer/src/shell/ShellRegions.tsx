@@ -1,14 +1,16 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { CheckpointChallenge } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
   useAppUpdate,
   useAutofillOverlay,
   useCapabilities,
-  useOverlayCore,
   usePermissionPrompt,
+  usePopoverState,
+  useSidebarState,
   useStatusBar,
-  useTabsCore,
+  useTabsList,
   useToast,
   useTunnel,
   useVaultAutofill,
@@ -53,7 +55,7 @@ StatusBarPill.displayName = 'StatusBarPill';
 export const TorConnectReloader: React.FC = React.memo(() => {
   const api = useApi();
   const { tunnelStatus } = useTunnel();
-  const { activeTab } = useTabsCore();
+  const { activeTab } = useActiveTab();
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const prevTunnelStateRef = useRef(tunnelStatus.state);
@@ -182,8 +184,9 @@ InlineAutofillRegion.displayName = 'InlineAutofillRegion';
 export const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.memo(
   ({ isFullScreen }) => {
     const api = useApi();
-    const { activeTab } = useTabsCore();
-    const { activePopover, sidebarPanel, glassDrawerOpen = false } = useOverlayCore();
+    const { activeTab } = useActiveTab();
+    const { activePopover } = usePopoverState();
+    const { sidebarPanel, glassDrawerOpen = false } = useSidebarState();
     const prevTelemetryActiveRef = useRef(false);
     const isPerfOpen =
       Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
@@ -207,7 +210,8 @@ PerfTelemetryWatcher.displayName = 'PerfTelemetryWatcher';
 export const ShellBannersRegion: React.FC<{ edgeToEdge: boolean }> = React.memo(
   ({ edgeToEdge }) => {
     const api = useApi();
-    const { tabs, activeTab, uncleanShutdown, bootstrapError } = useTabsCore();
+    const { tabs, uncleanShutdown, bootstrapError } = useTabsList();
+    const { activeTab } = useActiveTab();
     const [unresponsiveTabIds, setUnresponsiveTabIds] = useState<string[]>([]);
 
     useEffect(() => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { AiChatMessage, AiImageAttachment, Tab, Workspace } from '@shared/types';
 import { isInternalUrl } from '../../../utils/format';
@@ -74,13 +74,9 @@ export function useAiStreams({
   t,
 }: UseAiStreamsOptions) {
   const apiRef = useRef(api);
-  apiRef.current = api;
   const tRef = useRef(t);
-  tRef.current = t;
   const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
   const sessionKeyRef = useRef(sessionKey);
-  sessionKeyRef.current = sessionKey;
   const mountedRef = useRef(true);
   const normalHydratedRef = useRef(!isPrivateMode);
   const hasPersistedOnceRef = useRef(false);
@@ -89,7 +85,13 @@ export function useAiStreams({
     isPrivateMode ? [] : loadSavedMessages()
   );
   const normalMessagesRef = useRef<PanelChatMessage[]>(normalMessages);
-  normalMessagesRef.current = normalMessages;
+  useLayoutEffect(() => {
+    apiRef.current = api;
+    tRef.current = t;
+    showToastRef.current = showToast;
+    sessionKeyRef.current = sessionKey;
+    normalMessagesRef.current = normalMessages;
+  }, [api, t, showToast, sessionKey, normalMessages]);
   const [privateChats, setPrivateChats] = useState<Record<string, PanelChatMessage[]>>({});
   const [loadingBySession, setLoadingBySession] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);

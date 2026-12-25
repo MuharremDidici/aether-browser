@@ -19,10 +19,13 @@ import {
 import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
 import type { TabGroupColor } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
   useBookmarks,
-  useOverlayCore,
-  useTabsCore,
+  useModalOverlayState,
+  useOverlayActions,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -43,15 +46,16 @@ export const TabContextMenu: React.FC = () => {
   const {
     tabs,
     workspaceTabs,
-    activeTabId,
     tabGroups,
     tabFolders = [],
     workspaces,
     activeWorkspaceId,
-    closeTabsToRight,
-  } = useTabsCore();
+  } = useTabsList();
+  const { activeTabId } = useActiveTab();
+  const { closeTabsToRight } = useTabsActions();
   const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { tabContextMenu, setTabContextMenu, registerDismissHandler } = useOverlayCore();
+  const { tabContextMenu } = useModalOverlayState();
+  const { setTabContextMenu, registerDismissHandler } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const selectedTabIds = useSelectedTabIds();

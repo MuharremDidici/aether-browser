@@ -93,7 +93,7 @@ const INITIAL_ROUTING_DRAFT: WorkspaceRoutingDraft = {
   testResult: null,
 };
 
-export const INITIAL_WORKSPACE_POPOVER_STATE: WorkspacePopoverState = {
+const INITIAL_WORKSPACE_POPOVER_STATE: WorkspacePopoverState = {
   tabMode: 'workspaces',
   creating: false,
   // Defaults open so workspace policy, routing, and biometric controls remain directly accessible (incl. existing tests) while still collapsible.

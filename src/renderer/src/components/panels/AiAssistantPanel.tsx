@@ -3,10 +3,12 @@ import { Database, EyeOff } from 'lucide-react';
 import type { AiImageAttachment, AiPosture, PilotRunState } from '@shared/types';
 import {
   isCapabilityEnabled,
+  useActiveTab,
   useApi,
   useCapabilities,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../../store/useBrowserStore';
 import { createTl, useI18n } from '../../i18n';
@@ -50,8 +52,9 @@ const AiAssistantPanelInner: React.FC = () => {
   const { settings } = useSettingsCore();
   const capabilities = useCapabilities();
   const { showToast } = useToast();
-  const { tabs, workspaces, activeTab, activeTabId, activeWorkspace, workspaceTabs, openInternalPage } =
-    useTabsCore();
+  const { tabs, workspaces, activeWorkspace, workspaceTabs } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
   const { t, lang } = useI18n();
   const tl = useMemo(() => createTl(t), [t]);
 

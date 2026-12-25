@@ -10,12 +10,6 @@ export default defineConfig({
     environment: 'node',
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     exclude: ['node_modules', 'out', 'dist'],
-    coverage: {
-      provider: 'v8',
-      reporter: ['text', 'lcov', 'json-summary'],
-      reportsDirectory: 'coverage',
-      include: ['src/renderer/src/**/*.{ts,tsx}', 'src/shared/**/*.ts'],
-      exclude: ['src/shared/generatedTokens.ts', '**/*.d.ts'],
-    },
+    // Optional coverage requires installing @vitest/coverage-v8 in devDependencies.
   },
 });

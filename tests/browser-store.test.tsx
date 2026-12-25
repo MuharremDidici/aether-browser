@@ -469,7 +469,16 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     const shellBody = appSrc.slice(shellStart);
     expect(shellBody).toContain('useApi()');
     expect(shellBody).toContain('useSettingsCore()');
-    expect(shellBody).toContain('useOverlayCore()');
+    expect(shellBody).toContain('usePopoverState()');
+    expect(shellBody).toContain('useSidebarState()');
+    expect(shellBody).toContain('useFindBarState()');
+    expect(shellBody).toContain('useGlanceState()');
+    expect(shellBody).toContain('useModalOverlayState()');
+    expect(shellBody).toContain('useOverlayActions()');
+    expect(shellBody).toContain('useTabsList()');
+    expect(shellBody).toContain('useActiveTab()');
+    expect(shellBody).not.toContain('useOverlayCore()');
+    expect(shellBody).not.toContain('useTabsCore()');
     expect(shellBody).not.toContain('useTunnel()');
     expect(shellBody).not.toContain('useAppUpdate()');
     expect(shellBody).not.toContain('useOverlay()');

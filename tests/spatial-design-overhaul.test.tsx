@@ -55,7 +55,6 @@ describe('Aether Spatial Studio Design Overhaul', () => {
       'zen.quickSearch',
       'zen.pinIsland',
       'zen.unpinIsland',
-      'newtab.jumpBackIn',
       'switcher.allWorkspaces',
       'switcher.audibleOnly',
       'switcher.sleepingOnly',
