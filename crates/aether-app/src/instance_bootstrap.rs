@@ -24,10 +24,14 @@ pub fn single_instance_pipe_name() -> String {
 }
 
 pub fn single_instance_pipe_name_for_data_dir(custom_data_dir: Option<&Path>) -> String {
-    let raw_user = std::env::var("USERNAME")
+    #[cfg(target_os = "windows")]
+    let raw_identity = crate::mcp_bridge::current_user_sid_string()
+        .unwrap_or_else(|| "unknown-sid".to_string());
+    #[cfg(not(target_os = "windows"))]
+    let raw_identity = std::env::var("UID")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "default".to_string());
-    let sanitized: String = raw_user
+    let sanitized: String = raw_identity
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -36,7 +40,7 @@ pub fn single_instance_pipe_name_for_data_dir(custom_data_dir: Option<&Path>) ->
                 '_'
             }
         })
-        .take(48)
+        .take(64)
         .collect();
     let suffix = if sanitized.is_empty() {
         "default"
@@ -164,114 +168,6 @@ pub fn sanitize_single_instance_urls(raw_urls: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
-struct CurrentUserPipeSecurity {
-    _user_buf: Vec<u8>,
-    _acl_buf: Vec<u8>,
-    sd: windows::Win32::Security::SECURITY_DESCRIPTOR,
-    sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
-}
-
-#[cfg(target_os = "windows")]
-fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{
-        AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
-        InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser, ACCESS_ALLOWED_ACE,
-        ACL, ACL_REVISION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
-    };
-    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
-    use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    // SAFETY: Queries the current process token SID and constructs an ACL/SECURITY_DESCRIPTOR
-    // backed by heap buffers owned by the returned `CurrentUserPipeSecurity`.
-    unsafe {
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return None;
-        }
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return None;
-        }
-        let mut user_buf = vec![0u8; needed as usize];
-        if GetTokenInformation(
-            token,
-            TokenUser,
-            Some(user_buf.as_mut_ptr().cast()),
-            needed,
-            &mut needed,
-        )
-        .is_err()
-        {
-            let _ = CloseHandle(token);
-            return None;
-        }
-        let _ = CloseHandle(token);
-
-        let token_user = &*(user_buf.as_ptr().cast::<TOKEN_USER>());
-        let user_sid: PSID = token_user.User.Sid;
-        let sid_len = GetLengthSid(user_sid) as usize;
-        if sid_len == 0 {
-            return None;
-        }
-
-        let acl_size = (std::mem::size_of::<ACL>() + std::mem::size_of::<ACCESS_ALLOWED_ACE>()
-            - std::mem::size_of::<u32>()
-            + sid_len
-            + 3)
-            & !3usize;
-        let mut acl_buf = vec![0u8; acl_size];
-        let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
-        if InitializeAcl(acl_ptr, acl_size as u32, ACL_REVISION).is_err() {
-            return None;
-        }
-        if AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS.0, user_sid).is_err() {
-            return None;
-        }
-
-        let mut sd = SECURITY_DESCRIPTOR::default();
-        if InitializeSecurityDescriptor(
-            windows::Win32::Security::PSECURITY_DESCRIPTOR(
-                (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
-            ),
-            SECURITY_DESCRIPTOR_REVISION,
-        )
-        .is_err()
-        {
-            return None;
-        }
-        if SetSecurityDescriptorDacl(
-            windows::Win32::Security::PSECURITY_DESCRIPTOR(
-                (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
-            ),
-            true,
-            Some(acl_ptr),
-            false,
-        )
-        .is_err()
-        {
-            return None;
-        }
-
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
-            bInheritHandle: false.into(),
-        };
-
-        Some(CurrentUserPipeSecurity {
-            _user_buf: user_buf,
-            _acl_buf: acl_buf,
-            sd,
-            sa,
-        })
-    }
-}
-
-#[cfg(target_os = "windows")]
 pub fn start_single_instance_pipe_server(
     proxy: EventLoopProxy<UserEvent>,
     custom_data_dir: Option<&Path>,
@@ -303,15 +199,22 @@ pub fn start_single_instance_pipe_server(
                 return;
             };
             let pipe_h = HSTRING::from(&pipe_name);
-            let mut pipe_sec = build_current_user_only_pipe_security();
-            if let Some(ref mut sec) = pipe_sec {
-                // Ensure sa.lpSecurityDescriptor points to the moved `sd` field on stack.
-                sec.sa.lpSecurityDescriptor =
-                    (&mut sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
-            }
-            let sa_ptr = pipe_sec
-                .as_ref()
-                .map(|s| &s.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
+            let Some(mut pipe_sec) = crate::mcp_bridge::build_current_user_only_pipe_security()
+            else {
+                // Fail closed: never create the single-instance pipe without a current-user DACL.
+                eprintln!(
+                    "[aether-instance] refusing to create single-instance pipe without current-user DACL"
+                );
+                // SAFETY: Closes the event handle created above before exiting.
+                unsafe {
+                    let _ = CloseHandle(event);
+                }
+                return;
+            };
+            // Ensure sa.lpSecurityDescriptor points to the moved `sd` field on stack.
+            pipe_sec.sa.lpSecurityDescriptor =
+                (&mut pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
+            let sa_ptr = Some(&pipe_sec.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
 
             // SAFETY: `pipe_h` is null-terminated UTF-16 and `sa_ptr` points to live `pipe_sec` security attributes.
             let h = unsafe {

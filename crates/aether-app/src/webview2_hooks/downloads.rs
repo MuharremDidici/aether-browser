@@ -45,6 +45,17 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
     ".scf",
     ".svg",
     ".sh",
+    ".appref-ms",
+    ".diagcab",
+    ".settingcontent-ms",
+    ".library-ms",
+    ".searchconnector-ms",
+    ".sct",
+    ".docm",
+    ".xlsm",
+    ".pptm",
+    ".py",
+    ".pyw",
 ];
 
 /// Validates that a download URL uses a safe web-origin or in-memory scheme

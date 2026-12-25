@@ -594,17 +594,42 @@ fn verify_open_staged_binary(
     Ok(true)
 }
 
+pub(crate) fn normalize_cert_thumbprint(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .trim()
+        .chars()
+        .filter(|&c| c != ':' && !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn compare_signer_thumbprints(staged_hex: &str, expected_hex: &str) -> bool {
+    let (Some(a), Some(b)) = (
+        normalize_cert_thumbprint(staged_hex),
+        normalize_cert_thumbprint(expected_hex),
+    ) else {
+        return false;
+    };
+    aether_core::sync::constant_time_eq(a.as_bytes(), b.as_bytes())
+}
+
 #[cfg(target_os = "windows")]
-pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
+pub fn verify_authenticode_signature_and_thumbprint(path: &Path) -> Result<String, String> {
     use crate::limiter::to_wide_os;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
 
     const WTD_UI_NONE: u32 = 2;
-    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_REVOKE_WHOLECHAIN: u32 = 1;
     const WTD_CHOICE_FILE: u32 = 1;
     const WTD_STATEACTION_VERIFY: u32 = 1;
     const WTD_STATEACTION_CLOSE: u32 = 2;
+    const CERT_SHA256_HASH_PROP_ID: u32 = 107;
     const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
 
     #[repr(C)]
@@ -640,6 +665,12 @@ pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
         p_signature_settings: *mut c_void,
     }
 
+    #[repr(C)]
+    struct CryptProviderCert {
+        cb_struct: u32,
+        p_cert: *const c_void,
+    }
+
     #[link(name = "wintrust")]
     extern "system" {
         fn WinVerifyTrust(
@@ -647,10 +678,50 @@ pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
             pg_action_id: *mut Guid,
             p_wvt_data: *mut WinTrustData,
         ) -> i32;
+        fn WTHelperProvDataFromStateData(h_state_data: *mut c_void) -> *mut c_void;
+        fn WTHelperGetProvSignerFromChain(
+            p_prov_data: *mut c_void,
+            idx_signer: u32,
+            f_counter_signer: i32,
+            idx_counter_signer: u32,
+        ) -> *mut c_void;
+        fn WTHelperGetProvCertFromChain(
+            p_sgnr: *mut c_void,
+            idx_cert: u32,
+        ) -> *const CryptProviderCert;
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CertGetCertificateContextProperty(
+            p_cert_context: *const c_void,
+            dw_prop_id: u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    struct WinTrustStateGuard {
+        action_guid: Guid,
+        trust_data: WinTrustData,
+    }
+
+    impl Drop for WinTrustStateGuard {
+        fn drop(&mut self) {
+            self.trust_data.dw_state_action = WTD_STATEACTION_CLOSE;
+            // SAFETY: Closes the WinTrust state handle created by `WTD_STATEACTION_VERIFY`.
+            unsafe {
+                let _ = WinVerifyTrust(
+                    INVALID_HANDLE_VALUE,
+                    &mut self.action_guid,
+                    &mut self.trust_data,
+                );
+            }
+        }
     }
 
     // WINTRUST_ACTION_GENERIC_VERIFY_V2 {00AAC56B-CD44-11d0-8CC2-00C04FC295EE}
-    let mut action_guid = Guid {
+    let action_guid = Guid {
         data1: 0x00AA_C56B,
         data2: 0xCD44,
         data3: 0x11D0,
@@ -664,12 +735,12 @@ pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
         h_file: null_mut(),
         pg_known_subject: null(),
     };
-    let mut trust_data = WinTrustData {
+    let trust_data = WinTrustData {
         cb_struct: std::mem::size_of::<WinTrustData>() as u32,
         p_policy_callback_data: null_mut(),
         p_sip_client_data: null_mut(),
         dw_ui_choice: WTD_UI_NONE,
-        fdw_revocation_checks: WTD_REVOKE_NONE,
+        fdw_revocation_checks: WTD_REVOKE_WHOLECHAIN,
         dw_union_choice: WTD_CHOICE_FILE,
         p_file: &mut file_info,
         dw_state_action: WTD_STATEACTION_VERIFY,
@@ -680,27 +751,91 @@ pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
         p_signature_settings: null_mut(),
     };
 
-    // SAFETY: `action_guid` and `trust_data` are valid `#[repr(C)]` WinTrust structs whose nested
-    // `file_info` and UTF-16 path pointer stay live for both synchronous `WinVerifyTrust` calls.
-    let status = unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data) };
-    trust_data.dw_state_action = WTD_STATEACTION_CLOSE;
-    // SAFETY: Releases the WinTrust state handle created by the `WTD_STATEACTION_VERIFY` call above.
-    unsafe {
-        let _ = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data);
-    }
+    let mut guard = WinTrustStateGuard {
+        action_guid,
+        trust_data,
+    };
 
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "Authenticode signature verification failed (WinVerifyTrust 0x{:08X})",
-            status as u32
-        ))
+    // SAFETY: `action_guid`, `trust_data`, `file_info`, and `wide_path` remain live for the
+    // synchronous `WinVerifyTrust` call and subsequent state-data helper queries before `guard` drops.
+    unsafe {
+        let status = WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &mut guard.action_guid,
+            &mut guard.trust_data,
+        );
+        if status != 0 {
+            return Err(format!(
+                "Authenticode signature verification failed (WinVerifyTrust 0x{:08X})",
+                status as u32
+            ));
+        }
+        let prov_data = WTHelperProvDataFromStateData(guard.trust_data.h_wvt_state_data);
+        if prov_data.is_null() {
+            return Err("Authenticode signer chain state data is missing".into());
+        }
+        let signer = WTHelperGetProvSignerFromChain(prov_data, 0, 0, 0);
+        if signer.is_null() {
+            return Err("Authenticode primary signer info is missing".into());
+        }
+        let prov_cert = WTHelperGetProvCertFromChain(signer, 0);
+        if prov_cert.is_null() || (*prov_cert).p_cert.is_null() {
+            return Err("Authenticode leaf signer certificate is missing".into());
+        }
+        let mut hash = [0u8; 32];
+        let mut hash_len = hash.len() as u32;
+        let ok = CertGetCertificateContextProperty(
+            (*prov_cert).p_cert,
+            CERT_SHA256_HASH_PROP_ID,
+            hash.as_mut_ptr().cast(),
+            &mut hash_len,
+        );
+        if ok == 0 || hash_len != 32 {
+            return Err("Failed extracting SHA-256 thumbprint from Authenticode signer cert".into());
+        }
+        Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
+    verify_authenticode_signature_and_thumbprint(path).map(|_| ())
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_matching_signer(
+    staged: &Path,
+    reference_exe: &Path,
+) -> Result<(), String> {
+    let staged_fp = verify_authenticode_signature_and_thumbprint(staged)?;
+    if let Some(pinned_raw) = option_env!("AETHER_RELEASE_CERT_THUMBPRINT") {
+        let trimmed = pinned_raw.trim();
+        if !trimmed.is_empty() && !compare_signer_thumbprints(&staged_fp, trimmed) {
+            return Err(
+                "Staged update signer certificate does not match pinned release thumbprint".into(),
+            );
+        }
+    }
+    let ref_fp = verify_authenticode_signature_and_thumbprint(reference_exe)?;
+    if !compare_signer_thumbprints(&staged_fp, &ref_fp) {
+        return Err(
+            "Staged update Authenticode signer certificate does not match current executable"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn verify_authenticode_signature(_path: &Path) -> Result<(), String> {
+    Err("Authenticode verification is only supported on Windows".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_authenticode_matching_signer(
+    _staged: &Path,
+    _reference_exe: &Path,
+) -> Result<(), String> {
     Err("Authenticode verification is only supported on Windows".into())
 }
 
@@ -928,7 +1063,7 @@ where
 
 /// Fetches and verifies optional `SHA256SUMS.txt.sig` via `verifier` when `public_key` is
 /// configured (non-zero). Skips signature fetch entirely when `public_key` is all zeros.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn verify_optional_sha256_sums_signature_with<F>(
     sha256_url: &str,
     sums_bytes: &[u8],
@@ -964,7 +1099,68 @@ fn fetch_detached_sha256_sig(sig_url: &str, ua: &str) -> Result<Vec<u8>, String>
     Ok(sig_bytes)
 }
 
-fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result<String, String> {
+fn sums_sidecar_paths(staged_exe: &Path) -> (PathBuf, PathBuf) {
+    let base = staged_exe.to_string_lossy();
+    (
+        PathBuf::from(format!("{base}.SHA256SUMS.txt")),
+        PathBuf::from(format!("{base}.SHA256SUMS.txt.sig")),
+    )
+}
+
+fn sums_manifest_contains_hash(sums_text: &str, expected_sha256: &str) -> bool {
+    let target = expected_sha256.trim().to_ascii_lowercase();
+    if target.len() != 64 || !target.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    sums_text.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash) = parts.next() else {
+            return false;
+        };
+        hash.eq_ignore_ascii_case(&target)
+    })
+}
+
+pub(crate) fn verify_signed_sums_sidecar(
+    sums_bytes: &[u8],
+    sig_bytes: &[u8],
+    expected_sha256: &str,
+    public_key: &[u8; 32],
+    require_signing: bool,
+) -> Result<(), String> {
+    if !has_configured_release_signing_key(public_key) {
+        if require_signing {
+            return Err(
+                "Release signing is required for this build, but no Ed25519 public key is configured"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    verify_sha256_sums_detached_sig(sums_bytes, sig_bytes, public_key)?;
+    let text = std::str::from_utf8(sums_bytes)
+        .map_err(|_| "SHA256SUMS.txt sidecar is not valid UTF-8".to_string())?;
+    if !sums_manifest_contains_hash(text, expected_sha256) {
+        return Err("Signed SHA256SUMS.txt does not authorize the staged binary SHA-256".into());
+    }
+    Ok(())
+}
+
+struct FetchedSha256Sums {
+    expected_sha: String,
+    sums_bytes: Vec<u8>,
+    sig_bytes: Option<Vec<u8>>,
+}
+
+fn fetch_expected_sha256_with_sidecar(
+    sha256_url: &str,
+    asset_name: &str,
+    ua: &str,
+) -> Result<FetchedSha256Sums, String> {
     if !is_allowed_release_url(sha256_url) {
         return Err("Blocked untrusted SHA256SUMS URL".into());
     }
@@ -985,16 +1181,26 @@ fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result
                 {
                     Ok(_) => {
                         let signing_pubkey = active_release_signing_public_key();
+                        let mut captured_sig: Option<Vec<u8>> = None;
                         verify_sha256_sums_signature_with_policy(
                             sha256_url,
                             body.as_bytes(),
                             &signing_pubkey,
                             is_release_signing_required(),
                             &Ed25519ReleaseVerifier,
-                            |sig_url| fetch_detached_sha256_sig(sig_url, ua),
+                            |sig_url| {
+                                let sig = fetch_detached_sha256_sig(sig_url, ua)?;
+                                captured_sig = Some(sig.clone());
+                                Ok(sig)
+                            },
                         )?;
-                        return parse_sha256_sums(&body, asset_name).ok_or_else(|| {
+                        let expected_sha = parse_sha256_sums(&body, asset_name).ok_or_else(|| {
                             format!("SHA256SUMS.txt does not contain checksum for {asset_name}")
+                        })?;
+                        return Ok(FetchedSha256Sums {
+                            expected_sha,
+                            sums_bytes: body.into_bytes(),
+                            sig_bytes: captured_sig,
                         });
                     }
                     Err(e) => {
@@ -1081,11 +1287,16 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     let strict_signature = strict_signature || signing_required;
 
     let ua = format!("AetherBrowser/{}", state.current_version);
+    let mut fetched_sidecar: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
     let expected_sha = resolve_expected_sha256_with(
         state.sha256_url.as_deref(),
         asset_name,
         strict_signature,
-        |url, name| fetch_expected_sha256(url, name, &ua),
+        |url, name| {
+            let fetched = fetch_expected_sha256_with_sidecar(url, name, &ua)?;
+            fetched_sidecar = Some((fetched.sums_bytes, fetched.sig_bytes));
+            Ok(fetched.expected_sha)
+        },
     )?;
 
     let dir = updates_dir(data_dir);
@@ -1188,6 +1399,15 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     }
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Failed finalizing staged update binary: {e}"))?;
+    if let Some((sums_bytes, sig_bytes_opt)) = fetched_sidecar {
+        let (sums_path, sig_path) = sums_sidecar_paths(&final_path);
+        let _ = fs::write(&sums_path, &sums_bytes);
+        if let Some(sig_bytes) = sig_bytes_opt {
+            let _ = fs::write(&sig_path, &sig_bytes);
+        } else {
+            let _ = fs::remove_file(&sig_path);
+        }
+    }
 
     let actual_sha = match expected_sha
         .as_deref()
@@ -1503,6 +1723,7 @@ pub fn resolve_system_explorer_exe() -> PathBuf {
 }
 
 /// Replaces `args.target_exe` with `args.staged_exe` after post-elevation SHA-256 verification.
+#[cfg(test)]
 pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), String> {
     let sha_trimmed = args.sha256.trim();
     if sha_trimmed.len() != 64 || !sha_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1700,7 +1921,82 @@ fn resolve_apply_update_data_dir(elevated: bool, arg_data_dir: Option<&Path>) ->
 }
 
 #[cfg(target_os = "windows")]
+struct ProtectedStagingGuard {
+    path: PathBuf,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ProtectedStagingGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn replace_target_from_open_verified_file(
+    target_exe: &Path,
+    verified_file: &mut File,
+    staged_exe: &Path,
+    elevated: bool,
+) -> Result<(), String> {
+    verified_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Failed rewinding verified staging file: {e}"))?;
+
+    let old_path = PathBuf::from(format!("{}.old", target_exe.to_string_lossy()));
+    let _ = fs::remove_file(&old_path);
+
+    let mut moved_old = false;
+    for _ in 0..15 {
+        if fs::rename(target_exe, &old_path).is_ok() {
+            moved_old = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    if !moved_old {
+        return Err("Timed out waiting to move previous executable aside".into());
+    }
+
+    let write_res: io::Result<()> = (|| {
+        let mut target_file = File::create(target_exe)?;
+        io::copy(verified_file, &mut target_file)?;
+        target_file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(copy_err) = write_res {
+        let _ = fs::remove_file(target_exe);
+        if let Err(rollback_err) = fs::rename(&old_path, target_exe) {
+            return Err(format!(
+                "Failed writing staged update into target: {copy_err}. Rollback failed ({rollback_err}); your previous executable is preserved at '{}' — rename it back to '{}' to recover.",
+                old_path.display(),
+                target_exe.display()
+            ));
+        }
+        return Err(format!(
+            "Failed writing staged update into target: {copy_err}"
+        ));
+    }
+
+    if let Err(err) = fs::remove_file(staged_exe) {
+        eprintln!(
+            "[aether-updater] warning: failed to remove staged update '{}': {err}",
+            staged_exe.display()
+        );
+    }
+    let (sums_path, sig_path) = sums_sidecar_paths(staged_exe);
+    let _ = fs::remove_file(&sums_path);
+    let _ = fs::remove_file(&sig_path);
+    if fs::remove_file(&old_path).is_err() && elevated {
+        schedule_delete_on_reboot(&old_path);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
 pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
     harden_updater_dll_search_order();
 
     let runtime_data_dir = resolve_apply_update_data_dir(args.elevated, args.data_dir.as_deref());
@@ -1710,28 +2006,102 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
         &updates_dir(&runtime_data_dir),
         args.elevated,
     )?;
+    let sha_trimmed = args.sha256.trim();
+    if sha_trimmed.len() != 64 || !sha_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Post-elevation update requires a valid 64-char SHA-256 checksum".into());
+    }
+
+    // Close the 45-second TOCTOU window: copy `canon_staged` into a freshly created staging file
+    // inside the protected target directory while holding a FILE_SHARE_READ (1) handle across
+    // verify -> wait_for_parent_exit -> atomic target replacement.
+    let target_dir = args
+        .target_exe
+        .parent()
+        .ok_or_else(|| "Target executable has no parent directory".to_string())?;
+    let protected_path = target_dir.join(format!(
+        ".aether-update-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut protected_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        // FILE_SHARE_READ (1): permits WinVerifyTrust reads while blocking writes/rename/delete.
+        .share_mode(1)
+        .open(&protected_path)
+        .map_err(|e| format!("Failed creating protected staging file: {e}"))?;
+    let _protected_guard = ProtectedStagingGuard {
+        path: protected_path.clone(),
+    };
+
+    {
+        let mut src = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&canon_staged)
+            .map_err(|e| format!("Failed opening staged update executable: {e}"))?;
+        io::copy(&mut src, &mut protected_file)
+            .map_err(|e| format!("Failed copying update into protected staging file: {e}"))?;
+        protected_file
+            .sync_all()
+            .map_err(|e| format!("Failed flushing protected staging file: {e}"))?;
+    }
+
+    protected_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Failed rewinding protected staging file: {e}"))?;
+    let verified = verify_open_staged_binary(&mut protected_file, Some(sha_trimmed))?;
+    if !verified {
+        return Err("Protected staging SHA-256 verification returned false".into());
+    }
+
     if args.elevated {
-        let strict_sig = StorageManager::new(runtime_data_dir)
-            .settings_ref()
-            .strict_update_signature;
-        if should_require_authenticode(strict_sig, is_current_exe_authenticode_signed()) {
-            verify_authenticode_signature(&canon_staged)?;
+        // NEVER instantiate StorageManager or read user-writable settings.json when elevated!
+        let strict_sig = true;
+        let pubkey = active_release_signing_public_key();
+        let signing_required = is_release_signing_required();
+        if has_configured_release_signing_key(&pubkey) || signing_required {
+            let (sums_path, sig_path) = sums_sidecar_paths(&canon_staged);
+            let sums_bytes = fs::read(&sums_path)
+                .map_err(|e| format!("Missing signed SHA256SUMS.txt sidecar: {e}"))?;
+            let sig_bytes = fs::read(&sig_path)
+                .map_err(|e| format!("Missing signed SHA256SUMS.txt.sig sidecar: {e}"))?;
+            verify_signed_sums_sidecar(
+                &sums_bytes,
+                &sig_bytes,
+                sha_trimmed,
+                &pubkey,
+                signing_required,
+            )?;
+        }
+        let has_pinned_thumbprint = option_env!("AETHER_RELEASE_CERT_THUMBPRINT")
+            .is_some_and(|v| !v.trim().is_empty());
+        if has_pinned_thumbprint
+            || should_require_authenticode(strict_sig, is_current_exe_authenticode_signed())
+        {
+            verify_authenticode_matching_signer(&protected_path, &args.target_exe)?;
         }
     }
-    let mut validated_args = args.clone();
-    validated_args.staged_exe = canon_staged;
 
-    wait_for_parent_exit(validated_args.pid);
-    apply_staged_update_to_target(&validated_args)?;
-    if let Some(ver) = sanitize_update_version(validated_args.new_version.as_deref()) {
-        update_uninstall_display_version(validated_args.elevated, &ver);
+    wait_for_parent_exit(args.pid);
+    replace_target_from_open_verified_file(
+        &args.target_exe,
+        &mut protected_file,
+        &canon_staged,
+        args.elevated,
+    )?;
+    drop(protected_file);
+
+    if let Some(ver) = sanitize_update_version(args.new_version.as_deref()) {
+        update_uninstall_display_version(args.elevated, &ver);
     }
-    if validated_args.elevated {
+    if args.elevated {
         let _ = std::process::Command::new(resolve_system_explorer_exe())
-            .arg(&validated_args.target_exe)
+            .arg(&args.target_exe)
             .spawn();
     } else {
-        let _ = std::process::Command::new(&validated_args.target_exe).spawn();
+        let _ = std::process::Command::new(&args.target_exe).spawn();
     }
     Ok(())
 }
@@ -2382,6 +2752,23 @@ mod tests {
         let err_missing_sha =
             spawn_windows_self_updater(&unsigned, None, true, Some("2.6.8"), &tmp_dir).unwrap_err();
         assert!(err_missing_sha.contains("SHA-256"));
+
+        // Thumbprint comparison normalizes colons/case and rejects mismatches.
+        let fp = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+        let fp_hex = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+        assert!(compare_signer_thumbprints(fp_hex, fp));
+        assert!(!compare_signer_thumbprints(&"0".repeat(64), fp));
+
+        // Signed SHA256SUMS.txt sidecar re-verification enforces Ed25519 + hash membership.
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let sums = format!("{sha}  aether-browser-2.6.8.exe\n");
+        let sig = ed25519_dalek::Signer::sign(&sk, sums.as_bytes()).to_bytes();
+        verify_signed_sums_sidecar(sums.as_bytes(), &sig, &sha, &pk, true).unwrap();
+        assert!(
+            verify_signed_sums_sidecar(sums.as_bytes(), &sig, &"1".repeat(64), &pk, true).is_err()
+        );
+        assert!(verify_signed_sums_sidecar(b"tampered", &sig, &sha, &pk, true).is_err());
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

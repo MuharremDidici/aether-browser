@@ -388,6 +388,10 @@ mod imp {
                 &locale_snap,
                 proxy.clone(),
             );
+            if proxy_port > 0 {
+                let webrtc_guard = HSTRING::from(ipc_bridge::build_webrtc_guard_js());
+                let _ = core.AddScriptToExecuteOnDocumentCreated(&webrtc_guard, None);
+            }
 
             {
                 let js_h = HSTRING::from(link_click_tracker_js());
@@ -430,6 +434,9 @@ mod imp {
             let main_nav_active = Arc::new(AtomicBool::new(false));
             let https_loop_guard =
                 Arc::new(Mutex::new(resource_filter::HttpsUpgradeLoopGuard::default()));
+            let local_proxy_auth_retry = Arc::new(Mutex::new(
+                navigation_gate::LocalProxyAuthRetryState::default(),
+            ));
             navigation_gate::attach_navigation_handlers(
                 &core,
                 &tab_id,
@@ -444,6 +451,7 @@ mod imp {
                 pending_main_nav.clone(),
                 main_nav_active.clone(),
                 https_loop_guard.clone(),
+                local_proxy_auth_retry.clone(),
                 proxy.clone(),
             );
             security_cert::attach_certificate_handlers(
@@ -648,6 +656,7 @@ mod imp {
 
             if let Some((auth_realm, auth_password)) = proxy_auth {
                 if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
+                    let retry_state = local_proxy_auth_retry.clone();
                     let auth_handler = BasicAuthenticationRequestedEventHandler::create(Box::new(
                         move |_sender, args| {
                             let Some(args) = args else {
@@ -668,10 +677,17 @@ mod imp {
                             let challenge = take_pwstr(challenge_raw);
                             if challenge_matches_proxy_realm(&challenge, &auth_realm) {
                                 if let Ok(resp) = args.Response() {
-                                    let _ =
-                                        resp.SetUserName(&HSTRING::from(proxy_auth_user.as_str()));
-                                    let _ =
-                                        resp.SetPassword(&HSTRING::from(auth_password.as_str()));
+                                    let user_ok = resp
+                                        .SetUserName(&HSTRING::from(proxy_auth_user.as_str()))
+                                        .is_ok();
+                                    let pass_ok = resp
+                                        .SetPassword(&HSTRING::from(auth_password.as_str()))
+                                        .is_ok();
+                                    if user_ok && pass_ok {
+                                        if let Ok(mut st) = retry_state.lock() {
+                                            let _ = st.record_answered_for_active_nav();
+                                        }
+                                    }
                                 }
                             }
                             Ok(())

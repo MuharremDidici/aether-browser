@@ -127,6 +127,48 @@ pub fn update_selection_toolbar_theme<W: AsWebViewRef + ?Sized>(
     let _ = post_tab_bridge_json(webview, tab_id, payload);
 }
 
+fn canonical_expected_origin(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|_| "Invalid expected autofill origin".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(str::is_empty)
+    {
+        return Err("Expected autofill origin must be an http:// or https:// URL".to_string());
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return Err("Expected autofill origin cannot be opaque".to_string());
+    }
+    Ok(origin)
+}
+
+/// Injects saved credentials into the active page's visible login form (top frame only),
+/// asserting `window.location.origin === expected_origin` and zeroizing all secret JS
+/// buffers immediately after evaluation.
+#[allow(dead_code)]
+pub fn fill_credentials_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    username: &str,
+    password: &str,
+    expected_origin: &str,
+) -> Result<(), String> {
+    let script = build_credentials_fill_script(username, password, Some(expected_origin), false)?;
+    webview.wv_eval(&script)
+}
+
+/// Injects a freshly generated password into the active/new-password input(s) (top frame only),
+/// asserting `window.location.origin === expected_origin` and zeroizing all secret JS
+/// buffers immediately after evaluation.
+#[allow(dead_code)]
+pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    password: &str,
+    expected_origin: &str,
+) -> Result<(), String> {
+    let script = build_generated_password_fill_script(password, Some(expected_origin))?;
+    webview.wv_eval(&script)
+}
+
 /// Injects saved credentials into the active page's visible login form (top frame only),
 /// using `HTMLInputElement.prototype` native value setter and resetting React `_valueTracker`
 /// so React/Vue/SPA controlled inputs pick up the values without triggering user-input tracking.
@@ -135,7 +177,9 @@ pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
     username: &str,
     password: &str,
 ) {
-    fill_credentials_in_tab_impl(webview, username, password, false);
+    if let Ok(script) = build_credentials_fill_script(username, password, None, false) {
+        let _ = webview.wv_eval(&script);
+    }
 }
 
 /// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
@@ -145,23 +189,38 @@ pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
     username: &str,
     password: &str,
 ) {
-    fill_credentials_in_tab_impl(webview, username, password, true);
+    if let Ok(script) = build_credentials_fill_script(username, password, None, true) {
+        let _ = webview.wv_eval(&script);
+    }
 }
 
-fn fill_credentials_in_tab_impl<W: AsWebViewRef + ?Sized>(
-    webview: &W,
+pub(super) fn build_credentials_fill_script(
     username: &str,
     password: &str,
+    expected_origin: Option<&str>,
     only_if_empty: bool,
-) {
-    let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".into());
-    let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into());
+) -> Result<aether_vault::Zeroizing<String>, String> {
+    let origin_guard = match expected_origin {
+        Some(raw) => {
+            let origin = canonical_expected_origin(raw)?;
+            let origin_json = serde_json::to_string(&origin)
+                .map_err(|e| format!("Failed serializing expected origin: {e}"))?;
+            format!("  if (window.location.origin !== {origin_json}) return false;\n")
+        }
+        None => String::new(),
+    };
+    let user_json = aether_vault::Zeroizing::new(
+        serde_json::to_string(username).unwrap_or_else(|_| "\"\"".into()),
+    );
+    let pass_json = aether_vault::Zeroizing::new(
+        serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into()),
+    );
     let only_if_empty_js = if only_if_empty { "true" } else { "false" };
-    let script = format!(
+    let script = aether_vault::Zeroizing::new(format!(
         r#"(() => {{
   if (window !== window.top) return false;
-  const USERNAME = {user_json};
-  const PASSWORD = {pass_json};
+{origin_guard}  const USERNAME = {user_json_str};
+  const PASSWORD = {pass_json_str};
   const ONLY_IF_EMPTY = {only_if_empty_js};
   const isVisible = (el) => {{
     if (!el || el.disabled || el.readOnly) return false;
@@ -264,20 +323,42 @@ fn fill_credentials_in_tab_impl<W: AsWebViewRef + ?Sized>(
   if (targetUser && USERNAME) changed = setNativeValue(targetUser, USERNAME) || changed;
   if (targetPass && PASSWORD) changed = setNativeValue(targetPass, PASSWORD) || changed;
   return changed;
-}})()"#
-    );
-    let _ = webview.wv_eval(&script);
+}})()"#,
+        user_json_str = *user_json,
+        pass_json_str = *pass_json,
+    ));
+    Ok(script)
 }
 
 /// Injects a freshly generated password into the active/new-password input(s) (and confirm-password
 /// input if present in the same form) using React-compatible native value setter + `_valueTracker`
 /// reset + `input`/`change` events.
 pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(webview: &W, password: &str) {
-    let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into());
-    let script = format!(
+    if let Ok(script) = build_generated_password_fill_script(password, None) {
+        let _ = webview.wv_eval(&script);
+    }
+}
+
+pub(super) fn build_generated_password_fill_script(
+    password: &str,
+    expected_origin: Option<&str>,
+) -> Result<aether_vault::Zeroizing<String>, String> {
+    let origin_guard = match expected_origin {
+        Some(raw) => {
+            let origin = canonical_expected_origin(raw)?;
+            let origin_json = serde_json::to_string(&origin)
+                .map_err(|e| format!("Failed serializing expected origin: {e}"))?;
+            format!("  if (window.location.origin !== {origin_json}) return false;\n")
+        }
+        None => String::new(),
+    };
+    let pass_json = aether_vault::Zeroizing::new(
+        serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into()),
+    );
+    let script = aether_vault::Zeroizing::new(format!(
         r#"(() => {{
   if (window !== window.top) return false;
-  const PASSWORD = {pass_json};
+{origin_guard}  const PASSWORD = {pass_json_str};
   if (!PASSWORD) return false;
   const isVisible = (el) => {{
     if (!el || el.disabled || el.readOnly) return false;
@@ -371,9 +452,39 @@ pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(webview: &W, pas
     changed = setNativeValue(el, PASSWORD) || changed;
   }}
   return changed;
-}})()"#
-    );
-    let _ = webview.wv_eval(&script);
+}})()"#,
+        pass_json_str = *pass_json,
+    ));
+    Ok(script)
+}
+
+/// Defense-in-depth document-start WebRTC guard for proxied/Tor lanes: wraps
+/// `RTCPeerConnection` and `webkitRTCPeerConnection` to force `iceTransportPolicy: 'relay'`
+/// and strip non-proxied STUN servers so UDP ICE probes never leak the host IP.
+pub(in crate::webview2_hooks) fn build_webrtc_guard_js() -> &'static str {
+    r#"(() => {
+  try {
+    const patch = (name) => {
+      const Orig = window[name];
+      if (typeof Orig !== 'function') return;
+      const Wrapped = function (config, constraints) {
+        const safe = config && typeof config === 'object' ? Object.assign({}, config) : {};
+        safe.iceTransportPolicy = 'relay';
+        safe.iceServers = [];
+        return arguments.length > 1 ? new Orig(safe, constraints) : new Orig(safe);
+      };
+      Wrapped.prototype = Orig.prototype;
+      Object.defineProperty(window, name, {
+        value: Wrapped,
+        configurable: false,
+        writable: false,
+        enumerable: true,
+      });
+    };
+    patch('RTCPeerConnection');
+    patch('webkitRTCPeerConnection');
+  } catch (_) {}
+})();"#
 }
 
 const PASSWORD_MANAGER_JS_TEMPLATE: &str = include_str!("../scripts/password_manager.js");

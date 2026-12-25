@@ -4,7 +4,7 @@ use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
@@ -16,12 +16,19 @@ const TEMP_CERT_BYPASS_TTL: Duration = Duration::from_secs(30 * 60);
 struct BoundedCertBypassSet {
     entries: HashMap<(String, String, String), Instant>,
     order: VecDeque<(String, String, String)>,
+    clear_epoch: u64,
 }
 
 impl BoundedCertBypassSet {
-    fn prune_expired(&mut self, now: Instant) {
+    fn prune_expired(&mut self, now: Instant) -> bool {
+        let before = self.entries.len();
         self.entries.retain(|_, &mut expires_at| expires_at > now);
         self.order.retain(|k| self.entries.contains_key(k));
+        let expired_any = self.entries.len() < before;
+        if expired_any {
+            self.clear_epoch = self.clear_epoch.wrapping_add(1);
+        }
+        expired_any
     }
 
     fn insert_at(&mut self, key: (String, String, String), now: Instant) {
@@ -37,29 +44,38 @@ impl BoundedCertBypassSet {
                 break;
             };
             self.entries.remove(&oldest);
+            self.clear_epoch = self.clear_epoch.wrapping_add(1);
         }
         self.entries.insert(key.clone(), expires_at);
         self.order.push_back(key);
     }
 
-    fn contains_at(&mut self, key: &(String, String, String), now: Instant) -> bool {
+    fn expiry_at(&mut self, key: &(String, String, String), now: Instant) -> Option<Instant> {
         match self.entries.get(key).copied() {
-            Some(expires_at) if expires_at > now => true,
+            Some(expires_at) if expires_at > now => Some(expires_at),
             Some(_) => {
                 self.entries.remove(key);
                 self.order.retain(|k| k != key);
-                false
+                self.clear_epoch = self.clear_epoch.wrapping_add(1);
+                None
             }
-            None => false,
+            None => None,
         }
     }
 
     fn retain_scope(&mut self, scope: &str) {
+        let before = self.entries.len();
         self.entries.retain(|(s, _, _), _| s != scope);
         self.order.retain(|(s, _, _)| s != scope);
+        if self.entries.len() < before {
+            self.clear_epoch = self.clear_epoch.wrapping_add(1);
+        }
     }
 
     fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.clear_epoch = self.clear_epoch.wrapping_add(1);
+        }
         self.entries.clear();
         self.order.clear();
     }
@@ -163,7 +179,44 @@ pub(crate) fn allow_temp_cert_bypass_scoped_at(
     true
 }
 
+pub(crate) fn should_clear_cached_cert_actions(
+    earliest_allowed_expiry: Option<Instant>,
+    local_clear_epoch: u64,
+    global_clear_epoch: u64,
+    now: Instant,
+) -> bool {
+    local_clear_epoch != global_clear_epoch
+        || earliest_allowed_expiry.is_some_and(|exp| now >= exp)
+}
+
+pub(crate) fn temp_cert_bypass_expiry_scoped_at(
+    scope: &str,
+    raw_url: &str,
+    cert_fingerprint: &str,
+    now: Instant,
+) -> Option<Instant> {
+    let origin = canonical_cert_origin(raw_url)?;
+    let fp = normalize_cert_fingerprint(cert_fingerprint)?;
+    let key = (normalize_cert_scope(scope), origin, fp);
+    TEMP_CERT_BYPASSES
+        .lock()
+        .ok()
+        .and_then(|mut g| g.expiry_at(&key, now))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn prune_expired_and_epoch_at(now: Instant) -> u64 {
+    TEMP_CERT_BYPASSES
+        .lock()
+        .map(|mut g| {
+            let _ = g.prune_expired(now);
+            g.clear_epoch
+        })
+        .unwrap_or(0)
+}
+
 /// Checks whether a temporary TLS certificate bypass is active for `(scope, raw_url, cert_fingerprint)`.
+#[allow(dead_code)]
 pub fn is_temp_cert_bypass_allowed_scoped(
     scope: &str,
     raw_url: &str,
@@ -178,17 +231,7 @@ pub(crate) fn is_temp_cert_bypass_allowed_scoped_at(
     cert_fingerprint: &str,
     now: Instant,
 ) -> bool {
-    let Some(origin) = canonical_cert_origin(raw_url) else {
-        return false;
-    };
-    let Some(fp) = normalize_cert_fingerprint(cert_fingerprint) else {
-        return false;
-    };
-    let key = (normalize_cert_scope(scope), origin, fp);
-    TEMP_CERT_BYPASSES
-        .lock()
-        .map(|mut g| g.contains_at(&key, now))
-        .unwrap_or(false)
+    temp_cert_bypass_expiry_scoped_at(scope, raw_url, cert_fingerprint, now).is_some()
 }
 
 /// Clears all temporary TLS certificate bypasses recorded for `scope`.
@@ -402,13 +445,51 @@ pub(super) unsafe fn attach_certificate_handlers(
     use windows::core::{w, Interface, PWSTR};
 
     if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
+        let initial_epoch = prune_expired_and_epoch_at(Instant::now());
+        let local_clear_epoch = Arc::new(AtomicU64::new(initial_epoch));
+        let earliest_allowed_expiry: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+
+        let sync_clear_expired =
+            |c14: &ICoreWebView2_14,
+             local_epoch: &AtomicU64,
+             earliest_exp: &Mutex<Option<Instant>>| {
+                let now = Instant::now();
+                let global_epoch = prune_expired_and_epoch_at(now);
+                let prev_local = local_epoch.load(Ordering::Acquire);
+                let exp_opt = earliest_exp.lock().ok().and_then(|g| *g);
+                if should_clear_cached_cert_actions(exp_opt, prev_local, global_epoch, now) {
+                    let _ = c14.ClearServerCertificateErrorActions(None);
+                    local_epoch.store(global_epoch, Ordering::Release);
+                    if let Ok(mut g) = earliest_exp.lock() {
+                        *g = None;
+                    }
+                }
+            };
+
+        let clear_epoch_nav = Arc::clone(&local_clear_epoch);
+        let clear_exp_nav = Arc::clone(&earliest_allowed_expiry);
+        let nav_clear_handler =
+            NavigationStartingEventHandler::create(Box::new(move |sender, _args| {
+                if let Some(c14) = sender.and_then(|s| s.cast::<ICoreWebView2_14>().ok()) {
+                    sync_clear_expired(&c14, &clear_epoch_nav, &clear_exp_nav);
+                }
+                Ok(())
+            }));
+        let mut clear_nav_tok = 0i64;
+        let _ = core.add_NavigationStarting(&nav_clear_handler, &mut clear_nav_tok);
+
         let tab_id_cert = tab_id.to_string();
         let proxy_cert = proxy.clone();
+        let clear_epoch_err = Arc::clone(&local_clear_epoch);
+        let clear_exp_err = Arc::clone(&earliest_allowed_expiry);
         let cert_err_handler =
-            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_sender, args| {
+            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
+                if let Some(c14) = sender.and_then(|s| s.cast::<ICoreWebView2_14>().ok()) {
+                    sync_clear_expired(&c14, &clear_epoch_err, &clear_exp_err);
+                }
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                 let _ = args.ErrorStatus(&mut status);
                 let mut uri_raw = PWSTR::null();
@@ -458,7 +539,20 @@ pub(super) unsafe fn attach_certificate_handlers(
                     .ok()
                     .and_then(|m| m.get(&tab_id_cert).cloned())
                     .unwrap_or_else(|| "default".to_string());
-                if is_temp_cert_bypass_allowed_scoped(&tab_scope, &req_uri, &fingerprint) {
+                if let Some(expires_at) = temp_cert_bypass_expiry_scoped_at(
+                    &tab_scope,
+                    &req_uri,
+                    &fingerprint,
+                    Instant::now(),
+                ) {
+                    if let Ok(mut g) = clear_exp_err.lock() {
+                        *g = Some(match *g {
+                            Some(prev) => prev.min(expires_at),
+                            None => expires_at,
+                        });
+                    }
+                    // WebView2 only exposes DEFAULT, CANCEL, and ALWAYS_ALLOW; `sync_clear_expired`
+                    // calls ClearServerCertificateErrorActions(None) as soon as TTL expires or clears run.
                     let _ =
                         args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
                     return Ok(());
@@ -791,6 +885,53 @@ mod tests {
             "default",
             "https://ttl.example.test/",
             fp,
+            t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1)
+        ));
+
+        clear_all_temp_cert_bypasses();
+    }
+
+    #[test]
+    fn cert_bypass_expiry_and_clears_trigger_cached_action_invalidation() {
+        let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all_temp_cert_bypasses();
+        let fp = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let t0 = Instant::now();
+        let base_epoch = prune_expired_and_epoch_at(t0);
+
+        assert!(allow_temp_cert_bypass_scoped_at(
+            "default",
+            "https://expiring.example.test/",
+            fp,
+            t0
+        ));
+        let exp = temp_cert_bypass_expiry_scoped_at(
+            "default",
+            "https://expiring.example.test/",
+            fp,
+            t0 + Duration::from_secs(5),
+        )
+        .expect("bypass must be active before TTL");
+        assert!(!should_clear_cached_cert_actions(
+            Some(exp),
+            base_epoch,
+            base_epoch,
+            t0 + Duration::from_secs(5)
+        ));
+        // Reaching TTL expiry must force ClearServerCertificateErrorActions even before pruning.
+        assert!(should_clear_cached_cert_actions(
+            Some(exp),
+            base_epoch,
+            base_epoch,
+            t0 + TEMP_CERT_BYPASS_TTL
+        ));
+        // Pruning past TTL must advance clear_epoch so WebViews without stored expiry also clear.
+        let post_ttl_epoch = prune_expired_and_epoch_at(t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
+        assert_ne!(post_ttl_epoch, base_epoch);
+        assert!(should_clear_cached_cert_actions(
+            None,
+            base_epoch,
+            post_ttl_epoch,
             t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1)
         ));
 

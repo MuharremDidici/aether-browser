@@ -76,8 +76,9 @@ fn chromium_hardening_args_include_proxy_ech_and_strict_loopback_bypass() {
     };
     let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
     assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
-    assert!(google_args.contains("--dns-over-https-mode=automatic"));
-    assert!(!google_args.contains("--dns-over-https-mode=secure"));
+    assert!(google_args.contains("--dns-over-https-mode=secure"));
+    assert!(!google_args.contains("--dns-over-https-mode=automatic"));
+    assert!(google_args.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
     assert!(google_args.contains("msSmartScreenProtection"));
     assert!(google_args.contains("StrictOriginIsolation"));
 }
@@ -132,14 +133,15 @@ fn monitor_refresh_hz_normalizes_clamps_and_caches() {
 
 #[test]
 fn merge_mandatory_webview2_args_keeps_security_flags_and_deduplicates() {
-    let aether = "--webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:49152 --disable-quic";
+    let aether = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:49152 --disable-quic";
     let external = Some(
-        "--enable-logging --v=1 --proxy-server=http://evil:9000 --disable-quic --webrtc-ip-handling-policy=default_public_interface_only",
+        "--enable-logging --v=1 --proxy-server=http://evil:9000 /proxy-server=http://evil:9002 --disable-quic --force-webrtc-ip-handling-policy=default_public_interface_only",
     );
     let merged = merge_mandatory_webview2_args(aether, external);
     assert!(merged.contains("--proxy-server=http://127.0.0.1:49152"));
     assert!(!merged.contains("http://evil:9000"));
-    assert!(merged.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
+    assert!(!merged.contains("http://evil:9002"));
+    assert!(merged.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
     assert!(!merged.contains("default_public_interface_only"));
     assert_eq!(merged.matches("--disable-quic").count(), 1);
     assert!(merged.contains("--enable-logging"));
@@ -149,13 +151,15 @@ fn merge_mandatory_webview2_args_keeps_security_flags_and_deduplicates() {
 
 #[test]
 fn merge_mandatory_webview2_args_strips_all_dangerous_external_flags() {
-    let aether = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+    let aether = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
     let dangerous = concat!(
         "--no-sandbox ",
+        "/no-sandbox ",
         "-disable-web-security ",
         "--remote-debugging-port=9222 ",
         "--remote-debugging-port 9223 ",
         "--remote-debugging-pipe ",
+        "--remote-allow-origins=* ",
         "--user-data-dir=C:\\evil\\profile ",
         "--user-data-dir C:\\evil\\profile2 ",
         "--proxy-server=http://evil:9000 ",
@@ -163,18 +167,29 @@ fn merge_mandatory_webview2_args_strips_all_dangerous_external_flags() {
         "--proxy-pac-url=http://evil/proxy.pac ",
         "--proxy-bypass-list=evil.com ",
         "--proxy-bypass-list *.evil.com ",
+        "--no-proxy-server ",
+        "/no-proxy-server ",
         "--disable-quic ",
         "--disable-site-isolation-trials ",
         "--allow-running-insecure-content ",
+        "--allow-file-access-from-files ",
+        "--allow-universal-access-from-files ",
+        "--unsafely-treat-insecure-origin-as-secure=http://evil.com ",
         "--ignore-certificate-errors ",
+        "--ignore-certificate-errors-spki-list=AAAA ",
+        "--host-resolver-rules=\"MAP * 127.0.0.1\" ",
+        "--force-webrtc-ip-handling-policy=default ",
         "--load-extension=C:\\evil\\ext ",
         "--disable-extensions-except=C:\\evil\\ext ",
         "--disable-gpu-sandbox ",
+        "--renderer-cmd-prefix=cmd.exe ",
+        "--gpu-launcher=cmd.exe ",
+        "--utility-cmd-prefix=cmd.exe ",
         "--enable-logging"
     );
     let merged = merge_mandatory_webview2_args(aether, Some(dangerous));
     assert_eq!(
         merged,
-        "--webrtc-ip-handling-policy=disable_non_proxied_udp --enable-logging"
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --enable-logging"
     );
 }

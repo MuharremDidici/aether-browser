@@ -17,6 +17,8 @@ impl WindowManagerState {
 
         webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
         webview2_hooks::cancel_all_downloads();
+        crate::assets::clear_tab_thumbnails();
+        crate::assets::clear_favicon_cache();
         {
             let mut storage = self
                 .runtime

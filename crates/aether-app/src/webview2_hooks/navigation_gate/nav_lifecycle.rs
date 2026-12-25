@@ -3,14 +3,15 @@ use super::super::security_cert::{
     map_web_error_status_code, should_suppress_error_page_for_http_response,
 };
 use super::policy::{
-    is_allowed_local_file_uri, is_chrome_scheme_uri, is_file_scheme_uri,
-    is_trusted_oauth_popup_url, should_ignore_superseded_nav_failure,
-    should_passthrough_external_navigation, wrap_site_delta_script, SiteDeltaTracker,
+    is_allowed_local_file_uri, is_blocked_subframe_scheme, is_chrome_scheme_uri,
+    is_file_scheme_uri, is_trusted_oauth_popup_url, should_ignore_superseded_nav_failure,
+    should_passthrough_external_navigation, wrap_site_delta_script, LocalProxyAuthRetryState,
+    SiteDeltaTracker, LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT, WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
 };
 use super::state::LocalFileSlot;
 use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tao::event_loop::EventLoopProxy;
@@ -50,6 +51,8 @@ pub(super) struct NavigationStartingCtx {
     pub(super) local_file_slot: LocalFileSlot,
     pub(super) site_delta_tracker: Arc<Mutex<SiteDeltaTracker>>,
     pub(super) nav_script_state: Arc<Mutex<NavScriptState>>,
+    pub(super) local_proxy_auth_retry: Arc<Mutex<LocalProxyAuthRetryState>>,
+    pub(super) fallback_gen: Arc<AtomicU64>,
 }
 
 pub(super) struct NavigationCompletedCtx {
@@ -60,6 +63,8 @@ pub(super) struct NavigationCompletedCtx {
     pub(super) pending_nav: Arc<Mutex<(u64, String)>>,
     pub(super) pending_main_nav: Arc<Mutex<resource_filter::PendingMainFrameNav>>,
     pub(super) main_nav_active: Arc<AtomicBool>,
+    pub(super) local_proxy_auth_retry: Arc<Mutex<LocalProxyAuthRetryState>>,
+    pub(super) fallback_gen: Arc<AtomicU64>,
 }
 
 pub(super) fn is_http_or_https_uri(uri: &str) -> bool {
@@ -325,6 +330,10 @@ pub(super) unsafe fn attach_navigation_starting_handler(
         let _ = args.IsRedirected(&mut is_redirected);
         let mut is_user_initiated = windows::core::BOOL(0);
         let _ = args.IsUserInitiated(&mut is_user_initiated);
+        ctx.fallback_gen.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut retry_state) = ctx.local_proxy_auth_retry.lock() {
+            retry_state.note_main_frame_nav_starting(nav_id, is_user_initiated.as_bool());
+        }
         if let Ok(mut pending_main) = ctx.pending_main_nav.lock() {
             pending_main.start_navigation(&uri, is_redirected.as_bool(), Instant::now());
         }
@@ -350,6 +359,134 @@ pub(super) unsafe fn attach_navigation_starting_handler(
     let _ = core.add_NavigationStarting(&nav_handler, &mut token);
 }
 
+/// Attaches the `FrameNavigationStarting` security gate enforcing scheme allowlists and
+/// Safe Browsing / homograph threat checks inside subframes.
+///
+/// # Safety
+/// Must be called on the UI STA thread owning `core` while `core` is a valid `ICoreWebView2`.
+pub(super) unsafe fn attach_frame_navigation_starting_handler(
+    core: &ICoreWebView2,
+    tab_id: String,
+    shield: Arc<SharedShield>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let frame_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut uri_raw = PWSTR::null();
+        if args.Uri(&mut uri_raw).is_err() {
+            return Ok(());
+        }
+        let uri = take_pwstr(uri_raw);
+        let trimmed = uri.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("about:blank")
+            || trimmed.eq_ignore_ascii_case("about:srcdoc")
+        {
+            return Ok(());
+        }
+        if is_blocked_subframe_scheme(trimmed) {
+            let _ = args.SetCancel(true);
+            return Ok(());
+        }
+        let decision = shield
+            .lock()
+            .map(|g| {
+                if !g.is_url_allowed(trimmed) {
+                    return Err(("blocked".to_string(), None));
+                }
+                if is_http_or_https_uri(trimmed) {
+                    if let Some(threat) = g.check_main_frame_threat(trimmed) {
+                        return Err((threat.kind, threat.rule));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|_| Err(("blocked".to_string(), None)));
+        if let Err((kind, rule)) = decision {
+            let _ = args.SetCancel(true);
+            let _ = proxy.send_event(UserEvent::ShieldBlockedRequest {
+                tab_id: tab_id.clone(),
+                url: uri,
+                resource_type: "sub_frame".to_string(),
+                category: kind,
+                rule_matched: rule.unwrap_or_else(|| "aether:subframe-gate".to_string()),
+                timestamp: aether_core::models::now_millis(),
+            });
+            resource_filter::emit_shield_stats_changed_coalesced(&proxy);
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = core.add_FrameNavigationStarting(&frame_handler, &mut token);
+}
+
+fn is_emittable_failed_url(failed_url: &str) -> bool {
+    !failed_url.is_empty()
+        && !failed_url.eq_ignore_ascii_case("about:blank")
+        && !failed_url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
+        && !should_passthrough_external_navigation(failed_url)
+}
+
+fn schedule_proxy_auth_fallback_timer(ctx: &NavigationCompletedCtx, expected_gen: u64) {
+    let fallback_gen = Arc::clone(&ctx.fallback_gen);
+    let pending_nav = Arc::clone(&ctx.pending_nav);
+    let pending_main_nav = Arc::clone(&ctx.pending_main_nav);
+    let main_nav_active = Arc::clone(&ctx.main_nav_active);
+    let local_proxy_auth_retry = Arc::clone(&ctx.local_proxy_auth_retry);
+    let current_top_url = Arc::clone(&ctx.current_top_url);
+    let proxy = ctx.proxy.clone();
+    let tab_id = ctx.tab_id.clone();
+
+    let _ = std::thread::Builder::new()
+        .name("aether-407-fallback".into())
+        .spawn(move || {
+            std::thread::sleep(LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT);
+            if fallback_gen
+                .compare_exchange(
+                    expected_gen,
+                    expected_gen.wrapping_add(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                return;
+            }
+            let pending_url = pending_nav
+                .lock()
+                .ok()
+                .map(|mut g| std::mem::take(&mut g.1))
+                .unwrap_or_default();
+            if let Ok(mut pending_main) = pending_main_nav.lock() {
+                pending_main.clear();
+            }
+            main_nav_active.store(false, Ordering::Release);
+            if let Ok(mut st) = local_proxy_auth_retry.lock() {
+                st.note_navigation_finished();
+            }
+            let failed_url = if !pending_url.is_empty() {
+                pending_url
+            } else {
+                current_top_url
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default()
+            };
+            if is_emittable_failed_url(&failed_url) {
+                let (kind, code) = map_web_error_status_code(WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED)
+                    .unwrap_or(("generic", "ERR_PROXY_AUTH_REQUIRED"));
+                let _ = proxy.send_event(UserEvent::TabNavigationError {
+                    tab_id,
+                    url: failed_url,
+                    kind: kind.to_string(),
+                    code: code.to_string(),
+                });
+            }
+        });
+}
+
 /// Handles a failed `NavigationCompleted` event by emitting `TabNavigationError` when eligible.
 ///
 /// # Safety
@@ -357,19 +494,18 @@ pub(super) unsafe fn attach_navigation_starting_handler(
 unsafe fn handle_navigation_completed_failure(
     sender: &ICoreWebView2,
     args: &ICoreWebView2NavigationCompletedEventArgs,
+    status_raw: i32,
     pending_url: String,
     ctx: &NavigationCompletedCtx,
 ) {
-    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-    let _ = args.WebErrorStatus(&mut status);
     let mut http_status: i32 = 0;
     if let Ok(args2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
         let _ = args2.HttpStatusCode(&mut http_status);
     }
-    if should_suppress_error_page_for_http_response(status.0, http_status) {
+    if should_suppress_error_page_for_http_response(status_raw, http_status) {
         return;
     }
-    let Some((kind, code)) = map_web_error_status_code(status.0) else {
+    let Some((kind, code)) = map_web_error_status_code(status_raw) else {
         return;
     };
     let mut src_raw = PWSTR::null();
@@ -391,11 +527,7 @@ unsafe fn handle_navigation_completed_failure(
             .map(|g| g.clone())
             .unwrap_or_default()
     };
-    if failed_url.is_empty()
-        || failed_url.eq_ignore_ascii_case("about:blank")
-        || failed_url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
-        || should_passthrough_external_navigation(&failed_url)
-    {
+    if !is_emittable_failed_url(&failed_url) {
         return;
     }
     let _ = ctx.proxy.send_event(UserEvent::TabNavigationError {
@@ -422,35 +554,60 @@ pub(super) unsafe fn attach_navigation_completed_handler(
             };
             let mut completed_nav_id = 0u64;
             let _ = args.NavigationId(&mut completed_nav_id);
-            let (is_superseded, pending_url) = ctx
+            let mut is_success = windows::core::BOOL(0);
+            let _ = args.IsSuccess(&mut is_success);
+            let is_superseded = ctx
                 .pending_nav
                 .lock()
                 .ok()
-                .map(|mut g| {
-                    let superseded = should_ignore_superseded_nav_failure(completed_nav_id, g.0);
-                    let url = if !superseded && g.0 == completed_nav_id && !g.1.is_empty() {
-                        std::mem::take(&mut g.1)
-                    } else {
-                        String::new()
-                    };
-                    (superseded, url)
-                })
-                .unwrap_or((false, String::new()));
-            let mut is_success = windows::core::BOOL(0);
-            let _ = args.IsSuccess(&mut is_success);
+                .is_some_and(|g| should_ignore_superseded_nav_failure(completed_nav_id, g.0));
             if is_superseded && !is_success.as_bool() {
                 // A newer navigation (such as WebView2's automatic 407 proxy-auth retry or a
                 // redirect) has already started; do not abort the active load or wipe pending state.
                 return Ok(());
             }
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            if !is_success.as_bool() {
+                let _ = args.WebErrorStatus(&mut status);
+                if ctx.local_proxy_auth_retry.lock().ok().is_some_and(|mut st| {
+                    st.should_suppress_nav_failure_for_nav(status.0, completed_nav_id)
+                }) {
+                    // Edge WebView2 can emit VALID_PROXY_AUTHENTICATION_REQUIRED (18) right after
+                    // BasicAuthenticationRequested answers a 407 challenge, before its automatic
+                    // authenticated retry finishes; keep pending state alive briefly with a bounded
+                    // fallback timer so the tab never hangs if no follow-up event arrives.
+                    let expected_gen = ctx.fallback_gen.load(Ordering::Acquire);
+                    schedule_proxy_auth_fallback_timer(&ctx, expected_gen);
+                    return Ok(());
+                }
+            }
+            ctx.fallback_gen.fetch_add(1, Ordering::AcqRel);
+            let pending_url = ctx
+                .pending_nav
+                .lock()
+                .ok()
+                .map(|mut g| {
+                    if !is_superseded && g.0 == completed_nav_id && !g.1.is_empty() {
+                        std::mem::take(&mut g.1)
+                    } else {
+                        String::new()
+                    }
+                })
+                .unwrap_or_default();
             if let Ok(mut pending_main) = ctx.pending_main_nav.lock() {
                 pending_main.clear();
             }
             ctx.main_nav_active.store(false, Ordering::Release);
             if should_passthrough_external_navigation(&pending_url) {
+                if let Ok(mut st) = ctx.local_proxy_auth_retry.lock() {
+                    st.note_navigation_finished();
+                }
                 return Ok(());
             }
             if is_success.as_bool() {
+                if let Ok(mut st) = ctx.local_proxy_auth_retry.lock() {
+                    st.note_navigation_succeeded();
+                }
                 let completed_url = if !pending_url.is_empty() {
                     pending_url
                 } else {
@@ -471,7 +628,10 @@ pub(super) unsafe fn attach_navigation_completed_handler(
                 }
                 return Ok(());
             }
-            handle_navigation_completed_failure(&sender, &args, pending_url, &ctx);
+            if let Ok(mut st) = ctx.local_proxy_auth_retry.lock() {
+                st.note_navigation_finished();
+            }
+            handle_navigation_completed_failure(&sender, &args, status.0, pending_url, &ctx);
             Ok(())
         },
     ));

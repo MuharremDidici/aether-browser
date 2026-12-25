@@ -69,39 +69,59 @@ const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
     "disable-web-security",
     "remote-debugging-port",
     "remote-debugging-pipe",
+    "remote-allow-origins",
     "user-data-dir",
     "proxy-server",
     "proxy-pac-url",
     "proxy-bypass-list",
+    "no-proxy-server",
     "disable-quic",
     "disable-site-isolation-trials",
     "allow-running-insecure-content",
+    "allow-file-access-from-files",
+    "allow-universal-access-from-files",
+    "unsafely-treat-insecure-origin-as-secure",
     "ignore-certificate-errors",
+    "ignore-certificate-errors-spki-list",
+    "host-resolver-rules",
+    "force-webrtc-ip-handling-policy",
     "load-extension",
     "disable-extensions-except",
     "disable-gpu-sandbox",
+    "renderer-cmd-prefix",
+    "gpu-launcher",
+    "utility-cmd-prefix",
 ];
 
 fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
     matches!(
         bare_flag,
         "remote-debugging-port"
+            | "remote-allow-origins"
             | "user-data-dir"
             | "proxy-server"
             | "proxy-pac-url"
             | "proxy-bypass-list"
+            | "unsafely-treat-insecure-origin-as-secure"
+            | "ignore-certificate-errors-spki-list"
+            | "host-resolver-rules"
+            | "force-webrtc-ip-handling-policy"
             | "load-extension"
             | "disable-extensions-except"
+            | "renderer-cmd-prefix"
+            | "gpu-launcher"
+            | "utility-cmd-prefix"
     )
 }
 
 fn browser_arg_key(arg: &str) -> String {
     let trimmed = arg.trim_matches('"');
-    trimmed
+    let key = trimmed
         .split_once('=')
         .map(|(k, _)| k)
         .unwrap_or(trimmed)
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    key.trim_start_matches(['-', '/']).to_string()
 }
 
 /// Merges Aether's mandatory WebView2 security flags with optional external
@@ -125,19 +145,18 @@ pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&s
             let unquoted = token.trim_matches('"');
             if skip_next_value {
                 skip_next_value = false;
-                if !unquoted.starts_with('-') {
+                if !unquoted.starts_with(['-', '/']) {
                     continue;
                 }
             }
-            let key = browser_arg_key(&token);
-            let bare = key.trim_start_matches('-');
-            if BLOCKED_EXTERNAL_WEBVIEW2_FLAGS.contains(&bare) {
-                if !unquoted.contains('=') && is_value_taking_blocked_flag(bare) {
+            let bare = browser_arg_key(&token);
+            if BLOCKED_EXTERNAL_WEBVIEW2_FLAGS.contains(&bare.as_str()) {
+                if !unquoted.contains('=') && is_value_taking_blocked_flag(&bare) {
                     skip_next_value = true;
                 }
                 continue;
             }
-            if seen_keys.insert(key) {
+            if seen_keys.insert(bare) {
                 merged.push(token);
             }
         }
@@ -158,7 +177,7 @@ pub fn map_theme_to_color_scheme_name(theme: &str) -> &'static str {
 /// Builds Chromium / WebView2 `AdditionalBrowserArguments` for:
 /// - DNS-over-HTTPS (Cloudflare / Quad9 / Mullvad / NextDNS / Custom HTTPS template)
 /// - Local Aether Tunnel HTTP proxy (`--proxy-server=http://127.0.0.1:<port>` + strict loopback bypass)
-/// - WebRTC IP leak protection (`--webrtc-ip-handling-policy=disable_non_proxied_udp`)
+/// - WebRTC IP leak protection (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`)
 /// - Disabling Google Privacy Sandbox (Topics, FLEDGE, Attribution Reporting)
 /// - Enabling Partitioned Cookies (CHIPS), Strict Origin Isolation, EncryptedClientHello (ECH),
 ///   and background timer/iframe power-saving throttling features
@@ -196,7 +215,7 @@ pub fn build_chromium_hardening_args(
     ]);
 
     let mut args: Vec<String> = vec![
-        "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
         format!("--disable-features={}", disable_features.join(",")),
         format!("--enable-features={}", enable_features.join(",")),
     ];
@@ -245,7 +264,7 @@ pub fn build_chromium_hardening_args(
 
         if let Some(tpl) = template {
             args.push(format!("--dns-over-https-templates={tpl}"));
-            args.push("--dns-over-https-mode=automatic".to_string());
+            args.push("--dns-over-https-mode=secure".to_string());
         }
     }
 

@@ -393,7 +393,7 @@ impl SharedTabEnvManager {
             primary_dir: chrome_dir.clone(),
             fallback_dir: chrome_dir,
             primary_in_use_by_opposite: false,
-            enable_browser_extensions: self.config.enable_browser_extensions,
+            enable_browser_extensions: false,
             fluent_overlay_scrollbars: self.config.fluent_overlay_scrollbars,
             schemes,
             shutdown_handles: Vec::new(),

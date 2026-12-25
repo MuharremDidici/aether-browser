@@ -161,14 +161,7 @@ pub fn generate_bearer_token() -> aether_vault::Zeroizing<String> {
 
 /// Constant-time byte-slice comparison preventing timing side channels on bearer token verification.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
-    let mut diff = (a.len() ^ b.len()) as u8;
-    for i in 0..max_len {
-        let ba = a.get(i).copied().unwrap_or(0);
-        let bb = b.get(i).copied().unwrap_or(0);
-        diff |= ba ^ bb;
-    }
-    std::hint::black_box(diff) == 0
+    aether_core::sync::constant_time_eq(a, b)
 }
 
 /// Computes the deterministic per-profile pipe/socket path for `data_dir`.
@@ -322,15 +315,82 @@ where
 }
 
 #[cfg(target_os = "windows")]
-struct CurrentUserPipeSecurity {
+pub(crate) struct CurrentUserPipeSecurity {
     _user_buf: Vec<u8>,
     _acl_buf: Vec<u8>,
-    sd: windows::Win32::Security::SECURITY_DESCRIPTOR,
-    sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
+    pub(crate) sd: windows::Win32::Security::SECURITY_DESCRIPTOR,
+    pub(crate) sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
 }
 
 #[cfg(target_os = "windows")]
-fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
+fn format_sid_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let revision = bytes[0];
+    let sub_count = bytes[1] as usize;
+    let needed = 8usize.checked_add(sub_count.checked_mul(4)?)?;
+    if bytes.len() < needed {
+        return None;
+    }
+    let mut authority: u64 = 0;
+    for &b in &bytes[2..8] {
+        authority = (authority << 8) | u64::from(b);
+    }
+    let mut out = format!("S-{revision}-{authority}");
+    for i in 0..sub_count {
+        let off = 8 + i * 4;
+        let sub = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        out.push('-');
+        out.push_str(&sub.to_string());
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn current_user_sid_string() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: Queries the current process token SID and formats its validated byte representation.
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut user_buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user_buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let token_user = &*(user_buf.as_ptr().cast::<TOKEN_USER>());
+        let user_sid: PSID = token_user.User.Sid;
+        let sid_len = GetLengthSid(user_sid) as usize;
+        if sid_len == 0 || user_sid.0.is_null() {
+            return None;
+        }
+        let sid_slice = std::slice::from_raw_parts(user_sid.0.cast::<u8>(), sid_len);
+        format_sid_bytes(sid_slice)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
         AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
@@ -505,16 +565,49 @@ where
                 let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
                 std::thread::spawn(move || {
+                    struct PipeDisconnectGuard {
+                        handle: isize,
+                        read_file: Option<File>,
+                        write_file: Option<File>,
+                    }
+                    impl Drop for PipeDisconnectGuard {
+                        fn drop(&mut self) {
+                            // Disconnect BEFORE dropping `File` handles so the raw Win32 handle
+                            // stays valid for `DisconnectNamedPipe` (zero use-after-close).
+                            // SAFETY: `self.read_file` still owns the live pipe handle until taken below.
+                            unsafe {
+                                let _ = DisconnectNamedPipe(windows::Win32::Foundation::HANDLE(
+                                    self.handle as *mut core::ffi::c_void,
+                                ));
+                            }
+                            let _ = self.write_file.take();
+                            let _ = self.read_file.take();
+                        }
+                    }
                     let handle_ptr = raw_handle as *mut core::ffi::c_void;
                     // SAFETY: `handle_ptr` is a uniquely owned connected Win32 pipe handle.
                     let file = unsafe { File::from_raw_handle(handle_ptr) };
                     let Ok(write_file) = file.try_clone() else {
+                        let _guard = PipeDisconnectGuard {
+                            handle: raw_handle,
+                            read_file: Some(file),
+                            write_file: None,
+                        };
                         return;
                     };
-                    serve_stream(file, write_file, &expected_tok, &*disp);
-                    // SAFETY: `DisconnectNamedPipe` before `file` drops ensures the client sees EOF cleanly.
-                    unsafe {
-                        let _ = DisconnectNamedPipe(windows::Win32::Foundation::HANDLE(handle_ptr));
+                    let mut guard = PipeDisconnectGuard {
+                        handle: raw_handle,
+                        read_file: Some(file),
+                        write_file: Some(write_file),
+                    };
+                    if let (Some(reader), Some(writer)) =
+                        (guard.read_file.take(), guard.write_file.take())
+                    {
+                        let mut reader_ref = &reader;
+                        let writer_ref = &writer;
+                        serve_stream(&mut reader_ref, writer_ref, &expected_tok, &*disp);
+                        guard.read_file = Some(reader);
+                        guard.write_file = Some(writer);
                     }
                 });
             }
@@ -534,6 +627,16 @@ where
     F: Fn(McpBridgeRequest) -> Result<(), String> + Send + Sync + 'static,
 {
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::AtomicUsize;
+
+    const MAX_UNIX_BRIDGE_CLIENTS: usize = 16;
+
+    struct ClientSlotGuard(Arc<AtomicUsize>);
+    impl Drop for ClientSlotGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 
     let _ = std::fs::remove_file(&pipe_path);
     let listener = match UnixListener::bind(&pipe_path) {
@@ -547,6 +650,7 @@ where
     let _ = harden_sensitive_file(Path::new(&pipe_path));
     let _ = ready_tx.send(Ok(()));
 
+    let active_clients = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("aether-mcp-bridge".into())
         .spawn(move || {
@@ -557,9 +661,20 @@ where
                 let Ok(stream) = stream else {
                     continue;
                 };
+                if active_clients
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        (n < MAX_UNIX_BRIDGE_CLIENTS).then_some(n + 1)
+                    })
+                    .is_err()
+                {
+                    drop(stream);
+                    continue;
+                }
+                let slot_guard = ClientSlotGuard(Arc::clone(&active_clients));
                 let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
                 std::thread::spawn(move || {
+                    let _slot = slot_guard;
                     let Ok(writer) = stream.try_clone() else {
                         return;
                     };
@@ -722,6 +837,11 @@ mod tests {
         assert!(constant_time_eq(t1.as_bytes(), t1.as_bytes()));
         assert!(!constant_time_eq(t1.as_bytes(), t2.as_bytes()));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+        // Regression test: 256-byte NUL suffix must NOT collide under length truncation (`as u8`).
+        let base = vec![0x41u8; 64];
+        let mut with_256_nuls = base.clone();
+        with_256_nuls.extend(std::iter::repeat_n(0u8, 256));
+        assert!(!constant_time_eq(&base, &with_256_nuls));
     }
 
     #[test]

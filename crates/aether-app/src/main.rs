@@ -52,6 +52,8 @@ fn harden_process_dll_search_order() {
 fn main() {
     #[cfg(target_os = "windows")]
     harden_process_dll_search_order();
+    #[cfg(not(debug_assertions))]
+    std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
 
     let Some(launch_opts) = installer::handle_cli_action_if_needed() else {
         return;
@@ -76,8 +78,11 @@ fn main() {
         return;
     }
 
+    #[cfg(debug_assertions)]
     let external_webview2_args =
         std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some();
+    #[cfg(not(debug_assertions))]
+    let external_webview2_args = false;
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 

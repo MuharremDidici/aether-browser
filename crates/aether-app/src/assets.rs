@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct RendererAssets;
 
 const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; form-action 'none';";
+const ASSET_SANDBOX_CSP: &str = "sandbox; default-src 'none'; img-src 'self'";
 const MAX_FAVICON_CACHE_ENTRIES: usize = 256;
 const MAX_FAVICON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FAVICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -177,9 +178,15 @@ pub fn remove_tab_thumbnail(tab_id: &str) {
 }
 
 /// Clears all cached tab thumbnails (e.g. on Panic Burn or profile reset).
-#[allow(dead_code)]
 pub fn clear_tab_thumbnails() {
     if let Ok(mut cache) = thumbnail_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// Clears all cached site favicons (e.g. on Panic Burn or profile reset).
+pub fn clear_favicon_cache() {
+    if let Ok(mut cache) = favicon_cache().lock() {
         cache.clear();
     }
 }
@@ -225,7 +232,6 @@ fn extension_icon_mime_type(path: &std::path::Path) -> Option<&'static str> {
 
 /// Validates strict canonical containment of `rel_icon_path` inside `install_root`, caches its bytes,
 /// and returns `"aether-chrome://localhost/ext-icon/<ext_id>"`.
-#[allow(dead_code)]
 pub fn register_extension_icon_from_install_dir(
     ext_id: &str,
     install_root: &std::path::Path,
@@ -259,7 +265,6 @@ pub fn register_extension_icon_from_install_dir(
     Some(format!("aether-chrome://localhost/ext-icon/{ext_id}"))
 }
 
-#[allow(dead_code)]
 pub fn remove_extension_icon(ext_id: &str) {
     if !is_valid_extension_asset_id(ext_id) {
         return;
@@ -284,13 +289,17 @@ fn get_cached_tab_thumbnail(tab_id: &str) -> Option<Arc<[u8]>> {
 }
 
 fn is_valid_image_mime(mime: &str) -> bool {
-    let Some(subtype) = mime.strip_prefix("image/") else {
-        return false;
-    };
-    !subtype.is_empty()
-        && subtype
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+    matches!(
+        mime,
+        "image/png"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+            | "image/webp"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/bmp"
+            | "image/avif"
+    )
 }
 
 fn parse_image_data_uri(data_uri: &str) -> Option<(String, Vec<u8>)> {
@@ -494,7 +503,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
                     .header(header::CONTENT_TYPE, mime)
                     .header(header::CACHE_CONTROL, "public, max-age=86400, immutable")
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Content-Security-Policy", CHROME_CSP)
+                    .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
                     .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
@@ -504,7 +513,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", CHROME_CSP)
+            .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
             .body(std::borrow::Cow::Borrowed(b"Favicon not found" as &[u8]))
             .unwrap_or_else(|_| internal_error_response());
     }
@@ -540,7 +549,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
                     .header(header::CONTENT_TYPE, mime)
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Content-Security-Policy", CHROME_CSP)
+                    .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
                     .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
@@ -550,7 +559,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-store")
             .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", CHROME_CSP)
+            .header("Content-Security-Policy", ASSET_SANDBOX_CSP)
             .body(std::borrow::Cow::Borrowed(
                 b"Extension icon not found" as &[u8],
             ))
@@ -828,10 +837,27 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("public, max-age=86400, immutable")
         );
+        assert_eq!(
+            resp.headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(super::ASSET_SANDBOX_CSP)
+        );
         assert_eq!(resp.body().as_ref(), png_bytes);
 
         let missing = handle_aether_protocol("aether-chrome://localhost/favicon/deadbeef");
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing
+                .headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(super::ASSET_SANDBOX_CSP)
+        );
+
+        assert!(super::register_favicon_bytes("image/svg+xml", b"<svg/>".to_vec()).is_none());
+        super::clear_favicon_cache();
+        assert_eq!(handle_aether_protocol(&url).status(), StatusCode::NOT_FOUND);
 
         assert_eq!(
             super::register_favicon_data_uri("https://example.com/favicon.ico"),

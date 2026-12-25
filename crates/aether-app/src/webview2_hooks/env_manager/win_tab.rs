@@ -58,7 +58,13 @@ pub(super) fn create_controller_for_profile(
                 .CreateCoreWebView2ControllerWithOptions(hwnd, &opts, &handler)
                 .map_err(|e| format!("CreateCoreWebView2ControllerWithOptions failed: {e}"))?;
         } else {
-            // Fallback for older runtimes lacking ICoreWebView2Environment10
+            // Fail closed for private or named isolated profiles: never fall back to persistent Default.
+            if is_private || profile_name.is_some_and(|s| !s.is_empty()) {
+                return Err(
+                    "ICoreWebView2Environment10 unavailable; refusing to fall back to persistent Default profile"
+                        .to_string(),
+                );
+            }
             env.CreateCoreWebView2Controller(hwnd, &handler)
                 .map_err(|e| format!("CreateCoreWebView2Controller failed: {e}"))?;
         }

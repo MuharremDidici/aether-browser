@@ -373,3 +373,166 @@ fn bounce_tracker_state_flags_protects_gestures_and_drains_due_origins() {
     super::prune_bounce_tab(&tab_sso);
     super::prune_bounce_tab(&tab_gest);
 }
+
+#[test]
+fn local_proxy_auth_retry_state_suppresses_bounded_407_and_fails_closed() {
+    let mut state = super::LocalProxyAuthRetryState::default();
+    let t0 = Instant::now();
+
+    // Never suppress before a local proxy 407 challenge has been answered.
+    assert!(!state.should_suppress_nav_failure_at(super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED, t0));
+
+    state.record_answered_at(t0);
+
+    // Non-407 WebErrorStatus codes are NEVER suppressed AND reset retry state on terminal failure.
+    for non_proxy_err in [0, 10, 12, 13, 17] {
+        state.record_answered_at(t0);
+        assert!(
+            !state.should_suppress_nav_failure_at(non_proxy_err, t0 + Duration::from_millis(10)),
+            "expected non-proxy error {non_proxy_err} not to be suppressed"
+        );
+        // Following a terminal non-407 failure, a stale 407 must NOT be suppressed.
+        assert!(!state.should_suppress_nav_failure_at(
+            super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+            t0 + Duration::from_millis(20)
+        ));
+    }
+
+    // Bounded suppression allows up to MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS (2) within window.
+    state.record_answered_at(t0);
+    for i in 0..super::MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS {
+        assert!(
+            state.should_suppress_nav_failure_at(
+                super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+                t0 + Duration::from_millis(20 + u64::from(i) * 10)
+            ),
+            "expected attempt {i} to be suppressed"
+        );
+    }
+    // 3rd attempt fails closed against auth loops.
+    assert!(!state.should_suppress_nav_failure_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        t0 + Duration::from_millis(100)
+    ));
+
+    // Expiry past LOCAL_PROXY_AUTH_SUPPRESS_WINDOW returns false even with fresh answered timestamp.
+    let t_exp = t0 + super::LOCAL_PROXY_AUTH_SUPPRESS_WINDOW + Duration::from_millis(1);
+    state.record_answered_at(t_exp);
+    assert!(!state.should_suppress_nav_failure_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        t_exp + super::LOCAL_PROXY_AUTH_SUPPRESS_WINDOW + Duration::from_millis(1)
+    ));
+
+    // note_navigation_succeeded() resets state so subsequent unrelated web_err=18 returns false,
+    // and a fresh record_answered_at restores the full suppression budget.
+    let t_ok = t_exp + Duration::from_secs(1);
+    state.record_answered_at(t_ok);
+    assert!(state.should_suppress_nav_failure_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        t_ok + Duration::from_millis(10)
+    ));
+    state.note_navigation_succeeded();
+    assert!(!state.should_suppress_nav_failure_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        t_ok + Duration::from_millis(20)
+    ));
+
+    let t_next = t_ok + Duration::from_millis(50);
+    state.record_answered_at(t_next);
+    for i in 0..super::MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS {
+        assert!(state.should_suppress_nav_failure_at(
+            super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+            t_next + Duration::from_millis(10 + u64::from(i) * 10)
+        ));
+    }
+    assert!(!state.should_suppress_nav_failure_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        t_next + Duration::from_millis(40)
+    ));
+}
+
+#[test]
+fn local_proxy_auth_retry_uses_fixed_window_and_scopes_by_nav_id() {
+    let mut state = super::LocalProxyAuthRetryState::default();
+    let t0 = Instant::now();
+
+    // Subresource-only 407 answer with no active main-frame nav must NOT arm suppression.
+    assert!(!state.record_answered_for_active_nav_at(t0));
+    assert!(!state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(10),
+        t0 + Duration::from_millis(10)
+    ));
+
+    // Main-frame nav 10 arms suppression inside a fixed window; repeated answers must NOT
+    // slide window_started_at forward or reset suppressed_in_window.
+    state.note_main_frame_nav_starting(10, true);
+    assert!(state.record_answered_for_active_nav_at(t0));
+    assert!(state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(10),
+        t0 + Duration::from_millis(500)
+    ));
+    assert!(state.record_answered_for_active_nav_at(t0 + Duration::from_secs(4)));
+    // Past t0 + 5s (even though only 1.1s after the second answer), fixed window expires.
+    assert!(!state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(10),
+        t0 + super::LOCAL_PROXY_AUTH_SUPPRESS_WINDOW + Duration::from_millis(100)
+    ));
+
+    // Nav-id scoping prevents a 407 answered on nav 20 from suppressing nav 21.
+    let t1 = t0 + Duration::from_secs(10);
+    state.note_main_frame_nav_starting(20, true);
+    assert!(state.record_answered_for_active_nav_at(t1));
+    assert!(!state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(21),
+        t1 + Duration::from_millis(10)
+    ));
+    assert!(state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(20),
+        t1 + Duration::from_millis(20)
+    ));
+
+    // Exhausting nav 20's suppression budget must NOT starve a fresh user-initiated nav 22.
+    assert!(state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(20),
+        t1 + Duration::from_millis(30)
+    ));
+    assert!(!state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(20),
+        t1 + Duration::from_millis(40)
+    ));
+    state.note_main_frame_nav_starting(22, true);
+    assert!(state.record_answered_for_active_nav_at(t1 + Duration::from_millis(50)));
+    assert!(state.should_suppress_nav_failure_for_nav_at(
+        super::WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
+        Some(22),
+        t1 + Duration::from_millis(60)
+    ));
+}
+
+#[test]
+fn subframe_scheme_blocker_rejects_local_chrome_and_wrapped_schemes() {
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "file:///C:/Windows/win.ini"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme("aether://settings"));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "aether-chrome://localhost/index.html"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "blob:file:///C:/secret.txt"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "view-source:aether://newtab"
+    ));
+    assert!(!super::policy::is_blocked_subframe_scheme(
+        "https://example.com/embed"
+    ));
+    assert!(!super::policy::is_blocked_subframe_scheme("about:blank"));
+}

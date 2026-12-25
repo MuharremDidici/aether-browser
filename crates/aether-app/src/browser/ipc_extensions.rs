@@ -7,12 +7,160 @@ use crate::webview2_hooks;
 use aether_core::models::{
     now_millis, ExtensionPermission, ExtensionsManifest, InstalledExtension,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use tao::window::Window;
 use uuid::Uuid;
 
 const MAX_ARCHIVE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const PROVENANCE_FILE_NAME: &str = ".provenance.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionProvenance {
+    crx_signed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publisher_key_hash: Option<String>,
+}
+
+static PICKER_AUTHORIZED_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn authorize_picker_path(path: &Path) {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if let Ok(mut set) = PICKER_AUTHORIZED_PATHS.lock() {
+            set.insert(canon);
+        }
+    }
+}
+
+fn is_unc_or_network_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with(r"\\")
+        && !trimmed.starts_with(r"\\?\")
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\"))
+        || trimmed.starts_with("//")
+}
+
+/// Validates extension archive/unpacked source paths before installing from IPC:
+/// rejects control characters, UNC/network paths, invalid extensions, and symlink escapes.
+pub(crate) fn validate_extension_source_path(
+    raw_path: &str,
+    is_archive: bool,
+    from_picker: bool,
+) -> Result<PathBuf, String> {
+    if raw_path.chars().any(char::is_control) {
+        return Err("Extension path contains disallowed control characters".to_string());
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Extension path is empty".to_string());
+    }
+    if is_unc_or_network_path(trimmed) {
+        return Err("Refusing to install extension from a network/UNC path".to_string());
+    }
+    let path = Path::new(trimmed);
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("Failed resolving canonical extension path '{trimmed}': {e}"))?;
+    let canon_str = canon.to_string_lossy();
+    if is_unc_or_network_path(&canon_str) {
+        return Err("Refusing to install extension resolving to a network/UNC path".to_string());
+    }
+    if !from_picker {
+        let picker_ok = PICKER_AUTHORIZED_PATHS
+            .lock()
+            .ok()
+            .is_some_and(|set| set.contains(&canon));
+        let has_parent_traversal = path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !picker_ok && has_parent_traversal {
+            return Err("Refusing extension path containing '..' traversal".to_string());
+        }
+    }
+    if is_archive {
+        if !canon.is_file() {
+            return Err(format!("Extension archive is not a file: {}", canon.display()));
+        }
+        let ext = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if ext != "zip" && ext != "crx" {
+            return Err("Extension archive must have a .zip or .crx extension".to_string());
+        }
+    } else {
+        if !canon.is_dir() {
+            return Err(format!(
+                "Unpacked extension path is not a directory: {}",
+                canon.display()
+            ));
+        }
+        let manifest_path = std::fs::canonicalize(canon.join("manifest.json"))
+            .map_err(|e| format!("manifest.json missing or unreadable: {e}"))?;
+        if !manifest_path.starts_with(&canon) || !manifest_path.is_file() {
+            return Err("manifest.json resolves outside the extension directory".to_string());
+        }
+    }
+    Ok(canon)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn load_provenance_map(install_root: &Path) -> BTreeMap<String, ExtensionProvenance> {
+    let path = install_root.join(PROVENANCE_FILE_NAME);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_provenance_entry(
+    install_root: &Path,
+    id: &str,
+    entry: ExtensionProvenance,
+) -> Result<(), String> {
+    let mut map = load_provenance_map(install_root);
+    map.insert(id.to_string(), entry);
+    let path = install_root.join(PROVENANCE_FILE_NAME);
+    aether_core::storage::write_json_atomic(&path, &map)
+        .map_err(|e| format!("Failed persisting extension provenance: {e}"))
+}
+
+fn remove_dir_all_with_retry(path: &Path, context: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = err.to_string();
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    eprintln!(
+        "[aether-extensions] warning: failed removing directory '{}' ({context}): {last_err}",
+        path.display()
+    );
+    Err(format!(
+        "Failed removing directory '{}' ({context}): {last_err}",
+        path.display()
+    ))
+}
 
 pub(crate) fn extensions_install_root(data_dir: &Path) -> PathBuf {
     data_dir.join("extensions")
@@ -175,42 +323,49 @@ pub(crate) fn install_archive_into_root(
     let bytes = std::fs::read(archive_path)
         .map_err(|e| format!("Failed to read archive {}: {e}", archive_path.display()))?;
     let header_info = webview2_hooks::extensions::parse_crx_header(&bytes)?;
-    let crx_chromium_id = match header_info.format {
-        webview2_hooks::extensions::CrxFormat::Zip => None,
-        webview2_hooks::extensions::CrxFormat::Crx2
-        | webview2_hooks::extensions::CrxFormat::Crx3 => {
-            let verified = webview2_hooks::extensions::verify_crx_signature(&bytes)?;
-            verified.chromium_id
-        }
-    };
+    let (crx_chromium_id, incoming_crx_signed, incoming_publisher_key_hash) =
+        match header_info.format {
+            webview2_hooks::extensions::CrxFormat::Zip => (None, false, None),
+            webview2_hooks::extensions::CrxFormat::Crx2
+            | webview2_hooks::extensions::CrxFormat::Crx3 => {
+                let verified = webview2_hooks::extensions::verify_crx_signature(&bytes)?;
+                let pub_hash = verified
+                    .proofs
+                    .iter()
+                    .find(|p| p.chromium_id == verified.chromium_id)
+                    .or_else(|| verified.proofs.first())
+                    .map(|p| sha256_hex(&p.public_key));
+                (verified.chromium_id, true, pub_hash)
+            }
+        };
 
     std::fs::create_dir_all(install_root)
         .map_err(|e| format!("Failed to create extensions directory: {e}"))?;
 
     let staging = install_root.join(format!(".staging-{}", Uuid::new_v4().simple()));
     if let Err(err) = webview2_hooks::extensions::extract_extension_archive(&bytes, &staging) {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_dir_all_with_retry(&staging, "staging extraction error");
         return Err(err);
     }
 
     let manifest_raw = match std::fs::read_to_string(staging.join("manifest.json")) {
         Ok(s) => s,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = remove_dir_all_with_retry(&staging, "staging missing manifest");
             return Err(format!("manifest.json missing in archive: {e}"));
         }
     };
     let parsed = match webview2_hooks::extensions::parse_manifest_json(&manifest_raw) {
         Ok(m) => m,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = remove_dir_all_with_retry(&staging, "staging invalid manifest");
             return Err(e);
         }
     };
     if let (Some(ref verified_cid), Some(ref manifest_key)) = (&crx_chromium_id, &parsed.key) {
         if let Some(manifest_cid) = webview2_hooks::chromium_id_from_manifest_key(manifest_key) {
             if manifest_cid != *verified_cid {
-                let _ = std::fs::remove_dir_all(&staging);
+                let _ = remove_dir_all_with_retry(&staging, "staging CRX ID mismatch");
                 return Err(format!(
                     "CRX signature ID ({verified_cid}) does not match manifest.json key ID ({manifest_cid})"
                 ));
@@ -229,6 +384,24 @@ pub(crate) fn install_archive_into_root(
         .clone()
         .unwrap_or_else(|| sanitize_extension_id(&parsed.name));
     let final_dir = install_root.join(&id);
+    let existing_prov = load_provenance_map(install_root).get(&id).cloned();
+    if let Some(ref prov) = existing_prov {
+        if prov.crx_signed && !incoming_crx_signed {
+            let _ = remove_dir_all_with_retry(&staging, "unsigned overwrite blocked");
+            return Err(format!(
+                "Refusing to overwrite CRX-signed extension '{id}' with an unsigned archive"
+            ));
+        }
+        if prov.crx_signed
+            && prov.publisher_key_hash.is_some()
+            && prov.publisher_key_hash != incoming_publisher_key_hash
+        {
+            let _ = remove_dir_all_with_retry(&staging, "publisher key mismatch blocked");
+            return Err(format!(
+                "Refusing to overwrite CRX-signed extension '{id}' with a mismatched publisher key"
+            ));
+        }
+    }
     if final_dir.exists() {
         let existing_manifest_cid = std::fs::read_to_string(final_dir.join("manifest.json"))
             .ok()
@@ -245,19 +418,32 @@ pub(crate) fn install_archive_into_root(
             .map(String::from);
         let existing_chromium_id = existing_manifest_cid.or(dir_name_cid);
         if existing_chromium_id != effective_chromium_id {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = remove_dir_all_with_retry(&staging, "existing chromium ID mismatch");
             return Err(format!(
                 "Refusing to overwrite existing extension at '{}' with mismatched Chromium ID ({existing_chromium_id:?} vs {effective_chromium_id:?})",
                 final_dir.display()
             ));
         }
-        let _ = std::fs::remove_dir_all(&final_dir);
+        if let Err(err) = remove_dir_all_with_retry(&final_dir, "replace existing extension") {
+            let _ = remove_dir_all_with_retry(&staging, "rollback staging after replace failure");
+            return Err(err);
+        }
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_dir_all_with_retry(&staging, "finalize rename failed");
         return Err(format!(
             "Failed to finalize extension install directory: {e}"
         ));
+    }
+    if let Err(err) = save_provenance_entry(
+        install_root,
+        &id,
+        ExtensionProvenance {
+            crx_signed: incoming_crx_signed,
+            publisher_key_hash: incoming_publisher_key_hash,
+        },
+    ) {
+        eprintln!("[aether-extensions] warning: {err}");
     }
 
     Ok(manifest_to_installed_extension(
@@ -529,8 +715,8 @@ impl BrowserEngine {
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
         std::thread::spawn(move || {
-            let path_str = match explicit_path {
-                Some(p) => p,
+            let (path_str, from_picker) = match explicit_path {
+                Some(p) => (p, false),
                 None => {
                     let picked = if is_archive {
                         pick_extension_archive_dialog()
@@ -538,7 +724,10 @@ impl BrowserEngine {
                         webview2_hooks::pick_folder_dialog_with_owner(None, None)
                     };
                     match picked {
-                        Some(p) => p,
+                        Some(p) => {
+                            authorize_picker_path(Path::new(&p));
+                            (p, true)
+                        }
                         None => {
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
@@ -550,11 +739,14 @@ impl BrowserEngine {
                     }
                 }
             };
-            let parsed = if is_archive {
-                install_archive_into_root(Path::new(&path_str), &install_root)
-            } else {
-                validate_and_parse_unpacked_extension_dir(Path::new(&path_str))
-            };
+            let parsed = validate_extension_source_path(&path_str, is_archive, from_picker)
+                .and_then(|canon| {
+                    if is_archive {
+                        install_archive_into_root(&canon, &install_root)
+                    } else {
+                        validate_and_parse_unpacked_extension_dir(&canon)
+                    }
+                });
             match parsed.and_then(|ext| ext_store.upsert_extension(ext.clone()).map(|m| (ext, m))) {
                 Ok((extension, manifest)) => {
                     let _ = proxy.send_event(UserEvent::ExtensionInstalled {
@@ -668,7 +860,7 @@ impl BrowserEngine {
             if !install_path.is_empty() {
                 let path = Path::new(&install_path);
                 if is_path_strictly_inside_root(path, &install_root) {
-                    let _ = std::fs::remove_dir_all(path);
+                    let _ = remove_dir_all_with_retry(path, "uninstall extension");
                 }
             }
             match ext_store.remove_extension(&id) {
@@ -1093,6 +1285,45 @@ mod tests {
         assert!(err.contains("mismatched Chromium ID"));
         let still_original = std::fs::read_to_string(legacy_dir.join("manifest.json")).unwrap();
         assert!(still_original.contains("1.0.0"));
+
+        // 3. Provenance persists crx_signed + publisher_key_hash and blocks unsigned zip overwrite
+        // even when a CRX-signed extension's directory lacks a manifest key field.
+        let prov_map = super::load_provenance_map(&root);
+        let prov_a = prov_map.get(&ext_a.id).expect("CRX provenance recorded");
+        assert!(prov_a.crx_signed);
+        assert!(prov_a.publisher_key_hash.is_some());
+
+        let fake_unsigned_zip = make_zip_bytes(&[(
+            "manifest.json",
+            br#"{"manifest_version":3,"name":"Shared Name","version":"9.9.9"}"#,
+        )]);
+        let fake_zip_path = base.join("unsigned-overwrite.zip");
+        std::fs::write(&fake_zip_path, &fake_unsigned_zip).unwrap();
+        // Also test direct provenance check against a matching extension id.
+        super::save_provenance_entry(
+            &root,
+            "shared-name",
+            super::ExtensionProvenance {
+                crx_signed: true,
+                publisher_key_hash: Some("deadbeef".repeat(8)),
+            },
+        )
+        .unwrap();
+        let prov_err = install_archive_into_root(&fake_zip_path, &root).unwrap_err();
+        assert!(prov_err.contains("CRX-signed"));
+
+        // 4. Source path validator rejects UNC paths, traversal, and non-archive extensions.
+        assert!(super::validate_extension_source_path(r"\\evil-server\share\ext.crx", true, false).is_err());
+        assert!(super::validate_extension_source_path("bad\0path.zip", true, false).is_err());
+        let txt_path = base.join("not-an-ext.txt");
+        std::fs::write(&txt_path, b"hi").unwrap();
+        assert!(
+            super::validate_extension_source_path(&txt_path.to_string_lossy(), true, false).is_err()
+        );
+        assert!(
+            super::validate_extension_source_path(&fake_zip_path.to_string_lossy(), true, false)
+                .is_ok()
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

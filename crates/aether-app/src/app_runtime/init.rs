@@ -70,7 +70,10 @@ impl AppRuntime {
                 data_root: data_dir.join("Profiles").join("shared-tabs"),
                 shield_config: settings.shield.clone(),
                 hardware_acceleration,
+                #[cfg(debug_assertions)]
                 external_args: std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok(),
+                #[cfg(not(debug_assertions))]
+                external_args: None,
                 enable_browser_extensions: settings.extensions_enabled,
                 fluent_overlay_scrollbars: false,
                 custom_schemes: default_chrome_custom_schemes(),
@@ -278,7 +281,8 @@ impl AppRuntime {
                 settings.eco.hardware_acceleration,
                 proxy_port,
             );
-            if external_webview2_args {
+            #[cfg(debug_assertions)]
+            let merged_args = if external_webview2_args {
                 let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
                 webview2_hooks::theme_eco::merge_mandatory_webview2_args(
                     &base_tab_args,
@@ -286,7 +290,13 @@ impl AppRuntime {
                 )
             } else {
                 base_tab_args
-            }
+            };
+            #[cfg(not(debug_assertions))]
+            let merged_args = {
+                let _ = external_webview2_args;
+                base_tab_args
+            };
+            merged_args
         };
         #[cfg(not(test))]
         let _ = external_webview2_args;
@@ -388,7 +398,10 @@ impl AppRuntime {
             let _ = save_profiles_manifest(&base_data_dir, &profiles_manifest);
         }
         let extensions_manifest = load_extensions_manifest(&data_dir);
+        #[cfg(debug_assertions)]
         let ext_env_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        #[cfg(not(debug_assertions))]
+        let ext_env_args = None;
         let tab_env_cfg = TabEnvConfig {
             data_root: data_dir.join("Profiles").join("shared-tabs"),
             shield_config: settings.shield.clone(),

@@ -120,7 +120,6 @@ where
 
 /// Clears origin storage (`cookies,local_storage,indexeddb,cache_storage,service_workers`)
 /// via CDP `Storage.clearDataForOrigin` for Forgetful Browsing.
-#[allow(dead_code)]
 pub fn clear_origin_storage_cdp<W: AsWebViewRef + ?Sized>(webview: &W, origin: &str) -> bool {
     clear_origin_storage_cdp_with_done(webview, origin, |_| {})
 }

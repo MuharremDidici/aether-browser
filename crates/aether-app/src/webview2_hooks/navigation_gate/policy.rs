@@ -1,4 +1,151 @@
 use aether_core::models::INTERNAL_ERROR_URL;
+use std::time::{Duration, Instant};
+
+/// `COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) const WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED: i32 = 18;
+
+#[cfg(target_os = "windows")]
+const _: () = assert!(
+    WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED
+        == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED.0
+);
+
+/// Maximum window after the first answered local proxy 407 challenge in which WebView2's
+/// transient `VALID_PROXY_AUTHENTICATION_REQUIRED` completion is suppressed while its
+/// automatic authenticated retry completes. This window is fixed from the first answer
+/// and does not slide on repeated challenges.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) const LOCAL_PROXY_AUTH_SUPPRESS_WINDOW: Duration = Duration::from_secs(5);
+
+/// Bounded fallback timeout after suppressing a transient 407 completion so the tab never
+/// hangs indefinitely if WebView2 never fires a follow-up `NavigationStarting` or `NavigationCompleted`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) const LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Bounded cap of suppressed transient 407 completions per answered challenge window
+/// so rejected or looping credentials always fail closed to the error page.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) const MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS: u8 = 2;
+
+/// Tracks answered local-proxy `BasicAuthenticationRequested` challenges so WebView2's
+/// transient `NavigationCompleted(WebErrorStatus=18)` on the initial 407 attempt does not
+/// tear down the WebView2 controller (especially ephemeral InPrivate profiles) before the
+/// automatic authenticated retry completes, while still failing closed on real auth failures.
+#[derive(Debug, Default)]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) struct LocalProxyAuthRetryState {
+    window_started_at: Option<Instant>,
+    active_nav_id: Option<u64>,
+    pending_nav_id: Option<u64>,
+    suppressed_in_window: u8,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+impl LocalProxyAuthRetryState {
+    pub(crate) fn reset(&mut self) {
+        self.window_started_at = None;
+        self.active_nav_id = None;
+        self.pending_nav_id = None;
+        self.suppressed_in_window = 0;
+    }
+
+    pub(crate) fn note_main_frame_nav_starting(&mut self, nav_id: u64, is_user_initiated: bool) {
+        if is_user_initiated {
+            // Fresh user-initiated navigation gets a clean suppression budget (no retry starvation).
+            self.reset();
+        }
+        self.active_nav_id = (nav_id != 0).then_some(nav_id);
+    }
+
+    /// Arms suppression only when a main-frame navigation is currently active, ignoring
+    /// background subresource-only 407 challenges for unrelated navigations.
+    pub(crate) fn record_answered_for_active_nav(&mut self) -> bool {
+        self.record_answered_for_active_nav_at(Instant::now())
+    }
+
+    pub(crate) fn record_answered_for_active_nav_at(&mut self, now: Instant) -> bool {
+        let Some(active_nav_id) = self.active_nav_id else {
+            return false;
+        };
+        self.record_answered_scoped_at(Some(active_nav_id), now);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_answered_at(&mut self, now: Instant) {
+        self.record_answered_scoped_at(self.active_nav_id, now);
+    }
+
+    fn record_answered_scoped_at(&mut self, nav_id: Option<u64>, now: Instant) {
+        let window_expired = self
+            .window_started_at
+            .is_none_or(|start| now.saturating_duration_since(start) > LOCAL_PROXY_AUTH_SUPPRESS_WINDOW);
+        if window_expired {
+            self.window_started_at = Some(now);
+            self.suppressed_in_window = 0;
+            self.pending_nav_id = nav_id;
+        } else if self.pending_nav_id.is_none() {
+            self.pending_nav_id = nav_id;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn should_suppress_nav_failure_at(
+        &mut self,
+        web_error_status_raw: i32,
+        now: Instant,
+    ) -> bool {
+        self.should_suppress_nav_failure_for_nav_at(web_error_status_raw, None, now)
+    }
+
+    pub(crate) fn should_suppress_nav_failure_for_nav(
+        &mut self,
+        web_error_status_raw: i32,
+        completed_nav_id: u64,
+    ) -> bool {
+        let cid = (completed_nav_id != 0).then_some(completed_nav_id);
+        self.should_suppress_nav_failure_for_nav_at(web_error_status_raw, cid, Instant::now())
+    }
+
+    pub(crate) fn should_suppress_nav_failure_for_nav_at(
+        &mut self,
+        web_error_status_raw: i32,
+        completed_nav_id: Option<u64>,
+        now: Instant,
+    ) -> bool {
+        if web_error_status_raw != WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED {
+            // Reset on any terminal non-407 failure so stale retry state cannot linger.
+            self.reset();
+            return false;
+        }
+        let Some(window_started_at) = self.window_started_at else {
+            return false;
+        };
+        if now.saturating_duration_since(window_started_at) > LOCAL_PROXY_AUTH_SUPPRESS_WINDOW {
+            self.reset();
+            return false;
+        }
+        if let (Some(scoped_nav_id), Some(cid)) = (self.pending_nav_id, completed_nav_id) {
+            if scoped_nav_id != cid {
+                return false;
+            }
+        }
+        if self.suppressed_in_window >= MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS {
+            return false;
+        }
+        self.suppressed_in_window = self.suppressed_in_window.saturating_add(1);
+        true
+    }
+
+    pub(crate) fn note_navigation_succeeded(&mut self) {
+        self.reset();
+    }
+
+    pub(crate) fn note_navigation_finished(&mut self) {
+        self.reset();
+    }
+}
 
 /// Returns `true` when `raw_url` is an `https://` interactive OAuth / SSO sign-in popup URL
 /// whose `window.opener` and cookie flow must stay intact.
@@ -51,9 +198,35 @@ pub(crate) fn should_ignore_superseded_nav_failure(
 }
 
 pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
-    uri.split(':')
+    uri.trim()
+        .split(':')
         .next()
         .is_some_and(|s| s.eq_ignore_ascii_case("file"))
+}
+
+/// Returns `true` when `uri` targets a privileged or local scheme (`file://`, `aether://`,
+/// `aether-chrome://`, or `blob:`/`view-source:` wrappers around them) that must ALWAYS
+/// be blocked inside subframes.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn is_blocked_subframe_scheme(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_chrome_scheme_uri(trimmed) || is_file_scheme_uri(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("aether:") {
+        return true;
+    }
+    if let Some(inner) = lower
+        .strip_prefix("blob:")
+        .or_else(|| lower.strip_prefix("view-source:"))
+    {
+        return is_blocked_subframe_scheme(inner);
+    }
+    false
 }
 
 /// Returns `true` when `uri` targets the privileged `aether-chrome` scheme or its rewritten
