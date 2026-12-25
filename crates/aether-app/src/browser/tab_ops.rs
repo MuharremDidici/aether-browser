@@ -177,10 +177,14 @@ pub fn compute_tab_insert_index(
             .iter()
             .position(|t| t.id == opener_id && t.workspace_id == workspace_id)
         {
-            let opener_gid = tabs[opener_idx].group_id.as_deref();
+            let opener_gid = tabs[opener_idx]
+                .group_id
+                .as_deref()
+                .filter(|g| !g.is_empty());
             let mut idx = opener_idx + 1;
             while idx < tabs.len()
                 && tabs[idx].workspace_id == workspace_id
+                && !tabs[idx].is_pinned
                 && tabs[idx].parent_tab_id.as_deref() == Some(opener_id)
             {
                 idx += 1;
@@ -189,9 +193,33 @@ pub fn compute_tab_insert_index(
                 if target_group != Some(og) {
                     while idx < tabs.len()
                         && tabs[idx].workspace_id == workspace_id
+                        && !tabs[idx].is_pinned
                         && tabs[idx].group_id.as_deref() == Some(og)
                     {
                         idx += 1;
+                    }
+                }
+            }
+            if idx > 0 && idx < tabs.len() {
+                let prev = &tabs[idx - 1];
+                let curr = &tabs[idx];
+                if prev.workspace_id == workspace_id
+                    && !prev.is_pinned
+                    && curr.workspace_id == workspace_id
+                    && !curr.is_pinned
+                {
+                    if let Some(bisected_gid) = prev.group_id.as_deref().filter(|g| {
+                        !g.is_empty()
+                            && curr.group_id.as_deref() == Some(*g)
+                            && target_group != Some(*g)
+                    }) {
+                        while idx < tabs.len()
+                            && tabs[idx].workspace_id == workspace_id
+                            && !tabs[idx].is_pinned
+                            && tabs[idx].group_id.as_deref() == Some(bisected_gid)
+                        {
+                            idx += 1;
+                        }
                     }
                 }
             }
@@ -372,6 +400,48 @@ mod tests {
         assert_eq!(
             compute_tab_insert_index(&tabs, "ws-1", true, None, Some("Test")),
             1
+        );
+    }
+
+    #[test]
+    fn ungrouped_opener_child_joined_group_never_bisects_group() {
+        let mut child_in_group = mk_tab("A", "ws-1", false, Some("Test"));
+        child_in_group.parent_tab_id = Some("D".into());
+        let tabs = vec![
+            mk_tab("D", "ws-1", false, None),
+            child_in_group,
+            mk_tab("C", "ws-1", false, Some("Test")),
+        ];
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("D"), None),
+            3
+        );
+        // New child in a distinct group also avoids bisecting Test.
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("D"), Some("NewGroup")),
+            3
+        );
+        // Stops immediately after the bisected group when another tab follows.
+        let mut with_trailing = tabs;
+        with_trailing.push(mk_tab("E", "ws-1", false, None));
+        assert_eq!(
+            compute_tab_insert_index(&with_trailing, "ws-1", false, Some("D"), None),
+            3
+        );
+    }
+
+    #[test]
+    fn empty_group_id_does_not_trigger_skip() {
+        let mut child_empty = mk_tab("A", "ws-1", false, Some(""));
+        child_empty.parent_tab_id = Some("D".into());
+        let tabs = vec![
+            mk_tab("D", "ws-1", false, Some("")),
+            child_empty,
+            mk_tab("C", "ws-1", false, Some("")),
+        ];
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("D"), None),
+            2
         );
     }
 }
