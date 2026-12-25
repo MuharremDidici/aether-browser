@@ -398,34 +398,59 @@ export const SettingsProvider: React.FC<
       }
     }
 
-    if (
-      effectiveTheme !== 'system' ||
-      typeof window === 'undefined' ||
-      typeof window.matchMedia !== 'function'
-    ) {
-      return;
+    const cleanups: Array<() => void> = [];
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+        const nextEcoReduced = shouldReduceMotionForEco(settingEcoMode, Boolean(ev.matches));
+        applyThemeToDocument({
+          theme: effectiveTheme,
+          accentId: effectiveAccentId,
+          ecoReducedMotion: nextEcoReduced,
+          customAccentHex: effectiveCustomHex,
+          highContrast,
+          workspaceTintHex,
+          isPrivateMode: privateModeOverride,
+          micaBackdrop: Boolean(settingMicaBackdrop),
+          studioPalette: settingStudioPalette,
+        });
+      };
+      if (typeof reducedMotionMql.addEventListener === 'function') {
+        reducedMotionMql.addEventListener('change', onReducedMotionChange);
+        cleanups.push(() => reducedMotionMql.removeEventListener('change', onReducedMotionChange));
+      } else if (typeof reducedMotionMql.addListener === 'function') {
+        reducedMotionMql.addListener(onReducedMotionChange);
+        cleanups.push(() => reducedMotionMql.removeListener?.(onReducedMotionChange));
+      }
+
+      if (effectiveTheme === 'system') {
+        const mql = window.matchMedia('(prefers-color-scheme: dark)');
+        const onSystemThemeChange = () => {
+          applyThemeToDocument({
+            theme: 'system',
+            accentId: effectiveAccentId,
+            ecoReducedMotion: shouldReduceMotionForEco(settingEcoMode),
+            customAccentHex: effectiveCustomHex,
+            highContrast,
+            workspaceTintHex,
+            isPrivateMode: privateModeOverride,
+            micaBackdrop: Boolean(settingMicaBackdrop),
+            studioPalette: settingStudioPalette,
+          });
+        };
+        if (typeof mql.addEventListener === 'function') {
+          mql.addEventListener('change', onSystemThemeChange);
+          cleanups.push(() => mql.removeEventListener('change', onSystemThemeChange));
+        } else if (typeof mql.addListener === 'function') {
+          mql.addListener(onSystemThemeChange);
+          cleanups.push(() => mql.removeListener?.(onSystemThemeChange));
+        }
+      }
     }
 
-    const mql = window.matchMedia('(prefers-color-scheme: dark)');
-    const onSystemThemeChange = () => {
-      applyThemeToDocument({
-        theme: 'system',
-        accentId: effectiveAccentId,
-        ecoReducedMotion: ecoReduced,
-        customAccentHex: effectiveCustomHex,
-        highContrast,
-        workspaceTintHex,
-        isPrivateMode: privateModeOverride,
-        micaBackdrop: Boolean(settingMicaBackdrop),
-        studioPalette: settingStudioPalette,
-      });
+    return () => {
+      for (const fn of cleanups) fn();
     };
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onSystemThemeChange);
-      return () => mql.removeEventListener('change', onSystemThemeChange);
-    }
-    mql.addListener?.(onSystemThemeChange);
-    return () => mql.removeListener?.(onSystemThemeChange);
   }, [
     settingsHydrated,
     settingTheme,

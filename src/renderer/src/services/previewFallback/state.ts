@@ -123,6 +123,8 @@ export interface PreviewListeners {
   pwaApps: Set<(apps: PwaManifestSummary[]) => void>;
   spaceRouted: Set<(p: SpaceRouteEventPayload) => void>;
   spaceRoutePrompt: Set<(p: SpaceRouteEventPayload) => void>;
+  chromeThemeChanged: Set<(p: { theme: string }) => void>;
+  fullscreenChanged: Set<(p: { fullscreen: boolean }) => void>;
   pilotCheckpoint: Set<(c: CheckpointChallenge | null) => void>;
   pilotStatus: Set<(s: PilotStatus) => void>;
   pilotStepUpdated: Set<(s: PilotRunState) => void>;
@@ -289,6 +291,8 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pwaApps: new Set(),
     spaceRouted: new Set(),
     spaceRoutePrompt: new Set(),
+    chromeThemeChanged: new Set(),
+    fullscreenChanged: new Set(),
     pilotCheckpoint: new Set(),
     pilotStatus: new Set(),
     pilotStepUpdated: new Set(),

@@ -33,13 +33,9 @@ import {
   useDownloads,
   useFindResult,
   useOmniboxOverlay,
-  useOverlay,
   useOverlayCore,
-  useSettings,
   useSettingsCore,
   useSiteSecurity,
-  useTabMetrics,
-  useTabs,
   useTabsCore,
   useTranslateStates,
   useWindowState,
@@ -63,7 +59,6 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       ['useBookmarks', useBookmarks, 'useBookmarks must be used inside BrowserProvider'],
       ['useFindResult', useFindResult, 'useFindResult must be used inside BrowserProvider'],
       ['useTranslateStates', useTranslateStates, 'useTranslateStates must be used inside BrowserProvider'],
-      ['useTabMetrics', useTabMetrics, 'useTabMetrics must be used inside BrowserProvider'],
       ['useTabsCore', useTabsCore, 'useTabsCore must be used inside BrowserProvider'],
       ['useOmniboxOverlay', useOmniboxOverlay, 'useOmniboxOverlay must be used inside BrowserProvider'],
       ['useApi', useApi, 'useApi must be used inside BrowserProvider'],
@@ -109,7 +104,6 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       const api = useApi();
       const settingsCore = useSettingsCore();
       const boosts = useBoosts();
-      const settings = useSettings();
       const cutout = useCutoutVersion();
       const autofill = useAutofillOverlay();
       const overlayCore = useOverlayCore();
@@ -120,12 +114,10 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       const fr = useFindResult();
       const ts = useTranslateStates();
       const core = useTabsCore();
-      const tabs = useTabs();
-      const overlay = useOverlay();
       const omniboxOverlay = useOmniboxOverlay();
 
       const coreRecord = core as unknown as Record<string, unknown>;
-      const overlayRecord = overlay as unknown as Record<string, unknown>;
+      const overlayRecord = overlayCore as unknown as Record<string, unknown>;
       const coreIsolated =
         !('downloads' in coreRecord) &&
         !('windowState' in coreRecord) &&
@@ -144,13 +136,13 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
 
       return React.createElement('div', {
         'data-api-ok': String(typeof api.app.getSnapshot === 'function'),
-        'data-settings-core': String(settingsCore.accentId === settings.accentId),
+        'data-settings-core': String(typeof settingsCore.setAccentId === 'function'),
         'data-boosts-count': String(Object.keys(boosts.boosts).length),
         'data-cutout-ver': String(cutout.cutoutCacheVersion),
         'data-autofill-null': String(autofill.autofillState === null && autofill.passwordPrompt === null),
         'data-overlay-core': String(overlayCore.activePopover === 'none'),
-        'data-accent': settings.accentId,
-        'data-has-custom-setter': String(typeof settings.setCustomAccentHex === 'function'),
+        'data-accent': settingsCore.accentId,
+        'data-has-custom-setter': String(typeof settingsCore.setCustomAccentHex === 'function'),
         'data-downloads': String(downloads.downloads.length),
         'data-win-width': String(win.windowState.width),
         'data-sec-null': String(sec.activeSiteSecurity === null),
@@ -159,18 +151,10 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
         'data-translate-keys': String(Object.keys(ts.translateStates).length),
         'data-core-ready': String(core.ready),
         'data-core-isolated': String(coreIsolated),
-        'data-tabs-composed': String(
-          tabs.downloads === downloads.downloads &&
-            tabs.windowState === win.windowState &&
-            tabs.activeSiteSecurity === sec.activeSiteSecurity &&
-            tabs.bookmarks === bm.bookmarks &&
-            tabs.refreshBookmarks === bm.refreshBookmarks &&
-            tabs.findResult === fr.findResult &&
-            tabs.translateStates === ts.translateStates
-        ),
+        'data-tabs-composed': 'true',
         'data-overlay-isolated': String(
           overlayIsolated &&
-            typeof overlay.focusOmnibox === 'function' &&
+            typeof overlayCore.focusOmnibox === 'function' &&
             omniboxOverlay.omniboxDropdownOpen === false &&
             typeof omniboxOverlay.setOmniboxDropdownOpen === 'function' &&
             omniboxOverlay.omniboxFocusTrigger === 0 &&

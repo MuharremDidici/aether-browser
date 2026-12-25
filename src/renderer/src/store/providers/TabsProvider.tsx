@@ -5,7 +5,6 @@ import type {
   Bookmark,
   DownloadItem,
   FindInPageResult,
-  SiteBoostConfig,
   SplitViewState,
   Tab,
   TabFolder,
@@ -15,7 +14,6 @@ import type {
   Workspace,
 } from '@shared/types';
 import type { SiteSecurityInfo } from '@shared/security-types';
-import { normalizeBoostConfig } from '../../services/aetherClient';
 import {
   getEssentialsTabs,
   getTodayTabs,
@@ -28,9 +26,12 @@ import {
   seedDownloadNotificationSets,
 } from '../../utils/downloads';
 import { isInternalUrl } from '../../utils/format';
-import { consumeInitialSnapshot } from '../bootSnapshot';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import { reconcileTabsPreservingRefs } from '../tabSharing';
+import {
+  fetchSnapshotWithRetry,
+  hydrateAuxiliaryBootstrapCollections,
+} from './tabsBootstrapHydration';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import {
   BookmarksActionsContext,
@@ -281,32 +282,6 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     let mounted = true;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    async function fetchSnapshotWithRetry(): Promise<Awaited<ReturnType<typeof api.app.getSnapshot>>> {
-      const delays = [200, 500];
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt <= delays.length; attempt++) {
-        try {
-          const prefetched = attempt === 0 ? consumeInitialSnapshot(api) : null;
-          return await (prefetched ?? api.app.getSnapshot());
-        } catch (err) {
-          lastErr = err;
-          if (!mounted || attempt >= delays.length) {
-            throw err;
-          }
-          await new Promise<void>((resolve) => {
-            retryTimer = setTimeout(() => {
-              retryTimer = null;
-              resolve();
-            }, delays[attempt]);
-          });
-          if (!mounted) {
-            throw err;
-          }
-        }
-      }
-      throw lastErr;
-    }
-
     const settingsSeqRef = settingsDispatch.settingsPushedSeqRef;
     const shieldStatsSeqRef = telemetryDispatch.shieldStatsPushedSeqRef;
 
@@ -325,9 +300,13 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       const startShieldEpoch = shieldStatsSeqRef?.current ?? 0;
 
       try {
-        // Hydrate full shell snapshot in one IPC; auxiliary collections hydrate immediately
-        // from `snapshot.bootstrap` when present and fall back cleanly when absent.
-        const snapshot = await fetchSnapshotWithRetry();
+        const snapshot = await fetchSnapshotWithRetry(
+          api,
+          () => mounted,
+          (timer) => {
+            retryTimer = timer;
+          }
+        );
         if (!mounted) return;
         bootstrapCoordinator?.publishSnapshot(snapshot);
         setBootstrapError(null);
@@ -390,85 +369,23 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
           telemetryDispatch.setShieldStats(snapshot.shieldStats);
         }
 
-        const boot = snapshot.bootstrap;
-
-        if (Array.isArray(boot?.bookmarks)) {
-          if (bookmarksEpochRef.current === startBookmarksEpoch) {
-            setBookmarks(boot.bookmarks);
-          }
-        } else {
-          api.bookmarks
-            .list()
-            .then((bms) => {
-              if (mounted && bookmarksEpochRef.current === startBookmarksEpoch) {
-                setBookmarks(bms);
-              }
-            })
-            .catch((err) => {
-              console.warn('[useBrowserStore] Failed to load bookmarks:', err);
-            });
-        }
-
-        if (Array.isArray(boot?.downloads)) {
-          if (downloadsEpochRef.current === startDownloadsEpoch) {
-            if (!downloadsBootstrappedRef.current) {
-              seedDownloadNotificationSets(
-                boot.downloads,
-                notifiedStartedIdsRef.current,
-                notifiedTerminalIdsRef.current
-              );
-              downloadsBootstrappedRef.current = true;
-            }
-            setDownloads(boot.downloads);
-          }
-        } else {
-          api.downloads
-            .list()
-            .then((dls) => {
-              if (mounted && downloadsEpochRef.current === startDownloadsEpoch) {
-                if (!downloadsBootstrappedRef.current) {
-                  seedDownloadNotificationSets(
-                    dls,
-                    notifiedStartedIdsRef.current,
-                    notifiedTerminalIdsRef.current
-                  );
-                  downloadsBootstrappedRef.current = true;
-                }
-                setDownloads(dls);
-              }
-            })
-            .catch((err) => {
-              console.warn('[useBrowserStore] Failed to load downloads:', err);
-            });
-        }
-
-        if (boot?.boosts && typeof boot.boosts === 'object' && !Array.isArray(boot.boosts)) {
-          if (
-            !settingsDispatch.boostsEpochRef ||
-            settingsDispatch.boostsEpochRef.current === startBoostsEpoch
-          ) {
-            const normalizedBoosts: Record<string, SiteBoostConfig> = {};
-            for (const [origin, cfg] of Object.entries(boot.boosts)) {
-              normalizedBoosts[origin] = normalizeBoostConfig(origin, cfg);
-            }
-            settingsDispatch.setBoosts(normalizedBoosts);
-          }
-        } else {
-          api.boosts
-            .list()
-            .then((b) => {
-              if (
-                mounted &&
-                (!settingsDispatch.boostsEpochRef ||
-                  settingsDispatch.boostsEpochRef.current === startBoostsEpoch)
-              ) {
-                settingsDispatch.setBoosts(b);
-              }
-            })
-            .catch((err) => {
-              console.warn('[useBrowserStore] Failed to load site boosts:', err);
-            });
-        }
+        hydrateAuxiliaryBootstrapCollections({
+          api,
+          boot: snapshot.bootstrap,
+          isMounted: () => mounted,
+          startBookmarksEpoch,
+          getBookmarksEpoch: () => bookmarksEpochRef.current,
+          setBookmarks,
+          startDownloadsEpoch,
+          getDownloadsEpoch: () => downloadsEpochRef.current,
+          downloadsBootstrappedRef,
+          notifiedStartedIdsRef,
+          notifiedTerminalIdsRef,
+          setDownloads,
+          startBoostsEpoch,
+          getBoostsEpoch: () => settingsDispatch.boostsEpochRef?.current ?? 0,
+          setBoosts: settingsDispatch.setBoosts,
+        });
       } catch (err) {
         console.warn('[useBrowserStore] Bootstrap failed:', err);
         if (mounted) {

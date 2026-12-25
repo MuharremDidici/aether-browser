@@ -3,7 +3,7 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, DEFAULT_TUNNEL_CONFIG } from '../src/shared/constants';
-import { validateSettingsPatch } from '../src/shared/ipcValidation';
+import { validateSettingsPatch } from './helpers/validateSettingsPatch';
 import {
   FEATURE_CAPABILITIES_BY_PRESET,
   type PersonaPreset,

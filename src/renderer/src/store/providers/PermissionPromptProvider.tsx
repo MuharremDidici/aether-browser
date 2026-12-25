@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   ForgetfulDomainToggleResult,
@@ -13,6 +13,8 @@ import {
   TelemetryDispatchContext,
   useApi,
 } from '../contexts';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
+
 import type { PermissionPromptContextValue } from '../types';
 
 export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
@@ -29,15 +31,18 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
   const queueRef = useRef<PermissionPromptPayload[]>(queue);
   queueRef.current = queue;
 
-  useEffect(() => {
-    return api.on.permissionPrompt((payload) => {
-      if (!payload?.requestId) return;
-      setQueue((prev) => {
-        if (prev.some((p) => p.requestId === payload.requestId)) return prev;
-        return [...prev, payload];
-      });
-    });
-  }, [api]);
+  useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.permissionPrompt((payload) => {
+        if (!payload?.requestId) return;
+        setQueue((prev) => {
+          if (prev.some((p) => p.requestId === payload.requestId)) return prev;
+          return [...prev, payload];
+        });
+      }),
+  });
 
   const respondPermissionPrompt = useCallback(
     async (decision: PermissionDecision, remember = false) => {

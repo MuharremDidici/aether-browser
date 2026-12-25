@@ -49,15 +49,6 @@ export async function scrubClipboardIfUnchanged(expected: string): Promise<void>
   }
 }
 
-export function cancelClipboardAutoClear(): void {
-  if (activeClearTimer !== null) {
-    clearTimeout(activeClearTimer);
-    activeClearTimer = null;
-  }
-  clearPendingFocusListener();
-  pendingExpectedValue = null;
-}
-
 /**
  * Immediately cancels any pending auto-clear timer and scrubs the clipboard if it
  * still contains the pending sensitive value (e.g., when the Password Vault locks).

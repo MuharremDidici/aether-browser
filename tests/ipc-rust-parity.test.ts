@@ -101,8 +101,6 @@ const ALLOWED_RUST_INVOKE_ALIASES = new Set([
 const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>();
 
 const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
-  'event:chrome-theme-changed',
-  'event:fullscreen-changed',
   'event:tab-unresponsive',
 ]);
 

@@ -4,6 +4,7 @@ import {
   Columns2,
   Copy,
   ExternalLink,
+  Folder,
   FolderPlus,
   Layers,
   Link2,
@@ -27,7 +28,7 @@ import {
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
-import { useI18n } from '../i18n';
+import { tl, useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
@@ -37,8 +38,16 @@ import { clearTabSelection, useSelectedTabIds } from './TabItem';
 
 export const TabContextMenu: React.FC = () => {
   const api = useApi();
-  const { tabs, workspaceTabs, activeTabId, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
-    useTabsCore();
+  const {
+    tabs,
+    workspaceTabs,
+    activeTabId,
+    tabGroups,
+    tabFolders = [],
+    workspaces,
+    activeWorkspaceId,
+    closeTabsToRight,
+  } = useTabsCore();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { tabContextMenu, setTabContextMenu, registerDismissHandler } = useOverlayCore();
   const { showToast } = useToast();
@@ -49,6 +58,7 @@ export const TabContextMenu: React.FC = () => {
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
   const [showContainers, setShowContainers] = useState(false);
+  const [showFolders, setShowFolders] = useState(false);
   const [pendingBulkClose, setPendingBulkClose] = useState<{
     count: number;
     run: () => Promise<void>;
@@ -70,6 +80,7 @@ export const TabContextMenu: React.FC = () => {
       setCreatingGroup(false);
       setGroupName('');
       setShowContainers(false);
+      setShowFolders(false);
       setPendingBulkClose(null);
       setClampedPos(null);
     }
@@ -83,7 +94,7 @@ export const TabContextMenu: React.FC = () => {
     const left = Math.max(8, Math.min(tabContextMenu.x, vw - r.width - 8));
     const top = Math.max(8, Math.min(tabContextMenu.y, vh - r.height - 8));
     setClampedPos({ left, top });
-  }, [tabContextMenu, showContainers, creatingGroup]);
+  }, [tabContextMenu, showContainers, showFolders, creatingGroup]);
 
   const tab = tabContextMenu ? tabs.find((x) => x.id === tabContextMenu.tabId) ?? null : null;
 
@@ -118,6 +129,7 @@ export const TabContextMenu: React.FC = () => {
     : [tab];
 
   const workspaceGroups = tabGroups.filter((g) => g.workspaceId === activeWorkspaceId);
+  const workspaceFolders = tabFolders.filter((f) => f.workspaceId === tab.workspaceId);
   const otherWorkspaces = workspaces.filter((w) => w.id !== tab.workspaceId);
   const tabIndex = workspaceTabs.findIndex((x) => x.id === tab.id);
   const leftClosableIds =
@@ -528,6 +540,88 @@ export const TabContextMenu: React.FC = () => {
                   </div>
                   );
                 })}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Move to Folder submenu */}
+        {(workspaceFolders.length > 0 || Boolean(tab.folderId)) && Boolean(api.tabs.setFolder) && (
+          <>
+            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+            <button
+              type="button"
+              role={itemRole}
+              aria-expanded={showFolders}
+              onClick={() => setShowFolders((s) => !s)}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+            >
+              <span className="flex items-center gap-2.5">
+                <Folder className="w-3.5 h-3.5 text-chrome-muted" />
+                <span>{tl(t, 'tabs.moveToFolder', 'Move to Folder')}</span>
+              </span>
+              <span className={`text-micro text-chrome-muted ${showFolders ? '' : 'inline-block rtl:rotate-180'}`}>
+                {showFolders ? '▾' : '▸'}
+              </span>
+            </button>
+            {showFolders && (
+              <div className="px-1 pb-1 space-y-0.5">
+                {workspaceFolders.map((folder) => {
+                  const assigned = tab.folderId === folder.id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role={itemRole}
+                      onClick={() => {
+                        const nextFolderId = !isMultiSelect && assigned ? null : folder.id;
+                        void Promise.all(
+                          targetTabs.map((item) =>
+                            Promise.resolve(api.tabs.setFolder?.(item.id, nextFolderId))
+                          )
+                        )
+                          .then(() => {
+                            clearTabSelection();
+                            close();
+                          })
+                          .catch(() => showToast(t('common.actionFailed'), 'error'));
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: folder.color
+                            ? getGroupColorHex(folder.color)
+                            : 'var(--aether-accent)',
+                        }}
+                      />
+                      <span className="truncate flex-1 text-micro">{folder.name}</span>
+                      {assigned && (
+                        <span className="text-micro px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+                          {t('common.active')}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {tab.folderId && (
+                  <MenuItem
+                    icon={<XCircle className="w-3.5 h-3.5" />}
+                    label={tl(t, 'tabs.removeFromFolder', 'Remove from Folder')}
+                    role={itemRole}
+                    onClick={() => {
+                      void Promise.all(
+                        targetTabs.map((item) => Promise.resolve(api.tabs.setFolder?.(item.id, null)))
+                      )
+                        .then(() => {
+                          clearTabSelection();
+                          close();
+                        })
+                        .catch(() => showToast(t('common.actionFailed'), 'error'));
+                    }}
+                  />
+                )}
               </div>
             )}
           </>

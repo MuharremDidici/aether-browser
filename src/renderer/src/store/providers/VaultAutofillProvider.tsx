@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   InlineAutofillKind,
@@ -12,8 +12,8 @@ import type {
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { getOriginFromUrl } from '../../components/shell/inline-autofill/anchorPosition';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { getOriginFromUrl } from '../../utils/format';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   SettingsDispatchContext,
   TelemetryDispatchContext,
@@ -28,7 +28,6 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -43,14 +42,6 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
   inlinePromptRef.current = inlineAutofillPrompt;
   const epochRef = useRef(0);
   const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
   const refreshVaultCardsAndAddresses = useCallback(async () => {
     const reqEpoch = ++epochRef.current;
     try {
@@ -67,96 +58,88 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
     }
   }, [api]);
 
-  useEffect(() => {
-    let active = true;
-    const startEpoch = epochRef.current;
-    const unsubs = [
-      api.on.vaultCardsUpdated((cards) => {
-        epochRef.current += 1;
-        setVaultCards(Array.isArray(cards) ? cards : []);
-      }),
-      api.on.vaultAddressesUpdated((addresses) => {
-        epochRef.current += 1;
-        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
-      }),
-      api.on.inlineAutofillRequested((req) => {
-        if (!req) {
-          setInlineAutofillPrompt(null);
-          return;
-        }
-        setInlineAutofillPrompt(
-          req.protectionMode !== undefined
-            ? { ...req, protectionMode: req.protectionMode }
-            : { ...req }
-        );
-      }),
-      api.on.dismissOverlays(() => {
-        setInlineAutofillPrompt(null);
-      }),
-      api.on.tabsUpdated(({ tabs, activeTabId }) => {
-        const prompt = inlinePromptRef.current;
-        if (!prompt) return;
-        if (activeTabId && prompt.tabId && activeTabId !== prompt.tabId) {
-          setInlineAutofillPrompt(null);
-          return;
-        }
-        if (prompt.tabId && Array.isArray(tabs)) {
-          const promptTab = tabs.find((tb) => tb.id === prompt.tabId);
-          if (!promptTab) {
+  const bootMountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () => {
+      const unsubs = [
+        api.on.vaultCardsUpdated((cards) => {
+          epochRef.current += 1;
+          setVaultCards(Array.isArray(cards) ? cards : []);
+        }),
+        api.on.vaultAddressesUpdated((addresses) => {
+          epochRef.current += 1;
+          setVaultAddresses(Array.isArray(addresses) ? addresses : []);
+        }),
+        api.on.inlineAutofillRequested((req) => {
+          if (!req) {
             setInlineAutofillPrompt(null);
             return;
           }
-          const promptOrigin = getOriginFromUrl(prompt.origin);
-          const tabOrigin = getOriginFromUrl(promptTab.url);
-          if (promptOrigin && tabOrigin !== promptOrigin) {
-            setInlineAutofillPrompt(null);
-          }
-        }
-      }),
-      api.on.vaultStatus((status) => {
-        if (!status?.unlocked) {
-          epochRef.current += 1;
-          setVaultCards([]);
-          setVaultAddresses([]);
+          setInlineAutofillPrompt(
+            req.protectionMode !== undefined
+              ? { ...req, protectionMode: req.protectionMode }
+              : { ...req }
+          );
+        }),
+        api.on.dismissOverlays(() => {
           setInlineAutofillPrompt(null);
-        } else {
-          void refreshVaultCardsAndAddresses();
-        }
-      }),
-    ];
-
-    const loadFallback = () => {
+        }),
+        api.on.tabsUpdated(({ tabs, activeTabId }) => {
+          const prompt = inlinePromptRef.current;
+          if (!prompt) return;
+          if (activeTabId && prompt.tabId && activeTabId !== prompt.tabId) {
+            setInlineAutofillPrompt(null);
+            return;
+          }
+          if (prompt.tabId && Array.isArray(tabs)) {
+            const promptTab = tabs.find((tb) => tb.id === prompt.tabId);
+            if (!promptTab) {
+              setInlineAutofillPrompt(null);
+              return;
+            }
+            const promptOrigin = getOriginFromUrl(prompt.origin);
+            const tabOrigin = getOriginFromUrl(promptTab.url);
+            if (promptOrigin && tabOrigin !== promptOrigin) {
+              setInlineAutofillPrompt(null);
+            }
+          }
+        }),
+        api.on.vaultStatus((status) => {
+          if (!status?.unlocked) {
+            epochRef.current += 1;
+            setVaultCards([]);
+            setVaultAddresses([]);
+            setInlineAutofillPrompt(null);
+          } else {
+            void refreshVaultCardsAndAddresses();
+          }
+        }),
+      ];
+      return () => unsubs.forEach((u) => u());
+    },
+    canHydrate: () => epochRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootVaultStatus = snapshot?.bootstrap?.vaultStatus;
+      if (bootVaultStatus === undefined) return false;
+      if (bootVaultStatus.unlocked) {
+        void refreshVaultCardsAndAddresses();
+      }
+      return true;
+    },
+    loadFallback: () => {
+      const startEpoch = epochRef.current;
       api.vault
         .getStatus()
         .then((status) => {
-          if (active && status?.unlocked && epochRef.current === startEpoch) {
+          if (mountedRef.current && status?.unlocked && epochRef.current === startEpoch) {
             void refreshVaultCardsAndAddresses();
           }
         })
         .catch(() => {});
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || epochRef.current !== startEpoch) return;
-        const bootVaultStatus = snapshot?.bootstrap?.vaultStatus;
-        if (bootVaultStatus !== undefined) {
-          if (bootVaultStatus.unlocked) {
-            void refreshVaultCardsAndAddresses();
-          }
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsubs.forEach((u) => u());
-    };
-  }, [api, apiProp, bootstrapCoordinator, refreshVaultCardsAndAddresses]);
+    },
+  });
+  mountedRef.current = bootMountedRef.current;
 
   const getVaultCard = useCallback(
     async (id: string): Promise<VaultCard | null> => {

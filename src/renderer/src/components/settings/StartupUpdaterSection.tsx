@@ -13,8 +13,10 @@ import {
 import { APP_VERSION, INTERNAL_NEW_TAB_URL } from '@shared/constants';
 import type { AppInstallStatus, SessionSnapshot } from '@shared/types';
 import {
+  CapabilityGate,
   useApi,
   useAppUpdate,
+  useCapabilities,
   useSettingsCore,
   useTabsCore,
   useToast,
@@ -58,6 +60,7 @@ export const StartupSection: React.FC<{
   onSettingSaved?: () => void;
 }> = ({ compact = false, onSettingSaved }) => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { tabs } = useTabsCore();
@@ -283,6 +286,40 @@ export const StartupSection: React.FC<{
             }
           />
         </SettingRow>
+        <SettingRow label={tl(t, 'settings.todayAutoArchiveHours', 'Auto-archive Today tabs after')}>
+          <select
+            aria-label={tl(t, 'settings.todayAutoArchiveHours', 'Auto-archive Today tabs after')}
+            value={settings.todayAutoArchiveHours ?? 24}
+            onChange={(e) =>
+              void runSettingUpdate(() =>
+                api.settings.update({ todayAutoArchiveHours: Number(e.target.value) })
+              )
+            }
+            className="aether-input w-auto text-caption font-mono tabular-nums"
+          >
+            {[12, 24, 48, 72, 168].map((hours) => (
+              <option key={hours} value={hours}>
+                {hours}h
+              </option>
+            ))}
+          </select>
+        </SettingRow>
+        <SettingRow
+          label={tl(t, 'settings.globalLauncherEnabled', 'Global Quick Launcher')}
+          description={tl(
+            t,
+            'settings.globalLauncherDesc',
+            'Enable opening the command palette with the global launcher shortcut.'
+          )}
+        >
+          <ToggleSwitch
+            ariaLabel={tl(t, 'settings.globalLauncherEnabled', 'Global Quick Launcher')}
+            checked={settings.globalLauncherEnabled ?? true}
+            onChange={(v) =>
+              void runSettingUpdate(() => api.settings.update({ globalLauncherEnabled: v }))
+            }
+          />
+        </SettingRow>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -342,6 +379,47 @@ export const StartupSection: React.FC<{
           <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
           {t('islands.autoGroupDesc')}
         </p>
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          <CapabilityGate feature="spacesEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Spaces
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="spaceRouterEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Space Router
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="tunnelUiEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Tunnel UI
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="aggressiveShieldDefault">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Aggressive Shield
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="ecoHudEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Eco HUD
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="gameDetectionEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Game Detection
+            </span>
+          </CapabilityGate>
+          <CapabilityGate feature="workCanvasEnabled">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              Work Canvas
+            </span>
+          </CapabilityGate>
+          <span className="sr-only">
+            {tl(t, 'settings.capabilitiesTitle', 'Active persona capabilities')}:{' '}
+            {capabilities.persona ?? settings.personaPreset ?? 'minimal'}
+          </span>
+        </div>
       </SettingCard>
 
       <SettingCard title={t('gestures.title')}>

@@ -1,9 +1,9 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { AppUpdateState } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   AppUpdateContext,
   DEFAULT_APP_UPDATE_STATE,
@@ -19,7 +19,6 @@ export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.Reac
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const settingsDispatch = useContext(SettingsDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -27,58 +26,39 @@ export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.Reac
   const [updateState, setUpdateState] = useState<AppUpdateState>(DEFAULT_APP_UPDATE_STATE);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const updateEpochRef = useRef(0);
-  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const startEpoch = updateEpochRef.current;
-    const unsub = api.on.appUpdateState((next) => {
-      updateEpochRef.current += 1;
-      setUpdateState(next);
-      if (next.status === 'available' || next.status === 'ready') {
-        setBannerDismissed(false);
-      }
-    });
-
-    const loadFallback = () => {
+  const mountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.appUpdateState((next) => {
+        updateEpochRef.current += 1;
+        setUpdateState(next);
+        if (next.status === 'available' || next.status === 'ready') {
+          setBannerDismissed(false);
+        }
+      }),
+    canHydrate: () => updateEpochRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootUpdater = snapshot?.bootstrap?.updater;
+      if (!bootUpdater) return false;
+      setUpdateState(bootUpdater);
+      return true;
+    },
+    loadFallback: () => {
+      const startEpoch = updateEpochRef.current;
       api.updater
         .getState()
         .then((state) => {
-          if (active && state && updateEpochRef.current === startEpoch) {
+          if (mountedRef.current && state && updateEpochRef.current === startEpoch) {
             setUpdateState(state);
           }
         })
         .catch((err) => {
           console.warn('[useBrowserStore] Failed to load updater state:', err);
         });
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || updateEpochRef.current !== startEpoch) return;
-        const bootUpdater = snapshot?.bootstrap?.updater;
-        if (bootUpdater) {
-          setUpdateState(bootUpdater);
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api, apiProp, bootstrapCoordinator]);
+    },
+  });
 
   const dismissBanner = useCallback(() => setBannerDismissed(true), []);
 

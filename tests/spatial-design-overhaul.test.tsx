@@ -7,7 +7,7 @@ import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import { BrowserProvider, OverlayContext } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
-import { TRANSLATIONS, type LanguageCode } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS, type LanguageCode } from './helpers/translations';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { ZenCommandIsland } from '../src/renderer/src/components/ZenCommandIsland';
 import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';

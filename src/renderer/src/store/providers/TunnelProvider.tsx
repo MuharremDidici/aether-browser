@@ -8,7 +8,7 @@ import type {
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   DEFAULT_TUNNEL_CONFIG,
   DEFAULT_TUNNEL_STATUS,
@@ -27,7 +27,6 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const settingsCoreCtx = useContext(SettingsCoreContext);
   const legacySettingsCtx = useContext(SettingsContext);
   const settingsDispatch = useContext(SettingsDispatchContext);
@@ -43,14 +42,6 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   tunnelModeRef.current = tunnelStatus.mode;
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const settingsTunnelCfg = (settingsCoreCtx ?? legacySettingsCtx)?.settings.tunnel;
   const tunnelCfgMode = settingsTunnelCfg?.mode;
@@ -105,63 +96,53 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
     }
   }, [tunnelStatus.mode, tunnelConfig.mode]);
 
-  useEffect(() => {
-    let active = true;
-    const startEpoch = statusEpochRef.current;
-    const unsub = api.on.tunnelStatusChanged((next) => {
-      if (!next) return;
-      statusEpochRef.current += 1;
-      const prevState = prevStateRef.current;
-      prevStateRef.current = next.state;
-      setTunnelStatus(next);
-      if (next.mode !== 'off') {
-        lastNonOffModeRef.current = next.mode;
-      }
-      if (next.mode === 'tor' && next.state === 'connected' && prevState !== 'connected') {
-        telemetryDispatch?.showToast(
-          translateCached(langRef.current, 'tunnel.toastTorConnected'),
-          'shield'
-        );
-      }
-    });
+  const applyStatus = useCallback((status: TunnelStatus) => {
+    setTunnelStatus(status);
+    prevStateRef.current = status.state;
+    if (status.mode !== 'off') {
+      lastNonOffModeRef.current = status.mode;
+    }
+  }, []);
 
-    const applyStatus = (status: TunnelStatus) => {
-      setTunnelStatus(status);
-      prevStateRef.current = status.state;
-      if (status.mode !== 'off') {
-        lastNonOffModeRef.current = status.mode;
-      }
-    };
-
-    const loadFallback = () => {
+  const mountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.tunnelStatusChanged((next) => {
+        if (!next) return;
+        statusEpochRef.current += 1;
+        const prevState = prevStateRef.current;
+        prevStateRef.current = next.state;
+        setTunnelStatus(next);
+        if (next.mode !== 'off') {
+          lastNonOffModeRef.current = next.mode;
+        }
+        if (next.mode === 'tor' && next.state === 'connected' && prevState !== 'connected') {
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'tunnel.toastTorConnected'),
+            'shield'
+          );
+        }
+      }),
+    canHydrate: () => statusEpochRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootTunnel = snapshot?.bootstrap?.tunnel;
+      if (!bootTunnel) return false;
+      applyStatus(bootTunnel);
+      return true;
+    },
+    loadFallback: () => {
+      const startEpoch = statusEpochRef.current;
       api.tunnel
         .getStatus()
         .then((status) => {
-          if (!active || !status || statusEpochRef.current !== startEpoch) return;
-          applyStatus(status);
+          if (mountedRef.current && status && statusEpochRef.current === startEpoch) {
+            applyStatus(status);
+          }
         })
         .catch(() => {});
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || statusEpochRef.current !== startEpoch) return;
-        const bootTunnel = snapshot?.bootstrap?.tunnel;
-        if (bootTunnel) {
-          applyStatus(bootTunnel);
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api, apiProp, bootstrapCoordinator, telemetryDispatch, langRef]);
+    },
+  });
 
   const setTunnelMode = useCallback(
     async (mode: TunnelMode): Promise<TunnelStatus | null> => {
@@ -354,6 +335,7 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
     setTunnelTesting(true);
     try {
       const res = await api.tunnel.testConnection();
+      if (!mountedRef.current) return res;
       setLastTestResult(res);
       if (res.ok) {
         const msg =
@@ -369,13 +351,17 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
       }
       return res;
     } catch {
-      telemetryDispatch?.showToast(
-        translateCached(langRef.current, 'tunnel.toastTestFailed'),
-        'error'
-      );
+      if (mountedRef.current) {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'tunnel.toastTestFailed'),
+          'error'
+        );
+      }
       return null;
     } finally {
-      setTunnelTesting(false);
+      if (mountedRef.current) {
+        setTunnelTesting(false);
+      }
     }
   }, [api, telemetryDispatch, langRef]);
 

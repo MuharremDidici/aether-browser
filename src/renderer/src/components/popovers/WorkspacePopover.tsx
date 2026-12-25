@@ -12,8 +12,10 @@ import type {
   ThemeMode,
   Workspace,
   WorkspaceRouteMode,
+  WorkspaceTunnelLane,
 } from '@shared/types';
 import {
+  CapabilityGate,
   useApi,
   useOverlayCore,
   useSettingsCore,
@@ -80,6 +82,7 @@ export const WorkspacePopover: React.FC = () => {
   const [testRouteResult, setTestRouteResult] = useState<SpaceRouteTestResult | null>(null);
 
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
+  const [workspaceLanes, setWorkspaceLanes] = useState<Record<string, WorkspaceTunnelLane>>({});
   const [sessionName, setSessionName] = useState('');
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
@@ -107,6 +110,21 @@ export const WorkspacePopover: React.FC = () => {
       .catch(() => {
         if (active) showToast(t('common.actionFailed'), 'error');
       });
+    if (typeof api.tunnel.getWorkspaceLanes === 'function') {
+      api.tunnel
+        .getWorkspaceLanes()
+        .then((lanes) => {
+          if (!active || !Array.isArray(lanes)) return;
+          const map: Record<string, WorkspaceTunnelLane> = {};
+          for (const lane of lanes) {
+            if (lane?.workspaceId) {
+              map[lane.workspaceId] = lane;
+            }
+          }
+          setWorkspaceLanes(map);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
@@ -141,19 +159,35 @@ export const WorkspacePopover: React.FC = () => {
     );
   };
 
+  const resolveEffectiveRouteMode = (ws: Workspace): WorkspaceRouteMode => {
+    const lane = workspaceLanes[ws.id];
+    if (lane?.mode) {
+      return normalizeWorkspaceRouteMode(lane.mode);
+    }
+    return normalizeWorkspaceRouteMode(ws.routeMode);
+  };
+
   const syncWorkspaceLane = async (workspaceId: string, routeMode: WorkspaceRouteMode) => {
     if (routeMode === 'wire-guard') return;
     if (routeMode === 'direct') {
       await api.tunnel.removeWorkspaceLane?.(workspaceId);
+      setWorkspaceLanes((prev) => {
+        const next = { ...prev };
+        delete next[workspaceId];
+        return next;
+      });
     } else {
       const rawProxy =
         routeMode === 'custom-proxy' ? settings.tunnel?.customProxyUrl?.trim() : undefined;
       const customProxyUrl = rawProxy && !rawProxy.includes('***') ? rawProxy : undefined;
-      await api.tunnel.setWorkspaceLane?.({
+      const saved = await api.tunnel.setWorkspaceLane?.({
         workspaceId,
         mode: routeMode,
         ...(customProxyUrl ? { customProxyUrl } : {}),
       });
+      if (saved?.workspaceId) {
+        setWorkspaceLanes((prev) => ({ ...prev, [saved.workspaceId]: saved }));
+      }
     }
   };
 
@@ -168,7 +202,7 @@ export const WorkspacePopover: React.FC = () => {
     setEditStrictIsolation(Boolean(ws.strictIsolation));
     setEditThemeOverride(ws.themeOverride ?? '');
     setEditAccentOverride(ws.accentOverride ?? '');
-    setEditRouteMode(normalizeWorkspaceRouteMode(ws.routeMode));
+    setEditRouteMode(resolveEffectiveRouteMode(ws));
     setEditBiometricLockOnBlur(Boolean(ws.biometricLockOnBlur));
     setEditBiometricAutoLockMinutes(ws.biometricAutoLockMinutes ?? 0);
   };
@@ -591,7 +625,7 @@ export const WorkspacePopover: React.FC = () => {
                   </span>
                   <select
                     aria-label={t('spaces.routeModeLabel')}
-                    value={normalizeWorkspaceRouteMode(activeWorkspace.routeMode)}
+                    value={resolveEffectiveRouteMode(activeWorkspace)}
                     onChange={(e) => {
                       const nextMode = e.target.value as WorkspaceRouteMode;
                       if (nextMode === 'wire-guard') return;
@@ -717,27 +751,29 @@ export const WorkspacePopover: React.FC = () => {
               </div>
             )}
 
-            <WorkspaceRoutingSection
-              workspaces={workspaces}
-              allRoutingRules={allRoutingRules}
-              routerExpanded={routerExpanded}
-              effectiveRuleWsId={effectiveRuleWsId}
-              ruleMatchType={ruleMatchType}
-              rulePattern={rulePattern}
-              ruleBehavior={ruleBehavior}
-              testRouteUrl={testRouteUrl}
-              testRouteResult={testRouteResult}
-              onToggleExpanded={() => setRouterExpanded((v) => !v)}
-              onRuleTargetWsChange={setRuleTargetWsId}
-              onRuleMatchTypeChange={setRuleMatchType}
-              onRulePatternChange={setRulePattern}
-              onRuleBehaviorChange={setRuleBehavior}
-              onTestRouteUrlChange={setTestRouteUrl}
-              onAddRoutingRule={(e) => void handleAddRoutingRule(e)}
-              onRemoveRoutingRule={(ws, ruleId) => void handleRemoveRoutingRule(ws, ruleId)}
-              onTestRoute={(e) => void handleTestRoute(e)}
-              t={t}
-            />
+            <CapabilityGate feature="spaceRouterEnabled">
+              <WorkspaceRoutingSection
+                workspaces={workspaces}
+                allRoutingRules={allRoutingRules}
+                routerExpanded={routerExpanded}
+                effectiveRuleWsId={effectiveRuleWsId}
+                ruleMatchType={ruleMatchType}
+                rulePattern={rulePattern}
+                ruleBehavior={ruleBehavior}
+                testRouteUrl={testRouteUrl}
+                testRouteResult={testRouteResult}
+                onToggleExpanded={() => setRouterExpanded((v) => !v)}
+                onRuleTargetWsChange={setRuleTargetWsId}
+                onRuleMatchTypeChange={setRuleMatchType}
+                onRulePatternChange={setRulePattern}
+                onRuleBehaviorChange={setRuleBehavior}
+                onTestRouteUrlChange={setTestRouteUrl}
+                onAddRoutingRule={(e) => void handleAddRoutingRule(e)}
+                onRemoveRoutingRule={(ws, ruleId) => void handleRemoveRoutingRule(ws, ruleId)}
+                onTestRoute={(e) => void handleTestRoute(e)}
+                t={t}
+              />
+            </CapabilityGate>
           </div>
         ) : (
           <WorkspaceSessionsSection

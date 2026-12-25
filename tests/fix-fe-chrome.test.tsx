@@ -70,7 +70,6 @@ import { HorizontalTabStrip } from '../src/renderer/src/components/chrome/Horizo
 import { NavigationCluster } from '../src/renderer/src/components/chrome/NavigationCluster';
 import {
   DownloadsBadgeButton,
-  EcoStatusButton,
   TunnelStatusButton,
 } from '../src/renderer/src/components/chrome/ToolbarPrimitives';
 import { ShieldPopover } from '../src/renderer/src/components/popovers/ShieldPopover';
@@ -897,7 +896,6 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
         <div>
           <TunnelStatusButton />
           <DownloadsBadgeButton />
-          <EcoStatusButton />
           <GlassDrawer />
         </div>
       </TestProviders>
@@ -905,7 +903,6 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     // Standard eco mode preserves 120Hz motion/animations (only ultra-eco suppresses them)
     expect(ecoToolsContainer.querySelector('.animate-pulse')).not.toBeNull();
     expect(ecoToolsContainer.querySelector('.animate-spin')).not.toBeNull();
-    expect(screen.getByRole('button', { name: en['eco.title'] }).getAttribute('title')).toContain('456 MB RAM');
     expect(screen.getByText('456 MB')).toBeTruthy();
     await act(async () => {
       await Promise.resolve();
@@ -950,7 +947,6 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
         <div>
           <TunnelStatusButton />
           <DownloadsBadgeButton />
-          <EcoStatusButton />
           <GlassDrawer />
         </div>
       </TestProviders>

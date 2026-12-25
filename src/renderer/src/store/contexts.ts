@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { createContext, useContext } from 'react';
 import type React from 'react';
 import { APP_VERSION, DEFAULT_TUNNEL_CONFIG } from '@shared/constants';
 export { DEFAULT_TUNNEL_CONFIG };
@@ -7,7 +7,6 @@ import type {
   BrowserSettings,
   ProfilesManifest,
   SidebarAppState,
-  SiteBoostConfig,
   Tab,
   ThemeMode,
   Workspace,
@@ -21,7 +20,6 @@ import type {
   BookmarksActionsContextValue,
   BookmarksContextValue,
   BoostsContextValue,
-  BrowserContextValue,
   CutoutVersionContextValue,
   DownloadsContextValue,
   ExtensionsContextValue,
@@ -42,9 +40,7 @@ import type {
   SidebarAppContextValue,
   SiteSecurityContextValue,
   StatusBarContextValue,
-  TabsContextValue,
   TabsCoreContextValue,
-  TelemetryContextValue,
   TelemetryInternalDispatch,
   ToastActionsContextValue,
   ToastListContextValue,
@@ -220,26 +216,6 @@ export function useBoosts(): BoostsContextValue {
   throw new Error('useBoosts must be used inside BrowserProvider');
 }
 
-export function useSettingsDispatch(): SettingsInternalDispatch {
-  const ctx = useContext(SettingsDispatchContext);
-  if (!ctx) throw new Error('useSettingsDispatch must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useSettings(): SettingsContextValue {
-  const legacy = useContext(SettingsContext);
-  const api = useContext(ApiContext);
-  const core = useContext(SettingsCoreContext);
-  const boostsCtx = useContext(BoostsContext);
-  const composed = useMemo<SettingsContextValue | null>(
-    () => (api && core && boostsCtx ? { api, ...core, ...boostsCtx } : null),
-    [api, core, boostsCtx]
-  );
-  if (legacy) return legacy;
-  if (composed) return composed;
-  throw new Error('useSettings must be used inside BrowserProvider');
-}
-
 export function useMetrics(): MetricsContextValue {
   const ctx = useContext(MetricsContext);
   if (!ctx) throw new Error('useMetrics must be used inside BrowserProvider');
@@ -274,44 +250,6 @@ export function useStatusBar(): StatusBarContextValue {
   const ctx = useContext(StatusBarContext);
   if (!ctx) throw new Error('useStatusBar must be used inside BrowserProvider');
   return ctx;
-}
-
-export function useTelemetry(): TelemetryContextValue {
-  const { metrics } = useMetrics();
-  const { shieldStats, recentBlocked } = useShieldStats();
-  const { statusBarText } = useStatusBar();
-  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
-  const { toasts } = useToastList();
-  const { showToast, dismissToast } = useToast();
-
-  return useMemo<TelemetryContextValue>(
-    () => ({
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    }),
-    [
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    ]
-  );
 }
 
 export function useOmniboxOverlay(): OmniboxOverlayContextValue {
@@ -357,28 +295,6 @@ export function useOverlayCore(): OverlayCoreContextValue {
   if (legacy) return legacy;
   if (core) return core;
   throw new Error('useOverlayCore must be used inside BrowserProvider');
-}
-
-export function useOverlay(): OverlayContextValue {
-  const legacy = useContext(OverlayContext);
-  const core = useContext(OverlayCoreContext);
-  const cutout = useContext(CutoutVersionContext);
-  const autofill = useContext(AutofillOverlayContext);
-  const composed = useMemo<OverlayContextValue | null>(
-    () =>
-      core && cutout && autofill
-        ? {
-            ...core,
-            cutoutCacheVersion: cutout.cutoutCacheVersion,
-            invalidateCutouts: cutout.invalidateCutouts,
-            ...autofill,
-          }
-        : null,
-    [core, cutout, autofill]
-  );
-  if (legacy) return legacy;
-  if (composed) return composed;
-  throw new Error('useOverlay must be used inside BrowserProvider');
 }
 
 export function useDownloads(): DownloadsContextValue {
@@ -435,12 +351,6 @@ export function useTabsRef(): React.RefObject<Tab[]> {
   return ctx;
 }
 
-export function useTabMetrics(): TabMetricsMap {
-  const ctx = useContext(TabMetricsContext);
-  if (!ctx) throw new Error('useTabMetrics must be used inside BrowserProvider');
-  return ctx;
-}
-
 export function getEffectiveTabMetrics(
   tab: Pick<Tab, 'id' | 'memoryKB' | 'cpuPercent'>,
   tabMetrics?: TabMetricsMap | null
@@ -449,49 +359,6 @@ export function getEffectiveTabMetrics(
   const memoryKb = live ? live.memoryKb : tab.memoryKB;
   const cpuPercent = live ? live.cpuPercent : tab.cpuPercent;
   return { memoryKb, memoryKB: memoryKb, cpuPercent };
-}
-
-/**
- * Aggregated tabs hook retained for test backwards compatibility; UI components should prefer
- * narrow slice hooks (`useTabsCore`, `useDownloads`, `useBookmarks`, etc.).
- */
-export function useTabs(): TabsContextValue {
-  const core = useTabsCore();
-  const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
-  const { windowState } = useWindowState();
-  const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
-  const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { findResult } = useFindResult();
-  const { translateStates } = useTranslateStates();
-
-  return useMemo<TabsContextValue>(
-    () => ({
-      ...core,
-      downloads,
-      hasUnreadDownload,
-      clearUnreadDownload,
-      windowState,
-      activeSiteSecurity,
-      refreshSiteSecurity,
-      bookmarks,
-      refreshBookmarks,
-      findResult,
-      translateStates,
-    }),
-    [
-      core,
-      downloads,
-      hasUnreadDownload,
-      clearUnreadDownload,
-      windowState,
-      activeSiteSecurity,
-      refreshSiteSecurity,
-      bookmarks,
-      refreshBookmarks,
-      findResult,
-      translateStates,
-    ]
-  );
 }
 
 export function usePermissionPrompt(): PermissionPromptContextValue {
@@ -535,112 +402,3 @@ export function useVaultAutofill(): VaultAutofillContextValue {
   if (!ctx) throw new Error('useVaultAutofill must be used inside BrowserProvider');
   return ctx;
 }
-
-const FALLBACK_EXTENSIONS_CTX: ExtensionsContextValue = {
-  extensions: [],
-  extensionsLoading: false,
-  refreshExtensions: async () => [],
-  installUnpackedExtension: async () => null,
-  installArchiveExtension: async () => null,
-  toggleExtension: async () => false,
-  removeExtension: async () => false,
-};
-
-const FALLBACK_PROFILES_CTX: ProfilesContextValue = {
-  profilesManifest: DEFAULT_PROFILES_MANIFEST,
-  profiles: [],
-  activeProfileId: 'default',
-  activeProfile: null,
-  refreshProfiles: async () => null,
-  createProfile: async () => null,
-  updateProfile: async () => null,
-  deleteProfile: async () => false,
-  switchProfile: async () => null,
-};
-
-const FALLBACK_SIDEBAR_APP_CTX: SidebarAppContextValue = {
-  sidebarAppState: DEFAULT_SIDEBAR_APP_STATE,
-  openSidebarApp: async () => null,
-  closeSidebarApp: async () => null,
-  resizeSidebarApp: async () => null,
-  navigateSidebarApp: async () => null,
-};
-
-const FALLBACK_VAULT_AUTOFILL_CTX: VaultAutofillContextValue = {
-  vaultCards: [],
-  vaultAddresses: [],
-  inlineAutofillPrompt: null,
-  refreshVaultCardsAndAddresses: async () => {},
-  getVaultCard: async () => null,
-  saveVaultCard: async () => null,
-  deleteVaultCard: async () => false,
-  saveVaultAddress: async () => null,
-  deleteVaultAddress: async () => false,
-  triggerInlineAutofill: async () => ({ ok: false, reason: 'unavailable' }),
-  dismissInlineAutofillPrompt: () => {},
-};
-
-// ---------------------------------------------------------------------------
-// Backwards-Compatible Aggregated Hook (`useBrowser` & `useBrowserStore`)
-// ---------------------------------------------------------------------------
-
-export function useBrowser(): BrowserContextValue {
-  const settingsCtx = useSettings();
-  const telemetryCtx = useTelemetry();
-  const omniboxOverlayCtx = useOmniboxOverlay();
-  const overlayCtx = useOverlay();
-  const tabsCtx = useTabs();
-  const extensionsCtx = useContext(ExtensionsContext) ?? FALLBACK_EXTENSIONS_CTX;
-  const profilesCtx = useContext(ProfilesContext) ?? FALLBACK_PROFILES_CTX;
-  const sidebarAppCtx = useContext(SidebarAppContext) ?? FALLBACK_SIDEBAR_APP_CTX;
-  const vaultAutofillCtx = useContext(VaultAutofillContext) ?? FALLBACK_VAULT_AUTOFILL_CTX;
-
-  const updateSiteBoost = useCallback(
-    (origin: string, config: SiteBoostConfig) =>
-      settingsCtx.updateSiteBoost(origin, config, tabsCtx.activeTabId),
-    [settingsCtx, tabsCtx.activeTabId]
-  );
-
-  const resetSiteBoost = useCallback(
-    (origin: string) => settingsCtx.resetSiteBoost(origin, tabsCtx.activeTabId),
-    [settingsCtx, tabsCtx.activeTabId]
-  );
-
-  const closeAllOverlays = useCallback(
-    () => overlayCtx.closeAllOverlays(tabsCtx.activeTabId),
-    [overlayCtx, tabsCtx.activeTabId]
-  );
-
-  return useMemo<BrowserContextValue>(
-    () => ({
-      ...settingsCtx,
-      ...telemetryCtx,
-      ...overlayCtx,
-      ...omniboxOverlayCtx,
-      ...tabsCtx,
-      ...extensionsCtx,
-      ...profilesCtx,
-      ...sidebarAppCtx,
-      ...vaultAutofillCtx,
-      updateSiteBoost,
-      resetSiteBoost,
-      closeAllOverlays,
-    }),
-    [
-      settingsCtx,
-      telemetryCtx,
-      overlayCtx,
-      omniboxOverlayCtx,
-      tabsCtx,
-      extensionsCtx,
-      profilesCtx,
-      sidebarAppCtx,
-      vaultAutofillCtx,
-      updateSiteBoost,
-      resetSiteBoost,
-      closeAllOverlays,
-    ]
-  );
-}
-
-export const useBrowserStore = useBrowser;

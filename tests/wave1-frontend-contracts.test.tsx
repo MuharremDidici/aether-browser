@@ -11,11 +11,11 @@ import {
   updateActiveNoteContent,
 } from '../src/renderer/src/utils/notesUtils';
 import {
-  cancelClipboardAutoClear,
   clipboardAutoClear,
   registerNativeClipboardBridge,
   scheduleClipboardAutoClear,
 } from '../src/renderer/src/utils/clipboard';
+import { cancelClipboardAutoClear } from './helpers/clipboard';
 import { getGroupColorHex } from '../src/renderer/src/utils/theme';
 import {
   compileBoostCss,

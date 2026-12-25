@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n';
 import { formatNumber } from '../../utils/format';
 import { NEVER_SAVE_CHANGED_EVENT, loadNeverSaveOrigins } from '../vault/vaultUtils';
 import { SectionTitle } from './SettingsPrimitives';
+import { BounceTrackerCard } from './privacy/BounceTrackerCard';
 import { DohSettingsCard } from './privacy/DohSettingsCard';
 import { DomainRulesCards } from './privacy/DomainRulesCards';
 import { ExtensionsAndUaCards } from './privacy/ExtensionsAndUaCards';
@@ -194,6 +195,8 @@ export const PrivacySecuritySection: React.FC<{
       <ProtectionTogglesCard shield={extShield} onUpdateShield={updateShieldSafe} />
 
       <SecurityAuditCard securityAudit={securityAudit} />
+
+      <BounceTrackerCard onSettingSaved={onSettingSaved} />
 
       <ExtensionsAndUaCards
         compact={compact}

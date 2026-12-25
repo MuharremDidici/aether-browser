@@ -8,6 +8,8 @@ import {
   isFiniteNumber,
   isRecord,
   isString,
+  parseSplitViewState,
+  parseTabPayload,
 } from '@shared/ipcValidation';
 import type {
   ClosedTabEntry,
@@ -363,6 +365,13 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
         normalizeFoldersArray(await invoke<unknown>(IPC_INVOKE.FOLDERS_UPSERT, folder)),
       delete: async (folderId: string) =>
         normalizeFoldersArray(await invoke<unknown>(IPC_INVOKE.FOLDERS_DELETE, folderId)),
+      refreshLive: async (folderId?: string) =>
+        normalizeFoldersArray(
+          await invoke<unknown>(
+            IPC_INVOKE.FOLDERS_REFRESH_LIVE,
+            folderId ? { folderId } : {}
+          )
+        ),
     },
     zoom: {
       get: async (origin: string) => {
@@ -504,15 +513,21 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
       },
       promoteToTab: async () => {
         const raw = await invoke<unknown>(IPC_INVOKE.GLANCE_PROMOTE_TO_TAB);
-        if (isRecord(raw) && isRecord(raw.tab)) return raw.tab as unknown as Tab;
-        return (raw as Tab | null) ?? null;
+        const unwrapped = isRecord(raw) && 'tab' in raw ? raw.tab : raw;
+        return parseTabPayload(unwrapped);
       },
       promoteToSplit: async () => {
         const raw = await invoke<unknown>(IPC_INVOKE.GLANCE_PROMOTE_TO_SPLIT);
-        if (isRecord(raw) && isRecord(raw.splitView)) {
-          return raw.splitView as unknown as SplitViewState;
-        }
-        return raw as SplitViewState;
+        const unwrapped = isRecord(raw) && 'splitView' in raw ? raw.splitView : raw;
+        return (
+          parseSplitViewState(unwrapped) ?? {
+            enabled: false,
+            leftTabId: null,
+            rightTabId: null,
+            activePane: 'left',
+            ratio: 0.5,
+          }
+        );
       },
     },
   };

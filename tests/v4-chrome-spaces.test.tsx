@@ -42,7 +42,7 @@ import type {
   TabsCoreContextValue,
 } from '../src/renderer/src/store/types';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import { ToolbarExtensionStrip } from '../src/renderer/src/components/Toolbar';
 import { TabItem } from '../src/renderer/src/components/TabItem';
 import { HorizontalTabStrip } from '../src/renderer/src/components/chrome/HorizontalTabStrip';
@@ -340,6 +340,7 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     const shellSrc = [
       appSrc,
       readShell('src/renderer/src/shell/ShellShortcutController.tsx'),
+      readShell('src/renderer/src/shell/shortcutRunner.ts'),
       overlaysSrc,
       regionsSrc,
       readShell('src/renderer/src/shell/SplitViewStage.tsx'),

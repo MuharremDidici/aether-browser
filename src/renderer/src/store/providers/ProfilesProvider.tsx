@@ -1,9 +1,9 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { BrowserProfile, ProfileSwitchResult, ProfilesManifest } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   DEFAULT_PROFILES_MANIFEST,
   ProfilesContext,
@@ -19,7 +19,6 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -30,32 +29,31 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   );
   const listSeqRef = useRef(0);
   const mutSeqRef = useRef(0);
-  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const startListSeq = listSeqRef.current;
-    const startMutSeq = mutSeqRef.current;
-    const unsub = api.on.profilesUpdated((manifest) => {
-      if (!manifest) return;
-      mutSeqRef.current += 1;
-      listSeqRef.current += 1;
-      setProfilesManifest(manifest);
-    });
-
-    const loadFallback = () => {
+  const mountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.profilesUpdated((manifest) => {
+        if (!manifest) return;
+        mutSeqRef.current += 1;
+        listSeqRef.current += 1;
+        setProfilesManifest(manifest);
+      }),
+    canHydrate: () => listSeqRef.current === 0 && mutSeqRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootProfiles = snapshot?.bootstrap?.profiles;
+      if (!bootProfiles) return false;
+      setProfilesManifest(bootProfiles);
+      return true;
+    },
+    loadFallback: () => {
+      const startListSeq = listSeqRef.current;
+      const startMutSeq = mutSeqRef.current;
       api.profiles
         .list()
         .then((manifest) => {
           if (
-            active &&
             mountedRef.current &&
             manifest &&
             listSeqRef.current === startListSeq &&
@@ -65,34 +63,8 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
           }
         })
         .catch(() => {});
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (
-          !active ||
-          !mountedRef.current ||
-          listSeqRef.current !== startListSeq ||
-          mutSeqRef.current !== startMutSeq
-        ) {
-          return;
-        }
-        const bootProfiles = snapshot?.bootstrap?.profiles;
-        if (bootProfiles) {
-          setProfilesManifest(bootProfiles);
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api, apiProp, bootstrapCoordinator]);
+    },
+  });
 
   const refreshProfiles = useCallback(async (): Promise<ProfilesManifest | null> => {
     const reqListSeq = ++listSeqRef.current;

@@ -12,10 +12,11 @@ import {
   OverlayContext,
   SettingsCoreContext,
   TunnelContext,
-  useOverlay,
+  useOverlayCore,
   useSettingsCore,
   useTunnel,
   type OverlayContextValue,
+  type OverlayCoreContextValue,
   type TunnelContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
@@ -327,9 +328,15 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       testResult?: TunnelTestResult | null;
       open?: boolean;
     }) {
-      const overlay = useOverlay();
+      const overlay: OverlayCoreContextValue = useOverlayCore();
       const customOverlay: OverlayContextValue = {
         ...overlay,
+        lastScreenshot: null,
+        setLastScreenshot: () => {},
+        passwordPrompt: null,
+        setPasswordPrompt: () => {},
+        autofillState: null,
+        setAutofillState: () => {},
         activePopover: open ? 'tunnel' : 'none',
       };
       const tunnelCtx: TunnelContextValue = {

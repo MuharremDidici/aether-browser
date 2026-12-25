@@ -34,7 +34,11 @@ export function areTabsShallowEqual(a: Tab, b: Tab): boolean {
     a.isSuspended === b.isSuspended &&
     a.mediaPaused === b.mediaPaused &&
     a.isPip === b.isPip &&
-    a.thumbnailUrl === b.thumbnailUrl
+    a.thumbnailUrl === b.thumbnailUrl &&
+    a.pinTier === b.pinTier &&
+    a.essentialContainerId === b.essentialContainerId &&
+    a.folderId === b.folderId &&
+    Object.is(a.lastTouchedAt, b.lastTouchedAt)
   );
 }
 

@@ -141,6 +141,7 @@ export interface AetherAPI {
   folders?: {
     upsert(folder: TabFolder): Promise<TabFolder[]>;
     delete(folderId: string): Promise<TabFolder[]>;
+    refreshLive?(folderId?: string): Promise<TabFolder[]>;
   };
   zoom: {
     get(origin: string): Promise<number>;

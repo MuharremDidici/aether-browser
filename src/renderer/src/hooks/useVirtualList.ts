@@ -57,21 +57,15 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
       const h = el.clientHeight;
       setMeasuredHeight((prev) => (prev === h ? prev : h));
     };
-    const handleNativeScroll = () => {
-      const nextTop = el.scrollTop;
-      setScrollTop((prev) => (prev === nextTop ? prev : nextTop));
-    };
 
     syncHeight();
-    el.addEventListener('scroll', handleNativeScroll, { passive: true });
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
     ro?.observe(el);
 
     return () => {
-      el.removeEventListener('scroll', handleNativeScroll);
       ro?.disconnect();
     };
-  }, [items.length]);
+  }, []);
 
   const onScroll = useCallback((e: React.UIEvent<E>) => {
     const nextTop = e.currentTarget.scrollTop;

@@ -20,11 +20,11 @@ import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFa
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { getTabIslandKey } from '../src/renderer/src/store/tabIslands';
 import {
-  cancelClipboardAutoClear,
   clipboardAutoClear,
   registerNativeClipboardBridge,
   scheduleClipboardAutoClear,
 } from '../src/renderer/src/utils/clipboard';
+import { cancelClipboardAutoClear } from './helpers/clipboard';
 import {
   formatDate,
   formatDateTime,

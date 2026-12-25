@@ -93,6 +93,8 @@ export const IPC_EVENTS = {
   FOLDERS_UPDATED: 'event:folders-updated',
   SPACE_ROUTED: 'event:space-routed',
   SPACE_ROUTE_PROMPT: 'event:space-route-prompt',
+  CHROME_THEME_CHANGED: 'event:chrome-theme-changed',
+  FULLSCREEN_CHANGED: 'event:fullscreen-changed',
 } as const;
 
 export type IpcEventChannel = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
@@ -158,4 +160,6 @@ export interface AetherEventsAPI {
   pwaAppsUpdated?(cb: (apps: PwaManifestSummary[]) => void): () => void;
   spaceRouted?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
   spaceRoutePrompt?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
+  chromeThemeChanged?(cb: (payload: { theme: string }) => void): () => void;
+  fullscreenChanged?(cb: (payload: { fullscreen: boolean }) => void): () => void;
 }

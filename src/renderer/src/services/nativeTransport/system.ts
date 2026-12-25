@@ -1,5 +1,11 @@
 import { IPC_INVOKE, type AetherAPI, type AiDraftConfig } from '@shared/ipc';
-import { asOptionalNumber, asOptionalString, isBoolean, isRecord } from '@shared/ipcValidation';
+import {
+  asOptionalNumber,
+  asOptionalString,
+  isBoolean,
+  isRecord,
+  parsePwaManifestSummary,
+} from '@shared/ipcValidation';
 import type {
   AetherModManifest,
   AiCaptureTabScreenshotResult,
@@ -459,8 +465,13 @@ export function createNativeSystemDomain(
     },
     pwa: {
       list: async () => normalizePwaList(await invoke<unknown>(IPC_INVOKE.PWA_LIST)),
-      inspectManifest: (url: string) =>
-        invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, { manifestUrl: url, url }),
+      inspectManifest: async (url: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PWA_INSPECT_MANIFEST, {
+          manifestUrl: url,
+          url,
+        });
+        return parsePwaManifestSummary(raw);
+      },
       installApp: async (
         manifestUrlOrSummary: string | PwaManifestSummary,
         workspaceId?: string
@@ -475,14 +486,13 @@ export function createNativeSystemDomain(
                 name: manifestUrlOrSummary.name,
                 workspaceId: workspaceId ?? manifestUrlOrSummary.workspaceId,
               };
-        const raw = await invoke<PwaManifestSummary | { ok?: boolean; app?: PwaManifestSummary }>(
-          IPC_INVOKE.PWA_INSTALL_APP,
-          payload
-        );
-        if (isRecord(raw) && isRecord(raw.app)) {
-          return raw.app as unknown as PwaManifestSummary;
+        const raw = await invoke<unknown>(IPC_INVOKE.PWA_INSTALL_APP, payload);
+        const unwrapped = isRecord(raw) && 'app' in raw ? raw.app : raw;
+        const parsed = parsePwaManifestSummary(unwrapped);
+        if (!parsed) {
+          throw new Error('Invalid PWA install response');
         }
-        return raw as PwaManifestSummary;
+        return parsed;
       },
       launchApp: async (appId: string) =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PWA_LAUNCH_APP, { appId })),

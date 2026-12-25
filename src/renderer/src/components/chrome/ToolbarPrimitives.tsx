@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -10,7 +10,6 @@ import {
   GlobeLock,
   Home,
   Layers,
-  Leaf,
   Music,
   Pin,
   PinOff,
@@ -26,7 +25,6 @@ import {
   useApi,
   useDownloads,
   useFocusTimer,
-  useMetrics,
   useOverlayCore,
   useSettingsCore,
   useTabsCore,
@@ -74,80 +72,6 @@ export const FocusTimerPill: React.FC = () => {
     </button>
   );
 };
-
-const EcoMetricsTooltipBridge: React.FC<{
-  buttonRef: React.RefObject<HTMLButtonElement | null>;
-  baseTooltip: string;
-  limiterActive: boolean;
-  limiterBadge: string;
-}> = ({ buttonRef, baseTooltip, limiterActive, limiterBadge }) => {
-  const { metrics } = useMetrics();
-
-  useLayoutEffect(() => {
-    const el = buttonRef.current;
-    if (!el) return;
-    const nextTitle = metrics
-      ? `${baseTooltip} • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM${limiterActive ? ` • ${limiterBadge}` : ''}`
-      : baseTooltip;
-    el.setAttribute('title', nextTitle);
-  }, [buttonRef, metrics, baseTooltip, limiterActive, limiterBadge]);
-
-  return null;
-};
-
-export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ className = '' }) => {
-  const { settings } = useSettingsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { t } = useI18n();
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  const ecoDotColors: Record<string, string> = {
-    performance: 'bg-[var(--aether-info-fg)]',
-    balanced: 'bg-accent',
-    eco: 'bg-[var(--aether-success-fg)]',
-    'ultra-eco': 'bg-[var(--aether-warning-fg)]',
-  };
-
-  const limiterActive =
-    settings.resourceLimiter.cpuLimitEnabled ||
-    settings.resourceLimiter.ramLimitEnabled ||
-    settings.resourceLimiter.networkLimitEnabled;
-
-  const baseTooltip = `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        aria-label={t('eco.title')}
-        aria-expanded={activePopover === 'eco'}
-        title={baseTooltip}
-        onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
-        className={`app-no-drag btn-ghost relative w-8 h-8 rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${
-          activePopover === 'eco'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-            : 'text-chrome-secondary hover:text-chrome'
-        } ${className}`}
-      >
-        <Leaf className="w-4 h-4" />
-        <span
-          className={`absolute bottom-1.5 end-1.5 w-1.5 h-1.5 rounded-full ${
-            limiterActive
-              ? 'bg-[var(--aether-danger-fg)]'
-              : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
-          }`}
-        />
-      </button>
-      <EcoMetricsTooltipBridge
-        buttonRef={btnRef}
-        baseTooltip={baseTooltip}
-        limiterActive={limiterActive}
-        limiterBadge={t('limiter.activeBadge')}
-      />
-    </>
-  );
-});
 
 export function renderProfileAvatar(
   profile?: { name?: string | null; avatarEmoji?: string | null } | null

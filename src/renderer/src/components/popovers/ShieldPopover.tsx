@@ -19,10 +19,11 @@ import {
   ShieldOff,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { FilterListsStatus } from '@shared/types';
+import type { BounceTrackerStatus, FilterListsStatus } from '@shared/types';
 import type { BlockedRequestEvent, SiteShieldOverride } from '@shared/security-types';
 import {
   useApi,
+  useCapabilities,
   useOverlayCore,
   useSettingsCore,
   useShieldStats,
@@ -30,7 +31,7 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { formatBytes, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
@@ -43,6 +44,7 @@ import {
 
 export const ShieldPopover: React.FC = () => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
   const { shieldStats, recentBlocked } = useShieldStats();
   const { showToast } = useToast();
@@ -52,6 +54,8 @@ export const ShieldPopover: React.FC = () => {
   const { t, lang } = useI18n();
 
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
+  const [bounceStatus, setBounceStatus] = useState<BounceTrackerStatus | null>(null);
+  const [purgingBounce, setPurgingBounce] = useState(false);
   const [updatingLists, setUpdatingLists] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showSiteControls, setShowSiteControls] = useState(false);
@@ -79,6 +83,14 @@ export const ShieldPopover: React.FC = () => {
       .catch(() => {
         if (active) showToast(t('common.actionFailed'), 'error');
       });
+    if (typeof api.security.getBounceStatus === 'function') {
+      api.security
+        .getBounceStatus()
+        .then((res) => {
+          if (active) setBounceStatus(res);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
@@ -163,6 +175,25 @@ export const ShieldPopover: React.FC = () => {
       showToast(t('shield.siteOverrideReset'), 'shield');
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handlePurgeBounce = async () => {
+    if (purgingBounce || typeof api.security.purgeBounceTrackers !== 'function') return;
+    setPurgingBounce(true);
+    try {
+      const res = await api.security.purgeBounceTrackers();
+      setBounceStatus(res.status);
+      showToast(
+        tl(t, 'privacy.bouncePurgedToast', `Purged ${res.count} bounce tracker(s)`, {
+          count: res.count,
+        }),
+        'shield'
+      );
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setPurgingBounce(false);
     }
   };
 
@@ -316,6 +347,11 @@ export const ShieldPopover: React.FC = () => {
                   {siteOverride && (
                     <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
                       {t('shield.siteOverrideCustom')}
+                    </span>
+                  )}
+                  {capabilities.aggressiveShieldDefault && (
+                    <span className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-muted">
+                      {tl(t, 'shield.aggressiveBadge', 'Aggressive')}
                     </span>
                   )}
                 </div>
@@ -596,6 +632,31 @@ export const ShieldPopover: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Bounce Tracker Summary + Quick Purge */}
+              {bounceStatus && typeof api.security.purgeBounceTrackers === 'function' && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro">
+                  <span className="text-chrome-secondary truncate font-mono tabular-nums">
+                    {tl(
+                      t,
+                      'privacy.bounceSummary',
+                      `Bounce: ${bounceStatus.pendingCount} pending · ${bounceStatus.totalPurged} purged`,
+                      {
+                        pending: bounceStatus.pendingCount,
+                        purged: bounceStatus.totalPurged,
+                      }
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={purgingBounce}
+                    onClick={() => void handlePurgeBounce()}
+                    className="inline-flex items-center gap-1 text-[var(--aether-tonal-indigo)] hover:opacity-85 font-semibold disabled:opacity-50 shrink-0"
+                  >
+                    {tl(t, 'privacy.bouncePurgeBtn', 'Purge Trackers')}
+                  </button>
+                </div>
+              )}
 
               {/* Filter Lists Summary + Refresh */}
               <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro">

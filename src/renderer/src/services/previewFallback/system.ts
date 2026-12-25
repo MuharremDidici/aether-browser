@@ -685,6 +685,14 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.spaceRoutePrompt.add(cb);
         return () => state.listeners.spaceRoutePrompt.delete(cb);
       },
+      chromeThemeChanged(cb) {
+        state.listeners.chromeThemeChanged.add(cb);
+        return () => state.listeners.chromeThemeChanged.delete(cb);
+      },
+      fullscreenChanged(cb) {
+        state.listeners.fullscreenChanged.add(cb);
+        return () => state.listeners.fullscreenChanged.delete(cb);
+      },
     },
   };
 }

@@ -16,7 +16,7 @@ import {
   normalizeBoostConfig,
 } from '../src/renderer/src/services/boostUtils';
 import { getGroupColorHex } from '../src/renderer/src/utils/theme';
-import { SUPPORTED_LANGUAGES, TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { SUPPORTED_LANGUAGES, TRANSLATIONS } from './helpers/translations';
 import { DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Bookmark, Tab, Workspace } from '../src/shared/types';
 

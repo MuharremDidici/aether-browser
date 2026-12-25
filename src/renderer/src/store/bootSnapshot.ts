@@ -16,6 +16,11 @@ export function prefetchInitialSnapshot(api: AetherAPI): Promise<BrowserSnapshot
     return pendingBootSnapshot.promise;
   }
   const promise = api.app.getSnapshot();
+  promise.catch(() => {
+    if (pendingBootSnapshot?.promise === promise) {
+      pendingBootSnapshot = null;
+    }
+  });
   pendingBootSnapshot = { api, promise };
   return promise;
 }

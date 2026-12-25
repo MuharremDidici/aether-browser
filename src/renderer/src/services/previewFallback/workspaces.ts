@@ -417,7 +417,12 @@ export function createWorkspacesDomain(state: PreviewFallbackState): PreviewWork
         return state.splitView;
       },
       async setActivePane(pane: 'left' | 'right' | number) {
-        const nextIndex = typeof pane === 'number' ? pane : pane === 'right' ? 1 : 0;
+        const nextIndex =
+          typeof pane === 'number' && Number.isFinite(pane)
+            ? Math.max(0, Math.min(3, Math.floor(pane)))
+            : pane === 'right'
+              ? 1
+              : 0;
         const nextSide: 'left' | 'right' = nextIndex === 1 ? 'right' : 'left';
         state.splitView = {
           ...state.splitView,

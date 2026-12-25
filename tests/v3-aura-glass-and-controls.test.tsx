@@ -15,7 +15,7 @@ import {
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import { IPC_INVOKE } from '../src/shared/ipc';
 import {
   createNativeRustAPI,

@@ -8,7 +8,7 @@ import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, SEARCH_ENGINES } from '@shared/co
 import type { BrowserSettings, Tab, Workspace } from '@shared/types';
 import { I18nProvider, loadLocale, resetLocaleCache, useI18n } from '../src/renderer/src/i18n';
 import type { LanguageCode } from '../src/renderer/src/i18n/types';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import {
   ApiContext,

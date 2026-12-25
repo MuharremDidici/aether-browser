@@ -7,7 +7,13 @@ import type {
   RagQueryResult, ScheduledPilotTask,
   ScheduledTaskStatus, VoiceSessionState,
 } from '@shared/types';
-import { useApi, useSettingsCore, useTabsCore, useToast } from '../../../store/useBrowserStore';
+import {
+  useApi,
+  useCapabilities,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../../store/useBrowserStore';
 import { createTl, useI18n } from '../../../i18n';
 import { getHostname } from '../../../utils/format';
 import { isSafeHttpUrl } from '../../../utils/navigation';
@@ -50,6 +56,7 @@ const SHIELD_BADGE_CLS =
 
 export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
   const { workspaces, activeWorkspaceId } = useTabsCore();
   const { showToast } = useToast();
@@ -380,7 +387,16 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const checkpointTasks = tasks.filter((item) => item.lastRunStatus === 'paused-checkpoint');
 
   return (
-    <SettingCard title={tl('rag.phase4Title', 'Local RAG, Voice & Scheduled Tasks')}>
+    <SettingCard
+      title={tl('rag.phase4Title', 'Local RAG, Voice & Scheduled Tasks')}
+      badge={
+        capabilities.workCanvasEnabled ? (
+          <span className={SHIELD_BADGE_CLS}>
+            <span>Work Canvas</span>
+          </span>
+        ) : undefined
+      }
+    >
       <div className="space-y-5">
         {/* 1. Local Hybrid RAG */}
         <div className="space-y-2.5">

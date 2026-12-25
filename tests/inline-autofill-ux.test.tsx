@@ -34,7 +34,7 @@ import type {
 import { PasswordPopover } from '../src/renderer/src/components/popovers/PasswordPopover';
 import { InlineAutofillBanner } from '../src/renderer/src/components/shell/InlineAutofillBanner';
 import { computeInlineAnchorStyle } from '../src/renderer/src/components/shell/inline-autofill/anchorPosition';
-import { cancelClipboardAutoClear } from '../src/renderer/src/utils/clipboard';
+import { cancelClipboardAutoClear } from './helpers/clipboard';
 
 const makeWorkspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: 'ws-1',

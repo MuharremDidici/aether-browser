@@ -244,6 +244,19 @@ export function getHostname(url: string): string {
   }
 }
 
+export function getOriginFromUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin.toLowerCase();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function isInternalUrl(url: string): boolean {
   return typeof url === 'string' && /^aether:\/\//i.test(url.trim());
 }
@@ -326,6 +339,9 @@ const INTERNAL_PAGE_TITLE_KEYS: Record<string, string> = {
   downloads: 'downloads.title',
   vault: 'vault.title',
   performance: 'perf.title',
+  extensions: 'extensions.title',
+  profiles: 'profiles.title',
+  work: 'work.title',
   error: 'error.pageTitle',
 };
 

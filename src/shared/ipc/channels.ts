@@ -74,6 +74,7 @@ export const IPC_INVOKE = {
   GROUP_DELETE: 'group:delete',
   FOLDERS_UPSERT: 'folders:upsert',
   FOLDERS_DELETE: 'folders:delete',
+  FOLDERS_REFRESH_LIVE: 'folders:refresh-live',
 
   // Workspaces / Multi-Account Containers
   WORKSPACE_CREATE: 'workspace:create',

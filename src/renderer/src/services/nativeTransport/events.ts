@@ -1,5 +1,10 @@
 import { IPC_EVENTS, type AetherAPI } from '@shared/ipc';
-import { asOptionalString, isRecord, isString } from '@shared/ipcValidation';
+import {
+  asOptionalString,
+  isRecord,
+  isString,
+  parseTranslateStatePayload,
+} from '@shared/ipcValidation';
 import type {
   AetherModManifest,
   AiInlineActionPayload,
@@ -26,7 +31,6 @@ import type {
   TabFolder,
   TabGroup,
   TabMetricsDeltaMap,
-  TranslateStatePayload,
   VoiceTranscriptPayload,
   WindowState,
   WorkUpdatedPayload,
@@ -93,9 +97,10 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
     dismissOverlays: (cb) =>
       subscribe<{ keepPersistent?: boolean } | void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
     translateState: (cb) =>
-      subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, (raw) => {
-        if (isRecord(raw) && isString(raw.tabId) && raw.tabId.trim()) {
-          cb(raw as unknown as TranslateStatePayload);
+      subscribe<unknown>(IPC_EVENTS.TRANSLATE_STATE, (raw) => {
+        const parsed = parseTranslateStatePayload(raw);
+        if (parsed) {
+          cb(parsed);
         }
       }),
     vaultStatus: (cb) => subscribe<VaultStatus>(IPC_EVENTS.VAULT_STATUS, cb),
@@ -141,5 +146,9 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
     spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),
     spaceRoutePrompt: (cb) =>
       subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTE_PROMPT, cb),
+    chromeThemeChanged: (cb) =>
+      subscribe<{ theme: string }>(IPC_EVENTS.CHROME_THEME_CHANGED, cb),
+    fullscreenChanged: (cb) =>
+      subscribe<{ fullscreen: boolean }>(IPC_EVENTS.FULLSCREEN_CHANGED, cb),
   };
 }

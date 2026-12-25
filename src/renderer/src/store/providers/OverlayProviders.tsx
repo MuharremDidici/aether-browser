@@ -136,6 +136,8 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   findBarOpenRef.current = findBarOpen;
   const autofillReqSeqRef = useRef(0);
   const glanceReqSeqRef = useRef(0);
+  const glanceOpenRef = useRef(glance.open);
+  glanceOpenRef.current = glance.open;
   const pwaAppsSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -191,9 +193,14 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       setQrModalOpen(false);
       setRegionCaptureOpen(false);
       glanceReqSeqRef.current += 1;
+      const wasGlanceOpen = glanceOpenRef.current;
+      glanceOpenRef.current = false;
       setGlance((prev) =>
-        prev.open ? { open: false, url: null, title: null, sourceTabId: null } : prev
+        prev.open ? { open: false, url: null, title: null, sourceTabId: null, loading: false } : prev
       );
+      if (wasGlanceOpen) {
+        void api.glance?.close().catch(() => {});
+      }
       if (findBarOpenRef.current && activeTabId) {
         api.tabs.stopFind(activeTabId).catch(() => {});
       }
@@ -271,6 +278,8 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     setClearDataModalOpen(false);
     setVisualSwitcherOpen(false);
     setQrModalOpen(false);
+    findBarOpenRef.current = false;
+    setFindBarOpen(false);
     runRegisteredDismissHandlers();
   }, [omniboxDispatch, runRegisteredDismissHandlers]);
 

@@ -1,9 +1,9 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { ExtensionInstallResult, InstalledExtension } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   ExtensionsContext,
   SettingsDispatchContext,
@@ -18,7 +18,6 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -29,31 +28,30 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const listSeqRef = useRef(0);
   const mutSeqRef = useRef(0);
   const loadingSeqRef = useRef(0);
-  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const startListSeq = listSeqRef.current;
-    const startMutSeq = mutSeqRef.current;
-    const unsub = api.on.extensionsUpdated((manifest) => {
-      mutSeqRef.current += 1;
-      listSeqRef.current += 1;
-      setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
-    });
-
-    const loadFallback = () => {
+  const mountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.extensionsUpdated((manifest) => {
+        mutSeqRef.current += 1;
+        listSeqRef.current += 1;
+        setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+      }),
+    canHydrate: () => listSeqRef.current === 0 && mutSeqRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootExt = snapshot?.bootstrap?.extensions;
+      if (!bootExt) return false;
+      setExtensions(Array.isArray(bootExt.extensions) ? bootExt.extensions : []);
+      return true;
+    },
+    loadFallback: () => {
+      const startListSeq = listSeqRef.current;
+      const startMutSeq = mutSeqRef.current;
       api.extensions
         .list()
         .then((manifest) => {
           if (
-            active &&
             mountedRef.current &&
             listSeqRef.current === startListSeq &&
             mutSeqRef.current === startMutSeq
@@ -62,34 +60,8 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
           }
         })
         .catch(() => {});
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (
-          !active ||
-          !mountedRef.current ||
-          listSeqRef.current !== startListSeq ||
-          mutSeqRef.current !== startMutSeq
-        ) {
-          return;
-        }
-        const bootExt = snapshot?.bootstrap?.extensions;
-        if (bootExt) {
-          setExtensions(Array.isArray(bootExt.extensions) ? bootExt.extensions : []);
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api, apiProp, bootstrapCoordinator]);
+    },
+  });
 
   const refreshExtensions = useCallback(async (): Promise<InstalledExtension[]> => {
     const reqListSeq = ++listSeqRef.current;

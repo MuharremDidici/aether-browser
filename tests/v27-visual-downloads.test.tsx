@@ -25,7 +25,7 @@ import type {
   ToastTone,
 } from '../src/renderer/src/store/types';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import {
   createPreviewFallbackAPI,
   resetAetherAPICache,

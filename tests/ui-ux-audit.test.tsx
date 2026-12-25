@@ -23,7 +23,7 @@ import {
 } from '../src/renderer/src/store/useBrowserStore';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { I18nProvider, loadLocale } from '../src/renderer/src/i18n';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
 import { Checkbox } from '../src/renderer/src/components/Checkbox';
 import { FocusTimerPopover } from '../src/renderer/src/components/FocusTimerPopover';

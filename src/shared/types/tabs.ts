@@ -62,6 +62,7 @@ export interface TabFolder {
   collapsed: boolean;
   order: number;
   liveConfig?: LiveFolderConfig | null;
+  liveItems?: LiveFolderItem[];
 }
 
 export type SplitLayoutPreset =

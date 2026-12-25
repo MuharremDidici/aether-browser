@@ -7,19 +7,6 @@ const MAX_CARD_WIDTH = 340;
 const ESTIMATED_LOCKED_HEIGHT = 236;
 const ESTIMATED_UNLOCKED_HEIGHT = 264;
 
-export function getOriginFromUrl(raw?: string | null): string | null {
-  if (!raw || typeof raw !== 'string') return null;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.origin.toLowerCase();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export function isValidAnchorRect(
   rect?: InlineAutofillAnchorRect | null
 ): rect is InlineAutofillAnchorRect {

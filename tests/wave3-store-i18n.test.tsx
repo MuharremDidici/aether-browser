@@ -20,8 +20,8 @@ import {
 } from '../src/renderer/src/services/aetherClient';
 import {
   BrowserProvider,
-  useOverlay,
-  useTabMetrics,
+  TabMetricsContext,
+  useOverlayCore,
   useTabsCore,
 } from '../src/renderer/src/store/useBrowserStore';
 
@@ -102,7 +102,7 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
 
     const TabMetricsProbe: React.FC = () => {
       metricsRenderCount += 1;
-      const metrics = useTabMetrics();
+      const metrics = React.useContext(TabMetricsContext) ?? {};
       latestMetrics = metrics;
       const entry = metrics['tab-preview-1'];
       return (
@@ -353,7 +353,7 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
     vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
 
     function OpenPasswordPopoverOnMount() {
-      const { setActivePopover } = useOverlay();
+      const { setActivePopover } = useOverlayCore();
       React.useEffect(() => {
         setActivePopover('password');
       }, [setActivePopover]);

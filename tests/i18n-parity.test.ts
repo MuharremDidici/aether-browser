@@ -6,7 +6,7 @@ import {
   SUPPORTED_LANGUAGES,
   TRANSLATIONS,
   type LanguageCode,
-} from '../src/renderer/src/i18n/translations';
+} from './helpers/translations';
 
 const LOCALES: LanguageCode[] = ['tr', 'en', 'de', 'fr', 'es', 'ar', 'he', 'fa'];
 

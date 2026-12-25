@@ -1,9 +1,9 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { SidebarAppState } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   DEFAULT_SIDEBAR_APP_STATE,
   SettingsDispatchContext,
@@ -19,7 +19,6 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const bootstrapCoordinator = useBootstrapCoordinator();
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -29,54 +28,35 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
     DEFAULT_SIDEBAR_APP_STATE
   );
   const epochRef = useRef(0);
-  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const startEpoch = epochRef.current;
-    const unsub = api.on.sidebarUpdated((state) => {
-      if (!state) return;
-      epochRef.current += 1;
-      setSidebarAppState(state);
-    });
-
-    const loadFallback = () => {
+  const mountedRef = useDeferredBootstrap({
+    api,
+    hasExplicitApiProp: Boolean(apiProp),
+    subscribe: () =>
+      api.on.sidebarUpdated((state) => {
+        if (!state) return;
+        epochRef.current += 1;
+        setSidebarAppState(state);
+      }),
+    canHydrate: () => epochRef.current === 0,
+    hydrateFromSnapshot: (snapshot) => {
+      const bootSidebar = snapshot?.bootstrap?.sidebar;
+      if (!bootSidebar) return false;
+      setSidebarAppState(bootSidebar);
+      return true;
+    },
+    loadFallback: () => {
+      const startEpoch = epochRef.current;
       api.sidebar
         .getState()
         .then((state) => {
-          if (active && state && epochRef.current === startEpoch) {
+          if (mountedRef.current && state && epochRef.current === startEpoch) {
             setSidebarAppState(state);
           }
         })
         .catch(() => {});
-    };
-
-    if (bootstrapCoordinator && !apiProp) {
-      void bootstrapCoordinator.waitForSnapshot().then((snapshot) => {
-        if (!active || epochRef.current !== startEpoch) return;
-        const bootSidebar = snapshot?.bootstrap?.sidebar;
-        if (bootSidebar) {
-          setSidebarAppState(bootSidebar);
-          return;
-        }
-        loadFallback();
-      });
-    } else {
-      loadFallback();
-    }
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api, apiProp, bootstrapCoordinator]);
+    },
+  });
 
   const openSidebarApp = useCallback(
     async (appId: string, url: string, width?: number): Promise<SidebarAppState | null> => {

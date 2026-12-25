@@ -521,6 +521,10 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
         state.emitTabs();
         return [...state.tabFolders];
       },
+      async refreshLive(_folderId?: string) {
+        state.emitFolders();
+        return [...state.tabFolders];
+      },
     },
     zoom: {
       async get(origin: string) {

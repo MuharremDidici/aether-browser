@@ -61,14 +61,28 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
     const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-      const unsub = api.on.spaceRoutePrompt?.((raw) => {
+      const unsubPrompt = api.on.spaceRoutePrompt?.((raw) => {
         if (!raw?.tabId || !raw?.targetWorkspaceId || !raw?.url) return;
         setPrompt(raw as SpaceRoutePromptPayload);
       });
+      const unsubRouted = api.on.spaceRouted?.((raw) => {
+        if (!raw?.targetWorkspaceId || !raw?.url) return;
+        const targetWs = workspaces.find((w) => w.id === raw.targetWorkspaceId);
+        const name =
+          raw.targetWorkspaceName?.trim() ||
+          (targetWs ? getLocalizedWorkspaceName(targetWs, t) : raw.targetWorkspaceId);
+        const safeUrl = isSafeNavigationUrl(raw.url) ? raw.url : '';
+        const host = safeUrl ? getHostname(safeUrl) || safeUrl : raw.url;
+        showToast(
+          tl('spaces.routedToast', `Routed ${host} to ${name}`, { host, name }),
+          'info'
+        );
+      });
       return () => {
-        unsub?.();
+        unsubPrompt?.();
+        unsubRouted?.();
       };
-    }, [api]);
+    }, [api, workspaces, t, tl, showToast]);
 
     useEffect(() => {
       if (typeof window !== 'undefined') {

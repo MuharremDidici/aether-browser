@@ -125,10 +125,11 @@ export const BrowserMenuPopover: React.FC = () => {
     close();
     try {
       const origin = new URL(activeTab.url).origin;
+      const manifestUrl = `${origin}/manifest.webmanifest`;
       let inspected = null;
       if (typeof api.pwa.inspectManifest === 'function') {
         try {
-          inspected = await api.pwa.inspectManifest(activeTab.url);
+          inspected = await api.pwa.inspectManifest(manifestUrl);
         } catch {
           inspected = null;
         }
@@ -136,7 +137,7 @@ export const BrowserMenuPopover: React.FC = () => {
       const summary = inspected
         ? {
             ...inspected,
-            manifestUrl: inspected.manifestUrl || `${origin}/manifest.webmanifest`,
+            manifestUrl: inspected.manifestUrl || manifestUrl,
             startUrl: inspected.startUrl || activeTab.url,
             scope: inspected.scope || `${origin}/`,
             name: inspected.name || activeTab.title || origin,
@@ -144,7 +145,7 @@ export const BrowserMenuPopover: React.FC = () => {
           }
         : {
             appId: '',
-            manifestUrl: `${origin}/manifest.webmanifest`,
+            manifestUrl,
             startUrl: activeTab.url,
             scope: `${origin}/`,
             name: activeTab.title || origin,

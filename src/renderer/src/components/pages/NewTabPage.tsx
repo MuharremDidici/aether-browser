@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Palette, SlidersHorizontal, X } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import type { ClosedTabEntry, HistoryEntry, NtpWidgetConfig } from '@shared/types';
+import type { NtpWidgetConfig } from '@shared/types';
 import {
   useApi,
   useBookmarks,
@@ -12,7 +12,7 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, formatTime, getHostname, isInternalUrl } from '../../utils/format';
+import { formatDate, formatTime } from '../../utils/format';
 import { openUrlInBrowser } from '../../utils/navigation';
 import {
   createNotesSaveController,
@@ -27,7 +27,7 @@ import { NtpPrivateSummary } from './newtab/NtpPrivateSummary';
 import { NtpSearchBar } from './newtab/NtpSearchBar';
 import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
 import { NtpBentoGrid } from './newtab/NtpBentoGrid';
-import { NtpNotesWidget, NtpRecentStrip } from './newtab/NtpWidgetsSection';
+import { NtpNotesWidget } from './newtab/NtpWidgetsSection';
 import { useNtpBackdropAndDials } from './newtab/useNtpBackdropAndDials';
 import { useNtpSearch } from './newtab/useNtpSearch';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
@@ -41,8 +41,6 @@ import {
 import './NewTabPage.css';
 
 export { validateCustomWallpaperUrl } from './newtab/ntpTypes';
-
-type NtpWidgetConfigExtended = NtpWidgetConfig & { showRecent?: boolean };
 
 export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
@@ -67,7 +65,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     [tabs, resolvedTabId, activeTab]
   );
   const isPrivateMode = Boolean(resolvedTab?.isPrivate || activeWorkspace?.isPrivate);
-  const widgets: NtpWidgetConfigExtended = useMemo(
+  const widgets: NtpWidgetConfig = useMemo(
     () => ({
       ...DEFAULT_NTP_WIDGETS,
       ...(settings.ntpWidgets ?? {}),
@@ -78,8 +76,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   widgetsRef.current = widgets;
   const newTabPageSettingRef = useRef(settings.newTabPage);
   newTabPageSettingRef.current = settings.newTabPage;
-
-  const showRecentStrip = widgets.showRecent === true;
 
   const allSearchEngines = useMemo(
     () => [...SEARCH_ENGINES, ...(settings.customSearchEngines ?? [])],
@@ -111,8 +107,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   );
 
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [recentHistory, setRecentHistory] = useState<HistoryEntry[]>([]);
-  const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const [now, setNow] = useState(() => new Date());
   const [bentoEditing, setBentoEditing] = useState(false);
   const [importCtaDismissed, setImportCtaDismissed] = useState<boolean>(() => {
@@ -128,7 +122,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const notesLoadedRef = useRef(false);
   notesLoadedRef.current = notesLoaded;
   const [noteSaved, setNoteSaved] = useState(false);
-  const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
 
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -212,33 +205,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       }
     };
   }, [api, widgets.showNotes, isPrivateMode]);
-
-  useEffect(() => {
-    if (isPrivateMode || !showRecentStrip) return;
-    let active = true;
-    const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
-    Promise.all([
-      api.history.query('', 40, wsFilter).catch(() => [] as HistoryEntry[]),
-      api.tabs.getClosed().catch(() => [] as ClosedTabEntry[]),
-    ]).then(([hist, closed]) => {
-      if (!active) return;
-      const unique: HistoryEntry[] = [];
-      const seenHosts = new Set<string>();
-      for (const h of hist) {
-        if (isInternalUrl(h.url)) continue;
-        const host = getHostname(h.url) || h.url;
-        if (seenHosts.has(host)) continue;
-        seenHosts.add(host);
-        unique.push(h);
-        if (unique.length >= 4) break;
-      }
-      setRecentHistory(unique);
-      setClosedTabs(closed.slice(0, 2));
-    });
-    return () => {
-      active = false;
-    };
-  }, [api, isPrivateMode, showRecentStrip, activeWorkspace?.strictIsolation, activeWorkspaceId]);
 
   useEffect(() => {
     return () => {
@@ -487,8 +453,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
               <NtpBentoGrid
                 isPrivateMode={isPrivateMode}
-                recentHistory={recentHistory}
-                closedTabsCount={closedTabs.length}
+                recentHistory={[]}
+                closedTabsCount={0}
                 editing={bentoEditing}
                 onToggleEditing={() => setBentoEditing((v) => !v)}
                 hideToolbar
@@ -504,25 +470,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                   setSidebarPanel('ai');
                 }}
               />
-
-              {showRecentStrip && (recentHistory.length > 0 || closedTabs.length > 0) && (
-                <NtpRecentStrip
-                  recentHistory={recentHistory}
-                  closedTabs={closedTabs}
-                  failedFavicons={failedFavicons}
-                  onOpenUrl={openUrl}
-                  onReopenClosed={() =>
-                    void api.tabs
-                      .reopenClosed()
-                      .catch(() => showToast(t('common.actionFailed'), 'error'))
-                  }
-                  onOpenHistory={() => openInternalPage('history')}
-                  onFaviconError={(id) =>
-                    setFailedFavicons((prev) => ({ ...prev, [`hist-${id}`]: true }))
-                  }
-                  t={t}
-                />
-              )}
 
               {widgets.showNotes && activeNote && (
                 <NtpNotesWidget

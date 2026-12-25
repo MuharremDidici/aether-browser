@@ -26,11 +26,11 @@ import {
   useSettingsCore,
 } from '../src/renderer/src/store/useBrowserStore';
 import {
-  cancelClipboardAutoClear,
   clipboardAutoClear,
   flushClipboardAutoClear,
   registerNativeClipboardBridge,
 } from '../src/renderer/src/utils/clipboard';
+import { cancelClipboardAutoClear } from './helpers/clipboard';
 import { isSafeHttpUrl, openUrlInBrowser } from '../src/renderer/src/utils/navigation';
 import { applyThemeToDocument } from '../src/renderer/src/utils/theme';
 import {

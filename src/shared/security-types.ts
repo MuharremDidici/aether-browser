@@ -504,13 +504,14 @@ export interface SyncCollectionsConfig {
   vault?: boolean;
 }
 
-export type SyncEntitySelection = SyncCollectionsConfig;
-
 export interface SyncCounts {
   bookmarks: number;
   settings: number;
   workspaces: number;
   readingList: number;
+  history?: number;
+  openTabs?: number;
+  vault?: number;
 }
 
 export interface SyncStatus {

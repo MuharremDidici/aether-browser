@@ -165,12 +165,13 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
     throttleBackgroundTabs: true,
     backgroundFrameRate: 1,
     blockHeavyMedia: true,
-    hardwareAcceleration: false,
+    hardwareAcceleration: true,
     aggressiveGc: true,
     suspendAudiolessBackgroundMedia: true,
-    trySuspendDelaySecs: 0,
+    trySuspendDelaySecs: 5,
     memoryTrimEnabled: true,
     memoryUsageTargetLow: true,
+    reduceMotion: true,
   },
 };
 

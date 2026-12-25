@@ -24,7 +24,7 @@ import {
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
-import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { TRANSLATIONS } from './helpers/translations';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { ControlCenterPopover } from '../src/renderer/src/components/popovers/ControlCenterPopover';

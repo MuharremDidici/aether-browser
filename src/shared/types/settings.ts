@@ -199,6 +199,7 @@ export interface EcoPolicy {
   trySuspendDelaySecs: number;
   memoryTrimEnabled: boolean;
   memoryUsageTargetLow: boolean;
+  reduceMotion?: boolean;
 }
 
 export interface SearchEngine {
