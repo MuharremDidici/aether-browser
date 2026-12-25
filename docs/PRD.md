@@ -1,16 +1,16 @@
 # Aether Browser — Product Requirements Document (PRD)
 
-**Version:** 4.5.0  
-**Status:** Implemented & Verified (`master` commit `3715f29`)  
+**Version:** 4.6.1  
+**Status:** Implemented & Verified (Wave 1–3 Hardened)  
 **Primary Platform:** Windows 10 / 11 (`x64`, `stable-x86_64-pc-windows-msvc`)  
-**Experimental Targets:** Linux (`aether-platform-linux`, `linux-ci.yml`, `installer/linux/` AppImage/Flatpak) · CEF backend (`aether-engine-cef`, optional `cef` feature)  
-**Runtime Stack:** Native Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native` + `adblock-rust` + `arti-client 0.49` + `ed25519-dalek` + `p256` + `rsa`) · Unified System WebView2 (`SharedTabEnvManager`) · React 19 + TypeScript + Pure Vite 6 + Tailwind
+**Experimental / Excluded Targets:** Linux (`aether-platform-linux`, `linux-ci.yml`, `installer/linux/` CLI AppImage/Flatpak) · CEF backend (`aether-engine-cef`, optional `cef` feature) · `aether-chrome-gpui` (edition 2024, excluded from workspace)  
+**Runtime Stack:** Native Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native` + `adblock-rust` + `arti-client 0.49` + `x25519-dalek` + `ed25519-dalek` + `p256` + `rsa` [optional `extensions-pkg`]) · Unified System WebView2 (`SharedTabEnvManager`) · React 19 + TypeScript + Pure Vite 6 + Tailwind
 
 ---
 
 ## 1. Executive Summary
 
-**Aether Browser (`v4.5.0`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
+**Aether Browser (`v4.6.1`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
 - **Zero Electron / Node.js Host:** Pure compiled Rust (`aether-browser.exe`) driving a unified WebView2 engine (`SharedTabEnvManager`) and lean Win32 DWM Mica/Acrylic/`WM_NCHITTEST`/multi-pane split-bounds crate (`aether-shell-native`).
 - **Privacy & Network Shielding:** Dual-engine `adblock-rust` (`content_engine` + `malware_engine`) with `tracker_rule_hashes` and `annoyance_rule_hashes`, live filter list updater (including AdGuard Turkish), **CNAME uncloaking**, and **Bounce-tracking defense**.
 - **Built-In Tunnel & Per-Workspace Routing:** `aether-tunnel` (DoH, Fast-DPI TLS SNI splitting, embedded Arti Tor via `arti-client 0.49` with bridges/exit country/circuit rotation/`.onion` gated to Tor mode, custom upstream proxy) and **`WorkspaceLaneRouter`**.
@@ -20,22 +20,22 @@
 
 ---
 
-## 2. Workspace & Verification Baseline (`v4.5.0`)
+## 2. Workspace & Verification Baseline (`v4.6.1`)
 
-| Metric | Verified Status (Faz 4 Shipped) |
+| Metric | Verified Status (Wave 3 QA Branch) |
 | :--- | :--- |
-| **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`) |
-| **Rust Test Suite (`cargo test --workspace`)** | **881 passed**, `0` failed, `2` ignored |
-| **Frontend Test Suite (`pnpm test`)** | **482 passed** across **62** Vitest files |
-| **Static Checks** | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm run typecheck`, `pnpm run build:renderer` — exit `0` |
-| **Fuzzing Targets (`fuzz/`)** | **4** `cargo-fuzz` / libFuzzer targets (`fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`) |
-| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` |
+| **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`, edition 2024) |
+| **Rust `ipc_sync` Suite (`cargo test --offline -p aether-app ipc_sync`)** | **12 passed**, `0` failed, `0` ignored (`523` filtered out; full `cargo test --workspace` refreshed at post-Wave-3 merge gate) |
+| **Frontend Test Suite (`pnpm run test`)** | **529 passed**, `2` skipped across **68** Vitest files |
+| **Static Checks** | `pnpm run typecheck` (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) — exit `0` |
+| **Fuzzing Targets (`fuzz/`)** | `4` `cargo-fuzz` / libFuzzer targets on base (`fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`) |
+| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` (118 pruned dead keys absent) |
 
 *(For historical Windows 11 single-engine profiling methodology and resource governance notes, see [PERFORMANCE.md](PERFORMANCE.md).)*
 
 ---
 
-## 3. Complete Feature Matrix (`v4.5.0`)
+## 3. Complete Feature Matrix (`v4.6.1`)
 
 ### 3.1 Core Shell, Tabs, Workspaces & PWA
 | Feature | Status | Implementation Detail |
@@ -57,8 +57,8 @@
 | **Anti-FP, SmartScreen & Tracking Prevention** | Shipped | Built-in-only scriptlets (`TRUSTED_SCRIPTLET_PERMISSION` stripped from remote/custom lists), zero page-visible `window.__aether*` globals, `Sec-GPC: 1`, SmartScreen default-on for web tabs, real WebView2 Tracking Prevention (`STRICT`/`BALANCED`/`NONE`), and RFC 3492 IDN guard. |
 | **Aether Tunnel & `WorkspaceLaneRouter`** | Shipped | Lazy 0-thread startup, DoH (`DohConnPool`), Fast-DPI TLS SNI splitting, embedded Arti Tor (`arti-client 0.49`, default `tor` feature, bridges, exit country, circuit rotation, `.onion` v3 gated to Tor mode), custom upstream proxy, and wired per-workspace `WorkspaceLaneRouter` (`tunnel:{get,set,remove}-workspace-lane*`). |
 | **Vault v4 & Windows Hello v2** | Shipped | `scrypt` (`log_n = 17` prod / `12` test), AES-256-GCM + domain-separated AAD, HMAC-SHA256, `zeroize`: Passwords (closed Shadow-DOM autofill), TOTP, Payment Cards, Addresses, **Passkeys (`ES256`/`EdDSA`)**, **SSH Keys (`Ed25519`/`P-256` generate/import/sign)**, and **Workspace API/Env Secrets** (`.env` export). TPM-CNG Windows Hello with DPAPI fallback & CredUI `EqualSid`. |
-| **Multi-Tier Zero-Knowledge E2EE Sync** | Shipped | Local `.aethersync` bundles · **Tier 1 Sync v2 Relay** (`aether-sync-server` & Cloudflare Workers + R2/D1 `workers/sync-relay` requiring `SYNC_HMAC_PEPPER`; honest `scrypt + AES-256-GCM` E2EE code-room pairing, delta push/pull, checkpoint ETag CAS, Send-Tab inbox) · **Tier 2 BYOC** (`ByocFsTransport` & **`ByocWebDavTransport`** with DPAPI-sealed auth) · **Tier 3 BYOS HTTPS** (`ETag`/`If-Match` + SSRF DNS pinning). |
-| **CRX2/CRX3-Verified MV3 Extensions** | Shipped | Pure-Rust zip-slip-safe extractor (`64 MB` / `2,048` files) + real **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match) + WebView2 `AddBrowserExtension`. |
+| **Multi-Tier Zero-Knowledge E2EE Sync** | Shipped | Local `.aethersync` bundles · **Tier 1 Sync v2 Relay** (`aether-sync-server` & Cloudflare Workers + R2/D1 `workers/sync-relay` requiring `SYNC_HMAC_PEPPER`; **ephemeral X25519 DH + client-only 80-bit `pairing_secret`** pairing authenticated via opaque `roomToken` / `X-Pairing-Token`, paginated delta push/pull, safe `X-Compacted-Through-Seq` checkpoint ETag CAS, broadcast-preserving Send-Tab inbox) · **Tier 2 BYOC** (`ByocFsTransport` & **`ByocWebDavTransport`** with DPAPI-sealed auth) · **Tier 3 BYOS HTTPS** (`ETag`/`If-Match` + SSRF DNS pinning) · DPAPI-sealed `sync_v2_byoc.json` + Panic Burn wipe. |
+| **CRX2/CRX3-Verified MV3 Extensions** | Shipped | Shared **`aether_core::extensions_pkg`** zip-slip-safe extractor (`64 MB` / `2,048` files) + real **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519`, multi-proof `any()` match on `SignedData.crx_id`) + WebView2 `AddBrowserExtension`. |
 
 ### 3.3 Aether Pilot, AI & Local MCP Bridge
 | Feature | Status | Implementation Detail |
@@ -78,11 +78,11 @@
 ## 4. Explicit Scope Boundaries & Platform Honesty
 
 1. **Primary Target — Windows 10 / 11 `x64`:** All native shell, WebView2, DPAPI/TPM-CNG, EcoQoS, Job Object, DXGI/PDH, `.lnk` PWA, and Named Pipe MCP features target Windows 10/11 `x64`.
-2. **Linux & CEF — Experimental / In-Development:** `aether-platform-linux` (verified in `.github/workflows/linux-ci.yml` alongside 11 other Linux-portable crates), `installer/linux/` (AppImage/Flatpak packaging), and `aether-engine-cef` (optional `cef` feature) are in active development and not yet feature-complete desktop releases.
+2. **Linux, CEF & GPUI — Experimental / Excluded:** `aether-platform-linux` (verified in `.github/workflows/linux-ci.yml` alongside 11 other Linux-portable crates), `installer/linux/` (CLI AppImage/Flatpak packaging), and `aether-engine-cef` (optional `cef` feature) are experimental/in-development. `aether-chrome-gpui` (`edition = "2024"`) is excluded from the default Cargo workspace.
 3. **macOS / iOS / iPadOS / Android:** Not yet supported.
 4. **Extensions (WebView2 API Limits):** MV3 extensions support verified CRX2/CRX3/ZIP local install and WebView2 `AddBrowserExtension`, but WebView2 does **not** provide 1-click Chrome Web Store installs/updates, `chrome.action` popups, `chrome.sidePanel`, or MV2 opt-in policy.
-5. **Authenticode Code Signing:** Commercial Windows Authenticode signing (`WINDOWS_SIGN_PFX`) is an external release credential; unsigned builds report `authenticodeSigned: false` in `security:get-audit`. Ed25519 manifest signature verification (`ed25519-dalek::verify_strict`) is built in.
-6. **Sync Pairing Protocol Honesty:** Tier 1 Sync v2 relay pairing performs zero-knowledge **E2EE pairing code-room key transfer** (`scrypt + AES-256-GCM` with `room_id` domain-separated salt/AAD), **not** mathematical SPAKE2.
+5. **Authenticode Code Signing:** Commercial Windows Authenticode signing (`WINDOWS_SIGN_PFX`) is an external release credential; unsigned builds report `authenticodeSigned: false` in `security:get-audit`. Elevated updater signer thumbprint pinning + `FILE_SHARE_READ` TOCTOU checks and Ed25519 manifest signature verification (`ed25519-dalek::verify_strict`) are built in.
+6. **Sync Pairing Protocol:** Tier 1 Sync v2 relay pairing performs zero-knowledge **ephemeral X25519 Diffie-Hellman** authenticated by a client-only 80-bit `pairing_secret` and opaque CSPRNG `roomToken` (`X-Pairing-Token`); the relay never sees `pairing_secret` or plaintext `root_key_b64`. Offline pairing requires a full 256-bit recovery secret or `>= 12`-char passphrase (6-char codes are rejected).
 
 ---
 

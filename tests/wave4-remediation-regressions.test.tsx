@@ -1,0 +1,818 @@
+// @vitest-environment happy-dom
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
+import type { AetherAPI } from '@shared/ipc';
+import type {
+  BrowserSettings,
+  MemoryFact,
+  SplitViewState,
+  Tab,
+  TabFolder,
+} from '@shared/types';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
+import { translateCached } from '../src/renderer/src/i18n/localeCache';
+import { SUPPORTED_LANGUAGES, TRANSLATIONS } from './helpers/translations';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
+import {
+  ApiContext,
+  AppUpdateContext,
+  BookmarksContext,
+  DEFAULT_APP_UPDATE_STATE,
+  OmniboxOverlayContext,
+  OverlayCoreContext,
+  PermissionPromptContext,
+  SettingsCoreContext,
+  StatusBarContext,
+  TabsCoreContext,
+  ToastActionsContext,
+  ToastListContext,
+  VaultAutofillContext,
+} from '../src/renderer/src/store/contexts';
+import type { ToastItem } from '../src/renderer/src/store/types';
+import { areTabsShallowEqual } from '../src/renderer/src/store/tabSharing';
+import { ToggleSwitch } from '../src/renderer/src/components/ToggleSwitch';
+import { VaultRecoveryKeyModal } from '../src/renderer/src/components/vault/VaultRecoveryKeyModal';
+import { ToastContainer } from '../src/renderer/src/components/ToastContainer';
+import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
+import { AiMemoryDrawer } from '../src/renderer/src/components/panels/ai/AiMemoryDrawer';
+import { VerticalFoldersSection } from '../src/renderer/src/components/chrome/vertical-tabs/VerticalFoldersSection';
+import type { VerticalTabRowSharedProps } from '../src/renderer/src/components/chrome/vertical-tabs/types';
+import { useVerticalTabResize } from '../src/renderer/src/components/chrome/vertical-tabs/useVerticalTabResize';
+import { OnboardingModal } from '../src/renderer/src/components/OnboardingModal';
+import { ClearDataModal } from '../src/renderer/src/components/ClearDataModal';
+import { FullscreenChromeOverlay } from '../src/renderer/src/shell/FullscreenChromeOverlay';
+import { ShellOverlaysLayer } from '../src/renderer/src/shell/ShellOverlaysLayer';
+import { SplitViewStage } from '../src/renderer/src/shell/SplitViewStage';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+const routerSpy = vi.fn();
+vi.mock('../src/renderer/src/components/pages/InternalPageRouter', () => ({
+  InternalPageRouter: ({ url, tabId }: { url: string; tabId?: string }) => {
+    routerSpy({ url, tabId });
+    return (
+      <div
+        data-testid={`mock-router-${tabId ?? 'missing'}`}
+        data-router-url={url}
+        data-router-tab-id={tabId ?? ''}
+      />
+    );
+  },
+}));
+
+function makeTab(id: string, url = 'aether://newtab', ws = 'ws-default'): Tab {
+  return {
+    id,
+    title: `Tab ${id}`,
+    url,
+    favicon: '',
+    isLoading: false,
+    isPinned: false,
+    isMuted: false,
+    isAudible: false,
+    isPrivate: false,
+    isHibernated: false,
+    canGoBack: false,
+    canGoForward: false,
+    groupId: null,
+    workspaceId: ws,
+    memoryKB: 24000,
+    cpuPercent: 0,
+    lastActiveAt: 1000,
+    zoomFactor: 1,
+    pinTier: 'none',
+    essentialContainerId: null,
+    folderId: null,
+    lastTouchedAt: 1000,
+  };
+}
+
+function makeOverlayValue(overrides: Record<string, unknown> = {}) {
+  return {
+    activePopover: 'none' as const,
+    setActivePopover: vi.fn(),
+    sidebarPanel: 'none' as const,
+    setSidebarPanel: vi.fn(),
+    findBarOpen: false,
+    setFindBarOpen: vi.fn(),
+    commandPaletteOpen: false,
+    setCommandPaletteOpen: vi.fn(),
+    visualSwitcherOpen: false,
+    setVisualSwitcherOpen: vi.fn(),
+    clearDataModalOpen: false,
+    setClearDataModalOpen: vi.fn(),
+    qrModalOpen: false,
+    setQrModalOpen: vi.fn(),
+    regionCaptureOpen: false,
+    setRegionCaptureOpen: vi.fn(),
+    zenMode: false,
+    setZenMode: vi.fn(),
+    focusOmnibox: vi.fn(),
+    openGlance: vi.fn(),
+    closeGlance: vi.fn(),
+    glance: { open: false, url: null, title: null, sourceTabId: null, workspaceId: null, loading: false },
+    ...overrides,
+  };
+}
+
+function TestShell({
+  children,
+  api: customApi,
+  toasts = [],
+  showToast = vi.fn(),
+  dismissToast = vi.fn(),
+  overlay = {},
+  settings: settingsOverride = {},
+  tabs = [makeTab('t1')],
+  aiPosture = 'assist' as const,
+}: {
+  children: React.ReactNode;
+  api?: AetherAPI;
+  toasts?: ToastItem[];
+  showToast?: ReturnType<typeof vi.fn>;
+  dismissToast?: ReturnType<typeof vi.fn>;
+  overlay?: Record<string, unknown>;
+  settings?: Partial<BrowserSettings>;
+  tabs?: Tab[];
+  aiPosture?: 'pure' | 'assist' | 'pilot';
+}) {
+  const api = React.useMemo(() => customApi ?? createPreviewFallbackAPI(), [customApi]);
+  const settings: BrowserSettings = {
+    ...DEFAULT_SETTINGS,
+    language: 'en',
+    aiPosture,
+    ...settingsOverride,
+  };
+  const splitView: SplitViewState = {
+    enabled: false,
+    leftTabId: null,
+    rightTabId: null,
+    activePane: 'left',
+    ratio: 0.5,
+  };
+
+  return (
+    <ApiContext.Provider value={api}>
+      <SettingsCoreContext.Provider
+        value={{
+          settings,
+          accentId: 'cobalt',
+          setAccentId: vi.fn(),
+          customAccentHex: '#3b82f6',
+          setCustomAccentHex: vi.fn(),
+          hydrated: true,
+        }}
+      >
+        <TabsCoreContext.Provider
+          value={{
+            ready: true,
+            tabs,
+            workspaceTabs: tabs,
+            activeTabId: tabs[0]?.id ?? null,
+            activeTab: tabs[0] ?? null,
+            workspaces: DEFAULT_WORKSPACES,
+            activeWorkspaceId: DEFAULT_WORKSPACES[0]!.id,
+            activeWorkspace: DEFAULT_WORKSPACES[0]!,
+            tabGroups: [],
+            splitView,
+            uncleanShutdown: false,
+            dismissCrashBanner: vi.fn(),
+            openInternalPage: vi.fn(async () => {}),
+            toggleReaderMode: vi.fn(async () => {}),
+            closeTabsToRight: vi.fn(async () => 0),
+          }}
+        >
+          <BookmarksContext.Provider value={{ bookmarks: [], refreshBookmarks: vi.fn(async () => {}) }}>
+            <OmniboxOverlayContext.Provider value={{ omniboxDropdownOpen: false } as never}>
+              <AppUpdateContext.Provider
+                value={{
+                  updateState: DEFAULT_APP_UPDATE_STATE,
+                  checkForUpdates: async () => DEFAULT_APP_UPDATE_STATE,
+                  downloadUpdate: async () => DEFAULT_APP_UPDATE_STATE,
+                  installAndRestart: async () => true,
+                  bannerDismissed: true,
+                  dismissBanner: vi.fn(),
+                }}
+              >
+                <PermissionPromptContext.Provider value={{ currentPrompt: null } as never}>
+                  <StatusBarContext.Provider value={{ statusBarText: '' }}>
+                    <VaultAutofillContext.Provider value={{ inlineAutofillPrompt: null } as never}>
+                      <OverlayCoreContext.Provider value={makeOverlayValue(overlay) as never}>
+                        <ToastListContext.Provider value={{ toasts }}>
+                          <ToastActionsContext.Provider value={{ showToast, dismissToast }}>
+                            <I18nProvider>{children}</I18nProvider>
+                          </ToastActionsContext.Provider>
+                        </ToastListContext.Provider>
+                      </OverlayCoreContext.Provider>
+                    </VaultAutofillContext.Provider>
+                  </StatusBarContext.Provider>
+                </PermissionPromptContext.Provider>
+              </AppUpdateContext.Provider>
+            </OmniboxOverlayContext.Provider>
+          </BookmarksContext.Provider>
+        </TabsCoreContext.Provider>
+      </SettingsCoreContext.Provider>
+    </ApiContext.Provider>
+  );
+}
+
+describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
+  beforeEach(async () => {
+    routerSpy.mockClear();
+    document.documentElement.dir = 'ltr';
+    localStorage.clear();
+    await loadLocale('en');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    resetLocaleCache();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it('1. ToggleSwitch checks --aether-switch-track-off / --aether-switch-thumb-off before tonal fallbacks', () => {
+    render(<ToggleSwitch checked={false} onChange={() => {}} ariaLabel="SwitchOff" />);
+    const btn = screen.getByRole('switch', { name: 'SwitchOff' });
+    const thumb = btn.querySelector('span')!;
+    expect(btn.className).toContain(
+      'bg-[var(--aether-switch-track-off,var(--aether-tonal-surface-highest))]'
+    );
+    expect(thumb.className).toContain(
+      'bg-[var(--aether-switch-thumb-off,var(--aether-tonal-surface-lowest))]'
+    );
+  });
+
+  it('2. index.css uses low-specificity :where(.btn-ghost):hover:where(:not(:disabled))', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'src/renderer/src/index.css'), 'utf8');
+    expect(css).toContain(':where(.btn-ghost):hover:where(:not(:disabled))');
+    expect(css).not.toContain('.btn-ghost:hover:not(:disabled)');
+  });
+
+  it('3. FullscreenChromeOverlay pins when popover open & ShellOverlaysLayer allows overlays/toasts only when revealed', () => {
+    const setRevealed = vi.fn();
+    const { container, rerender } = render(
+      <TestShell>
+        <FullscreenChromeOverlay
+          isFullScreen
+          chromeRevealed
+          setChromeRevealed={setRevealed}
+          useVerticalAura
+          useIslandHeader={false}
+          pinned
+        />
+      </TestShell>
+    );
+    const chrome = container.querySelector('[data-fullscreen-chrome="true"]')!;
+    fireEvent.mouseLeave(chrome);
+    expect(setRevealed).not.toHaveBeenCalled();
+
+    rerender(
+      <TestShell>
+        <FullscreenChromeOverlay
+          isFullScreen
+          chromeRevealed
+          setChromeRevealed={setRevealed}
+          useVerticalAura
+          useIslandHeader={false}
+          pinned={false}
+        />
+      </TestShell>
+    );
+    fireEvent.mouseLeave(container.querySelector('[data-fullscreen-chrome="true"]')!);
+    expect(setRevealed).toHaveBeenCalledWith(false);
+
+    // ShellOverlaysLayer gates ToastContainer behind !isFullScreen || fullscreenChromeRevealed
+    const overlayRef = React.createRef<HTMLDivElement>();
+    const viewportRef = React.createRef<HTMLDivElement>();
+    const toast: ToastItem = { id: 1, message: 'Hello fullscreen', tone: 'info' };
+    const { rerender: rerenderLayer } = render(
+      <TestShell toasts={[toast]}>
+        <ShellOverlaysLayer
+          overlayRegionRef={overlayRef}
+          viewportRef={viewportRef}
+          isFullScreen
+          fullscreenChromeRevealed={false}
+          setFullscreenChromeRevealed={vi.fn()}
+          useVerticalAura
+          useIslandHeader={false}
+          zenMode={false}
+          findBarOpen={false}
+          activePopover="none"
+          qrModalOpen={false}
+          regionCaptureOpen={false}
+          visualSwitcherOpen={false}
+          clearDataModalOpen={false}
+          commandPaletteOpen={false}
+          tabContextMenu={null}
+          showOnboarding={false}
+          mouseGesturesEnabled={false}
+          hasVisibleWebTab
+          hasBlockingOverlay={false}
+        />
+      </TestShell>
+    );
+    expect(screen.queryByText('Hello fullscreen')).toBeNull();
+
+    rerenderLayer(
+      <TestShell toasts={[toast]}>
+        <ShellOverlaysLayer
+          overlayRegionRef={overlayRef}
+          viewportRef={viewportRef}
+          isFullScreen
+          fullscreenChromeRevealed
+          setFullscreenChromeRevealed={vi.fn()}
+          useVerticalAura
+          useIslandHeader={false}
+          zenMode={false}
+          findBarOpen={false}
+          activePopover="none"
+          qrModalOpen={false}
+          regionCaptureOpen={false}
+          visualSwitcherOpen={false}
+          clearDataModalOpen={false}
+          commandPaletteOpen={false}
+          tabContextMenu={null}
+          showOnboarding={false}
+          mouseGesturesEnabled={false}
+          hasVisibleWebTab
+          hasBlockingOverlay={false}
+        />
+      </TestShell>
+    );
+    expect(screen.getByText('Hello fullscreen')).toBeTruthy();
+  });
+
+  it('4. VaultRecoveryKeyModal keeps confirm disabled until copy, download, or acknowledge', async () => {
+    const onConfirm = vi.fn();
+    const { unmount } = render(
+      <TestShell>
+        <VaultRecoveryKeyModal open recoveryKey="AETHER-REC-1234-5678" onConfirm={onConfirm} />
+      </TestShell>
+    );
+    const confirmBtn = screen.getByRole('button', {
+      name: translateCached('en', 'vault.recoveryKeyConfirmed'),
+    }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Acknowledge enables confirm
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Download enables confirm
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-recovery');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      const dl = render(
+        <TestShell>
+          <VaultRecoveryKeyModal open recoveryKey="AETHER-REC-DL" onConfirm={vi.fn()} />
+        </TestShell>
+      );
+      const dlConfirm = screen.getByRole('button', {
+        name: translateCached('en', 'vault.recoveryKeyConfirmed'),
+      }) as HTMLButtonElement;
+      expect(dlConfirm.disabled).toBe(true);
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'vault.recoveryKeyDownload') })
+      );
+      expect(dlConfirm.disabled).toBe(false);
+      dl.unmount();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+
+    // Copy enables confirm
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    render(
+      <TestShell>
+        <VaultRecoveryKeyModal open recoveryKey="AETHER-REC-COPY" onConfirm={vi.fn()} />
+      </TestShell>
+    );
+    const copyConfirm = screen.getByRole('button', {
+      name: translateCached('en', 'vault.recoveryKeyConfirmed'),
+    }) as HTMLButtonElement;
+    expect(copyConfirm.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'common.copy') }));
+    });
+    await waitFor(() => expect(copyConfirm.disabled).toBe(false));
+  });
+
+  it('5. ToastContainer keeps empty aria-live polite & assertive regions permanently mounted', () => {
+    render(
+      <TestShell toasts={[]}>
+        <ToastContainer />
+      </TestShell>
+    );
+    const polite = screen.getByRole('status');
+    const assertive = screen.getByRole('alert');
+    expect(polite.getAttribute('aria-live')).toBe('polite');
+    expect(polite.childElementCount).toBe(0);
+    expect(assertive.getAttribute('aria-live')).toBe('assertive');
+    expect(assertive.childElementCount).toBe(0);
+  });
+
+  it('6. CommandPalette supports Shift+Tab backward filter traversal', async () => {
+    render(
+      <TestShell overlay={{ commandPaletteOpen: true }} aiPosture="assist">
+        <CommandPalette />
+      </TestShell>
+    );
+    const input = screen.getByRole('combobox');
+    const getSelectedTabLabel = () =>
+      screen
+        .getAllByRole('tab')
+        .find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent;
+
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterAll'));
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    });
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterActions'));
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    });
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterTabs'));
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    });
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterAi'));
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab', shiftKey: false });
+    });
+    expect(getSelectedTabLabel()).toBe(translateCached('en', 'palette.filterTabs'));
+  });
+
+  it('7. AiMemoryDrawer requires 2-step inline delete confirm and Escape clears confirm before closing drawer', () => {
+    const onDelete = vi.fn();
+    const onClose = vi.fn();
+    const memories: MemoryFact[] = [
+      {
+        id: 'mem-1',
+        key: 'lang',
+        value: 'Rust',
+        sourceOrigin: null,
+        tags: ['code'],
+        userVerified: true,
+        createdAtUnix: 100,
+        updatedAtUnix: 100,
+      },
+    ];
+    render(
+      <AiMemoryDrawer
+        memories={memories}
+        loadingMemories={false}
+        onClose={onClose}
+        onDeleteMemory={onDelete}
+        t={(k) => translateCached('en', k)}
+      />
+    );
+
+    const deleteTrigger = screen.getByRole('button', {
+      name: `${translateCached('en', 'pilot.memoryDelete')}: lang`,
+    });
+    fireEvent.click(deleteTrigger);
+    expect(onDelete).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByRole('button', { name: translateCached('en', 'common.delete') });
+    // First Escape dismisses confirmation state only — drawer stays open
+    fireEvent.keyDown(confirmBtn, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: translateCached('en', 'common.delete') })).toBeNull();
+
+    // Re-trigger delete and confirm -> calls onDeleteMemory
+    fireEvent.click(
+      screen.getByRole('button', { name: `${translateCached('en', 'pilot.memoryDelete')}: lang` })
+    );
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'common.delete') }));
+    expect(onDelete).toHaveBeenCalledWith('mem-1');
+
+    // Second Escape with no active confirm closes the drawer
+    const closeBtn = screen.getByRole('button', { name: translateCached('en', 'common.close') });
+    fireEvent.keyDown(closeBtn, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('8. VerticalFoldersSection renders real liveItems count (never maxItems) and 2-step delete confirm', async () => {
+    const api = createPreviewFallbackAPI();
+    const deleteSpy = vi.spyOn(api.folders!, 'delete');
+    const shared: VerticalTabRowSharedProps = {
+      activeTabId: 't1',
+      activeWorkspaceId: 'ws-default',
+      selectedTabIds: new Set<string>(),
+      verticalTabsCollapsed: false,
+      isUnifiedStrip: false,
+      isDragging: false,
+      dragTabId: null,
+      dropTarget: null,
+      onTabClick: vi.fn(),
+      onTabClose: vi.fn(),
+      onTabMuteToggle: vi.fn(),
+      onTabContextMenu: vi.fn(),
+      onTabPointerDown: vi.fn(),
+      onStartRename: vi.fn(),
+      t: (k: string) => translateCached('en', k),
+    } as unknown as VerticalTabRowSharedProps;
+
+    const liveFolder: TabFolder = {
+      id: 'fld-live-1',
+      name: 'Release Feed',
+      workspaceId: 'ws-default',
+      parentFolderId: null,
+      color: 'teal',
+      collapsed: false,
+      order: 0,
+      liveConfig: {
+        sourceType: 'rss',
+        feedUrl: 'https://feeds.example.org/rss.xml',
+        pollIntervalSecs: 300,
+        lastPolledAt: 1000,
+        maxItems: 10,
+        enabled: true,
+      },
+      liveItems: [
+        { id: 'li-1', folderId: 'fld-live-1', title: 'Unread Item', url: 'https://example.org/1', publishedAt: 1000, unread: true },
+        { id: 'li-2', folderId: 'fld-live-1', title: 'Read Item', url: 'https://example.org/2', publishedAt: 900, unread: false },
+      ],
+    };
+
+    const { container, rerender } = render(
+      <TestShell api={api}>
+        <VerticalFoldersSection
+          nestedAndLiveFoldersEnabled
+          folderTree={[{ folder: liveFolder, depth: 0, visualDepth: 0, children: [] }]}
+          workspaceFoldersCount={1}
+          filteredTabs={[]}
+          activeWorkspace={DEFAULT_WORKSPACES[0]!}
+          activeWorkspaceId="ws-default"
+          isNarrowWidth={false}
+          shared={shared}
+        />
+      </TestShell>
+    );
+
+    // 1 unread item -> badge is "1", NEVER fake maxItems "10"
+    expect(container.querySelector('[data-folder-badge="live"]')?.textContent).toBe('1');
+
+    // 0 liveItems -> badge omitted (NEVER fake maxItems "10")
+    rerender(
+      <TestShell api={api}>
+        <VerticalFoldersSection
+          nestedAndLiveFoldersEnabled
+          folderTree={[{ folder: { ...liveFolder, liveItems: [] }, depth: 0, visualDepth: 0, children: [] }]}
+          workspaceFoldersCount={1}
+          filteredTabs={[]}
+          activeWorkspace={DEFAULT_WORKSPACES[0]!}
+          activeWorkspaceId="ws-default"
+          isNarrowWidth={false}
+          shared={shared}
+        />
+      </TestShell>
+    );
+    expect(container.querySelector('[data-folder-badge]')).toBeNull();
+
+    // 2-step delete confirm
+    fireEvent.click(screen.getByRole('button', { name: `${translateCached('en', 'common.delete')} Release Feed` }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'common.delete') }));
+    });
+    expect(deleteSpy).toHaveBeenCalledWith('fld-live-1');
+  });
+
+  it('9. SplitViewStage passes tabId to InternalPageRouter with data-split-pane indices 0..3', () => {
+    const api = createPreviewFallbackAPI();
+    const setActivePaneSpy = vi.spyOn(api.splitView, 'setActivePane');
+    const tabs = [0, 1, 2, 3].map((i) => makeTab(`p-${i}`, `aether://bookmarks?p=${i}`));
+    const splitView: SplitViewState = {
+      enabled: true,
+      layout: 'grid-4',
+      leftTabId: tabs[0]!.id,
+      rightTabId: tabs[1]!.id,
+      activePane: 'left',
+      activePaneIndex: 0,
+      ratio: 0.5,
+      crossRatio: 0.5,
+    };
+    const vpRef = React.createRef<HTMLDivElement>();
+    const { container } = render(
+      <TestShell api={api} tabs={tabs}>
+        <SplitViewStage
+          edgeToEdge={false}
+          useFramedCanvas
+          isPrivateMode={false}
+          isFullScreen={false}
+          isSplitActive
+          splitView={splitView}
+          splitPaneSlots={tabs.map((tab, paneIndex) => ({ paneIndex, tab }))}
+          activeTab={tabs[0]!}
+          leftSplitTab={tabs[0]!}
+          rightSplitTab={tabs[1]!}
+          showInternalPage={false}
+          readerContent={null}
+          viewportRef={vpRef}
+          bindViewportRef={() => {}}
+        />
+      </TestShell>
+    );
+
+    for (const idx of [0, 1, 2, 3]) {
+      const pane = container.querySelector(`[data-split-pane="${idx}"]`);
+      expect(pane).toBeTruthy();
+      expect(pane?.getAttribute('data-pane-tab-id')).toBe(`p-${idx}`);
+      const routerNode = screen.getByTestId(`mock-router-p-${idx}`);
+      expect(routerNode.getAttribute('data-router-tab-id')).toBe(`p-${idx}`);
+    }
+
+    fireEvent.mouseDown(container.querySelector('[data-split-pane="2"]')!);
+    expect(setActivePaneSpy).toHaveBeenCalledWith(2);
+  });
+
+  it('10. areTabsShallowEqual detects changes to pinTier, essentialContainerId, folderId, and lastTouchedAt', () => {
+    const base = makeTab('t-eq');
+    expect(areTabsShallowEqual(base, { ...base })).toBe(true);
+    expect(areTabsShallowEqual(base, { ...base, pinTier: 'essential' })).toBe(false);
+    expect(areTabsShallowEqual(base, { ...base, essentialContainerId: 'ess-1' })).toBe(false);
+    expect(areTabsShallowEqual(base, { ...base, folderId: 'fld-9' })).toBe(false);
+    expect(areTabsShallowEqual(base, { ...base, lastTouchedAt: 9999 })).toBe(false);
+  });
+
+  it('11. OnboardingModal 0-count import error avoids green checkmark and allows Retry', async () => {
+    const api = createPreviewFallbackAPI();
+    vi.spyOn(api.importer, 'detect').mockResolvedValue([
+      {
+        id: 'chrome',
+        name: 'Chrome',
+        profilePath: 'C:\\Users\\Demo\\Chrome\\Default',
+        hasBookmarks: true,
+        hasHistory: false,
+        hasPasswords: false,
+        bookmarkCountEstimate: 12,
+        historyCountEstimate: 0,
+      },
+    ]);
+    const runSpy = vi
+      .spyOn(api.importer, 'run')
+      .mockResolvedValueOnce({
+        browserId: 'chrome',
+        bookmarksImported: 0,
+        historyImported: 0,
+        passwordsImported: 0,
+        skippedDuplicates: 0,
+        errors: ['Database locked'],
+      })
+      .mockResolvedValueOnce({
+        browserId: 'chrome',
+        bookmarksImported: 5,
+        historyImported: 0,
+        passwordsImported: 0,
+        skippedDuplicates: 0,
+        errors: [],
+      });
+
+    render(
+      <TestShell api={api}>
+        <OnboardingModal isOpen />
+      </TestShell>
+    );
+
+    // Advance 0 -> 1 -> 2 (Import step)
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'onboarding.next') }));
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'onboarding.next') }));
+    const importBtn = await screen.findByRole('button', {
+      name: translateCached('en', 'onboarding.importNow'),
+    });
+
+    await act(async () => {
+      fireEvent.click(importBtn);
+    });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Database locked');
+    // Must NOT show completed checkmark badge on 0-count error
+    expect(screen.queryByText(translateCached('en', 'onboarding.importDone', { count: 0 }))).toBeNull();
+
+    // Retry button must be available and succeed on retry
+    const retryBtn = screen.getByRole('button', {
+      name: translateCached('en', 'onboarding.importRetry'),
+    });
+    await act(async () => {
+      fireEvent.click(retryBtn);
+    });
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByText(translateCached('en', 'onboarding.importDone', { count: 5 }))
+    ).toBeTruthy();
+  });
+
+  it('12. ClearDataModal toasts clearData.doneToast and never panic.doneToast', async () => {
+    const api = createPreviewFallbackAPI();
+    const clearSpy = vi.spyOn(api.security, 'clearBrowsingData').mockResolvedValue({ ok: true } as never);
+    const showToast = vi.fn();
+    render(
+      <TestShell api={api} overlay={{ clearDataModalOpen: true }} showToast={showToast}>
+        <ClearDataModal />
+      </TestShell>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'settings.clearDataBtn') }));
+    });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    const expected = translateCached('en', 'clearData.doneToast');
+    const forbidden = translateCached('en', 'panic.doneToast');
+    expect(expected).not.toBe(forbidden);
+    expect(showToast).toHaveBeenCalledWith(expected, 'success');
+    expect(showToast).not.toHaveBeenCalledWith(forbidden, expect.anything());
+  });
+
+  it('13. useVerticalTabResize inverts pointer delta in RTL mode', () => {
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    window.cancelAnimationFrame = () => {};
+    try {
+      const ResizeHarness = () => {
+        const { widthPx, handleResizePointerDown } = useVerticalTabResize({
+          verticalTabsCollapsed: false,
+          onResizeCommitted: () => {},
+        });
+        return (
+          <div
+            data-testid="resizer"
+            data-width={widthPx}
+            onPointerDown={handleResizePointerDown}
+          />
+        );
+      };
+
+      document.documentElement.dir = 'rtl';
+      const { rerender } = render(<ResizeHarness />);
+      const el = screen.getByTestId('resizer');
+      const startW = Number(el.getAttribute('data-width'));
+
+      fireEvent.pointerDown(el, { button: 0, clientX: 300, pointerId: 1 });
+      fireEvent.pointerMove(window, { clientX: 250, pointerId: 1 });
+      expect(Number(el.getAttribute('data-width'))).toBe(startW + 50);
+      fireEvent.pointerUp(window, { clientX: 250, pointerId: 1 });
+
+      // Verify LTR direction goes opposite way
+      document.documentElement.dir = 'ltr';
+      rerender(<ResizeHarness />);
+      const afterRtlW = Number(el.getAttribute('data-width'));
+      fireEvent.pointerDown(el, { button: 0, clientX: 300, pointerId: 2 });
+      fireEvent.pointerMove(window, { clientX: 250, pointerId: 2 });
+      expect(Number(el.getAttribute('data-width'))).toBe(afterRtlW - 50);
+      fireEvent.pointerUp(window, { clientX: 250, pointerId: 2 });
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('14. all 8 locales exclude all 11 pruned dead i18n keys', () => {
+    const prunedKeys = [
+      'shell.quickSwitch',
+      'newtab.modeSearch',
+      'newtab.modeAi',
+      'newtab.modeCommands',
+      'newtab.modeTabs',
+      'newtab.recentlyClosed',
+      'newtab.openTabsCount',
+      'controlCenter.layoutTopGlass',
+      'controlCenter.glassDrawer',
+      'controlCenter.toggleTheme',
+      'shell.viewModeAria',
+    ];
+    const locales = SUPPORTED_LANGUAGES.map((l) => l.code);
+    expect(locales).toEqual(['tr', 'en', 'de', 'fr', 'es', 'ar', 'he', 'fa']);
+
+    for (const loc of locales) {
+      const dict = TRANSLATIONS[loc];
+      for (const deadKey of prunedKeys) {
+        expect(deadKey in dict, `locale ${loc} must not contain pruned key ${deadKey}`).toBe(false);
+      }
+    }
+  });
+});
