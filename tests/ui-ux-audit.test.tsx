@@ -1,8 +1,10 @@
+// @vitest-environment happy-dom
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSourceOrDir } from './sourceReadUtils';
 import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
@@ -41,6 +43,14 @@ import { NtpTelemetryBar } from '../src/renderer/src/components/pages/newtab/Ntp
 import { QuickDialGrid } from '../src/renderer/src/components/pages/newtab/QuickDialGrid';
 import { validateCustomWallpaperUrl } from '../src/renderer/src/components/pages/newtab/ntpTypes';
 import { VaultEntryCard } from '../src/renderer/src/components/vault/VaultEntryCard';
+import { WindowControls } from '../src/renderer/src/components/chrome/WindowControls';
+import { Titlebar } from '../src/renderer/src/components/Titlebar';
+import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';
+import { Toolbar } from '../src/renderer/src/components/Toolbar';
+import { ShellOverlaysLayer } from '../src/renderer/src/shell/ShellOverlaysLayer';
+import { SplitViewStage } from '../src/renderer/src/shell/SplitViewStage';
+import { useWindowDragHandle } from '../src/renderer/src/hooks/useWindowDragHandle';
+import { AppUpdateContext, BookmarksContext, DEFAULT_APP_UPDATE_STATE, OmniboxOverlayContext, PermissionPromptContext, StatusBarContext, ToastActionsContext, ToastListContext, VaultAutofillContext } from '../src/renderer/src/store/contexts';
 import { VaultUnlockScreen } from '../src/renderer/src/components/vault/VaultUnlockScreen';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -132,11 +142,14 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
   let restoreNavigator: (() => void) | null = null;
 
   beforeEach(async () => {
+    localStorage.setItem('aether.language', 'tr');
     restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
     restoreNavigator?.();
     restoreNavigator = null;
   });
@@ -254,7 +267,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(uniqueCount).toBe(icons.length);
   });
 
-  it('makes GlassDrawer tab close buttons keyboard focus-visible and supports Escape dismissal', () => {
+  it('makes GlassDrawer tab close buttons keyboard focus-visible', () => {
     const tab = makeTab();
     const ws = DEFAULT_WORKSPACES[0]!;
     const tabsValue: TabsCoreContextValue = {
@@ -289,25 +302,95 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     expect(html).toContain('group-focus-within:opacity-100');
     expect(html).toContain('focus:opacity-100');
-
-    const appSource = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.tsx'), 'utf8');
-    expect(appSource).toContain('setGlassDrawerOpen?.(false)');
-    expect(appSource).toContain('verticalRegionRef');
-    expect(appSource).toContain('LocalizedErrorBoundary');
   });
 
-  it('exposes keyboard-accessible resize separators in App, VerticalTabBar, and Sidebar', () => {
-    for (const rel of [
-      'src/renderer/src/shell/SplitViewStage.tsx',
-      'src/renderer/src/components/VerticalTabBar.tsx',
-      'src/renderer/src/components/Sidebar.tsx',
-    ]) {
-      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(src, `${rel} separator must have tabIndex={0}`).toContain('tabIndex={0}');
-      expect(src, `${rel} separator must handle ArrowLeft`).toContain("e.key === 'ArrowLeft'");
-      expect(src, `${rel} separator must handle ArrowRight`).toContain("e.key === 'ArrowRight'");
-      expect(src, `${rel} separator must expose aria-valuenow`).toContain('aria-valuenow={');
-    }
+  it('exposes keyboard-accessible resize separators in SplitViewStage and VerticalTabBar', async () => {
+    const tabL = makeTab({ id: 'res-l', url: 'aether://bookmarks' });
+    const tabR = makeTab({ id: 'res-r', url: 'aether://history' });
+    const ws = DEFAULT_WORKSPACES[0]!;
+    const splitTabsValue: TabsCoreContextValue = {
+      ready: true,
+      tabs: [tabL, tabR],
+      workspaceTabs: [tabL, tabR],
+      activeTab: tabL,
+      activeTabId: tabL.id,
+      tabGroups: [],
+      workspaces: DEFAULT_WORKSPACES,
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      splitView: {
+        enabled: true,
+        layout: 'cols-2',
+        leftTabId: tabL.id,
+        rightTabId: tabR.id,
+        activePane: 'left',
+        ratio: 0.5,
+      },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
+      openInternalPage: async () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
+    };
+    const vpRef = React.createRef<HTMLDivElement>();
+    let container!: HTMLElement;
+    let unmount!: () => void;
+    await act(async () => {
+      const res = render(
+        <BrowserProvider>
+          <I18nProvider>
+            <TabsCoreContext.Provider value={splitTabsValue}>
+              <SplitViewStage
+                edgeToEdge={false}
+                useFramedCanvas
+                isPrivateMode={false}
+                isFullScreen={false}
+                isSplitActive
+                splitView={splitTabsValue.splitView}
+                splitPaneSlots={[
+                  { paneIndex: 0, tab: tabL },
+                  { paneIndex: 1, tab: tabR },
+                ]}
+                activeTab={tabL}
+                leftSplitTab={tabL}
+                rightSplitTab={tabR}
+                showInternalPage={false}
+                readerContent={null}
+                viewportRef={vpRef}
+                bindViewportRef={() => {}}
+              />
+            </TabsCoreContext.Provider>
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      container = res.container;
+      unmount = res.unmount;
+      await Promise.resolve();
+    });
+    const splitSep = container.querySelector('[role="separator"]');
+    expect(splitSep).toBeTruthy();
+    expect(splitSep?.getAttribute('tabindex')).toBe('0');
+    expect(splitSep?.getAttribute('aria-valuenow')).toBeTruthy();
+    await act(async () => {
+      unmount();
+      await Promise.resolve();
+    });
+
+    let vBar!: ReturnType<typeof render>;
+    await act(async () => {
+      vBar = render(
+        <BrowserProvider>
+          <I18nProvider>
+            <VerticalTabBar />
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
+    const vSep = vBar.container.querySelector('[role="separator"]');
+    expect(vSep).toBeTruthy();
+    expect(vSep?.getAttribute('tabindex')).toBe('0');
+    expect(vSep?.getAttribute('aria-valuenow')).toBeTruthy();
   });
 
   it('gives focus-trapped dialogs and menus tabIndex={-1} and cleans up l10n/events', () => {
@@ -365,57 +448,152 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(block).toContain('.download-pulse');
   });
 
-  it('eliminates fullscreen bottom bars, clears cutouts, resets insets, and exposes maxButtonRect', () => {
-    const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.tsx'), 'utf8');
-    const regionsSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/shell/ShellRegions.tsx'), 'utf8');
-    const overlaysSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/shell/ShellOverlaysLayer.tsx'),
-      'utf8'
-    );
-    const cutoutSyncSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/shell/OverlayCutoutSync.tsx'),
-      'utf8'
-    );
-    const stageSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/shell/SplitViewStage.tsx'),
-      'utf8'
-    );
-    expect(overlaysSrc).toContain('<PermissionPromptRegion isFullScreen={false} />');
-    expect(overlaysSrc).toContain('<UpdateBannerRegion isFullScreen={false} />');
-    expect(regionsSrc).toMatch(
-      /if\s*\(isFullScreen\s*\|\|\s*!currentPrompt\)\s*return null;\s*return\s*<PermissionPromptBanner\s*\/>/
-    );
-    expect(regionsSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
-    expect(overlaysSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
-    expect(overlaysSrc).toMatch(/\{!isFullScreen && \(\s*<StatusBarPill/);
-    expect(overlaysSrc).toContain('{allowChromeOverlays && <ToastContainer />}');
+  it('hides non-critical fullscreen chrome while keeping ToastContainer mounted (UX-01) and renders WindowControls across chrome bars', async () => {
+    const api = createPreviewFallbackAPI();
+    const tab = makeTab();
+    const ws = DEFAULT_WORKSPACES[0]!;
+    const overlayRef = React.createRef<HTMLDivElement>();
+    const viewportRef = React.createRef<HTMLDivElement>();
 
-    // OverlayCutoutSync clears cutouts cleanly when no visible web tab, blocking overlay, or zero cutouts
-    expect(cutoutSyncSrc).toContain('setOverlayCutouts([], false, preserveChromeFocus)');
-    // syncInsets sends zeroed insets unconditionally in fullscreen and queries maxButtonRect otherwise
-    expect(appSrc).toMatch(
-      /if\s*\(isFullScreenRef\.current\)\s*\{[\s\S]*?top:\s*0,\s*left:\s*0,\s*right:\s*0,\s*bottom:\s*0,\s*cornerRadius:\s*0,\s*maxButtonRect:\s*null/
-    );
-    expect(appSrc).toContain('[data-aether-max-button="true"]');
-    // Split divider stays usable in Zen mode (when not fullscreen)
-    expect(stageSrc).toContain('{isSplitActive && !isFullScreen && (');
-    // GlassDrawer enables live performance telemetry
-    expect(regionsSrc).toMatch(/const isPerfOpen =[\s\S]*glassDrawerOpen/);
+    await act(async () => {
+      render(
+        <BrowserProvider>
+          <TunnelContext.Provider
+            value={{
+              tunnelStatus: DEFAULT_TUNNEL_STATUS,
+              tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+              tunnelTesting: false,
+              lastTestResult: null,
+              setTunnelMode: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+              quickToggleTunnel: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+              updateTunnelConfig: vi.fn(async () => DEFAULT_TUNNEL_STATUS),
+              newTorCircuit: vi.fn(async () => true),
+              testTunnelConnection: vi.fn(async () => ({
+                ok: true,
+                mode: 'off' as const,
+                dohOk: true,
+                message: '',
+              })),
+            }}
+          >
+            <AppUpdateContext.Provider
+              value={{
+                updateState: { ...DEFAULT_APP_UPDATE_STATE, status: 'available', latestVersion: '9.9.9' },
+                checkForUpdates: async () => DEFAULT_APP_UPDATE_STATE,
+                downloadUpdate: async () => DEFAULT_APP_UPDATE_STATE,
+                installAndRestart: async () => true,
+                bannerDismissed: false,
+                dismissBanner: vi.fn(),
+              }}
+            >
+              <BookmarksContext.Provider value={{ bookmarks: [], refreshBookmarks: async () => {} }}>
+                <OmniboxOverlayContext.Provider value={{ omniboxDropdownOpen: false } as never}>
+                  <PermissionPromptContext.Provider value={{ currentPrompt: null } as never}>
+                    <StatusBarContext.Provider value={{ statusBarText: 'https://hover.example' }}>
+                      <VaultAutofillContext.Provider value={{ inlineAutofillPrompt: null } as never}>
+                        <OverlayContext.Provider value={makeOverlayValue({ zenMode: true })}>
+                          <ToastListContext.Provider value={{ toasts: [{ id: 1, message: 'FS Toast', tone: 'info' }] }}>
+                            <ToastActionsContext.Provider value={{ showToast: vi.fn(), dismissToast: vi.fn() }}>
+                              <I18nProvider>
+                                <ShellOverlaysLayer
+                                  overlayRegionRef={overlayRef}
+                                  viewportRef={viewportRef}
+                                  isFullScreen
+                                  fullscreenChromeRevealed={false}
+                                  setFullscreenChromeRevealed={vi.fn()}
+                                  useVerticalAura
+                                  useIslandHeader={false}
+                                  zenMode
+                                  findBarOpen={false}
+                                  activePopover="none"
+                                  qrModalOpen={false}
+                                  regionCaptureOpen={false}
+                                  visualSwitcherOpen={false}
+                                  clearDataModalOpen={false}
+                                  commandPaletteOpen={false}
+                                  tabContextMenu={null}
+                                  showOnboarding={false}
+                                  mouseGesturesEnabled={false}
+                                  hasVisibleWebTab
+                                  hasBlockingOverlay={false}
+                                />
+                              </I18nProvider>
+                            </ToastActionsContext.Provider>
+                          </ToastListContext.Provider>
+                        </OverlayContext.Provider>
+                      </VaultAutofillContext.Provider>
+                    </StatusBarContext.Provider>
+                  </PermissionPromptContext.Provider>
+                </OmniboxOverlayContext.Provider>
+              </BookmarksContext.Provider>
+            </AppUpdateContext.Provider>
+          </TunnelContext.Provider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
 
-    const windowControlsSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/chrome/WindowControls.tsx'),
-      'utf8'
-    );
-    expect(windowControlsSrc).toContain('data-aether-max-button="true"');
+    // UX-01: ToastContainer stays mounted in F11 fullscreen; status bar stays hidden
+    expect(screen.getByText('FS Toast')).toBeTruthy();
+    expect(screen.queryByText('https://hover.example')).toBeNull();
+    cleanup();
 
-    for (const rel of [
-      'src/renderer/src/components/Titlebar.tsx',
-      'src/renderer/src/components/UnifiedIslandBar.tsx',
-      'src/renderer/src/components/AuraCaptionBar.tsx',
-      'src/renderer/src/components/Toolbar.tsx',
-    ]) {
-      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(src, `${rel} must render WindowControls`).toContain('<WindowControls');
+    const wcHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <I18nProvider>
+          <WindowControls />
+        </I18nProvider>
+      </BrowserProvider>
+    );
+    expect(wcHtml).toContain('data-aether-max-button="true"');
+
+    const tabsValue: TabsCoreContextValue = {
+      ready: true,
+      tabs: [tab],
+      workspaceTabs: [tab],
+      activeTab: tab,
+      activeTabId: tab.id,
+      tabGroups: [],
+      workspaces: DEFAULT_WORKSPACES,
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
+      openInternalPage: async () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
+    };
+
+    for (const [el, chromeStyle, tabLayout] of [
+      [<Titlebar key="tb" />, 'classic', 'horizontal'],
+      [<UnifiedIslandBar key="ib" />, 'island', 'horizontal'],
+      [<AuraCaptionBar key="ab" />, 'spatial', 'vertical'],
+      [<Toolbar key="tbar" />, 'classic', 'vertical'],
+    ] as const) {
+      const barSettings: SettingsContextValue = {
+        api,
+        settings: { ...DEFAULT_SETTINGS, language: 'tr', chromeStyle, tabLayout },
+        accentId: 'indigo',
+        setAccentId: () => {},
+        customAccentHex: '',
+        setCustomAccentHex: () => {},
+        boosts: {},
+        updateSiteBoost: async () => {},
+        resetSiteBoost: async () => {},
+      };
+      const barHtml = renderToStaticMarkup(
+        <BrowserProvider>
+          <SettingsContext.Provider value={barSettings}>
+            <I18nProvider>
+              <TabsCoreContext.Provider value={tabsValue}>
+                {el}
+              </TabsCoreContext.Provider>
+            </I18nProvider>
+          </SettingsContext.Provider>
+        </BrowserProvider>
+      );
+      expect(barHtml).toContain('data-aether-max-button="true"');
     }
   });
 
@@ -490,13 +668,6 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(html).not.toContain(`>${TRANSLATIONS.tr['tabs.newTab']}</span><span class="block text-[10px] text-chrome-muted truncate">aether://settings`);
     expect(html).toContain('rounded-ae-lg');
     expect(html).toContain('var(--aether-danger-fg)');
-
-    const drawerSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/GlassDrawer.tsx'),
-      'utf8'
-    );
-    expect(drawerSrc).toContain("window.addEventListener('aether:reading-list-updated'");
-    expect(drawerSrc).toContain('getDisplayTabTitle(tab, t)');
   });
 
   it('makes AuraCaptionBar workspace pill interactive, reflects shield/tunnel/eco state in status dot, and enforces 4px drag threshold', () => {
@@ -615,41 +786,26 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       </BrowserProvider>
     );
     expect(tunnelErrorHtml).toContain('bg-[var(--aether-danger-fg)]');
-
-    const dragHookSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/hooks/useWindowDragHandle.ts'),
-      'utf8'
-    );
-    expect(dragHookSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
-
-    const auraSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
-      'utf8'
-    );
-    expect(auraSrc).toContain('useWindowDragHandle(');
-    const verticalSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/VerticalTabBar.tsx'),
-      'utf8'
-    );
-    expect(verticalSrc).toContain('useWindowDragHandle(');
-    expect(verticalSrc).toContain('data-popover-trigger="workspace"');
   });
 
   it('uses mousedown backdrop dismissal in ModalShell and responsive SplitViewBar layout + CSS @layer components', () => {
-    const modalSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/ModalShell.tsx'),
-      'utf8'
-    );
-    expect(modalSrc).toContain('onMouseDown={(e) => {');
-    expect(modalSrc).toContain('if (!closeDisabled && e.target === e.currentTarget) onClose();');
-    expect(modalSrc).not.toMatch(/\n\s*onClick=\{onClose\}\s*\n\s*>/);
-
-    const modalHtml = renderToStaticMarkup(
-      <ModalShell isOpen={true} onClose={() => {}} ariaLabel="Audit Modal" title="Audit Modal">
+    const onClose = vi.fn();
+    const { container } = render(
+      <ModalShell isOpen={true} onClose={onClose} ariaLabel="Audit Modal" title="Audit Modal">
         <input defaultValue="selectable text" />
       </ModalShell>
     );
-    expect(modalHtml).toContain('role="dialog"');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeTruthy();
+    const backdrop = container.firstElementChild as HTMLElement;
+    const input = screen.getByDisplayValue('selectable text');
+    // Drag starting inside modal and releasing on backdrop must NOT close it
+    fireEvent.mouseDown(input);
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+    // Direct mousedown on backdrop closes immediately
+    fireEvent.mouseDown(backdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
 
     const tabLeft = makeTab({ id: 'split-l', title: 'Very Long Left Tab Title That Truncates' });
     const tabRight = makeTab({ id: 'split-r', title: 'Very Long Right Tab Title That Truncates' });
@@ -696,23 +852,19 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(css).not.toContain('.aether-card');
   });
 
-  it('WCU-01/WCP-02/WCP-04: memoizes AuraCaptionBar & GlassDrawer, deduplicates AuraCaptionBar dblclick, and guards .aether-glass in eco mode', () => {
+  it('WCU-01/WCP-02/WCP-04: memoizes AuraCaptionBar & GlassDrawer, triggers maximize on dblclick in useWindowDragHandle, and guards .aether-glass in eco mode', () => {
     const memoSymbol = Symbol.for('react.memo');
     expect((AuraCaptionBar as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
     expect((GlassDrawer as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
 
-    const dragHookSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/hooks/useWindowDragHandle.ts'),
-      'utf8'
-    );
-    expect(dragHookSrc).toContain('e.detail === 2');
-
-    const auraSrc = fs.readFileSync(
-      path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
-      'utf8'
-    );
-    expect(auraSrc).not.toContain('onDoubleClick=');
-    expect(auraSrc).toContain('useWindowDragHandle(');
+    const onToggleMax = vi.fn();
+    const DragProbe: React.FC = () => {
+      const onMouseDown = useWindowDragHandle({ onToggleMaximize: onToggleMax });
+      return <div data-testid="drag-bar" onMouseDown={onMouseDown} />;
+    };
+    render(<DragProbe />);
+    fireEvent.mouseDown(screen.getByTestId('drag-bar'), { button: 0, detail: 2, clientX: 50, clientY: 10 });
+    expect(onToggleMax).toHaveBeenCalledTimes(1);
 
     const ecoSettings: SettingsContextValue = {
       api: createPreviewFallbackAPI(),

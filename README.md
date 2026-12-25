@@ -203,6 +203,6 @@ cargo run -p aether-cli -- mcp-serve
 
 - [Product Requirements Document (PRD)](docs/PRD.md) — `v4.6.1` product specification, feature matrix, and honest scope boundaries.
 - [System Architecture](docs/ARCHITECTURE.md) — Unified WebView2 `SharedTabEnvManager`, 14-crate workspace architecture, IPC domains, multi-tier Sync v2, Vault v4, Pilot & Named Pipe MCP Bridge, and persistence schemas.
-- [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE model, 4-layer Chrome isolation, 2-engine Shield + CNAME uncloaking + `BounceTracker`, Vault v4, CRX2/CRX3 signature verification, `aether-tunnel`, `PromptInjectionFirewall`, and `4` fuzz targets.
+- [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE model, 4-layer Chrome isolation, 2-engine Shield + CNAME uncloaking + `BounceTracker`, Vault v4, CRX2/CRX3 signature verification, `aether-tunnel`, `PromptInjectionFirewall`, and `8` fuzz targets.
 - [AI Architecture & Roadmap (Faz 1–4)](docs/AI-ARCHITECTURE-ROADMAP.md) — Shipped Faz 1–4 AI architecture, security boundaries, crate/module mapping, and IPC contracts.
 - [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Historical Windows 11 single-engine profiling and resource governance blueprint.

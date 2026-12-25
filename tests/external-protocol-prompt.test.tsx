@@ -79,7 +79,7 @@ describe('PermissionPromptBanner external protocol prompts', () => {
     vi.restoreAllMocks();
   });
 
-  it('displays targetAppName and protocolScheme badge for openExternal prompts and submits allow with remember=true', async () => {
+  it('displays targetAppName and protocolScheme badge for openExternal prompts and submits allow with remember=false by default', async () => {
     let promptCb: ((payload: PermissionPromptPayload) => void) | null = null;
     const respondPermissionPrompt = vi.fn().mockResolvedValue({ ok: true });
     const base = createPreviewFallbackAPI();
@@ -147,7 +147,7 @@ describe('PermissionPromptBanner external protocol prompts', () => {
         origin: 'https://vault.example.com',
         permission: 'openExternal',
         decision: 'allow',
-        remember: true,
+        remember: false,
       });
     });
   });

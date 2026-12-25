@@ -96,15 +96,15 @@ aether-browser/
 ├── LICENSE                                   # MIT License
 ├── vite.config.ts                            # Pure Vite 6 build -> out/renderer/
 ├── crates/
-│   ├── aether-core/                          # models/, storage/, secrets.rs, sync/ (mod, byos, crypto, delta_v2, merge, persistence, reconcile, relay_v2, sanitize, types), hibernation, importer, layout, net, omnibox, telemetry
+│   ├── aether-core/                          # models/, storage/, crypto_util.rs, secrets.rs, sync/ (mod, byos, crypto, delta_v2, merge, persistence, reconcile, relay_v2, sanitize, types), hibernation, importer, layout, net, omnibox, telemetry
 │   ├── aether-shield/                        # lib, engine, matching, bounce, cname, cosmetic, threat, url_utils, scriptlets/, snapshot/, updater/ (incl. AdGuard Turkish)
 │   ├── aether-vault/                         # Vault v4: lib, auth, cards_addresses, crypto/, dev_secrets, dev_secrets_store, entries, lockout, passkeys, passkeys_store, totp
 │   ├── aether-tunnel/                        # lib, proxy/, doh, dpi, tor (arti-client 0.49 default `tor`), upstream, security, WorkspaceLaneRouter
 │   ├── aether-app/                           # Primary Windows host (`aether-browser.exe`, features: `require-release-signing`, `cef`)
 │   │   └── src/
-│   │       ├── main.rs, app_runtime/, events.rs, event_dispatch.rs, user_event_dispatch.rs, user_event_ops.rs
-│   │       ├── assets.rs, compositor.rs, installer/, instance_bootstrap.rs, limiter.rs, locale_strings.rs, mcp_bridge.rs, translator/, updater.rs, vault_hello/, window_manager/, window_subclass/
-│   │       ├── browser/                      # SharedTabEnvManager integration, focus_cutouts, forgetful, fullscreen_split, ipc_{data,extensions,media_ai,profiles,router,security,sync,tab_groups,tabs,tunnel,v4,vault,workspaces}, layout_chrome, pilot_runner, process_attribution, proxy_record, pwa_launcher, rag_manager, session_*, shortcuts_handler, sidebar_app, state, tab_*, task_scheduler, telemetry_worker, window_bounds, work_orchestrator
+│   │       ├── main.rs, app_runtime/ (init/{mod,locked,tunnel_setup,bg_tasks}), events.rs, event_dispatch.rs, user_event_dispatch.rs, user_event_ops.rs
+│   │       ├── assets.rs, compositor.rs, installer/, instance_bootstrap.rs, limiter.rs, locale_strings.rs, mcp_bridge.rs, translator/, updater/, vault_hello/, window_manager/, window_subclass/
+│   │       ├── browser/                      # SharedTabEnvManager integration, bg_pool.rs, engine_types.rs, nav_stack.rs, focus_cutouts, forgetful/, fullscreen_split/, ipc_{data,extensions/,media_ai,profiles,router,security,sync/handlers_deferred/,tab_groups,tabs,tunnel,v4,vault,workspaces}, layout_chrome, pilot_runner/, process_attribution, proxy_record, pwa_launcher, rag_manager, session_*, shortcuts_handler, sidebar_app, state, tab_*, task_scheduler, telemetry_worker, window_bounds, work_orchestrator/
 │   │       └── webview2_hooks/               # env_manager/, cdp/ (incl. ax_tree.rs, capture.rs), context_menu.rs, extensions/ (incl. crx.rs), navigation_gate/ (incl. BounceTracker), resource_filter.rs (incl. CNAME worker), autofill, cutouts, downloads, ipc_bridge
 │   ├── aether-shell-native/                  # compositor.rs (DWM Mica/Acrylic/Corners), hit_test.rs (WM_NCHITTEST/Snap), layout.rs (split bounds), theme.rs
 │   ├── aether-platform/                      # Zero-OS-dependency platform trait contracts, DTOs & mocks

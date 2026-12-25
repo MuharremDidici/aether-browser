@@ -105,6 +105,8 @@ export const TunnelPopover: React.FC = () => {
   const [bridgesDraft, setBridgesDraft] = useState(
     () => (effectiveTunnelConfig.torBridges ?? []).join('\n')
   );
+  const customProxyDirtyRef = React.useRef(false);
+  const bridgesDirtyRef = React.useRef(false);
   const [savingBridges, setSavingBridges] = useState(false);
   const [torAdvancedOpen, setTorAdvancedOpen] = useState(false);
   const [proxyExpanded, setProxyExpanded] = useState(() => tunnelStatus.mode === 'proxy');
@@ -136,6 +138,8 @@ export const TunnelPopover: React.FC = () => {
 
   useEffect(() => {
     if (!isOpen) {
+      customProxyDirtyRef.current = false;
+      bridgesDirtyRef.current = false;
       setLiveTunnelConfig(null);
       return;
     }
@@ -155,11 +159,13 @@ export const TunnelPopover: React.FC = () => {
   }, [isOpen, api]);
 
   useEffect(() => {
+    if (customProxyDirtyRef.current) return;
     setCustomProxyDraft(effectiveTunnelConfig.customProxyUrl || '');
     setCustomProxyError('');
   }, [effectiveTunnelConfig.customProxyUrl, isOpen]);
 
   useEffect(() => {
+    if (bridgesDirtyRef.current) return;
     setBridgesDraft((effectiveTunnelConfig.torBridges ?? []).join('\n'));
   }, [effectiveTunnelConfig.torBridges, isOpen]);
 
@@ -310,6 +316,7 @@ export const TunnelPopover: React.FC = () => {
     setSavingCustomProxy(true);
     try {
       const next = await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+      customProxyDirtyRef.current = false;
       if (next && activeTab && !isInternalUrl(activeTab.url)) {
         api.tabs.reload(activeTab.id, true).catch((err) => {
           logIgnoredError('TunnelPopover.reloadAfterProxy', err);
@@ -332,6 +339,7 @@ export const TunnelPopover: React.FC = () => {
         .map((line) => line.trim())
         .filter(Boolean);
       await updateTunnelConfig({ torBridges: lines });
+      bridgesDirtyRef.current = false;
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {
@@ -612,6 +620,7 @@ export const TunnelPopover: React.FC = () => {
                   type="text"
                   value={customProxyDraft}
                   onChange={(e) => {
+                    customProxyDirtyRef.current = true;
                     setCustomProxyDraft(e.target.value);
                     if (customProxyError) setCustomProxyError('');
                   }}
@@ -703,7 +712,10 @@ export const TunnelPopover: React.FC = () => {
               regionNames={regionNames}
               bridgesDraft={bridgesDraft}
               savingBridges={savingBridges}
-              onBridgesDraftChange={setBridgesDraft}
+              onBridgesDraftChange={(value) => {
+                bridgesDirtyRef.current = true;
+                setBridgesDraft(value);
+              }}
               onSaveBridges={() => void handleSaveBridges()}
               onChangeExitCountry={(next) => {
                 void updateTunnelConfig({ torExitCountry: next })

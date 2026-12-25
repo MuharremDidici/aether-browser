@@ -490,9 +490,12 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
 
     // Remove extension (two-step inline confirmation)
     fireEvent.click(screen.getByRole('button', { name: /Remove uBlock Origin Lite/i }));
+    expect(screen.getByRole('alert').textContent).toContain(
+      translateCached('en', 'extensions.removeConfirmDesc')
+    );
     fireEvent.click(
       screen.getByRole('button', {
-        name: `${translateCached('en', 'vault.confirmDelete')} uBlock Origin Lite`,
+        name: translateCached('en', 'extensions.removeConfirm', { name: 'uBlock Origin Lite' }),
       })
     );
     await waitFor(() => {

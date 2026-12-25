@@ -259,7 +259,7 @@ export const ScreenshotPopover: React.FC = () => {
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
                 onClick={() => setLastScreenshot(null)}
-                className="absolute top-1.5 end-1.5 w-6 h-6 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))_95%,transparent)] shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
+                className="absolute top-1.5 end-1.5 w-6 h-6 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-tonal-tile)_95%,transparent)] shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>
