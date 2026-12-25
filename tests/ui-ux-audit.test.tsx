@@ -953,12 +953,14 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       path.join(ROOT, 'src/renderer/src/components/Omnibox.tsx'),
       'utf8'
     );
-    expect(omniboxSrc).toContain('isComposingRef');
+    // Semantic assertions instead of fragile exact-line source match
     expect(omniboxSrc).toContain('onCompositionStart');
     expect(omniboxSrc).toContain('onCompositionEnd');
-    expect(omniboxSrc).toContain('if (!inlineAutofill || !isEditing || isComposingRef.current) return;');
-    // WCU-07: Tab only prevents default when inlineAutofill is active
+    expect(omniboxSrc).toMatch(/isComposingRef\.current/);
+    // Tab acceptance only intercepts when inlineAutofill is active and editing is not composing
+    expect(omniboxSrc).toMatch(/e\.key\s*===\s*'Tab'\s*&&\s*inlineAutofill\b/);
     expect(omniboxSrc).not.toContain("e.key === 'Tab' && omniboxDropdownOpen");
+    expect(omniboxSrc).toMatch(/if\s*\([^)]*!inlineAutofill[^)]*isComposingRef\.current[^)]*\)\s*return;/);
   });
 
   it('WCU-03: binds RegionCaptureOverlay pointer listeners synchronously, hides via CSS during capture, updates on resize, and traps focus', () => {

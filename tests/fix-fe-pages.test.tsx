@@ -757,7 +757,7 @@ describe('fe-pages fixes verification', () => {
     expect(screen.queryByText(translateCached('en', 'vault.empty'))).toBeNull();
   });
 
-  it('8. BookmarksPage selects only visible bookmarks, supports undo on bulk delete, and avoids ALL folder collision', async () => {
+  it('8. BookmarksPage selects all filtered bookmarks, supports undo on bulk delete, and avoids ALL folder collision', async () => {
     const api = createPreviewFallbackAPI();
     const bookmarks: Bookmark[] = Array.from({ length: 40 }, (_, i) => ({
       id: `bm-${i}`,
@@ -786,7 +786,7 @@ describe('fe-pages fixes verification', () => {
       screen.getByRole('button', { name: new RegExp(translateCached('en', 'bookmarks.allBookmarks'), 'i') })
     );
 
-    // Select All only selects rendered visibleBookmarks (fewer than 40 due to virtualization)
+    // Select All selects ALL 40 filtered rows (even when list is virtualized)
     fireEvent.click(
       screen.getByRole('button', { name: translateCached('en', 'bookmarks.selectAll') })
     );
@@ -795,8 +795,7 @@ describe('fe-pages fixes verification', () => {
     });
     const match = /\((\d+)\)/.exec(deleteSelectedBtn.textContent ?? '');
     const selectedCount = Number(match?.[1] ?? 0);
-    expect(selectedCount).toBeGreaterThan(0);
-    expect(selectedCount).toBeLessThan(40);
+    expect(selectedCount).toBe(40);
 
     fireEvent.click(deleteSelectedBtn);
     fireEvent.click(screen.getByRole('button', { name: new RegExp(translateCached('en', 'common.confirm'), 'i') }));

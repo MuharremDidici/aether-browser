@@ -39,7 +39,20 @@ pub(super) fn verify_regular_file_sha256(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0002_0000); // O_NOFOLLOW on Linux; best-effort symlink defense
+        #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+        opts.custom_flags(0o0100000); // O_NOFOLLOW (Linux arm/aarch64)
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "arm", target_arch = "aarch64"))
+        ))]
+        opts.custom_flags(0o0400000); // O_NOFOLLOW (Linux x86/x86_64/etc.)
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        opts.custom_flags(0x0100); // O_NOFOLLOW (macOS/BSD)
     }
     let mut file = opts
         .open(path)

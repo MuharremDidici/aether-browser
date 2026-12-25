@@ -52,7 +52,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
           onClick={() => void onUpdateLists()}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin motion-reduce:animate-none' : ''}`} />
           {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
         </button>
       </div>

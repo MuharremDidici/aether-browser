@@ -213,7 +213,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             onClick={onCheckBreaches}
             className="aether-btn-primary px-3.5 py-2 shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingBreaches ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingBreaches ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             {checkingBreaches ? t('vault.breachChecking') : t('vault.breachCheck')}
           </button>
         </div>

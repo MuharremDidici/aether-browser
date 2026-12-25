@@ -166,7 +166,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
               className="aether-btn-primary px-4 py-2"
             >
               {importBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <FileUp className="w-3.5 h-3.5" />
               )}
@@ -213,7 +213,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
               className="aether-btn-secondary px-3.5 py-2.5 font-semibold"
             >
               {exportBusy === 'csv' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <ArrowUpFromLine className="w-3.5 h-3.5 text-tonal-teal" />
               )}
@@ -226,7 +226,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
               className="aether-btn-secondary px-3.5 py-2.5 font-semibold"
             >
               {exportBusy === 'json' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <ArrowUpFromLine className="w-3.5 h-3.5 text-tonal-indigo" />
               )}

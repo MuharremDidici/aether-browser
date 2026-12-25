@@ -184,7 +184,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  checkingBusy || updateState.status === 'checking' ? 'animate-spin' : ''
+                  checkingBusy || updateState.status === 'checking' ? 'animate-spin motion-reduce:animate-none' : ''
                 }`}
               />
               {t('updater.checkNow')}
@@ -199,7 +199,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 className="aether-btn-primary"
               >
                 {downloadingBusy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                 ) : (
                   <ArrowDownToLine className="w-3.5 h-3.5" />
                 )}
@@ -215,7 +215,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 className="aether-btn-primary"
               >
                 {restartingBusy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
@@ -281,7 +281,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 onClick={() => void handleCheckUpdates()}
                 className="aether-btn-primary"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingBusy ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingBusy ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                 {t('error.retry')}
               </button>
               <button

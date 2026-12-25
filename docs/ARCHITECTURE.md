@@ -18,7 +18,7 @@ flowchart TB
             MAIN["crates/aether-app/src/main.rs & app_runtime/<br/>tao Event Loop, --profile/--app/--pwa/--workspace, Condvar Ticker"]
             BROWSER["crates/aether-app/src/browser/<br/>SharedTabEnvManager, SidebarAppWebView, CRX2/CRX3 Extensions,<br/>PWA Launcher (.lnk), EcoQoS/Suspension, Telemetry, IPC Router"]
             HOOKS["crates/aether-app/src/webview2_hooks/<br/>4-Layer Chrome Isolation, Shield + CNAME DoH Worker, BounceTracker,<br/>Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools, Cutouts, AX Tree"]
-            MCPBRIDGE["crates/aether-app/src/mcp_bridge.rs<br/>Local Named Pipe (aether-mcp-{16hex}) + CSPRNG Bearer Token"]
+            MCPBRIDGE["crates/aether-app/src/mcp_bridge.rs<br/>Local Named Pipe (aether-mcp-{sid_hex}-{hash_hex}) + CSPRNG Bearer Token"]
             CORE["crates/aether-core<br/>models/, storage/, secrets.rs (DPAPI+DACLs), sync/ (v1+v2 Relay/BYOC/BYOS),<br/>hibernation, importer, layout, net/SSRF, omnibox, DXGI/PDH telemetry"]
             SHIELD["crates/aether-shield<br/>2 adblock::Engine (content + malware) + tracker/annoyance hashes,<br/>CNAME Uncloaking, BounceTracker, Surrogates, Built-in Scriptlets, Updater"]
             TUNNEL["crates/aether-tunnel<br/>Lazy 0-thread TunnelManager, DohConnPool, Fast-DPI SNI Split,<br/>Arti Tor 0.49 (default `tor`), WorkspaceLaneRouter, SSRF Defense"]
@@ -80,7 +80,7 @@ flowchart TB
 6. **Dual-Posture `PilotSlot`, Faz 1–4 AI Stack & Live Named Pipe MCP Bridge:**
    - `PilotSlot` guarantees zero heap allocation, zero background threads, zero pipes/sockets, zero RAG memory, and zero mic handles in `Pure`; `AppRuntime::sync_mcp_bridge_for_posture` starts `mcp_bridge` only in `Assist`/`Pilot`, and downgrade to `Pure` cancels work expeditions, stops scheduled tasks, clears `HybridRagIndex`, calls `shutdown_voice_on_pure()`, resets `taint_tracker`, disables `AI_CONTEXT_MENU_ENABLED`, and tears down the bridge.
    - **Faz 1–4 Modules:** Multi-tab spotlighted DOM + `MemoryStore` + `ai:rewrite-selection` + Omnibox `@ai` / `/ai` + native context menu AI actions (Faz 1); multi-provider native tool-calling ReAct loop (`agent_loop.rs`, `pilot_runner.rs`) with live `build_verify_handle_script` TOCTOU (Faz 2); isolated `Aether Work` (`expeditions.rs`, `work_orchestrator.rs`, `aether://work`), declarative `skills.rs`, and zero-disk-write CDP viewport multimodal vision (`cdp/capture.rs`, Layer-2 local-only gated) (Faz 3); offline `HybridRagIndex` (BM25 + 64-dim `i8` vectors + RRF, `rag.rs` / `rag_manager.rs`), opt-in local Whisper (`voice_local.rs`, zero cloud audio upload), `UnifiedActionPolicy` (`policy.rs`), and `BoundedScheduler` (`scheduler.rs` / `task_scheduler.rs`, headless Tier 2/3 auto-pause to `PausedForCheckpoint`) (Faz 4).
-   - `mcp_bridge.rs` exposes a local Named Pipe (`\\.\pipe\aether-mcp-<16hex>`, user-only DACL, `PIPE_REJECT_REMOTE_CLIENTS`) / Unix socket authenticated by a 256-bit CSPRNG bearer token written atomically to owner-only `<data_dir>/mcp-bridge.json`. Dispatches `UserEvent::McpBridgeRequest` to `BrowserEngine::handle_mcp_bridge_command(...)` covering **9 MCP tools** with `UnifiedActionPolicy` / `ExternalAgentPolicy`, `CheckpointAuthority`, and `dom_node_hash` TOCTOU enforcement.
+   - `mcp_bridge.rs` exposes a local Named Pipe (`\\.\pipe\aether-mcp-{sid_hex}-{hash_hex}`, user-only DACL, `PIPE_REJECT_REMOTE_CLIENTS`) / Unix socket authenticated by a 256-bit CSPRNG bearer token written atomically to owner-only `<data_dir>/mcp-bridge.json`. Dispatches `UserEvent::McpBridgeRequest` to `BrowserEngine::handle_mcp_bridge_command(...)` covering **9 MCP tools** with `UnifiedActionPolicy` / `ExternalAgentPolicy`, `CheckpointAuthority`, and `dom_node_hash` TOCTOU enforcement.
 7. **Workspace Hardening, PWA Launcher & Extensions:**
    - Strict fail-closed biometric workspace unlock (`bypassForTest` gated behind `#[cfg(test)]` only; Vault master-password fallback when OS Hello is unavailable), validated `externalAgentPolicy` per-workspace CRUD, `SpaceRouteBehavior::Ask` floating confirmation prompt, and Windows Start Menu `.lnk` PWA shortcuts (`pwa_launcher.rs`) + `--app`/`--pwa`/`--workspace` standalone launch.
    - Extensions unpack via shared **`aether_core::extensions_pkg`** (optional `extensions-pkg` feature on `aether-core`, zip-slip-safe extractor with `64 MB` / `2,048` file caps) and verify **CRX2/CRX3 cryptographic signatures** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519`, multi-proof `any()` match on `SignedData.crx_id`, strict RFC 5480 P-256 parsing) before WebView2 `AddBrowserExtension` registration.
@@ -99,12 +99,12 @@ aether-browser/
 │   ├── aether-core/                          # models/, storage/, crypto_util.rs, secrets.rs, sync/ (mod, byos, crypto, delta_v2, merge, persistence, reconcile, relay_v2, sanitize, types), hibernation, importer, layout, net, omnibox, telemetry
 │   ├── aether-shield/                        # lib, engine, matching, bounce, cname, cosmetic, threat, url_utils, scriptlets/, snapshot/, updater/ (incl. AdGuard Turkish)
 │   ├── aether-vault/                         # Vault v4: lib, auth, cards_addresses, crypto/, dev_secrets, dev_secrets_store, entries, lockout, passkeys, passkeys_store, totp
-│   ├── aether-tunnel/                        # lib, proxy/, doh, dpi, tor (arti-client 0.49 default `tor`), upstream, security, WorkspaceLaneRouter
+│   ├── aether-tunnel/                        # lib, proxy/, doh, dpi, tor/bridges/ (discovery, mod, parse, pt_verify), upstream, security, WorkspaceLaneRouter
 │   ├── aether-app/                           # Primary Windows host (`aether-browser.exe`, features: `require-release-signing`, `cef`)
 │   │   └── src/
 │   │       ├── main.rs, app_runtime/ (init/{mod,locked,tunnel_setup,bg_tasks}), events.rs, event_dispatch.rs, user_event_dispatch.rs, user_event_ops.rs
 │   │       ├── assets.rs, compositor.rs, installer/, instance_bootstrap.rs, limiter.rs, locale_strings.rs, mcp_bridge.rs, translator/, updater/, vault_hello/, window_manager/, window_subclass/
-│   │       ├── browser/                      # SharedTabEnvManager integration, bg_pool.rs, engine_types.rs, nav_stack.rs, focus_cutouts, forgetful/, fullscreen_split/, ipc_{data,extensions/,media_ai,profiles,router,security,sync/handlers_deferred/,tab_groups,tabs,tunnel,v4,vault,workspaces}, layout_chrome, pilot_runner/, process_attribution, proxy_record, pwa_launcher, rag_manager, session_*, shortcuts_handler, sidebar_app, state, tab_*, task_scheduler, telemetry_worker, window_bounds, work_orchestrator/
+│   │       ├── browser/                      # SharedTabEnvManager integration, bg_pool.rs, engine_types.rs, nav_stack.rs, focus_cutouts, forgetful/, fullscreen_split/, ipc_{data,extensions/,media_ai,profiles,router,security,sync/handlers_deferred/,tab_groups,tabs,tunnel,v4/ (incl. glance_webview.rs),vault/handlers_autofill/ (inline_autofill, mod, password_prompts),workspaces}, layout_chrome, pilot_runner/, process_attribution, proxy_record, pwa_launcher, rag_manager, session_*, shortcuts_handler, sidebar_app, state, tab_*, task_scheduler, telemetry_worker, window_bounds, work_orchestrator/
 │   │       └── webview2_hooks/               # env_manager/, cdp/ (incl. ax_tree.rs, capture.rs), context_menu.rs, extensions/ (incl. crx.rs), navigation_gate/ (incl. BounceTracker), resource_filter.rs (incl. CNAME worker), autofill, cutouts, downloads, ipc_bridge
 │   ├── aether-shell-native/                  # compositor.rs (DWM Mica/Acrylic/Corners), hit_test.rs (WM_NCHITTEST/Snap), layout.rs (split bounds), theme.rs
 │   ├── aether-platform/                      # Zero-OS-dependency platform trait contracts, DTOs & mocks
@@ -113,17 +113,17 @@ aether-browser/
 │   ├── aether-engine-api/                    # Canonical BrowserEngineBackend, extension host traits & CompositeEngineRouter
 │   ├── aether-engine-cef/                    # Experimental CEF Chrome Runtime backend (`cef-native` optional; cws/, runtime/, bootstrap, native_bridge)
 │   ├── aether-pilot/                         # lib (PilotSlot), agent_loop, checkpoints, expeditions, firewall, mcp, memory, perception, policy, rag, scheduler, skills, tidy_boost
-│   ├── aether-sync-server/                   # Self-hosted Sync v2 & zero-knowledge X25519 pairing relay (opaque room capability token) (http_proto, namespace, pairing, storage)
+│   ├── aether-sync-server/                   # Self-hosted Sync v2 & zero-knowledge X25519 pairing relay (handlers, http_proto, lib, namespace, pairing, rate_limit, storage)
 │   ├── aether-cli/                           # Standalone `aether` CLI & stdio MCP server (args, bridge_client, lib, main, mcp)
 │   └── aether-chrome-gpui/                   # [EXCLUDED, edition 2024] Standalone experimental GPUI outer chrome prototype
-├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER)
+├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (6-module split: auth, index, namespaces, pairing, rateLimit, sendTab; requires SYNC_HMAC_PEPPER)
 ├── installer/linux/                          # Experimental AppImage/Flatpak packaging scripts & desktop/metainfo
 ├── fuzz/                                     # 8 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
 ├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
 ├── src/
 │   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.1)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
-├── tests/                                    # 68 Vitest test files (532 passed, 2 skipped)
+├── tests/                                    # 71 Vitest test files (unit, DOM, parity, WCAG 11x9 matrix & 10/10 regressions)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
 
@@ -162,7 +162,7 @@ aether-browser/
 sequenceDiagram
     participant Agent as MCP Client (stdio)
     participant CLI as aether-cli (aether mcp-serve)
-    participant Pipe as Named Pipe (aether-mcp-{16hex})
+    participant Pipe as Named Pipe (aether-mcp-{sid_hex}-{hash_hex})
     participant App as aether-browser (UserEvent::McpBridgeRequest)
     participant Pilot as PilotSlot + Firewall + CheckpointAuthority
 
@@ -227,8 +227,14 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-### 5.2 Split View Bounds & Win32 Cutouts
-- Chrome reports `{ top, bottom, left, right, cornerRadius, maxButtonRect }` via `window:set-insets`.
+### 5.2 Split View Bounds, Native Glance WebView2 & Win32 Cutouts
+- Chrome reports `{ top, bottom, left, right, cornerRadius, maxButtonRect, glanceStageRect }` via `window:set-insets` (`glance_stage_rect` clamped in `layout_chrome.rs`).
+- **Native Glance WebView2 (`ipc_v4/glance_webview.rs`):** Hosts Glance preview pages inside a dedicated native WebView2 child positioned over `glance_stage_rect` rather than an insecure iframe, keeping full web-content isolation.
 - `OverlayCutoutSync` tracks `[data-aether-cutout="true"]` rects (popovers, omnibox dropdown, context menus, Space Route confirmation card, toasts) and applies GDI `SetWindowRgn` cutouts on visible child WebView2 HWNDs so overlays remain crisp over live video.
 - Full-viewport overlays (`ReaderOverlay`, `RegionCaptureOverlay`, `OnboardingModal`) hide child WebViews via `window:set-overlay-visible(true)`.
 - Split View clamps pane ratio to `[0.20..0.80]` with a `4 px` divider using deterministic `compute_split_bounds()` / `compute_split_bounds_n()`.
+
+### 5.3 v4.6.1 Modularization & Quality Gates
+- **Backend & Relay Splits:** `workers/sync-relay/src/` is split into 6 focused modules (`auth.ts`, `index.ts`, `namespaces.ts`, `pairing.ts`, `rateLimit.ts`, `sendTab.ts`); `crates/aether-sync-server/src/` into `handlers.rs`, `http_proto.rs`, `lib.rs`, `namespace.rs`, `pairing.rs`, `rate_limit.rs`, and `storage.rs`; `crates/aether-tunnel/src/tor/bridges/` into `discovery.rs`, `mod.rs`, `parse.rs`, and `pt_verify.rs`; and `crates/aether-app/src/browser/ipc_vault/handlers_autofill/` into `inline_autofill.rs`, `mod.rs`, and `password_prompts.rs`.
+- **Frontend Unification:** `src/renderer/src/utils/aiPromptHandoff.ts` unifies all 4 handoff modes (Normal/Private × Closed/Open) with strict in-memory isolation for Private prompts; `useVirtualList` supports dynamic row heights alongside virtualization.
+- **CI & Automated Gates:** `pnpm run typecheck`, `pnpm run lint` (`scripts/lint-frontend.mjs`), `pnpm run tokens:check`, `pnpm run test` (incl. `ipc-rust-parity.test.ts` split-dispatch + bidirectional timeout exemption checks, `wcag-theme-accent-matrix.test.ts`, and `remediation-10of10.test.tsx`), `pnpm run test:build`, `node --test workers/sync-relay/tests/sync_relay.test.mjs`, and `--locked` Cargo test/clippy/build jobs in `.github/workflows/ci.yml` and `release.yml`.

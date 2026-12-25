@@ -669,7 +669,10 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
       width: 900, // deliberately above 640 to verify clamping
     };
 
-    const { rerender } = render(
+    // Calm right-rail default: unpinned closed rail stays hidden even with enabled apps
+    localStorage.removeItem('aether.sidebarRailPinned');
+    localStorage.removeItem('aether.sidebarRailCollapsed');
+    const unpinned = render(
       <Wave7TestWrapper
         api={api}
         settings={{ sidebarApps: enabledApps }}
@@ -685,83 +688,108 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
         <Sidebar />
       </Wave7TestWrapper>
     );
+    expect(screen.queryByRole('button', { name: 'WhatsApp' })).toBeNull();
+    unpinned.unmount();
 
-    // Clicking sidebar app opens docked sidebar app via useSidebarApp()
-    fireEvent.click(screen.getByRole('button', { name: 'WhatsApp' }));
-    await waitFor(() => {
-      expect(openSpy).toHaveBeenCalledWith('whatsapp', 'https://web.whatsapp.com');
-    });
-
-    // Re-render with open docked sidebar state (width clamped to 640)
-    rerender(
-      <Wave7TestWrapper
-        api={api}
-        settings={{ sidebarApps: enabledApps }}
-        showToast={showToast}
-        sidebarAppCtx={{
-          sidebarAppState: dockedState,
-          openSidebarApp: openSpy,
-          closeSidebarApp: closeSpy,
-          resizeSidebarApp: resizeSpy,
-          navigateSidebarApp: navigateSpy,
-        }}
-      >
-        <Sidebar />
-      </Wave7TestWrapper>
-    );
-
-    const aside = document.querySelector('[data-aether-sidebar-app="true"]') as HTMLElement;
-    expect(aside).not.toBeNull();
-    expect(aside.style.width).toBe('640px');
-    expect(aside.style.maxWidth).toBe('85vw');
-
-    // Resize separator keyboard controls
-    const separator = screen.getByRole('separator', {
-      name: translateCached('en', 'sidebarPanel.resizeHint'),
-    });
-    expect(separator.getAttribute('aria-valuenow')).toBe('640');
-    fireEvent.keyDown(separator, { key: 'Home' });
-    expect(resizeSpy).toHaveBeenCalledWith(260);
-    fireEvent.keyDown(separator, { key: 'ArrowRight' });
-    expect(resizeSpy).toHaveBeenCalledWith(624);
-
-    // URL navigation (valid & invalid)
-    const urlInput = screen.getByLabelText(translateCached('en', 'sidebarPanel.urlPlaceholder'));
-    fireEvent.change(urlInput, { target: { value: 'javascript:alert(1)' } });
-    fireEvent.submit(urlInput.closest('form')!);
-    expect(showToast).toHaveBeenCalledWith(
-      translateCached('en', 'sidebarPanel.invalidUrl'),
-      'error'
-    );
-    expect(navigateSpy).not.toHaveBeenCalled();
-
-    fireEvent.change(urlInput, { target: { value: 'https://chat.openai.com' } });
-    fireEvent.submit(urlInput.closest('form')!);
-    await waitFor(() => {
-      expect(navigateSpy).toHaveBeenCalledWith('https://chat.openai.com/');
-    });
-
-    // Reload
-    fireEvent.click(
-      screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.reload') })
-    );
-    expect(navigateSpy).toHaveBeenCalledWith('https://web.whatsapp.com');
-
-    // Open in Tab
-    fireEvent.click(
-      screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.openExternal') })
-    );
-    await waitFor(() => {
-      expect(createTabSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ url: 'https://web.whatsapp.com', activate: true })
+    // Pin rail explicitly to verify docked sidebar apps
+    localStorage.setItem('aether.sidebarRailPinned', 'true');
+    try {
+      const { rerender } = render(
+        <Wave7TestWrapper
+          api={api}
+          settings={{ sidebarApps: enabledApps }}
+          showToast={showToast}
+          sidebarAppCtx={{
+            sidebarAppState: DEFAULT_SIDEBAR_APP_STATE,
+            openSidebarApp: openSpy,
+            closeSidebarApp: closeSpy,
+            resizeSidebarApp: resizeSpy,
+            navigateSidebarApp: navigateSpy,
+          }}
+        >
+          <Sidebar />
+        </Wave7TestWrapper>
       );
-    });
 
-    // Close
-    fireEvent.click(
-      screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.closeApp') })
-    );
-    expect(closeSpy).toHaveBeenCalled();
+      // Clicking sidebar app opens docked sidebar app via useSidebarApp()
+      fireEvent.click(screen.getByRole('button', { name: 'WhatsApp' }));
+      await waitFor(() => {
+        expect(openSpy).toHaveBeenCalledWith('whatsapp', 'https://web.whatsapp.com');
+      });
+
+      // Re-render with open docked sidebar state (width clamped to 640)
+      rerender(
+        <Wave7TestWrapper
+          api={api}
+          settings={{ sidebarApps: enabledApps }}
+          showToast={showToast}
+          sidebarAppCtx={{
+            sidebarAppState: dockedState,
+            openSidebarApp: openSpy,
+            closeSidebarApp: closeSpy,
+            resizeSidebarApp: resizeSpy,
+            navigateSidebarApp: navigateSpy,
+          }}
+        >
+          <Sidebar />
+        </Wave7TestWrapper>
+      );
+
+      const aside = document.querySelector('[data-aether-sidebar-app="true"]') as HTMLElement;
+      expect(aside).not.toBeNull();
+      expect(aside.style.width).toBe('640px');
+      expect(aside.style.maxWidth).toBe('85vw');
+
+      // Resize separator keyboard controls
+      const separator = screen.getByRole('separator', {
+        name: translateCached('en', 'sidebarPanel.resizeHint'),
+      });
+      expect(separator.getAttribute('aria-valuenow')).toBe('640');
+      fireEvent.keyDown(separator, { key: 'Home' });
+      expect(resizeSpy).toHaveBeenCalledWith(260);
+      fireEvent.keyDown(separator, { key: 'ArrowRight' });
+      expect(resizeSpy).toHaveBeenCalledWith(624);
+
+      // URL navigation (valid & invalid)
+      const urlInput = screen.getByLabelText(translateCached('en', 'sidebarPanel.urlPlaceholder'));
+      fireEvent.change(urlInput, { target: { value: 'javascript:alert(1)' } });
+      fireEvent.submit(urlInput.closest('form')!);
+      expect(showToast).toHaveBeenCalledWith(
+        translateCached('en', 'sidebarPanel.invalidUrl'),
+        'error'
+      );
+      expect(navigateSpy).not.toHaveBeenCalled();
+
+      fireEvent.change(urlInput, { target: { value: 'https://chat.openai.com' } });
+      fireEvent.submit(urlInput.closest('form')!);
+      await waitFor(() => {
+        expect(navigateSpy).toHaveBeenCalledWith('https://chat.openai.com/');
+      });
+
+      // Reload
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.reload') })
+      );
+      expect(navigateSpy).toHaveBeenCalledWith('https://web.whatsapp.com');
+
+      // Open in Tab
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.openExternal') })
+      );
+      await waitFor(() => {
+        expect(createTabSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ url: 'https://web.whatsapp.com', activate: true })
+        );
+      });
+
+      // Close
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'sidebarPanel.closeApp') })
+      );
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem('aether.sidebarRailPinned');
+    }
   });
 
   it('toggles aether-mica class on documentElement and displays InlineAutofillBanner in App', async () => {
