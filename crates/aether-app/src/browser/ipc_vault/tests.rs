@@ -221,7 +221,7 @@ fn inline_autofill_context_validation_enforces_origin_and_privacy() {
         ),
         Some("http://127.0.0.1:8080".to_string())
     );
-    // Address autofill remains allowed on HTTP.
+    // Non-loopback plaintext HTTP also blocks address autofill; loopback remains allowed.
     assert_eq!(
         validate_inline_autofill_request_context(
             "http://shop.example.com/shipping",
@@ -230,7 +230,17 @@ fn inline_autofill_context_validation_enforces_origin_and_privacy() {
             "http://shop.example.com",
             "address"
         ),
-        Some("http://shop.example.com".to_string())
+        None
+    );
+    assert_eq!(
+        validate_inline_autofill_request_context(
+            "http://localhost:3000/shipping",
+            false,
+            false,
+            "http://localhost:3000",
+            "address"
+        ),
+        Some("http://localhost:3000".to_string())
     );
 }
 

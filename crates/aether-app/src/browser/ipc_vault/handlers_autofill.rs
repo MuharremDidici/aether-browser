@@ -83,6 +83,14 @@ pub(crate) fn is_password_autofill_blocked(
     tab_is_private || tor_ephemeral_private
 }
 
+/// Validates that a page-reported form origin matches the tab's canonical origin exactly
+/// (never eTLD+1), returning the trusted `tab_origin`.
+pub(crate) fn verify_exact_tab_origin(tab_url: &str, reported_origin: &str) -> Option<String> {
+    let tab_origin = extract_origin_strict(tab_url)?;
+    let req_origin = extract_origin_strict(reported_origin)?;
+    (tab_origin == req_origin).then_some(tab_origin)
+}
+
 impl BrowserEngine {
     pub(in crate::browser) fn try_build_autofill_state_payload(
         &mut self,
@@ -232,12 +240,9 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
             return;
         };
-        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+        let Some(tab_origin) = verify_exact_tab_origin(&tab.url, &origin) else {
             return;
         };
-        if tab_origin != origin && !aether_vault::origins_match(&origin, &tab_origin) {
-            return;
-        }
         self.vault_ui.password_form_tabs.insert(tab_id.clone());
         let is_private_ctx = is_password_autofill_blocked(
             tab.is_private,
@@ -258,7 +263,7 @@ impl BrowserEngine {
                 let st = vault.status();
                 let mode = vault_protection_mode(&profile_dir, &vault);
                 let list = if st.unlocked && !is_private_ctx {
-                    vault.list(Some(&origin))
+                    vault.list(Some(&tab_origin))
                 } else {
                     Vec::new()
                 };
@@ -287,7 +292,7 @@ impl BrowserEngine {
                 "event:vault-autofill-state",
                 json!({
                     "tabId": tab_id,
-                    "origin": origin,
+                    "origin": tab_origin,
                     "hasForm": true,
                     "locked": !status.unlocked,
                     "initialized": status.initialized,
@@ -323,14 +328,10 @@ impl BrowserEngine {
             aether_vault::zeroize_string(&mut password);
             return;
         }
-        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+        let Some(tab_origin) = verify_exact_tab_origin(&tab.url, &origin) else {
             aether_vault::zeroize_string(&mut password);
             return;
         };
-        if tab_origin != origin && !aether_vault::origins_match(&origin, &tab_origin) {
-            aether_vault::zeroize_string(&mut password);
-            return;
-        }
 
         let profile_dir = self.runtime.data_dir.clone();
         let (auto_locked, status, protection_mode, mut existing) = {
@@ -348,7 +349,7 @@ impl BrowserEngine {
             let mode = vault_protection_mode(&profile_dir, &vault);
             let pairs: Vec<(String, String, String)> = if st.unlocked {
                 vault
-                    .list(Some(&origin))
+                    .list(Some(&tab_origin))
                     .into_iter()
                     .filter_map(|sum| {
                         vault.get(&sum.id).map(|mut e| {
@@ -391,7 +392,7 @@ impl BrowserEngine {
         } else if !tab.title.trim().is_empty() {
             tab.title.clone()
         } else {
-            origin.clone()
+            tab_origin.clone()
         };
         let pass_len = password.chars().count();
         let prompt_id = Uuid::new_v4().to_string();
@@ -402,7 +403,7 @@ impl BrowserEngine {
         self.vault_ui.pending_password_prompt = Some(PendingPasswordPrompt {
             id: prompt_id.clone(),
             tab_id: tab_id.clone(),
-            origin: origin.clone(),
+            origin: tab_origin.clone(),
             title: clean_title.clone(),
             username: username.clone(),
             password,
@@ -413,7 +414,7 @@ impl BrowserEngine {
             json!({
                 "id": prompt_id,
                 "tabId": tab_id,
-                "origin": origin,
+                "origin": tab_origin,
                 "title": clean_title,
                 "username": username,
                 "passwordLength": pass_len,
@@ -1082,7 +1083,7 @@ impl BrowserEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::is_password_autofill_blocked;
+    use super::{is_password_autofill_blocked, verify_exact_tab_origin};
 
     #[test]
     fn tor_ephemeral_private_blocks_password_autofill_and_save() {
@@ -1090,5 +1091,40 @@ mod tests {
         assert!(is_password_autofill_blocked(true, false));
         assert!(is_password_autofill_blocked(false, true));
         assert!(is_password_autofill_blocked(true, true));
+    }
+
+    #[test]
+    fn sec15_password_form_origin_requires_exact_match_and_stores_tab_origin() {
+        assert_eq!(
+            verify_exact_tab_origin("https://login.example.com/signin?next=/", "https://login.example.com"),
+            Some("https://login.example.com".to_string())
+        );
+        // Default port normalizes to canonical trusted tab origin.
+        assert_eq!(
+            verify_exact_tab_origin("https://login.example.com/signin", "https://login.example.com:443"),
+            Some("https://login.example.com".to_string())
+        );
+        // Same eTLD+1 sibling subdomain must be rejected.
+        assert_eq!(
+            verify_exact_tab_origin("https://evil.example.com/phish", "https://login.example.com"),
+            None
+        );
+        assert_eq!(
+            verify_exact_tab_origin("https://sub.example.com/login", "https://example.com"),
+            None
+        );
+        // Scheme or port mismatch must be rejected.
+        assert_eq!(
+            verify_exact_tab_origin("http://example.com/login", "https://example.com"),
+            None
+        );
+        assert_eq!(
+            verify_exact_tab_origin("https://example.com:8443/login", "https://example.com"),
+            None
+        );
+        assert_eq!(
+            verify_exact_tab_origin("https://example.com/login", "not-a-url"),
+            None
+        );
     }
 }

@@ -325,8 +325,27 @@ pub fn unseal_device_key(profile_dir: &Path, vault_salt: &[u8]) -> Result<Zeroiz
     unseal_device_key_with_policy(profile_dir, vault_salt).map(|u| u.key)
 }
 
+/// Re-seals `vault.devicekey.json` with updated authenticated policy flags, preserving the
+/// existing vault key.
+pub fn set_device_key_policy(
+    profile_dir: &Path,
+    vault_salt: &[u8],
+    require_verify_on_reveal: bool,
+    require_hardware_hello: bool,
+) -> Result<(), String> {
+    let unsealed = unseal_device_key_with_policy(profile_dir, vault_salt)?;
+    seal_device_key_with_options(
+        profile_dir,
+        vault_salt,
+        &unsealed.key.0,
+        require_verify_on_reveal,
+        require_hardware_hello,
+    )
+}
+
 /// Re-seals `vault.devicekey.json` with an updated authenticated `require_verify_on_reveal` flag,
 /// preserving the existing vault key and `require_hardware_hello` flag.
+#[cfg(test)]
 pub fn set_require_verify_on_reveal(
     profile_dir: &Path,
     vault_salt: &[u8],

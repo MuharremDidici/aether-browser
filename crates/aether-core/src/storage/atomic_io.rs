@@ -80,6 +80,7 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
+    let lower = name.to_ascii_lowercase();
     name.eq_ignore_ascii_case("vault.enc.json")
         || name.eq_ignore_ascii_case("vault.hello.json")
         || name.eq_ignore_ascii_case("vault.lockout.json")
@@ -91,7 +92,11 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
         || name.eq_ignore_ascii_case("settings.json")
         || name.eq_ignore_ascii_case("profiles.json")
         || name.eq_ignore_ascii_case("extensions.json")
-        || name.to_ascii_lowercase().ends_with(".aethersync")
+        || name.eq_ignore_ascii_case("mcp-bridge.json")
+        || name.eq_ignore_ascii_case("pilot_memory.json")
+        || name.eq_ignore_ascii_case("pilot_rag_index.json")
+        || lower.ends_with(".aethersync")
+        || lower.ends_with(".v2bak")
 }
 
 /// Atomically replaces `dest` with `tmp` on the same volume (`MoveFileExW` with
@@ -179,4 +184,30 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result
     let serialized = serde_json::to_string_pretty(data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     write_string_atomic(path, &serialized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_sensitive_filename;
+    use std::path::Path;
+
+    #[test]
+    fn sensitive_filenames_cover_mcp_pilot_and_v2bak() {
+        for name in [
+            "mcp-bridge.json",
+            "MCP-BRIDGE.JSON",
+            "pilot_memory.json",
+            "pilot_rag_index.json",
+            "vault.enc.json.v2bak",
+            "backup.V2BAK",
+            "profile.aethersync",
+        ] {
+            assert!(
+                is_sensitive_filename(Path::new(name)),
+                "expected {name} to be marked sensitive"
+            );
+        }
+        assert!(!is_sensitive_filename(Path::new("history.json")));
+        assert!(!is_sensitive_filename(Path::new("notes.txt")));
+    }
 }

@@ -786,29 +786,54 @@ pub(crate) fn switch_mode_off_lock(
         return mode_err(&profile_dir, cur_status, "Unsupported target protection mode.");
     }
 
-    // Fast path: toggle requireVerifyOnReveal while staying in device-seamless mode.
-    // Disabling verify-on-reveal (`true -> false`) strictly requires OS user verification.
+    // Fast path: update requireVerifyOnReveal and/or requireHardwareHello while staying in
+    // device-seamless mode. Omitted (`None`) flags always preserve their authenticated values,
+    // and ANY `true -> false` policy transition strictly requires OS user verification.
     if current_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
         && req.target_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
     {
-        if let (Some(salt), Some(required)) =
-            (existing_salt.as_deref(), req.require_verify_on_reveal)
-        {
-            let currently_required =
-                crate::vault_hello::require_verify_on_reveal_for_vault(&profile_dir, Some(salt));
-            if currently_required
-                && !required
-                && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified
-            {
-                return mode_err(
-                    &profile_dir,
-                    cur_status,
-                    "Identity verification required to disable verify-on-reveal.",
-                );
+        let Some(salt) = existing_salt.as_deref() else {
+            aether_vault::zeroize_string(&mut req.current_password);
+            aether_vault::zeroize_string(&mut req.new_password);
+            return mode_err(&profile_dir, cur_status, "Vault key identity is unavailable.");
+        };
+        let cur_policy = match crate::vault_hello::read_device_key_policy(&profile_dir, salt) {
+            Ok(p) => p,
+            Err(err) => {
+                aether_vault::zeroize_string(&mut req.current_password);
+                aether_vault::zeroize_string(&mut req.new_password);
+                return mode_err(&profile_dir, cur_status, err);
             }
+        };
+        let (next_verify, next_hw) = resolve_switch_mode_policy(
+            cur_policy.require_verify_on_reveal,
+            cur_policy.require_hardware_hello,
+            req.require_verify_on_reveal,
+            req.require_hardware_hello,
+        );
+        if requires_verify_for_policy_downgrade(
+            cur_policy.require_verify_on_reveal,
+            next_verify,
+            cur_policy.require_hardware_hello,
+            next_hw,
+        ) && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified
+        {
+            aether_vault::zeroize_string(&mut req.current_password);
+            aether_vault::zeroize_string(&mut req.new_password);
+            return mode_err(
+                &profile_dir,
+                cur_status,
+                "Identity verification required to weaken vault security policy.",
+            );
+        }
+        if next_verify != cur_policy.require_verify_on_reveal
+            || next_hw != cur_policy.require_hardware_hello
+        {
             if let Err(err) =
-                crate::vault_hello::set_require_verify_on_reveal(&profile_dir, salt, required)
+                crate::vault_hello::set_device_key_policy(&profile_dir, salt, next_verify, next_hw)
             {
+                aether_vault::zeroize_string(&mut req.current_password);
+                aether_vault::zeroize_string(&mut req.new_password);
                 return mode_err(&profile_dir, cur_status, err);
             }
         }
@@ -816,6 +841,8 @@ pub(crate) fn switch_mode_off_lock(
             let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
             enriched_vault_status(&profile_dir, &guard)
         };
+        aether_vault::zeroize_string(&mut req.current_password);
+        aether_vault::zeroize_string(&mut req.new_password);
         return mode_outcome_with_provenance(&profile_dir, true, status, None, None);
     }
 
@@ -873,13 +900,31 @@ pub(crate) fn switch_mode_off_lock(
         }
     }
 
-    // Preserve authenticated require_hardware_hello policy when switching out of device-seamless.
+    // Preserve authenticated device-seamless policy flags whenever omitted (`None`), and
+    // require OS user verification on ANY `true -> false` transition across all code paths.
+    let existing_require_verify = current_mode
+        == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
+        && crate::vault_hello::require_verify_on_reveal_for_vault(
+            &profile_dir,
+            existing_salt.as_deref(),
+        );
     let existing_require_hw = current_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
         && crate::vault_hello::require_hardware_hello_for_vault(
             &profile_dir,
             existing_salt.as_deref(),
         );
-    let effective_require_hw = req.require_hardware_hello.unwrap_or(existing_require_hw);
+    let (effective_require_verify, effective_require_hw) = resolve_switch_mode_policy(
+        existing_require_verify,
+        existing_require_hw,
+        req.require_verify_on_reveal,
+        req.require_hardware_hello,
+    );
+    let downgrading_policy = requires_verify_for_policy_downgrade(
+        existing_require_verify,
+        effective_require_verify,
+        existing_require_hw,
+        effective_require_hw,
+    );
 
     // Step 2: non-destructively re-key to target mode.
     let mut verify_os_opt = Some(verify_os);
@@ -887,14 +932,24 @@ pub(crate) fn switch_mode_off_lock(
     let switch_res: Result<(), String> = (|| -> Result<(), String> {
         match req.target_mode.as_str() {
             crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS => {
+                if downgrading_policy {
+                    let verify = verify_os_opt.take().ok_or_else(|| {
+                        "Identity verification callback is unavailable.".to_string()
+                    })?;
+                    if verify() != crate::vault_hello::HelloVerificationOutcome::Verified {
+                        return Err(
+                            "Identity verification required to weaken vault security policy."
+                                .to_string(),
+                        );
+                    }
+                }
                 let (new_key, new_salt, new_kdf) =
                     aether_vault::PasswordVault::generate_random_key_and_kdf();
-                let req_verify = req.require_verify_on_reveal.unwrap_or(false);
                 crate::vault_hello::seal_device_key_with_options(
                     &profile_dir,
                     &new_salt,
                     &new_key,
-                    req_verify,
+                    effective_require_verify,
                     effective_require_hw,
                 )?;
                 if let Err(err) = staged.rekey_to_new_key(new_key, new_kdf) {
@@ -944,7 +999,7 @@ pub(crate) fn switch_mode_off_lock(
                     &current_mode,
                     &req.target_mode,
                     existing_salt.as_deref(),
-                );
+                ) || downgrading_policy;
                 let mut verified_once = false;
                 if must_verify_leave {
                     let verify = verify_os_opt.take().ok_or_else(|| {
@@ -1206,6 +1261,27 @@ pub(crate) fn export_passwords_with(
     payload
 }
 
+pub(crate) fn resolve_switch_mode_policy(
+    existing_require_verify: bool,
+    existing_require_hw: bool,
+    req_require_verify: Option<bool>,
+    req_require_hw: Option<bool>,
+) -> (bool, bool) {
+    (
+        req_require_verify.unwrap_or(existing_require_verify),
+        req_require_hw.unwrap_or(existing_require_hw),
+    )
+}
+
+pub(crate) fn requires_verify_for_policy_downgrade(
+    existing_require_verify: bool,
+    next_require_verify: bool,
+    existing_require_hw: bool,
+    next_require_hw: bool,
+) -> bool {
+    (existing_require_verify && !next_require_verify) || (existing_require_hw && !next_require_hw)
+}
+
 pub(crate) fn requires_verify_before_leaving_device_seamless(
     profile_dir: &Path,
     current_mode: &str,
@@ -1221,6 +1297,180 @@ pub(crate) fn requires_verify_before_leaving_device_seamless(
 mod sec05_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn switch_mode_policy_preserves_none_and_requires_verify_on_any_downgrade() {
+        assert_eq!(resolve_switch_mode_policy(true, true, None, None), (true, true));
+        assert_eq!(
+            resolve_switch_mode_policy(true, false, None, Some(true)),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_switch_mode_policy(false, true, Some(true), None),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_switch_mode_policy(true, true, Some(false), None),
+            (false, true)
+        );
+        assert_eq!(
+            resolve_switch_mode_policy(true, true, None, Some(false)),
+            (true, false)
+        );
+
+        assert!(!requires_verify_for_policy_downgrade(true, true, true, true));
+        assert!(!requires_verify_for_policy_downgrade(false, true, false, true));
+        assert!(!requires_verify_for_policy_downgrade(false, false, false, false));
+        assert!(requires_verify_for_policy_downgrade(true, false, false, false));
+        assert!(requires_verify_for_policy_downgrade(false, false, true, false));
+        assert!(requires_verify_for_policy_downgrade(true, false, true, false));
+    }
+
+    #[test]
+    fn sec01_device_seamless_omitted_flags_preserve_policy_and_hw_downgrade_requires_os_verify() {
+        let dir = std::env::temp_dir().join(format!("aether-sec01-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("vault.json");
+        let vault = std::sync::Arc::new(std::sync::Mutex::new(aether_vault::PasswordVault::new(
+            vault_path,
+        )));
+        let kdf_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let write_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let setup = setup_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            15,
+            VaultSetupModeRequest {
+                mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                master_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: true,
+                require_hardware_hello: true,
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(setup.ok, "setup failed: {:?}", setup.error);
+
+        let salt = vault.lock().unwrap().kdf_salt().unwrap();
+
+        // Sending None for both flags must preserve both true flags without prompting.
+        let noop_calls = AtomicUsize::new(0);
+        let noop = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                current_password: String::new(),
+                new_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: None,
+                require_hardware_hello: None,
+            },
+            || {
+                noop_calls.fetch_add(1, Ordering::AcqRel);
+                crate::vault_hello::HelloVerificationOutcome::Canceled
+            },
+        );
+        assert!(noop.ok);
+        assert_eq!(noop_calls.load(Ordering::Acquire), 0);
+        let pol = crate::vault_hello::read_device_key_policy(&dir, &salt).unwrap();
+        assert!(pol.require_verify_on_reveal);
+        assert!(pol.require_hardware_hello);
+
+        // Downgrading require_hardware_hello (true -> false) while omitting require_verify_on_reveal
+        // must fail without OS verification and leave both flags untouched.
+        let hw_denied = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                current_password: String::new(),
+                new_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: None,
+                require_hardware_hello: Some(false),
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Canceled,
+        );
+        assert!(!hw_denied.ok);
+        let pol = crate::vault_hello::read_device_key_policy(&dir, &salt).unwrap();
+        assert!(pol.require_verify_on_reveal);
+        assert!(pol.require_hardware_hello);
+
+        // Verified downgrade of require_hardware_hello succeeds while preserving require_verify_on_reveal.
+        let hw_allowed = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                current_password: String::new(),
+                new_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: None,
+                require_hardware_hello: Some(false),
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(hw_allowed.ok);
+        let pol = crate::vault_hello::read_device_key_policy(&dir, &salt).unwrap();
+        assert!(pol.require_verify_on_reveal);
+        assert!(!pol.require_hardware_hello);
+
+        // Re-enable hardware flag (false -> true) without OS prompt, then verify leaving to
+        // master-password with require_verify_on_reveal=false & require_hardware_hello=false requires verify.
+        let upgrade = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS.into(),
+                current_password: String::new(),
+                new_password: String::new(),
+                enable_hello: false,
+                require_verify_on_reveal: Some(false),
+                require_hardware_hello: Some(true),
+            },
+            || crate::vault_hello::HelloVerificationOutcome::Verified,
+        );
+        assert!(upgrade.ok);
+        let leave_denied = switch_mode_off_lock(
+            &vault,
+            &kdf_lock,
+            &write_gen,
+            &in_flight,
+            15,
+            VaultSwitchModeRequest {
+                target_mode: crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD.into(),
+                current_password: String::new(),
+                new_password: "StrongMasterPassword#2026".into(),
+                enable_hello: false,
+                require_verify_on_reveal: None,
+                require_hardware_hello: Some(false),
+            },
+            || crate::vault_hello::HelloVerificationOutcome::AuthError,
+        );
+        assert!(!leave_denied.ok);
+        assert!(leave_denied
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Identity verification required")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn switching_device_seamless_with_verify_on_reveal_to_master_requires_os_verify_once() {

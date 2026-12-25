@@ -23,8 +23,9 @@ pub use apply::{
 pub use apply::resolve_system_explorer_exe;
 #[cfg(test)]
 pub(crate) use apply::{
-    ensure_elevated_verification_satisfied, is_allowed_apply_target_exe,
-    known_aether_install_paths,
+    enforce_monotonic_version_floor, ensure_elevated_verification_satisfied,
+    extract_version_from_release_filename, is_allowed_apply_target_exe,
+    known_aether_install_paths, read_persisted_version_floor, verify_staged_sidecar_policy,
 };
 
 pub use authenticode::verify_authenticode_signature;
@@ -32,6 +33,8 @@ pub use authenticode::verify_authenticode_signature;
 pub(crate) use authenticode::compare_signer_thumbprints;
 
 pub(crate) use network::Ipv4FirstResolver;
+#[cfg(test)]
+pub(crate) use network::{apply_proxy_to_builder, redact_url_userinfo};
 pub use network::{
     check_for_updates, is_allowed_release_url, resolve_host_port_ipv4_first,
     resolve_netloc_ipv4_first,
@@ -39,8 +42,9 @@ pub use network::{
 #[cfg(test)]
 pub use network::{
     build_web_fallback_state, is_newer_version, parse_github_release_json,
-    parse_latest_tag_from_redirect_location, parse_semver, parse_sha256_sums, prefer_ipv4_addrs,
+    parse_latest_tag_from_redirect_location, parse_sha256_sums, prefer_ipv4_addrs,
 };
+pub use network::parse_semver;
 use network::{build_download_agent, build_metadata_agent, get_with_validated_redirects};
 
 /// Optional 32-byte Ed25519 release signing public key for `SHA256SUMS.txt.sig`.
@@ -536,6 +540,13 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     )?;
 
     let dir = updates_dir(data_dir);
+    let persisted_floor = apply::read_persisted_version_floor(&dir);
+    apply::enforce_monotonic_version_floor(
+        &state.current_version,
+        state.latest_version.as_deref(),
+        persisted_floor.as_deref(),
+        Some(asset_name),
+    )?;
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates directory: {e}"))?;
 
     // Save under sanitized asset filename so canon_staged.file_name() matches SHA256SUMS.txt.

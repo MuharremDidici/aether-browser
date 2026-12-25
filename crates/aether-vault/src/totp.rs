@@ -269,7 +269,7 @@ pub(crate) fn generate_password_with_options(
     String::from_utf8(chars).unwrap_or_default()
 }
 
-// 544 clean, distinct, easy-to-type English words (EFF-style short wordlist, >= 512 entries).
+// 960 clean, distinct, easy-to-type English words (EFF-style short wordlist, ~9.91 bits/word).
 const PASSPHRASE_WORDS: &[&str] = &[
     "acorn", "adapt", "agate", "agree", "ahead", "alder", "alert", "alike", "alive", "allow",
     "aloft", "alpha", "amber", "amble", "ample", "anchor", "angel", "angle", "ankle", "apple",
@@ -368,14 +368,14 @@ const PASSPHRASE_WORDS: &[&str] = &[
 ];
 
 /// Generates a cryptographically strong passphrase using `PASSPHRASE_WORDS` and `OsRng`
-/// rejection sampling. `word_count` is clamped to `3..=8`.
+/// rejection sampling. `word_count` is clamped to `5..=8` (~49.5+ bits from 960 words).
 pub(crate) fn generate_passphrase(
     word_count: usize,
     separator: &str,
     capitalize: bool,
     include_number: bool,
 ) -> String {
-    let count = word_count.clamp(3, 8);
+    let count = word_count.clamp(5, 8);
     let mut words: Vec<String> = Vec::with_capacity(count);
     for _ in 0..count {
         let base = PASSPHRASE_WORDS[random_index(PASSPHRASE_WORDS.len())];
@@ -1000,9 +1000,10 @@ mod tests {
     #[test]
     fn passphrase_generator_and_wordlist_quality_and_notes_excluded_from_health() {
         use std::collections::HashSet;
-        assert!(
-            PASSPHRASE_WORDS.len() >= 512,
-            "expected >= 512 words, got {}",
+        assert_eq!(
+            PASSPHRASE_WORDS.len(),
+            960,
+            "expected 960 unique words, got {}",
             PASSPHRASE_WORDS.len()
         );
         let unique: HashSet<&str> = PASSPHRASE_WORDS.iter().copied().collect();
@@ -1017,10 +1018,15 @@ mod tests {
         assert_eq!(parts.len(), 5);
         assert!(pp.chars().any(|c| c.is_ascii_uppercase()));
         assert!(pp.chars().any(|c| c.is_ascii_digit()));
-        assert_eq!(
-            generate_passphrase(1, "_", false, false).split('_').count(),
-            3
-        );
+        for requested in [0usize, 1, 3, 4] {
+            assert_eq!(
+                generate_passphrase(requested, "_", false, false)
+                    .split('_')
+                    .count(),
+                5,
+                "passphrase word_count={requested} must clamp up to 5"
+            );
+        }
         assert_eq!(
             generate_passphrase(99, ".", false, false)
                 .split('.')

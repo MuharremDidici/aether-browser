@@ -496,8 +496,8 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
+        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
     };
 
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -573,7 +573,7 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             None,
         )
         .map_err(|e| format!("CreateFileW(WRITE_DAC) failed on '{}': {e}", path.display()))?

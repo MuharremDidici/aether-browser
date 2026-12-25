@@ -30,19 +30,49 @@ if (-not (Test-Path -LiteralPath $FilePath)) {
     throw "Target executable not found for signing: $FilePath"
 }
 
-$signArgs = @(
-    'sign',
-    '/fd', 'SHA256',
-    '/tr', $TimestampUrl,
-    '/td', 'SHA256',
-    '/f', $PfxPath
-)
-if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
-    $signArgs += @('/p', $env:WINDOWS_SIGN_PASSWORD)
+$preExisting = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($c in (Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue)) {
+    [void]$preExisting.Add($c.Thumbprint)
 }
-$signArgs += $FilePath
 
-& $SignToolPath @signArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "signtool failed for $FilePath with exit code $LASTEXITCODE"
+$importedCerts = @()
+$securePassword = $null
+try {
+    $importParams = @{
+        FilePath          = $PfxPath
+        CertStoreLocation = 'Cert:\CurrentUser\My'
+    }
+    if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
+        $securePassword = ConvertTo-SecureString -String $env:WINDOWS_SIGN_PASSWORD -AsPlainText -Force
+        $importParams.Password = $securePassword
+    }
+    $importedCerts = @(Import-PfxCertificate @importParams)
+    $leafCert = $importedCerts | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+    if (-not $leafCert) {
+        throw "No signing certificate with private key found in PFX: $PfxPath"
+    }
+
+    # Sign by SHA-1 thumbprint from CurrentUser\My so the PFX password is never exposed on the signtool CLI.
+    $signArgs = @(
+        'sign',
+        '/fd', 'SHA256',
+        '/tr', $TimestampUrl,
+        '/td', 'SHA256',
+        '/sha1', $leafCert.Thumbprint,
+        $FilePath
+    )
+
+    & $SignToolPath @signArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool failed for $FilePath with exit code $LASTEXITCODE"
+    }
+} finally {
+    if ($null -ne $securePassword) {
+        $securePassword.Dispose()
+    }
+    foreach ($cert in $importedCerts) {
+        if (-not [string]::IsNullOrWhiteSpace($cert.Thumbprint) -and -not $preExisting.Contains($cert.Thumbprint)) {
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

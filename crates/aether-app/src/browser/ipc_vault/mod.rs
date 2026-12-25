@@ -2,8 +2,10 @@
 //! breach check, and autofill IPC.
 
 mod handlers_autofill;
+mod handlers_cards_addresses;
 mod handlers_core;
 mod handlers_deferred;
+mod handlers_dev_secrets;
 mod hello_workers;
 mod helpers;
 mod hibp;
