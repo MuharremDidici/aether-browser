@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, FolderPlus, RotateCcw } from 'lucide-react';
 import type { ClosedTabEntry, Tab, TabGroupColor } from '@shared/types';
 import { useApi, useToast } from '../../../store/useBrowserStore';
@@ -37,6 +37,16 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
     const { showToast } = useToast();
     const { t } = useI18n();
     const groupInputRef = useRef<HTMLInputElement>(null);
+    const archiveSeqRef = useRef(0);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        archiveSeqRef.current += 1;
+      };
+    }, []);
 
     const [archivedDrawerOpen, setArchivedDrawerOpen] = useState(false);
     const [archivedEntries, setArchivedEntries] = useState<ClosedTabEntry[]>([]);
@@ -47,14 +57,18 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
     const handleToggleArchivedDrawer = useCallback(async () => {
       const nextOpen = !archivedDrawerOpen;
       setArchivedDrawerOpen(nextOpen);
+      const seq = ++archiveSeqRef.current;
       if (nextOpen) {
         setNewGroupOpen(false);
+        const wsSnapshot = activeWorkspaceId;
         try {
           const closed = await api.tabs.getClosed();
+          if (!mountedRef.current || archiveSeqRef.current !== seq) return;
           setArchivedEntries(
-            closed.filter((entry) => entry.workspaceId === activeWorkspaceId)
+            closed.filter((entry) => entry.workspaceId === wsSnapshot)
           );
         } catch {
+          if (!mountedRef.current || archiveSeqRef.current !== seq) return;
           setArchivedEntries([]);
         }
       }
@@ -96,15 +110,21 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
     );
 
     const handleArchiveToday = useCallback(async () => {
+      const seq = ++archiveSeqRef.current;
+      const wsSnapshot = activeWorkspaceId;
       try {
         const count = (await api.tabs.archiveToday?.(todayAutoArchiveHours)) ?? 0;
+        if (!mountedRef.current || archiveSeqRef.current !== seq) return;
         showToast(t('spaces.archivedToast', { count }), count > 0 ? 'success' : 'info');
         if (archivedDrawerOpen) {
           const closed = await api.tabs.getClosed();
-          setArchivedEntries(closed.filter((entry) => entry.workspaceId === activeWorkspaceId));
+          if (!mountedRef.current || archiveSeqRef.current !== seq) return;
+          setArchivedEntries(closed.filter((entry) => entry.workspaceId === wsSnapshot));
         }
       } catch {
-        showToast(t('common.actionFailed'), 'error');
+        if (mountedRef.current && archiveSeqRef.current === seq) {
+          showToast(t('common.actionFailed'), 'error');
+        }
       }
     }, [api, todayAutoArchiveHours, showToast, t, archivedDrawerOpen, activeWorkspaceId]);
 

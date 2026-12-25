@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApi, useGlanceState, useToast } from '../store/useBrowserStore';
-import { stripTrackingParamsLocal } from '../services/aetherClient';
+import { isNativeRustBridgeAvailable, stripTrackingParamsLocal } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
 import { ModalShell } from './ModalShell';
@@ -76,10 +76,18 @@ export const GlanceOverlay: React.FC = () => {
   const safeUrl = isSafeNavigationUrl(targetUrl) ? targetUrl : '';
   const isHttps = safeUrl.toLowerCase().startsWith('https://');
   const host = safeUrl ? getHostname(safeUrl) : '';
+  const isNativeStage = isNativeRustBridgeAvailable() && Boolean(safeUrl);
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    const raf = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
   }, [isOpen, safeUrl, view.loading]);
 
   const handleClose = useCallback(async () => {
@@ -227,41 +235,62 @@ export const GlanceOverlay: React.FC = () => {
     >
       <div
         data-aether-glance-frame="true"
-        className="p-5 min-h-[300px] flex flex-col justify-between gap-4 bg-tonal-surface-lowest"
+        data-glance-native={isNativeStage ? 'true' : 'false'}
+        className={`min-h-[300px] flex flex-col justify-between gap-4 ${
+          isNativeStage ? 'p-3 bg-transparent' : 'p-5 bg-tonal-surface-lowest'
+        }`}
       >
-        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-xl bg-tonal-surface border border-chrome">
-          <div className="flex items-center gap-2 min-w-0">
-            {!safeUrl ? (
-              <ShieldAlert className="w-3.5 h-3.5 text-status-danger-fg shrink-0" />
-            ) : isHttps ? (
-              <Lock className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
-            ) : (
-              <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
-            )}
-            <span className="text-caption font-mono text-chrome truncate">{safeUrl || targetUrl}</span>
-          </div>
-          {view.loading && (
-            <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
-          )}
-        </div>
+        {isNativeStage ? (
+          view.loading ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 gap-2 text-caption text-chrome-muted">
+              <Loader2 className="w-4 h-4 text-accent animate-spin motion-reduce:animate-none shrink-0" />
+              <span>{t('glance.loading')}</span>
+            </div>
+          ) : null
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-xl bg-tonal-surface border border-chrome">
+              <div className="flex items-center gap-2 min-w-0">
+                {!safeUrl ? (
+                  <ShieldAlert className="w-3.5 h-3.5 text-status-danger-fg shrink-0" />
+                ) : isHttps ? (
+                  <Lock className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
+                ) : (
+                  <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
+                )}
+                <span className="text-caption font-mono text-chrome truncate">
+                  {safeUrl || targetUrl}
+                </span>
+              </div>
+              {view.loading && (
+                <Loader2 className="w-3.5 h-3.5 text-accent animate-spin motion-reduce:animate-none shrink-0" />
+              )}
+            </div>
 
-        <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-ae-xl bg-tonal-surface/65">
-          <div
-            className={`w-11 h-11 rounded-ae-xl flex items-center justify-center mb-3 ${
-              safeUrl
-                ? 'bg-accent-soft text-accent'
-                : 'bg-status-danger-bg text-status-danger-fg'
-            }`}
-          >
-            {safeUrl ? <Eye className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
-          </div>
-          <p className="text-subhead font-semibold text-chrome max-w-md truncate">
-            {safeUrl ? view.title || host || t('glance.title') : t('common.actionFailed')}
-          </p>
-          <p className="text-caption text-chrome-muted mt-1 max-w-md break-all">
-            {safeUrl ? host || safeUrl : targetUrl}
-          </p>
-        </div>
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-ae-xl bg-tonal-surface/65">
+              <div
+                className={`w-11 h-11 rounded-ae-xl flex items-center justify-center mb-3 ${
+                  safeUrl
+                    ? 'bg-accent-soft text-accent'
+                    : 'bg-status-danger-bg text-status-danger-fg'
+                }`}
+              >
+                {safeUrl ? <Eye className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
+              </div>
+              <p className="text-subhead font-semibold text-chrome max-w-md truncate">
+                {safeUrl ? view.title || host || t('glance.title') : t('glance.unsafeUrl')}
+              </p>
+              <p className="text-caption text-chrome-muted mt-1 max-w-md break-all">
+                {safeUrl ? host || safeUrl : targetUrl}
+              </p>
+              {safeUrl && (
+                <p className="text-micro text-chrome-muted mt-3 max-w-md">
+                  {view.loading ? t('glance.loading') : t('glance.previewNote')}
+                </p>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </ModalShell>
   );

@@ -111,6 +111,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
     <div
       id="aether-omnibox-listbox"
       role="listbox"
+      aria-label={t('omnibox.suggestionsAria')}
       data-aether-cutout="true"
       data-cutout-interactive="true"
       style={style}

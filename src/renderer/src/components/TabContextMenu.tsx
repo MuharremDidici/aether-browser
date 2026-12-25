@@ -30,6 +30,7 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
 import { computeTabMoveTarget, moveTabByOffset } from '../hooks/useTabDrag';
 import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
@@ -75,6 +76,7 @@ export const TabContextMenu: React.FC = () => {
   useFocusTrap(Boolean(tabContextMenu), menuRef, {
     onEscape: () => setTabContextMenu(null),
   });
+  useModalInert(Boolean(tabContextMenu), menuRef);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
@@ -134,7 +136,7 @@ export const TabContextMenu: React.FC = () => {
     ? workspaceTabs.filter((x) => selectedTabIds.includes(x.id))
     : [tab];
 
-  const workspaceGroups = tabGroups.filter((g) => g.workspaceId === activeWorkspaceId);
+  const workspaceGroups = tabGroups.filter((g) => g.workspaceId === tab.workspaceId);
   const workspaceFolders = tabFolders.filter((f) => f.workspaceId === tab.workspaceId);
   const otherWorkspaces = workspaces.filter((w) => w.id !== tab.workspaceId);
   const tabIndex = workspaceTabs.findIndex((x) => x.id === tab.id);
@@ -254,7 +256,7 @@ export const TabContextMenu: React.FC = () => {
     e.preventDefault();
     const name = groupName.trim() || t('tabs.tabGroup');
     try {
-      const created = await api.groups.create(name, groupColor, activeWorkspaceId);
+      const created = await api.groups.create(name, groupColor, tab.workspaceId || activeWorkspaceId);
       await Promise.all(targetTabs.map((item) => api.tabs.setGroup(item.id, created.id)));
       clearTabSelection();
       showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
@@ -308,6 +310,7 @@ export const TabContextMenu: React.FC = () => {
           ref={menuRef}
           tabIndex={-1}
           role={creatingGroup ? 'dialog' : 'menu'}
+          aria-modal={creatingGroup ? 'true' : undefined}
           aria-label={getDisplayTabTitle(tab, t)}
           data-aether-cutout="true"
           data-cutout-interactive="true"

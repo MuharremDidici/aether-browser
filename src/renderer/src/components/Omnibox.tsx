@@ -16,6 +16,7 @@ import {
 } from '../store/useBrowserStore';
 import { isBoostActive } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { BookmarkEditPopover, OmniboxActions } from './omnibox/OmniboxActions';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
@@ -89,8 +90,7 @@ export const Omnibox: React.FC<{
 
   const isDirtyRef = useRef(false);
   const lastSyncedUrlRef = useRef<string>('');
-  const activeTabUrlRef = useRef<string>(activeTab?.url ?? '');
-  activeTabUrlRef.current = activeTab?.url ?? '';
+  const activeTabUrlRef = useLatestRef<string>(activeTab?.url ?? '');
   const selectAllOnMouseUpRef = useRef(false);
   const mouseDownXRef = useRef<number | null>(null);
   const suppressNextDropdownRef = useRef(false);

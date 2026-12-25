@@ -112,9 +112,7 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
           aria-selected={isActive}
           aria-label={title}
           onKeyDown={onTriggerKeyDown}
-          onClick={() => {
-            if (!isActive) onActivate(tab.id);
-          }}
+          onClick={() => onActivate(tab.id)}
           className="w-full h-full flex items-center justify-center rounded-ae-lg cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'lg', true)}
@@ -244,9 +242,7 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
         aria-selected={isActive}
         aria-label={title}
         onKeyDown={onTriggerKeyDown}
-        onClick={() => {
-          if (!isActive) onActivate(tab.id);
-        }}
+        onClick={() => onActivate(tab.id)}
         className={`flex items-center gap-2 min-w-0 h-full text-start cursor-pointer select-none rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
           collapsed ? 'w-full justify-center' : `flex-1 ${verticalTitlePadClass}`
         }`}

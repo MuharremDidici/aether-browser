@@ -13,6 +13,7 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatRelativeTime, fuzzyMatch, isInternalUrl } from '../utils/format';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { AnchoredPopover } from './AnchoredPopover';
 import { SiteFavicon } from './chrome/SiteFavicon';
@@ -60,6 +61,8 @@ export const TabSearchPopover: React.FC = () => {
     ariaLabelButtonSelector(t('controlCenter.title')),
   ]);
 
+  const isPrivateMode = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
+
   useEffect(() => {
     if (!isOpen) {
       setQuery('');
@@ -67,14 +70,24 @@ export const TabSearchPopover: React.FC = () => {
       return;
     }
     setSelectedIdx(0);
+    if (isPrivateMode) {
+      setClosedTabs([]);
+      return;
+    }
+    let active = true;
     api.tabs
       .getClosed()
-      .then(setClosedTabs)
+      .then((items) => {
+        if (active) setClosedTabs(items);
+      })
       .catch((err) => {
         logIgnoredError('TabSearchPopover.getClosed', err);
-        setClosedTabs([]);
+        if (active) setClosedTabs([]);
       });
-  }, [isOpen, api]);
+    return () => {
+      active = false;
+    };
+  }, [isOpen, api, isPrivateMode]);
 
   const workspaceMap = useMemo(() => {
     const m = new Map<string, (typeof workspaces)[number]>();
@@ -321,9 +334,11 @@ export const TabSearchPopover: React.FC = () => {
                         title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void api.tabs.toggleMute(tab.id).catch(() =>
-                            showToast(t('common.actionFailed'), 'error')
-                          );
+                          fireAndForgetIpc(api.tabs.toggleMute(tab.id), {
+                            label: 'TabSearchPopover.toggleMute',
+                            notify: (msg, tone) => showToast(msg, tone),
+                            errorMessage: t('common.actionFailed'),
+                          });
                         }}
                         className={`w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isAudible || tab.isMuted
@@ -352,7 +367,11 @@ export const TabSearchPopover: React.FC = () => {
                           const op = tab.isHibernated
                             ? api.tabs.wake(tab.id)
                             : api.tabs.hibernate(tab.id);
-                          void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                          fireAndForgetIpc(op, {
+                            label: 'TabSearchPopover.toggleHibernate',
+                            notify: (msg, tone) => showToast(msg, tone),
+                            errorMessage: t('common.actionFailed'),
+                          });
                         }}
                         className={`w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isHibernated
@@ -373,9 +392,11 @@ export const TabSearchPopover: React.FC = () => {
                           title={t('tabs.closeTab')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void api.tabs.close(tab.id).catch(() =>
-                              showToast(t('common.actionFailed'), 'error')
-                            );
+                            fireAndForgetIpc(api.tabs.close(tab.id), {
+                              label: 'TabSearchPopover.closeTab',
+                              notify: (msg, tone) => showToast(msg, tone),
+                              errorMessage: t('common.actionFailed'),
+                            });
                           }}
                           className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                         >

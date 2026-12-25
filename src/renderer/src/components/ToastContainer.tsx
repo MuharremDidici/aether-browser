@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Info, Shield, X } from 'lucide-react';
 import { type ToastTone, useSidebarState, useToast, useToastList } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -8,6 +8,18 @@ export const ToastContainer: React.FC = React.memo(() => {
   const { dismissToast } = useToast();
   const { sidebarPanel } = useSidebarState();
   const { t } = useI18n();
+
+  useEffect(() => {
+    if (toasts.length === 0 || typeof window === 'undefined') return;
+    const latestId = toasts[toasts.length - 1]?.id;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && latestId) {
+        dismissToast(latestId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toasts, dismissToast]);
 
   const renderIcon = (tone: ToastTone) => {
     if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />;
@@ -24,8 +36,7 @@ export const ToastContainer: React.FC = React.memo(() => {
       key={tItem.id}
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      onClick={() => dismissToast(tItem.id)}
-      className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface-low)] text-caption font-medium text-chrome cursor-pointer hover:bg-tonal-tile transition-colors ${
+      className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface-low)] text-caption font-medium text-chrome transition-colors ${
         tItem.tone === 'error'
           ? 'ring-1 ring-[var(--aether-danger-border)]'
           : tItem.tone === 'success' || tItem.tone === 'shield'
@@ -38,10 +49,7 @@ export const ToastContainer: React.FC = React.memo(() => {
       <button
         type="button"
         aria-label={t('common.dismiss')}
-        onClick={(e) => {
-          e.stopPropagation();
-          dismissToast(tItem.id);
-        }}
+        onClick={() => dismissToast(tItem.id)}
         className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors shrink-0"
       >
         <X className="w-3 h-3" />

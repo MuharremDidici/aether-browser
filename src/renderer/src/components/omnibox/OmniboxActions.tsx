@@ -1,19 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookMarked,
   BookOpen,
   Check,
   FolderPlus,
   KeyRound,
   Languages,
-  Link2,
   Loader2,
   Minus,
   Plus,
-  QrCode,
   Settings2,
-  Shield,
-  ShieldOff,
   Star,
   Trash2,
   Wand2,
@@ -29,12 +24,13 @@ import {
   useOverlayActions,
   usePopoverState,
   useSettingsCore,
-  useShieldStats,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import {
+  SHARED_DIAL_COLORS,
   computeAccessibleAccentText,
   getEffectiveSurfaceHex,
   getGroupColorHex,
@@ -42,60 +38,17 @@ import {
   resolveScheduledTheme,
   resolveThemePolarity,
 } from '../../utils/theme';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { AnchoredPopover } from '../AnchoredPopover';
 import {
   deriveTranslateStatus,
   formatTranslateError,
   getTranslateLanguageDisplayName,
 } from '../../utils/translate';
+import { OmniboxPageActionsPopover, ShieldOmniboxButton } from './OmniboxPageActions';
 
 const preventBlurMouseDown = (e: React.MouseEvent<HTMLElement>) => {
   if (e.button === 0) e.preventDefault();
-};
-
-const ShieldOmniboxButton: React.FC<{
-  blockedOnPage: number;
-  onBeforeActionOpen?: () => void;
-}> = ({ blockedOnPage, onBeforeActionOpen }) => {
-  const { settings } = useSettingsCore();
-  const { shieldStats } = useShieldStats();
-  const { activePopover, setActivePopover } = usePopoverState();
-  const { t } = useI18n();
-
-  return (
-    <button
-      type="button"
-      data-popover-trigger="shield"
-      aria-label={t('shield.title')}
-      aria-expanded={activePopover === 'shield'}
-      title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
-      onMouseDown={preventBlurMouseDown}
-      onClick={() => {
-        if (activePopover !== 'shield') onBeforeActionOpen?.();
-        setActivePopover(activePopover === 'shield' ? 'none' : 'shield');
-      }}
-      className={`relative flex items-center justify-center h-6 rounded-full transition-colors shrink-0 ${
-        blockedOnPage > 0 ? 'px-2 gap-1' : 'w-6'
-      } ${
-        activePopover === 'shield'
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-          : blockedOnPage > 0 && settings.shield.enabled
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
-            : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome-secondary hover:text-chrome'
-      }`}
-    >
-      {settings.shield.enabled ? (
-        <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
-      ) : (
-        <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
-      )}
-      {blockedOnPage > 0 && (
-        <span className="font-mono text-micro font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
-          {blockedOnPage}
-        </span>
-      )}
-    </button>
-  );
 };
 
 interface OmniboxActionsProps {
@@ -177,7 +130,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 
   const activeWorkspaceHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#2563eb';
+    : SHARED_DIAL_COLORS[0];
 
   const activeWorkspaceTextColor = useMemo(() => {
     const effectiveTheme =
@@ -277,10 +230,12 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             type="button"
             aria-label={`${t('menu.zoom')} 100%`}
             onMouseDown={preventBlurMouseDown}
-            onClick={async () => {
-              await api.tabs.setZoom(activeTab.id, 1);
-              showToast(`${t('menu.zoom')} 100%`, 'info');
-            }}
+            onClick={() =>
+              fireAndForgetIpc(api.tabs.setZoom(activeTab.id, 1), {
+                label: 'OmniboxActions.resetZoom',
+                onError: () => showToast(t('common.actionFailed'), 'error'),
+              })
+            }
             title={`${t('menu.zoom')} 100%`}
             className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
           >
@@ -293,12 +248,15 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               aria-label={`${t('menu.zoom')} -`}
               title={`${t('menu.zoom')} -`}
               onMouseDown={preventBlurMouseDown}
-              onClick={async () => {
+              onClick={() => {
                 const next = Math.max(
                   MIN_ZOOM_FACTOR,
                   Number((activeTab.zoomFactor - 0.1).toFixed(2))
                 );
-                await api.tabs.setZoom(activeTab.id, next);
+                fireAndForgetIpc(api.tabs.setZoom(activeTab.id, next), {
+                  label: 'OmniboxActions.zoomOut',
+                  onError: () => showToast(t('common.actionFailed'), 'error'),
+                });
               }}
               className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
@@ -322,12 +280,15 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               aria-label={`${t('menu.zoom')} +`}
               title={`${t('menu.zoom')} +`}
               onMouseDown={preventBlurMouseDown}
-              onClick={async () => {
+              onClick={() => {
                 const next = Math.min(
                   MAX_ZOOM_FACTOR,
                   Number((activeTab.zoomFactor + 0.1).toFixed(2))
                 );
-                await api.tabs.setZoom(activeTab.id, next);
+                fireAndForgetIpc(api.tabs.setZoom(activeTab.id, next), {
+                  label: 'OmniboxActions.zoomIn',
+                  onError: () => showToast(t('common.actionFailed'), 'error'),
+                });
               }}
               className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
@@ -377,7 +338,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           }`}
         >
           {translateStatus === 'translating' ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           ) : (
             <Languages className="w-3.5 h-3.5" />
           )}
@@ -487,134 +448,72 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       />
 
       {isWebPage && (
-        <AnchoredPopover
+        <OmniboxPageActionsPopover
           isOpen={pageActionsOpen}
-          onClose={() => setPageActionsOpen(false)}
           anchorRef={pageActionsBtnRef}
-          align="end"
-          widthClassName="w-56 max-w-[calc(100vw-16px)]"
-          ariaLabel={t('boost.title')}
-        >
-          <div className="p-1.5 space-y-0.5 text-caption text-chrome">
-            <PageActionItem
-              icon={<BookOpen className="w-3.5 h-3.5" />}
-              label={t('toolbar.readerMode')}
-              active={readerContent !== null}
-              onClick={() => {
-                setPageActionsOpen(false);
-                onToggleReaderMode();
-              }}
-            />
-            <PageActionItem
-              icon={
-                translateStatus === 'translating' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Languages className="w-3.5 h-3.5" />
-                )
-              }
-              label={t('toolbar.translate')}
-              badge={
-                translateStatus === 'translating'
-                  ? t('translate.translatingShort')
-                  : translateStatus === 'error'
-                    ? t('translate.errorTitle')
-                    : translateLangCode && effectiveTranslated
-                      ? translateLangCode.split('-')[0]!.toUpperCase()
-                      : undefined
-              }
-              active={effectiveTranslated}
-              onClick={() => {
-                setPageActionsOpen(false);
-                setActivePopover('translate');
-              }}
-            />
-            <PageActionItem
-              icon={<Wand2 className="w-3.5 h-3.5" />}
-              label={t('boost.title')}
-              active={hasActiveBoost}
-              onClick={() => {
-                setPageActionsOpen(false);
-                setActivePopover('boost');
-              }}
-            />
-            <PageActionItem
-              icon={<QrCode className="w-3.5 h-3.5" />}
-              label={t('qr.title')}
-              onClick={() => {
-                setPageActionsOpen(false);
-                setQrModalOpen(true);
-              }}
-            />
-            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
-            <PageActionItem
-              icon={<BookMarked className="w-3.5 h-3.5" />}
-              label={t('toolbar.saveReadingList')}
-              onClick={async () => {
-                setPageActionsOpen(false);
-                if (!activeTab) return;
-                try {
-                  await api.readingList.add({
-                    url: activeTab.url,
-                    title: activeTab.title || activeTab.url,
-                    favicon: activeTab.favicon,
-                  });
-                  window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
-                  showToast(t('readingList.savedToast'), 'success');
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                }
-              }}
-            />
-            <PageActionItem
-              icon={<Link2 className="w-3.5 h-3.5" />}
-              label={t('qr.copyClean')}
-              onClick={async () => {
-                setPageActionsOpen(false);
-                if (!activeTab) return;
-                try {
-                  await api.tabs.copyCleanUrl(activeTab.id, activeTab.url);
-                  showToast(t('qr.copiedClean'), 'success');
-                } catch {
-                  showToast(t('common.actionFailed'), 'error');
-                }
-              }}
-            />
-          </div>
-        </AnchoredPopover>
+          readerActive={readerContent !== null}
+          translateStatus={translateStatus}
+          translateBadge={
+            translateStatus === 'translating'
+              ? t('translate.translatingShort')
+              : translateStatus === 'error'
+                ? t('translate.errorTitle')
+                : translateLangCode && effectiveTranslated
+                  ? translateLangCode.split('-')[0]!.toUpperCase()
+                  : undefined
+          }
+          effectiveTranslated={effectiveTranslated}
+          hasActiveBoost={hasActiveBoost}
+          onClose={() => setPageActionsOpen(false)}
+          onToggleReader={() => {
+            setPageActionsOpen(false);
+            onToggleReaderMode();
+          }}
+          onOpenTranslate={() => {
+            setPageActionsOpen(false);
+            setActivePopover('translate');
+          }}
+          onOpenBoost={() => {
+            setPageActionsOpen(false);
+            setActivePopover('boost');
+          }}
+          onOpenQr={() => {
+            setPageActionsOpen(false);
+            setQrModalOpen(true);
+          }}
+          onSaveReadingList={async () => {
+            setPageActionsOpen(false);
+            if (!activeTab) return;
+            try {
+              await api.readingList.add({
+                url: activeTab.url,
+                title: activeTab.title || activeTab.url,
+                favicon: activeTab.favicon,
+              });
+              window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
+              showToast(t('readingList.savedToast'), 'success');
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+          onCopyCleanUrl={async () => {
+            setPageActionsOpen(false);
+            if (!activeTab) return;
+            try {
+              await api.tabs.copyCleanUrl(activeTab.id, activeTab.url);
+              showToast(t('qr.copiedClean'), 'success');
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+          t={t}
+        />
       )}
     </div>
   );
 };
 
-const PageActionItem: React.FC<{
-  icon: React.ReactNode;
-  label: string;
-  badge?: string;
-  active?: boolean;
-  onClick: () => void;
-}> = ({ icon, label, badge, active, onClick }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-start transition-colors ${
-      active
-        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium'
-        : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
-    }`}
-  >
-    <span className="shrink-0">{icon}</span>
-    <span className="truncate flex-1">{label}</span>
-    {badge && (
-      <span className="font-mono text-micro opacity-80 shrink-0 truncate max-w-[84px]">
-        {badge}
-      </span>
-    )}
-    {active && <Check className="w-3 h-3 shrink-0" />}
-  </button>
-);
-
-interface BookmarkEditPopoverProps {
+export interface BookmarkEditPopoverProps {
   open: boolean;
   bookmark: Bookmark | null;
   anchorRef?: React.RefObject<HTMLElement | null>;
@@ -648,13 +547,12 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [localFolders, setLocalFolders] = useState<string[]>([]);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const onCloseRef = useLatestRef(onClose);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
     return registerDismissHandler(() => onCloseRef.current());
-  }, [registerDismissHandler]);
+  }, [registerDismissHandler, onCloseRef]);
 
   const mergedFolders = useMemo(() => {
     const set = new Set<string>([...folders, ...localFolders]);
@@ -683,7 +581,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
       onClose={onClose}
       anchorRef={anchorRef}
       align="end"
-      widthClassName="w-80 max-w-[calc(100vw-16px)]"
+      size="sm"
       ariaLabel={t('bookmarks.editBookmark')}
       title={t('bookmarks.editBookmark')}
       icon={<Star className="w-4 h-4 text-[var(--aether-warning-fg)] fill-current shrink-0" />}
@@ -705,10 +603,9 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="aether-input w-full px-3 py-1.5 text-caption"
             />
           </label>
-
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="aether-bm-folder-select" className="text-micro text-chrome-muted">
@@ -720,9 +617,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                   const next = !creatingFolder;
                   setCreatingFolder(next);
                   setNewFolderName('');
-                  if (next) {
-                    window.requestAnimationFrame(() => newFolderInputRef.current?.focus());
-                  }
+                  if (next) window.requestAnimationFrame(() => newFolderInputRef.current?.focus());
                 }}
                 className="inline-flex items-center gap-1 text-micro text-[var(--aether-tonal-teal)] hover:underline"
               >
@@ -730,12 +625,11 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                 {t('bookmarks.folderPlaceholder')}
               </button>
             </div>
-
             <select
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="aether-input w-full px-3 py-1.5 text-caption"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -743,7 +637,6 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                 </option>
               ))}
             </select>
-
             {creatingFolder && (
               <div className="flex items-center gap-1.5 pt-1">
                 <input
@@ -764,14 +657,14 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
                   aria-label={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1 text-caption"
                 />
                 <button
                   type="button"
                   aria-label={t('common.save')}
                   onClick={commitInlineFolder}
                   disabled={!newFolderName.trim()}
-                  className="p-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] disabled:opacity-40"
+                  className="aether-btn-primary p-1.5 rounded-ae-xl"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
@@ -782,7 +675,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     setCreatingFolder(false);
                     setNewFolderName('');
                   }}
-                  className="p-1.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                  className="aether-btn-secondary p-1.5 rounded-ae-xl"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -790,20 +683,16 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
             )}
           </div>
         </div>
-
         <div className="flex items-center justify-between gap-2 pt-1">
           <button
             type="button"
             onClick={onRemove}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-medium"
+            className="aether-btn-danger px-2.5 py-1.5 text-caption"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {t('bookmarks.deleteBookmark')}
           </button>
-          <button
-            type="submit"
-            className="px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
-          >
+          <button type="submit" className="aether-btn-primary px-3.5 py-1.5 text-caption">
             {t('common.save')}
           </button>
         </div>

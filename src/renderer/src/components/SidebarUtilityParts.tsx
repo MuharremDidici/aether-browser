@@ -201,7 +201,7 @@ export const SidebarFallback: React.FC<{ label?: string }> = ({ label = 'Loading
   >
     <div
       aria-hidden="true"
-      className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
+      className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin motion-reduce:animate-none"
     />
     <span className="sr-only">{label}</span>
   </div>

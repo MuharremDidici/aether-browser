@@ -3,16 +3,9 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
-  Bot,
   ChevronDown,
   Columns2,
-  Columns3,
-  Grid2x2,
-  LayoutGrid,
   Plus,
-  Rows2,
-  Rows3,
-  X,
 } from 'lucide-react';
 import type { SplitLayoutPreset, SplitPaneSlot, Tab, Workspace } from '@shared/types';
 import {
@@ -25,52 +18,19 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
-import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
-import {
-  AI_MAX_CONTEXT_TABS,
-  AI_PENDING_CONTEXT_TABS_KEY,
-  AI_PENDING_PROMPT_KEY,
-  AI_SUBMIT_PROMPT_EVENT,
-  type AiSubmitPromptDetail,
-} from './panels/ai/aiChatUtils';
+import { handoffAiPrompt } from '../utils/aiPromptHandoff';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
+import { AI_MAX_CONTEXT_TABS } from './panels/ai/aiChatUtils';
 import { buildReplacedPaneSlots, isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import type { AnchorRectLike } from './AnchoredPopover';
 import { SplitPanePickerPopover } from './chrome/split-view/SplitPanePickerPopover';
+import {
+  SPLIT_LAYOUT_PRESETS,
+  SplitViewRightControls,
+  getRequiredPaneCount,
+} from './chrome/split-view/SplitViewControls';
 import { getLocalizedWorkspaceName } from './TabItem';
-
-interface SplitLayoutMeta {
-  id: SplitLayoutPreset;
-  paneCount: number;
-  labelKey: string;
-  icon: React.ReactNode;
-}
-
-const SPLIT_LAYOUT_PRESETS: ReadonlyArray<SplitLayoutMeta> = [
-  { id: 'cols-2', paneCount: 2, labelKey: 'split.layoutCols2', icon: <Columns2 className="w-3 h-3" /> },
-  { id: 'rows-2', paneCount: 2, labelKey: 'split.layoutRows2', icon: <Rows2 className="w-3 h-3" /> },
-  { id: 'cols-3', paneCount: 3, labelKey: 'split.layoutCols3', icon: <Columns3 className="w-3 h-3" /> },
-  { id: 'rows-3', paneCount: 3, labelKey: 'split.layoutRows3', icon: <Rows3 className="w-3 h-3" /> },
-  { id: 'main-left-3', paneCount: 3, labelKey: 'split.layoutMainLeft3', icon: <LayoutGrid className="w-3 h-3" /> },
-  { id: 'main-top-3', paneCount: 3, labelKey: 'split.layoutMainTop3', icon: <LayoutGrid className="w-3 h-3" /> },
-  { id: 'grid-4', paneCount: 4, labelKey: 'split.layoutGrid4', icon: <Grid2x2 className="w-3 h-3" /> },
-];
-
-function getRequiredPaneCount(layout: SplitLayoutPreset): number {
-  switch (layout) {
-    case 'grid-4':
-      return 4;
-    case 'cols-3':
-    case 'rows-3':
-    case 'main-left-3':
-    case 'main-top-3':
-      return 3;
-    case 'cols-2':
-    case 'rows-2':
-    default:
-      return 2;
-  }
-}
 
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
@@ -202,8 +162,6 @@ export const SplitViewBar: React.FC = React.memo(() => {
         if (!triggerEl.closest('[inert]')) {
           triggerEl.focus();
         } else {
-          // AnchoredPopover releases background `inert` during its close cleanup;
-          // wait one microtask so focus returns to the now-interactive trigger.
           queueMicrotask(() => {
             if (triggerEl.isConnected && !triggerEl.closest('[inert]')) {
               triggerEl.focus();
@@ -248,6 +206,8 @@ export const SplitViewBar: React.FC = React.memo(() => {
   }));
 
   const handleSelectLayout = async (preset: SplitLayoutPreset) => {
+    const prevSlots = currentSlots.map((slot) => ({ ...slot }));
+    let didUpdatePanes = false;
     try {
       const needed = getRequiredPaneCount(preset);
       if (api.splitView.setPanes && resolvedPanes.length < needed) {
@@ -271,17 +231,22 @@ export const SplitViewBar: React.FC = React.memo(() => {
           });
         }
         await api.splitView.setPanes(nextPanes);
+        didUpdatePanes = true;
       }
       await api.splitView.setLayout?.(preset);
     } catch {
+      if (didUpdatePanes && api.splitView.setPanes) {
+        fireAndForgetIpc(api.splitView.setPanes(prevSlots), {
+          label: 'SplitViewBar.rollbackPanes',
+        });
+      }
       notifyActionFailed();
     }
   };
 
   const handleAddPane = async () => {
     if (resolvedPanes.length >= maxPanes) return;
-    const nextPreset: SplitLayoutPreset =
-      resolvedPanes.length === 2 ? 'cols-3' : 'grid-4';
+    const nextPreset: SplitLayoutPreset = resolvedPanes.length === 2 ? 'cols-3' : 'grid-4';
     await handleSelectLayout(nextPreset);
   };
 
@@ -304,9 +269,9 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   const handleActivatePane = async (index: number, tab?: Tab) => {
     try {
-      if (index === 0 || index === 1) {
-        await api.splitView.setActivePane(index === 0 ? 'left' : 'right');
-      }
+      await api.splitView.setActivePane(
+        index === 0 ? 'left' : index === 1 ? 'right' : index
+      );
       if (tab) {
         await api.tabs.activate(tab.id);
       }
@@ -344,12 +309,10 @@ export const SplitViewBar: React.FC = React.memo(() => {
         isPrivate: isSplitPrivate,
         activate: false,
       });
-      const nextSlots = buildReplacedPaneSlots(
-        currentSlots,
-        targetPaneIndex,
-        created.id,
-        [...tabs, created]
-      );
+      const nextSlots = buildReplacedPaneSlots(currentSlots, targetPaneIndex, created.id, [
+        ...tabs,
+        created,
+      ]);
       if (api.splitView.setPanes) {
         await api.splitView.setPanes(nextSlots);
       } else if (nextSlots.length === 2 && nextSlots[0]?.tabId && nextSlots[1]?.tabId) {
@@ -411,27 +374,15 @@ export const SplitViewBar: React.FC = React.memo(() => {
       extraPanes.length > 0
         ? `${basePrompt} ${t('split.alsoCompare', { items: extraPanes.join(', ') })}`
         : basePrompt;
-    setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
-    try {
-      sessionStorage.setItem(AI_PENDING_PROMPT_KEY, prompt);
-      if (contextTabIds.length > 0) {
-        sessionStorage.setItem(AI_PENDING_CONTEXT_TABS_KEY, JSON.stringify(contextTabIds));
-      } else {
-        sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-    setSidebarPanel('ai');
-    window.dispatchEvent(
-      new CustomEvent<AiSubmitPromptDetail>(AI_SUBMIT_PROMPT_EVENT, {
-        detail: {
-          prompt,
-          includeContext: contextTabIds.length > 0,
-          ...(contextTabIds.length > 0 ? { contextTabIds } : {}),
-        },
-      })
-    );
+    handoffAiPrompt({
+      prompt,
+      isPrivate: isSplitPrivate,
+      submit: true,
+      tabId: activeTab?.id ?? null,
+      includeContext: !isSplitPrivate && contextTabIds.length > 0,
+      contextTabIds,
+      setSidebarPanel,
+    });
   };
 
   const pickerCurrentPane = pickerPaneIndex !== null ? resolvedPanes[pickerPaneIndex] : undefined;
@@ -531,7 +482,12 @@ export const SplitViewBar: React.FC = React.memo(() => {
                 {resolvedPanes.length === 2 && idx === 1 && (
                   <button
                     type="button"
-                    onClick={() => api.splitView.swap()}
+                    onClick={() =>
+                      fireAndForgetIpc(api.splitView.swap(), {
+                        label: 'SplitViewBar.swap',
+                        notify: () => notifyActionFailed(),
+                      })
+                    }
                     aria-label={t('split.swap')}
                     title={t('split.swap')}
                     className={`btn-ghost w-6 h-6 min-w-6 min-h-6 text-chrome-secondary hover:text-chrome shrink-0 ${focusInsetClass}`}
@@ -630,102 +586,32 @@ export const SplitViewBar: React.FC = React.memo(() => {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {aiAllowed && (
-            <>
-              <button
-                type="button"
-                disabled={hasProtectedPane}
-                aria-disabled={hasProtectedPane}
-                aria-describedby={hasProtectedPane ? synthesizeDescId : undefined}
-                onClick={handleSynthesizeSplit}
-                title={
-                  hasProtectedPane
-                    ? t('split.synthesizeDisabledPrivate')
-                    : t('palette.aiSynthesizeSplit')
-                }
-                className={`inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold transition-opacity shrink-0 ${focusInsetClass} ${
-                  hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
-                }`}
-              >
-                <Bot className="w-3 h-3" />
-                <span className="hidden md:inline">{t('split.synthesize')}</span>
-              </button>
-              {hasProtectedPane && (
-                <span id={synthesizeDescId} className="sr-only">
-                  {t('split.synthesizeDisabledPrivate')}
-                </span>
-              )}
-            </>
-          )}
-
-          {/* Layout Preset Switcher (2/3/4 panes) */}
-          <div
-            role="group"
-            aria-label={t('split.cycleLayout')}
-            className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5 gap-0.5"
-          >
-            {availablePresets.map((preset) => {
-              const selected = currentLayout === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-label={t(preset.labelKey)}
-                  aria-pressed={selected}
-                  title={t(preset.labelKey)}
-                  onClick={() => void handleSelectLayout(preset.id)}
-                  className={`w-6 h-6 min-w-6 min-h-6 rounded-full inline-flex items-center justify-center transition-colors ${focusInsetClass} ${
-                    selected
-                      ? 'bg-accent-soft text-accent font-semibold'
-                      : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-                  }`}
-                >
-                  {preset.icon}
-                </button>
-              );
-            })}
-          </div>
-
-          <span className="hidden lg:inline text-micro text-chrome-muted me-0.5">
-            {t('split.ratio')}
-          </span>
-          <div
-            role="group"
-            aria-label={t('split.ratio')}
-            className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
-          >
-            {[0.35, 0.5, 0.65].map((r) => (
-              <button
-                key={r}
-                type="button"
-                aria-pressed={Math.abs(splitView.ratio - r) < 0.05}
-                onClick={() => api.splitView.setRatio(r)}
-                className={`min-h-6 min-w-6 px-1.5 sm:px-2 py-0.5 rounded-full text-micro tabular-nums transition-colors ${focusInsetClass} ${
-                  Math.abs(splitView.ratio - r) < 0.05
-                    ? 'bg-accent-soft text-accent font-semibold'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-                }`}
-              >
-                {Math.round(r * 100)}/{Math.round((1 - r) * 100)}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            aria-label={t('split.exit')}
-            title={t('split.exit')}
-            onClick={() => {
-              setPickerPaneIndex(null);
-              setQuery('');
-              void api.splitView.disable().catch(notifyActionFailed);
-            }}
-            className={`inline-flex items-center gap-1 min-w-6 min-h-6 px-2 py-1 rounded-full hover:bg-[var(--aether-danger-bg)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] transition-colors ${focusInsetClass}`}
-          >
-            <X className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline font-medium">{t('split.exit')}</span>
-          </button>
-        </div>
+        <SplitViewRightControls
+          aiAllowed={aiAllowed}
+          hasProtectedPane={hasProtectedPane}
+          synthesizeDescId={synthesizeDescId}
+          availablePresets={availablePresets}
+          currentLayout={currentLayout}
+          ratio={splitView.ratio}
+          focusInsetClass={focusInsetClass}
+          onSynthesize={handleSynthesizeSplit}
+          onSelectLayout={(preset) => void handleSelectLayout(preset)}
+          onSelectRatio={(r) =>
+            fireAndForgetIpc(api.splitView.setRatio(r), {
+              label: 'SplitViewBar.setRatio',
+              notify: () => notifyActionFailed(),
+            })
+          }
+          onExit={() => {
+            setPickerPaneIndex(null);
+            setQuery('');
+            fireAndForgetIpc(api.splitView.disable(), {
+              label: 'SplitViewBar.disable',
+              notify: () => notifyActionFailed(),
+            });
+          }}
+          t={t}
+        />
       </div>
 
       <SplitPanePickerPopover

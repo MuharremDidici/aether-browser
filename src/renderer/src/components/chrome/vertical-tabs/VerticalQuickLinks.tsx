@@ -9,6 +9,7 @@ import {
   isSafeChromeImageSrc,
   isSafeNavigationUrl,
 } from '../../../utils/format';
+import { SHARED_DIAL_COLORS } from '../../../utils/theme';
 import {
   DIAL_COLORS,
   QUICK_DIALS_KEY,
@@ -209,7 +210,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
         id: `d-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         title,
         url: safeUrl,
-        color: DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563eb',
+        color: DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? SHARED_DIAL_COLORS[0],
         badge: title.slice(0, 2).toUpperCase(),
         ...(safeFavicon ? { favicon: safeFavicon } : {}),
       };
@@ -249,7 +250,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             id: `d-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             title,
             url: normalized,
-            color: DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563eb',
+            color: DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? SHARED_DIAL_COLORS[0],
             badge: title.slice(0, 2).toUpperCase(),
           };
           commitDials([newDial, ...dials]);

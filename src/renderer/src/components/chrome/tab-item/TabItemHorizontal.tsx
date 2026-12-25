@@ -206,9 +206,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
       aria-selected={isActive}
       aria-label={title}
       onKeyDown={onTriggerKeyDown}
-      onClick={() => {
-        if (!isActive) onActivate(tab.id);
-      }}
+      onClick={() => onActivate(tab.id)}
       className={`flex items-center gap-1.5 min-w-0 h-full text-start cursor-pointer select-none rounded-ae-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
         tab.isPinned ? 'w-full justify-center' : 'flex-1'
       }`}

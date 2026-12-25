@@ -12,6 +12,7 @@ import {
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { Tab } from '@shared/types';
 import { useApi, useSettingsCore } from '../../../store/useBrowserStore';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { useI18n } from '../../../i18n';
 import { PrivateModeBadge } from '../PrivateModeBadge';
 
@@ -59,7 +60,11 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               type="button"
               disabled={!activeTab?.canGoBack}
               onClick={() => {
-                if (activeTabId) void api.tabs.goBack(activeTabId);
+                if (activeTabId) {
+                  fireAndForgetIpc(api.tabs.goBack(activeTabId), {
+                    label: 'VerticalNavButtons.goBack',
+                  });
+                }
               }}
               aria-label={t('toolbar.back')}
               title={t('toolbar.back')}
@@ -71,7 +76,11 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               type="button"
               disabled={!activeTab?.canGoForward}
               onClick={() => {
-                if (activeTabId) void api.tabs.goForward(activeTabId);
+                if (activeTabId) {
+                  fireAndForgetIpc(api.tabs.goForward(activeTabId), {
+                    label: 'VerticalNavButtons.goForward',
+                  });
+                }
               }}
               aria-label={t('toolbar.forward')}
               title={t('toolbar.forward')}
@@ -83,8 +92,16 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               type="button"
               onClick={(e) => {
                 if (!activeTabId) return;
-                if (activeTab?.isLoading) void api.tabs.stop(activeTabId);
-                else void api.tabs.reload(activeTabId, e.shiftKey || e.ctrlKey || e.metaKey);
+                if (activeTab?.isLoading) {
+                  fireAndForgetIpc(api.tabs.stop(activeTabId), {
+                    label: 'VerticalNavButtons.stop',
+                  });
+                } else {
+                  fireAndForgetIpc(
+                    api.tabs.reload(activeTabId, e.shiftKey || e.ctrlKey || e.metaKey),
+                    { label: 'VerticalNavButtons.reload' }
+                  );
+                }
               }}
               aria-label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
               title={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
@@ -145,7 +162,11 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-label={t('compact.autoHideSidebar')}
               aria-pressed={sidebarAutoHide}
               title={t('compact.autoHideSidebarDesc')}
-              onClick={() => void api.settings.update({ sidebarAutoHide: !sidebarAutoHide })}
+              onClick={() =>
+                fireAndForgetIpc(api.settings.update({ sidebarAutoHide: !sidebarAutoHide }), {
+                  label: 'VerticalNavButtons.toggleAutoHide',
+                })
+              }
               className={`btn-ghost w-7 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
                 sidebarAutoHide
                   ? 'bg-accent-soft text-accent'

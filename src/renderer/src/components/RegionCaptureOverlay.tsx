@@ -5,6 +5,8 @@ import { useActiveTab, useApi, useModalOverlayState, useOverlayActions, useToast
 import { useScreenshotState } from '../store/providers/OverlayProviders';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useLatestRef } from '../hooks/useLatestRef';
+import { useModalInert } from '../hooks/useModalInert';
 import { isInternalUrl } from '../utils/format';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
@@ -89,9 +91,8 @@ export const RegionCaptureOverlay: React.FC<{
   const toolbarRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const capturingRef = useRef(false);
-  const dragRef = useRef<DragState | null>(null);
+  const dragRef = useLatestRef<DragState | null>(drag);
   const dragCleanupRef = useRef<(() => void) | null>(null);
-  dragRef.current = drag;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -110,6 +111,7 @@ export const RegionCaptureOverlay: React.FC<{
       setRegionCaptureOpen(false);
     },
   });
+  useModalInert(regionCaptureOpen, dialogRef);
 
   const measureContentRect = useCallback((): RectLike | null => {
     const el = viewportRef?.current;
@@ -156,7 +158,8 @@ export const RegionCaptureOverlay: React.FC<{
     setBackdropRect(measureContentRect());
     let active = true;
 
-    if (activeTabId && activeTab && !isInternalUrl(activeTab.url)) {
+    const activeTabUrl = activeTab?.url ?? '';
+    if (activeTabId && activeTabUrl && !isInternalUrl(activeTabUrl)) {
       api.tabs
         .captureScreenshot(activeTabId, 'visible')
         .then((res) => {
@@ -176,7 +179,7 @@ export const RegionCaptureOverlay: React.FC<{
       active = false;
       window.removeEventListener('resize', onResize);
     };
-  }, [regionCaptureOpen, activeTabId, activeTab, api, measureContentRect]);
+  }, [regionCaptureOpen, activeTabId, activeTab?.url, api, measureContentRect]);
 
   const activeSelection = useMemo<SelectionBox | null>(() => {
     if (drag) {
@@ -308,6 +311,7 @@ export const RegionCaptureOverlay: React.FC<{
 
       const clip = computeRegionClip(targetRect, contentRect);
       const res = await api.screenshot.capture('region', clip);
+      if (!mountedRef.current) return;
       if (res && res.ok) {
         setLastScreenshot(res);
         if (action === 'copy') {
@@ -326,12 +330,15 @@ export const RegionCaptureOverlay: React.FC<{
             }
           } catch {
             if (res.savedPath && navigator.clipboard?.writeText) {
-              await navigator.clipboard
-                .writeText(res.savedPath)
-                .catch((err) => logIgnoredError('RegionCaptureOverlay.clipboardFallback', err));
-              copied = true;
+              try {
+                await navigator.clipboard.writeText(res.savedPath);
+                copied = true;
+              } catch (err) {
+                logIgnoredError('RegionCaptureOverlay.clipboardFallback', err);
+              }
             }
           }
+          if (!mountedRef.current) return;
           showToast(copied ? t('common.copied') : t('screenshot.savedToast'), copied ? 'success' : 'info');
         } else {
           setActivePopover('screenshot');
@@ -342,7 +349,9 @@ export const RegionCaptureOverlay: React.FC<{
         showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(t('common.actionFailed'), 'error');
+      }
     } finally {
       capturingRef.current = false;
       if (mountedRef.current) {
@@ -394,7 +403,7 @@ export const RegionCaptureOverlay: React.FC<{
       data-aether-cutout="true"
       data-cutout-interactive="true"
       onPointerDown={handlePointerDown}
-      className={`fixed inset-0 z-modal cursor-crosshair select-none overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+      className={`fixed inset-0 z-modal isolate cursor-crosshair select-none overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
         hidingForCapture ? 'opacity-0 pointer-events-none' : ''
       }`}
     >
@@ -521,7 +530,7 @@ export const RegionCaptureOverlay: React.FC<{
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-accent text-[var(--aether-accent-fg)] text-micro font-semibold hover:opacity-90 disabled:opacity-50"
           >
             {busyAction === 'copy' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -534,7 +543,7 @@ export const RegionCaptureOverlay: React.FC<{
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-chrome-bg border border-chrome hover:border-accent text-micro font-medium text-chrome disabled:opacity-50"
           >
             {busyAction === 'save' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}

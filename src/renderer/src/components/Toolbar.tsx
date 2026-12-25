@@ -1,8 +1,7 @@
-import React, { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useContext, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Camera,
-  ChevronsRight,
   Columns2,
   Download,
   GlobeLock,
@@ -25,8 +24,9 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { isSplitViewShowingForTab } from '../utils/splitView';
-import { getContrastTextColor, shouldReduceMotionForEco } from '../utils/theme';
+import { shouldReduceMotionForEco } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { ControlCenterPill } from './chrome/ControlCenterPill';
@@ -37,10 +37,17 @@ import {
   FocusTimerPill,
   NavButton,
   OverflowItem,
-  renderProfileAvatar,
   ToolbarExtensionStrip,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import {
+  MediaHubToolbarButton,
+  ToolbarLoadingBar,
+  ToolbarOverflowButton,
+  ToolbarProfileAvatarButton,
+  useMediaTabCount,
+  useResponsiveOverflowDismiss,
+} from './chrome/ToolbarShared';
 import { WindowControls } from './chrome/WindowControls';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
@@ -73,26 +80,14 @@ export const Toolbar: React.FC = React.memo(() => {
   const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
 
-  const mediaTabCount = useMemo(
-    () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
-    [tabs]
-  );
+  const mediaTabCount = useMediaTabCount(tabs);
 
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!overflowMenuOpen) return;
-    const onResize = () => {
-      if (window.innerWidth >= 960) {
-        setOverflowMenuOpen(false);
-      }
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [overflowMenuOpen]);
+  useResponsiveOverflowDismiss(overflowMenuOpen, 960, setOverflowMenuOpen);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
@@ -112,8 +107,6 @@ export const Toolbar: React.FC = React.memo(() => {
     onToggleMaximize: () => api.window.toggleMaximize(),
     disabled: !isVerticalLayout,
   });
-
-  const avatarBg = activeProfile?.avatarColor || '#2563eb';
 
   return (
     <div
@@ -142,29 +135,13 @@ export const Toolbar: React.FC = React.memo(() => {
         <FocusTimerPill />
 
         {/* Dynamic Media Hub: ONLY when mediaTabCount > 0 */}
-        {mediaTabCount > 0 && (
-          <span className="hidden min-[960px]:inline-flex items-center">
-            <button
-              type="button"
-              aria-label={t('media.title')}
-              aria-expanded={activePopover === 'media'}
-              title={t('media.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'media' ? 'none' : 'media')
-              }
-              className={`btn-ghost relative w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-                activePopover === 'media'
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                  : 'text-[var(--aether-tonal-teal)]'
-              }`}
-            >
-              <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-micro font-mono font-bold text-[var(--aether-tonal-on-teal)] flex items-center justify-center tabular-nums">
-                {mediaTabCount}
-              </span>
-            </button>
-          </span>
-        )}
+        <MediaHubToolbarButton
+          mediaTabCount={mediaTabCount}
+          label={t('media.title')}
+          activePopover={activePopover}
+          onToggle={() => setActivePopover(activePopover === 'media' ? 'none' : 'media')}
+          wrapperClassName="hidden min-[960px]:inline-flex items-center"
+        />
 
         {/* Aether Tunnel: ONLY when active or error */}
         {tunnelActive && (
@@ -177,21 +154,13 @@ export const Toolbar: React.FC = React.memo(() => {
         <DownloadsBadgeButton hideWhenIdle className="hidden min-[960px]:inline-flex" />
 
         {/* Responsive >> Overflow Menu below 960px */}
-        <span className="inline-flex min-[960px]:hidden items-center">
-          <button
-            ref={overflowBtnRef}
-            type="button"
-            aria-label={moreToolsLabel}
-            aria-expanded={overflowMenuOpen}
-            title={moreToolsLabel}
-            onClick={() => setOverflowMenuOpen((o) => !o)}
-            className={`btn-ghost w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-              overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
-            }`}
-          >
-            <ChevronsRight className="w-4 h-4 rtl:rotate-180" />
-          </button>
-        </span>
+        <ToolbarOverflowButton
+          buttonRef={overflowBtnRef}
+          label={moreToolsLabel}
+          open={overflowMenuOpen}
+          onToggle={() => setOverflowMenuOpen((o) => !o)}
+          wrapperClassName="inline-flex min-[960px]:hidden items-center"
+        />
 
         {/* Unified Control Center Pill */}
         <ControlCenterPill anchorSource="toolbar" size="md" labelBreakpoint="xl" />
@@ -208,32 +177,17 @@ export const Toolbar: React.FC = React.memo(() => {
 
         {/* Profile Switcher Avatar (only when multiple profiles exist) */}
         {hasMultipleProfiles && (
-          <button
-            ref={profileBtnRef}
-            type="button"
-            data-popover-trigger="profiles"
-            aria-label={t('profiles.title')}
-            aria-expanded={profileMenuOpen}
-            title={
-              activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
-            }
-            onClick={() => {
+          <ToolbarProfileAvatarButton
+            buttonRef={profileBtnRef}
+            activeProfile={activeProfile}
+            label={t('profiles.title')}
+            open={profileMenuOpen}
+            onToggle={() => {
               setOverflowMenuOpen(false);
               setActivePopover('none');
               setProfileMenuOpen((v) => !v);
             }}
-            className={`app-no-drag w-7 h-7 rounded-full border border-chrome flex items-center justify-center text-micro font-semibold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
-              profileMenuOpen
-                ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
-                : 'hover:border-chrome-strong'
-            }`}
-            style={{
-              backgroundColor: avatarBg,
-              color: getContrastTextColor(avatarBg),
-            }}
-          >
-            {renderProfileAvatar(activeProfile)}
-          </button>
+          />
         )}
 
         {/* Main Browser Menu */}
@@ -260,7 +214,7 @@ export const Toolbar: React.FC = React.memo(() => {
         onClose={() => setOverflowMenuOpen(false)}
         anchorRef={overflowBtnRef}
         align="end"
-        widthClassName="w-64 max-w-[calc(100vw-16px)]"
+        size="sm"
         ariaLabel={moreToolsLabel}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
@@ -322,9 +276,11 @@ export const Toolbar: React.FC = React.memo(() => {
             onClick={() => {
               setOverflowMenuOpen(false);
               if (splitViewShowing) {
-                void api.splitView.disable();
+                fireAndForgetIpc(api.splitView.disable(), { label: 'Toolbar.splitDisable' });
               } else {
-                void api.splitView.enable(activeTab?.id);
+                fireAndForgetIpc(api.splitView.enable(activeTab?.id), {
+                  label: 'Toolbar.splitEnable',
+                });
               }
             }}
           />
@@ -350,11 +306,7 @@ export const Toolbar: React.FC = React.memo(() => {
       )}
 
       {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}
-      {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden">
-          <div className="h-full bg-accent rounded-full aether-loading-bar" />
-        </div>
-      )}
+      <ToolbarLoadingBar isLoading={activeTab?.isLoading} />
     </div>
   );
 });

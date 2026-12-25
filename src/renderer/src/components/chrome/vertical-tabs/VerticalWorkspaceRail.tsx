@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import type { Workspace } from '@shared/types';
 import { useApi } from '../../../store/useBrowserStore';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { useI18n } from '../../../i18n';
 import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
 import { getLocalizedWorkspaceName } from '../../TabItem';
@@ -67,7 +68,11 @@ export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React
               aria-label={wsLabel}
               aria-pressed={isSelectedWs}
               onClick={() => {
-                if (!isSelectedWs) void api.workspaces.switch(ws.id);
+                if (!isSelectedWs) {
+                  fireAndForgetIpc(api.workspaces.switch(ws.id), {
+                    label: 'VerticalWorkspaceRail.switchWorkspace',
+                  });
+                }
               }}
               onMouseEnter={() => setHoveredWsId(ws.id)}
               onMouseLeave={() => setHoveredWsId((prev) => (prev === ws.id ? null : prev))}

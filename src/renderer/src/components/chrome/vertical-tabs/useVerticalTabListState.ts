@@ -10,6 +10,8 @@ import {
   useTabIslands,
 } from '../../../store/tabIslands';
 import { useApi } from '../../../store/useBrowserStore';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
+import { getSplitPaneTabIds } from '../../../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
 import { pruneTabSelection } from '../../TabItem';
 import { buildVerticalUnpinnedEntries, computeVisibleUnpinnedIds } from './types';
@@ -144,8 +146,9 @@ export function useVerticalTabListState({
   );
   const pairedSplitTabs = useMemo<PairedSplitTabs | null>(() => {
     if (!splitView?.enabled || verticalTabsCollapsed) return null;
-    const leftTab = tabs.find((x) => x.id === splitView.leftTabId);
-    const rightTab = tabs.find((x) => x.id === splitView.rightTabId);
+    const paneIds = getSplitPaneTabIds(splitView);
+    const leftTab = tabs.find((x) => x.id === (paneIds[0] ?? splitView.leftTabId));
+    const rightTab = tabs.find((x) => x.id === (paneIds[1] ?? splitView.rightTabId));
     if (
       !leftTab ||
       !rightTab ||
@@ -156,11 +159,12 @@ export function useVerticalTabListState({
     }
     const q = filter.trim().toLowerCase();
     if (q) {
-      const matches =
-        leftTab.title.toLowerCase().includes(q) ||
-        leftTab.url.toLowerCase().includes(q) ||
-        rightTab.title.toLowerCase().includes(q) ||
-        rightTab.url.toLowerCase().includes(q);
+      const matches = paneIds.some((id) => {
+        const pt = tabs.find((x) => x.id === id);
+        return Boolean(
+          pt && (pt.title.toLowerCase().includes(q) || pt.url.toLowerCase().includes(q))
+        );
+      });
       if (!matches) return null;
     }
     return { leftTab, rightTab };
@@ -199,12 +203,18 @@ export function useVerticalTabListState({
     [essentialsTabs, pinnedTabs]
   );
   const groupMap = useMemo(() => {
+    const visibleWorkspaceIds = new Set<string>([activeWorkspaceId]);
+    if (isUnifiedStrip) {
+      for (const tab of baseStripTabs) {
+        if (tab.workspaceId) visibleWorkspaceIds.add(tab.workspaceId);
+      }
+    }
     const map = new Map<string, TabGroup>();
     for (const g of tabGroups) {
-      if (g.workspaceId === activeWorkspaceId) map.set(g.id, g);
+      if (visibleWorkspaceIds.has(g.workspaceId)) map.set(g.id, g);
     }
     return map;
-  }, [tabGroups, activeWorkspaceId]);
+  }, [tabGroups, activeWorkspaceId, isUnifiedStrip, baseStripTabs]);
 
   const verticalUnpinnedEntries = useMemo(
     () =>
@@ -279,7 +289,11 @@ export function useVerticalTabListState({
       if (idx === -1) return;
       const next =
         workspaces[(idx + (e.deltaY > 0 ? 1 : -1) + workspaces.length) % workspaces.length];
-      if (next && next.id !== activeWorkspaceId) void api.workspaces.switch(next.id);
+      if (next && next.id !== activeWorkspaceId) {
+        fireAndForgetIpc(api.workspaces.switch(next.id), {
+          label: 'useVerticalTabListState.cycleWorkspace',
+        });
+      }
     },
     [workspaces, activeWorkspaceId, api]
   );

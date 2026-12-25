@@ -363,7 +363,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               }`}
             >
               {translateStatus === 'translating' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
               ) : (
                 <Languages className="w-3.5 h-3.5" />
               )}

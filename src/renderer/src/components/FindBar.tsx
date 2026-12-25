@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { isSplitViewShowingForTab } from '../utils/splitView';
 import { useActiveTab, useApi, useFindBarState, useFindResult, useTabsList } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
 const FIND_MARK_ATTR = 'data-aether-find-mark';
@@ -51,7 +52,7 @@ function ensureCssHighlightStyles(): void {
   const style = document.createElement('style');
   style.id = FIND_HIGHLIGHT_STYLE_ID;
   style.textContent = [
-    `::highlight(${FIND_HIGHLIGHT_KEY}) { background-color: rgba(250, 204, 21, 0.35); color: inherit; }`,
+    `::highlight(${FIND_HIGHLIGHT_KEY}) { background-color: var(--aether-warning-bg); color: inherit; }`,
     `::highlight(${FIND_ACTIVE_HIGHLIGHT_KEY}) { background-color: var(--aether-accent); color: var(--aether-accent-fg); }`,
   ].join('\n');
   document.head?.appendChild(style);
@@ -167,7 +168,7 @@ function applyActiveMatchStyle(matches: InternalMatch[], activeIdx: number): voi
       el.style.borderRadius = '2px';
       el.scrollIntoView({ block: 'center', behavior: scrollBehavior });
     } else {
-      el.style.backgroundColor = 'rgba(250, 204, 21, 0.35)';
+      el.style.backgroundColor = 'var(--aether-warning-bg)';
       el.style.color = 'inherit';
       el.style.borderRadius = '2px';
     }
@@ -379,11 +380,20 @@ export const FindBar: React.FC = () => {
   const searchSeqRef = useRef(0);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const prevTabIdRef = useRef<string | null>(activeTabId);
   const inputRef = useRef<HTMLInputElement>(null);
   const isInternal = Boolean(
     !activeTab || activeTab.url.startsWith('aether://') || activeTab.url === 'about:blank'
   );
   const isSplitShowing = isSplitViewShowingForTab(splitView, activeTabId);
+
+  useEffect(() => {
+    const prevTabId = prevTabIdRef.current;
+    if (prevTabId && prevTabId !== activeTabId) {
+      fireAndForgetIpc(api.tabs.stopFind(prevTabId), { label: 'FindBar.stopFindTabSwitch' });
+    }
+    prevTabIdRef.current = activeTabId;
+  }, [api, activeTabId]);
 
   useEffect(() => {
     if (findBarOpen) {
@@ -397,6 +407,9 @@ export const FindBar: React.FC = () => {
     } else {
       if (wasOpenRef.current) {
         wasOpenRef.current = false;
+        if (activeTabId) {
+          fireAndForgetIpc(api.tabs.stopFind(activeTabId), { label: 'FindBar.stopFindExternalClose' });
+        }
         const prev = previousFocusRef.current;
         previousFocusRef.current = null;
         if (prev && prev.isConnected) {
@@ -408,7 +421,7 @@ export const FindBar: React.FC = () => {
       setInternalState({ active: 0, total: 0 });
       setIsSearching(false);
     }
-  }, [findBarOpen]);
+  }, [api, activeTabId, findBarOpen]);
 
   useEffect(() => {
     if (findResult && findResult.tabId === activeTabId) {

@@ -63,6 +63,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
     <div
       id="aether-palette-listbox"
       role="listbox"
+      aria-label={t('palette.resultsAria')}
       className="max-h-96 overflow-y-auto p-1.5 space-y-0.5 scroll-pb-2.5"
     >
       {actions.length === 0 ? (
@@ -132,8 +133,8 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
           <kbd className="aether-kbd">↑↓</kbd>
         </span>
         <span className="inline-flex items-center gap-1">
-          <kbd className="aether-kbd">Tab</kbd>
-          <span>{t('palette.footerCycleFilter')}</span>
+          <kbd className="aether-kbd">Enter</kbd>
+          <span>{t('common.open')}</span>
         </span>
       </div>
       <span className="inline-flex items-center gap-1">

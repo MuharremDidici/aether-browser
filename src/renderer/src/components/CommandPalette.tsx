@@ -28,6 +28,7 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalInert } from '../hooks/useModalInert';
 import {
   isInternalUrl,
   fuzzyMatch,
@@ -36,7 +37,7 @@ import { isSplitViewShowingForTab } from '../utils/splitView';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
-import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
+import { handoffAiPrompt } from '../utils/aiPromptHandoff';
 import { buildStaticPaletteActions } from './command-palette/buildActions';
 import { PaletteResults } from './command-palette/PaletteResults';
 import {
@@ -88,6 +89,7 @@ export const CommandPalette: React.FC = () => {
     initialFocusRef: inputRef,
     onEscape: () => setCommandPaletteOpen(false),
   });
+  useModalInert(commandPaletteOpen, dialogRef);
 
   const isPrivateContext = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
   const isStrictContext = Boolean(activeWorkspace?.strictIsolation || isPrivateContext);
@@ -109,11 +111,19 @@ export const CommandPalette: React.FC = () => {
       setHistoryItems([]);
       return;
     }
+    let active = true;
     const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
     api.history
       .query('', 25, wsFilter)
-      .then(setHistoryItems)
-      .catch(() => setHistoryItems([]));
+      .then((items) => {
+        if (active) setHistoryItems(items);
+      })
+      .catch(() => {
+        if (active) setHistoryItems([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [commandPaletteOpen, api, isPrivateContext, activeWorkspace?.strictIsolation, activeWorkspaceId]);
 
   const effectiveTheme = settings.themeScheduleEnabled
@@ -430,8 +440,15 @@ export const CommandPalette: React.FC = () => {
         kind: 'ai',
         icon: <Bot className="w-4 h-4 text-accent" />,
         run: () => {
-          setPrivatePendingAiPrompt(trimmed, activeTab?.id ?? null);
-          setSidebarPanel('ai');
+          handoffAiPrompt({
+            prompt: trimmed,
+            isPrivate: isPrivateContext,
+            submit: true,
+            tabId: activeTab?.id ?? null,
+            includeContext: Boolean(activeTab && !isPrivateContext && !isInternalUrl(activeTab.url)),
+            setSidebarPanel,
+            setCommandPaletteOpen,
+          });
         },
       };
       return [askAction, ...scoreItems(aiBase).sort((a, b) => b.score - a.score).map((x) => x.item)].slice(0, 14);
@@ -485,9 +502,11 @@ export const CommandPalette: React.FC = () => {
     effectiveFilter,
     activeTabId,
     activeTab?.id,
+    isPrivateContext,
     aiEnabled,
     settings.defaultSearchEngineId,
     setSidebarPanel,
+    setCommandPaletteOpen,
     api,
     t,
   ]);

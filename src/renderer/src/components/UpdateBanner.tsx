@@ -291,7 +291,7 @@ export const UpdateBanner: React.FC = () => {
               onClick={() => void handleRetryCheck()}
               className="aether-btn-primary px-3.5 py-1.5 rounded-ae-xl text-caption"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               {t('error.retry')}
             </button>
           </div>
