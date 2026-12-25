@@ -47,6 +47,9 @@ export {
 const LANG_STORAGE_KEY = 'aether.language';
 
 function getSavedLang(): LanguageCode {
+  if (typeof localStorage === 'undefined') {
+    return detectBrowserLanguage();
+  }
   try {
     const stored = localStorage.getItem(LANG_STORAGE_KEY);
     if (stored) return normalizeLang(stored);
@@ -90,10 +93,12 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (settingsDispatch?.langRef) {
         settingsDispatch.langRef.current = normalized;
       }
-      try {
-        localStorage.setItem(LANG_STORAGE_KEY, normalized);
-      } catch (err) {
-        logIgnoredError('i18n.persistSavedLang', err);
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, normalized);
+        } catch (err) {
+          logIgnoredError('i18n.persistSavedLang', err);
+        }
       }
       if (getCachedLocale(normalized)) {
         setLangState(normalized);
@@ -164,10 +169,12 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (settingsDispatch?.langRef) {
         settingsDispatch.langRef.current = code;
       }
-      try {
-        localStorage.setItem(LANG_STORAGE_KEY, code);
-      } catch (err) {
-        logIgnoredError('i18n.persistSavedLang', err);
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, code);
+        } catch (err) {
+          logIgnoredError('i18n.persistSavedLang', err);
+        }
       }
       if (!getCachedLocale(code)) {
         try {
@@ -192,10 +199,12 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
           settingsDispatch.langRef.current = prevLang;
         }
         setLangState(prevLang);
-        try {
-          localStorage.setItem(LANG_STORAGE_KEY, prevLang);
-        } catch {
-          // ignore
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(LANG_STORAGE_KEY, prevLang);
+          } catch {
+            // ignore
+          }
         }
         telemetryDispatch?.showToast(
           translateCached(prevLang, 'common.actionFailed'),

@@ -38,6 +38,7 @@ export default {
           'indigo-hover': 'var(--aether-tonal-indigo-hover)',
           'on-indigo': 'var(--aether-tonal-on-indigo)',
           teal: 'var(--aether-tonal-teal)',
+          'on-teal': 'var(--aether-tonal-on-teal)',
           'teal-soft': 'var(--aether-tonal-teal-soft)',
           'on-teal-soft': 'var(--aether-tonal-on-teal-soft)',
         },
@@ -50,6 +51,7 @@ export default {
           'warning-border': 'var(--aether-warning-border)',
           'success-fg': 'rgb(var(--aether-status-success-fg-rgb) / <alpha-value>)',
           'success-bg': 'var(--aether-success-bg)',
+          // Reserved for symmetric status.*-border scale (currently raw var() asserted in tests/tunnel-security-and-ui.test.ts)
           'success-border': 'var(--aether-success-border)',
           'info-fg': 'rgb(var(--aether-status-info-fg-rgb) / <alpha-value>)',
           'info-bg': 'var(--aether-info-bg)',
@@ -63,8 +65,6 @@ export default {
         accent: {
           DEFAULT: 'rgb(var(--aether-accent-text-rgb) / <alpha-value>)',
           fg: 'var(--aether-accent-fg)',
-          hover: 'var(--aether-accent-hover)',
-          text: 'rgb(var(--aether-accent-text-rgb) / <alpha-value>)',
         },
       },
       borderColor: {
@@ -111,7 +111,6 @@ export default {
       },
       transitionTimingFunction: {
         'ae-out': `var(--aether-ease-out, ${tokens.motion.easeOut})`,
-        'ae-snappy': `var(--aether-ease-snappy, ${tokens.motion.easeSnappy})`,
       },
       zIndex: {
         chromeOverlay: `var(--z-chrome-overlay, ${tokens.zIndex.chromeOverlay})`,
