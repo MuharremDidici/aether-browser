@@ -893,3 +893,59 @@ test("SYNC-02 & SYNC-06: nosniff on GET /checkpoint, 405 methods, JSON delta cap
   assert.equal(getCkpt.status, 200);
   assert.equal(getCkpt.headers.get("X-Content-Type-Options"), "nosniff");
 });
+
+test("SYNC-09: broadcast send-tab rows older than 7 days are pruned while fresh broadcasts survive consume=true", async () => {
+  const env = makeEnv();
+  const ns = "ns_bcast_ttl_01";
+  const headers = { Authorization: "Bearer tok-bcast", "Content-Type": "application/json" };
+
+  for (const id of ["old-bcast", "fresh-bcast"]) {
+    const r = await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/send-tab`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ id, encryptedPayloadB64: id }),
+      }),
+      env,
+    );
+    assert.equal(r.status, 201);
+  }
+
+  const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  env.SYNC_DB.db
+    .prepare("UPDATE send_tab_inbox SET created_at_ms = ? WHERE namespace_id = ? AND item_id = ?")
+    .run(eightDaysAgo, ns, "old-bcast");
+
+  const r1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-a&consume=true`, {
+      method: "GET",
+      headers: { Authorization: "Bearer tok-bcast" },
+    }),
+    env,
+  );
+  assert.equal(r1.status, 200);
+  assert.deepEqual(
+    (await r1.json()).items.map((i) => i.id),
+    ["fresh-bcast"],
+  );
+
+  // Confirm expired broadcast was pruned from D1 while fresh broadcast survived consume=true.
+  const remaining = env.SYNC_DB.db
+    .prepare("SELECT item_id FROM send_tab_inbox WHERE namespace_id = ? ORDER BY seq ASC")
+    .all(ns)
+    .map((row) => row.item_id);
+  assert.deepEqual(remaining, ["fresh-bcast"]);
+
+  // Second device still receives the fresh broadcast.
+  const r2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-b&consume=true`, {
+      method: "GET",
+      headers: { Authorization: "Bearer tok-bcast" },
+    }),
+    env,
+  );
+  assert.deepEqual(
+    (await r2.json()).items.map((i) => i.id),
+    ["fresh-bcast"],
+  );
+});

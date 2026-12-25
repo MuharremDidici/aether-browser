@@ -99,6 +99,7 @@ static TEMP_CERT_BYPASSES: LazyLock<Mutex<BoundedCertBypassSet>> =
     LazyLock::new(|| Mutex::new(BoundedCertBypassSet::default()));
 static TAB_CERT_SCOPES: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAST_SWEPT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn normalize_cert_scope(scope: &str) -> String {
     let trimmed = scope.trim();
@@ -215,6 +216,29 @@ fn prune_expired_and_epoch_at(now: Instant) -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_clear_on_attach(initial_epoch: u64) -> bool {
+    initial_epoch > 0
+}
+
+pub(crate) fn sweep_expired_cert_bypass_epoch_at(now: Instant) -> Option<u64> {
+    let mut guard = TEMP_CERT_BYPASSES.lock().ok()?;
+    let expired_any = guard.prune_expired(now);
+    let epoch = guard.clear_epoch;
+    if !expired_any {
+        return None;
+    }
+    let prev = LAST_SWEPT_EPOCH.swap(epoch, Ordering::AcqRel);
+    (epoch != prev).then_some(epoch)
+}
+
+/// Prunes expired temporary TLS certificate bypasses and returns `Some(new_epoch)` only when
+/// at least one entry expired and advanced the clear epoch since the previous sweep.
+#[allow(dead_code)]
+pub fn sweep_expired_cert_bypass_epoch() -> Option<u64> {
+    sweep_expired_cert_bypass_epoch_at(Instant::now())
+}
+
 /// Checks whether a temporary TLS certificate bypass is active for `(scope, raw_url, cert_fingerprint)`.
 #[allow(dead_code)]
 pub fn is_temp_cert_bypass_allowed_scoped(
@@ -267,6 +291,12 @@ pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(w
 
 #[cfg(not(target_os = "windows"))]
 pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(_webview: &W) {}
+
+/// Clears WebView2's cached `ALWAYS_ALLOW` server certificate error actions on a `TabWebView`.
+#[allow(dead_code)]
+pub fn clear_server_cert_error_actions_on_webview(wv: &crate::browser::TabWebView) {
+    clear_server_certificate_error_actions(wv);
+}
 
 /// Validates that a CDP `Security.visibleSecurityStateChanged` event matches the WebView's
 /// current HTTPS `sender.Source()` origin and is not stale relative to `current_top_url`.
@@ -446,6 +476,9 @@ pub(super) unsafe fn attach_certificate_handlers(
 
     if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
         let initial_epoch = prune_expired_and_epoch_at(Instant::now());
+        if should_clear_on_attach(initial_epoch) {
+            let _ = core14.ClearServerCertificateErrorActions(None);
+        }
         let local_clear_epoch = Arc::new(AtomicU64::new(initial_epoch));
         let earliest_allowed_expiry: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
 
@@ -953,5 +986,47 @@ mod tests {
             should_accept_cdp_security_event("http://a.example/page", "https://a.example/page"),
             None
         );
+    }
+
+    #[test]
+    fn closed_tab_expiry_clears_on_attach_and_live_sweep_bumps_epoch_once() {
+        let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all_temp_cert_bypasses();
+        let fp = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let t0 = Instant::now();
+
+        assert!(allow_temp_cert_bypass_scoped_at(
+            "default",
+            "https://closed-tab.example.test/",
+            fp,
+            t0
+        ));
+        assert!(sweep_expired_cert_bypass_epoch_at(t0 + Duration::from_secs(10)).is_none());
+
+        // Live expiry bumps sweep epoch exactly once.
+        let swept_epoch = sweep_expired_cert_bypass_epoch_at(
+            t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1),
+        )
+        .expect("live sweep must report bumped epoch when entry expires");
+        assert!(swept_epoch > 0);
+        assert!(should_clear_on_attach(swept_epoch));
+        assert!(sweep_expired_cert_bypass_epoch_at(
+            t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(2)
+        )
+        .is_none());
+
+        // Closed-tab expiry pruned on next attach triggers immediate clear (initial_epoch > 0).
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(allow_temp_cert_bypass_scoped_at(
+            "default",
+            "https://closed-tab-2.example.test/",
+            fp,
+            t1
+        ));
+        let attach_epoch = prune_expired_and_epoch_at(t1 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
+        assert!(attach_epoch > swept_epoch);
+        assert!(should_clear_on_attach(attach_epoch));
+
+        clear_all_temp_cert_bypasses();
     }
 }

@@ -310,21 +310,26 @@ pub(crate) fn complete_pairing_initiator_core(
         }
         return Ok(true);
     }
-    let Some(hello_msg) = fetched
+    let mut matched_bundle_b64: Option<String> = None;
+    for hello_msg in fetched
         .messages
         .iter()
-        .find(|m| m.sender_role == "joiner_hello")
-    else {
+        .filter(|m| m.sender_role == "joiner_hello")
+    {
+        if let Ok(bundle_b64) = complete_initiator_bundle(
+            &bundle,
+            &sk_a,
+            &hello_msg.payload_b64,
+            &pairing_secret,
+            &room_id,
+        ) {
+            matched_bundle_b64 = Some(bundle_b64);
+            break;
+        }
+    }
+    let Some(init_bundle_b64) = matched_bundle_b64 else {
         return Ok(false);
     };
-
-    let init_bundle_b64 = complete_initiator_bundle(
-        &bundle,
-        &sk_a,
-        &hello_msg.payload_b64,
-        &pairing_secret,
-        &room_id,
-    )?;
     client.pair_post_msg(&room_id, &room_token, "initiator_bundle", &init_bundle_b64)?;
 
     let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1177,19 +1182,19 @@ impl BrowserEngine {
                 Some(IpcReply::Deferred)
             }
             "sync:join-pairing" => {
-                let raw_code = msg
-                    .args
-                    .first()
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| {
+                let raw_code = aether_vault::Zeroizing::new(
+                    msg.args
+                        .first()
+                        .and_then(|v| {
+                            v.as_str().or_else(|| {
                                 v.get("pairingSecret")
                                     .or_else(|| v.get("code"))
                                     .and_then(|c| c.as_str())
                             })
-                    })
-                    .unwrap_or("")
-                    .to_string();
+                        })
+                        .unwrap_or("")
+                        .to_string(),
+                );
                 let obj = msg.args.first().and_then(|v| v.as_object());
                 let room_id_override = obj
                     .and_then(|o| o.get("roomId").and_then(|v| v.as_str()))

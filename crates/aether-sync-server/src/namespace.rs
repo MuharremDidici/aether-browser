@@ -59,46 +59,51 @@ pub(super) async fn handle_push_delta(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let mut meta = match state.authorize_ns(ns, &bearer, true) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut meta = st.authorize_ns(&ns_owned, &bearer, true)?;
 
-    let now = state.now_ms();
-    meta.head_seq = meta.head_seq.saturating_add(1);
-    let seq = meta.head_seq;
-    let sha256_hex = hex_encode(&Sha256::digest(&delta_bytes));
+        let now = st.now_ms();
+        meta.head_seq = meta.head_seq.saturating_add(1);
+        let seq = meta.head_seq;
+        let sha256_hex = hex_encode(&Sha256::digest(&delta_bytes));
 
-    if let Err(err) = write_bytes_atomic_sync(&state.ns_delta_path(ns, seq), &delta_bytes) {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("failed to persist delta: {err}"),
-        );
-    }
+        if let Err(err) = write_bytes_atomic_sync(&st.ns_delta_path(&ns_owned, seq), &delta_bytes) {
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("failed to persist delta: {err}"),
+            ));
+        }
 
-    meta.deltas.insert(
-        seq,
-        DeltaMeta {
+        meta.deltas.insert(
             seq,
-            sha256: sha256_hex.clone(),
-            bytes: delta_bytes.len(),
-            created_at_ms: now,
-        },
-    );
-    if let Err(resp) = state.save_ns_meta(ns, &meta) {
-        return resp;
-    }
+            DeltaMeta {
+                seq,
+                sha256: sha256_hex.clone(),
+                bytes: delta_bytes.len(),
+                created_at_ms: now,
+            },
+        );
+        st.save_ns_meta(&ns_owned, &meta)?;
 
-    json_resp(
-        StatusCode::CREATED,
-        serde_json::json!({
-            "namespaceId": ns,
-            "seq": seq,
-            "bytes": delta_bytes.len(),
-            "sha256": sha256_hex,
-            "createdAtMs": now,
-        }),
-    )
+        Ok(json_resp(
+            StatusCode::CREATED,
+            serde_json::json!({
+                "namespaceId": ns_owned,
+                "seq": seq,
+                "bytes": delta_bytes.len(),
+                "sha256": sha256_hex,
+                "createdAtMs": now,
+            }),
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
+    }
 }
 
 pub(super) async fn handle_pull_deltas(
@@ -125,37 +130,44 @@ pub(super) async fn handle_pull_deltas(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let meta = match state.authorize_ns(ns, &bearer, false) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let meta = st.authorize_ns(&ns_owned, &bearer, false)?;
 
-    let mut deltas_out = Vec::new();
-    for (&seq, dmeta) in meta.deltas.range((since_seq.saturating_add(1))..) {
-        if deltas_out.len() >= limit {
-            break;
+        let mut deltas_out = Vec::new();
+        for (&seq, dmeta) in meta.deltas.range((since_seq.saturating_add(1))..) {
+            if deltas_out.len() >= limit {
+                break;
+            }
+            if let Ok(bytes) = fs::read(st.ns_delta_path(&ns_owned, seq)) {
+                deltas_out.push(serde_json::json!({
+                    "seq": dmeta.seq,
+                    "bytes": dmeta.bytes,
+                    "sha256": dmeta.sha256,
+                    "createdAtMs": dmeta.created_at_ms,
+                    "payloadB64": B64.encode(bytes),
+                }));
+            }
         }
-        if let Ok(bytes) = fs::read(state.ns_delta_path(ns, seq)) {
-            deltas_out.push(serde_json::json!({
-                "seq": dmeta.seq,
-                "bytes": dmeta.bytes,
-                "sha256": dmeta.sha256,
-                "createdAtMs": dmeta.created_at_ms,
-                "payloadB64": B64.encode(bytes),
-            }));
-        }
+
+        Ok(json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "namespaceId": ns_owned,
+                "sinceSeq": since_seq,
+                "headSeq": meta.head_seq,
+                "compactedBeforeSeq": meta.compacted_before_seq,
+                "deltas": deltas_out,
+            }),
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
     }
-
-    json_resp(
-        StatusCode::OK,
-        serde_json::json!({
-            "namespaceId": ns,
-            "sinceSeq": since_seq,
-            "headSeq": meta.head_seq,
-            "compactedBeforeSeq": meta.compacted_before_seq,
-            "deltas": deltas_out,
-        }),
-    )
 }
 
 pub(super) async fn handle_get_checkpoint(
@@ -170,33 +182,40 @@ pub(super) async fn handle_get_checkpoint(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let meta = match state.authorize_ns(ns, &bearer, false) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let meta = st.authorize_ns(&ns_owned, &bearer, false)?;
 
-    let Some(etag) = meta.checkpoint_etag else {
-        return json_error(StatusCode::NOT_FOUND, "checkpoint not found");
-    };
-    let Ok(bytes) = fs::read(state.ns_checkpoint_path(ns)) else {
-        return json_error(StatusCode::NOT_FOUND, "checkpoint not found");
-    };
+        let Some(etag) = meta.checkpoint_etag else {
+            return Err(json_error(StatusCode::NOT_FOUND, "checkpoint not found"));
+        };
+        let Ok(bytes) = fs::read(st.ns_checkpoint_path(&ns_owned)) else {
+            return Err(json_error(StatusCode::NOT_FOUND, "checkpoint not found"));
+        };
 
-    HttpResponse {
-        status: StatusCode::OK,
-        headers: vec![
-            (
-                "Content-Type".to_string(),
-                "application/octet-stream".to_string(),
-            ),
-            ("ETag".to_string(), etag),
-            (
-                "X-Checkpoint-Seq".to_string(),
-                meta.compacted_before_seq.to_string(),
-            ),
-            ("Cache-Control".to_string(), "no-store".to_string()),
-        ],
-        body: bytes,
+        Ok(HttpResponse {
+            status: StatusCode::OK,
+            headers: vec![
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+                ("ETag".to_string(), etag),
+                (
+                    "X-Checkpoint-Seq".to_string(),
+                    meta.compacted_before_seq.to_string(),
+                ),
+                ("Cache-Control".to_string(), "no-store".to_string()),
+            ],
+            body: bytes,
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
     }
 }
 
@@ -255,62 +274,65 @@ pub(super) async fn handle_put_checkpoint(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let mut meta = match state.authorize_ns(ns, &bearer, true) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut meta = st.authorize_ns(&ns_owned, &bearer, true)?;
 
-    if let Err(resp) = check_checkpoint_if_match(&req.headers, meta.checkpoint_etag.as_deref()) {
-        return resp;
-    }
+        check_checkpoint_if_match(&req.headers, meta.checkpoint_etag.as_deref())?;
 
-    let through_seq = req
-        .headers
-        .get("x-compacted-through-seq")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| req.query.get("through_seq").map(String::as_str))
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(meta.head_seq)
-        .min(meta.head_seq)
-        .max(meta.compacted_before_seq);
+        let through_seq = req
+            .headers
+            .get("x-compacted-through-seq")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| req.query.get("through_seq").map(String::as_str))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(meta.head_seq)
+            .min(meta.head_seq)
+            .max(meta.compacted_before_seq);
 
-    let now = state.now_ms();
-    let digest_hex = hex_encode(&Sha256::digest(&req.body));
-    let next_etag = format!("\"ckpt-{through_seq}-{now}-{}\"", &digest_hex[..16]);
+        let now = st.now_ms();
+        let digest_hex = hex_encode(&Sha256::digest(&req.body));
+        let next_etag = format!("\"ckpt-{through_seq}-{now}-{}\"", &digest_hex[..16]);
 
-    if let Err(err) = write_bytes_atomic_sync(&state.ns_checkpoint_path(ns), &req.body) {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("failed to persist checkpoint: {err}"),
+        if let Err(err) = write_bytes_atomic_sync(&st.ns_checkpoint_path(&ns_owned), &req.body) {
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("failed to persist checkpoint: {err}"),
+            ));
+        }
+
+        let prune_seqs: Vec<u64> = meta.deltas.range(..=through_seq).map(|(&k, _)| k).collect();
+        for seq in &prune_seqs {
+            let _ = fs::remove_file(st.ns_delta_path(&ns_owned, *seq));
+            meta.deltas.remove(seq);
+        }
+
+        meta.checkpoint_etag = Some(next_etag.clone());
+        meta.checkpoint_bytes = req.body.len();
+        meta.compacted_before_seq = meta.compacted_before_seq.max(through_seq);
+
+        st.save_ns_meta(&ns_owned, &meta)?;
+
+        let mut resp = json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "namespaceId": ns_owned,
+                "etag": next_etag,
+                "compactedThroughSeq": through_seq,
+                "prunedDeltas": prune_seqs.len(),
+                "bytes": req.body.len(),
+            }),
         );
+        resp.headers.push(("ETag".to_string(), next_etag));
+        Ok(resp)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
     }
-
-    let prune_seqs: Vec<u64> = meta.deltas.range(..=through_seq).map(|(&k, _)| k).collect();
-    for seq in &prune_seqs {
-        let _ = fs::remove_file(state.ns_delta_path(ns, *seq));
-        meta.deltas.remove(seq);
-    }
-
-    meta.checkpoint_etag = Some(next_etag.clone());
-    meta.checkpoint_bytes = req.body.len();
-    meta.compacted_before_seq = meta.compacted_before_seq.max(through_seq);
-
-    if let Err(resp) = state.save_ns_meta(ns, &meta) {
-        return resp;
-    }
-
-    let mut resp = json_resp(
-        StatusCode::OK,
-        serde_json::json!({
-            "namespaceId": ns,
-            "etag": next_etag,
-            "compactedThroughSeq": through_seq,
-            "prunedDeltas": prune_seqs.len(),
-            "bytes": req.body.len(),
-        }),
-    );
-    resp.headers.push(("ETag".to_string(), next_etag));
-    resp
 }
 
 const BROADCAST_SEND_TAB_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -363,51 +385,54 @@ pub(super) async fn handle_post_send_tab(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let mut meta = match state.authorize_ns(ns, &bearer, true) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut meta = st.authorize_ns(&ns_owned, &bearer, true)?;
 
-    let now = state.now_ms();
-    let mut inbox = load_send_tab_inbox(state, ns, &meta.send_tab_inbox);
-    // Expire old broadcast entries by TTL while preserving recent broadcasts.
-    inbox.retain(|item| {
-        item.target_device_id.is_some()
-            || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
-    });
+        let now = st.now_ms();
+        let mut inbox = load_send_tab_inbox(&st, &ns_owned, &meta.send_tab_inbox);
+        // Expire old broadcast entries by TTL while preserving recent broadcasts.
+        inbox.retain(|item| {
+            item.target_device_id.is_some()
+                || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
+        });
 
-    meta.send_tab_head_seq = meta.send_tab_head_seq.saturating_add(1);
-    let seq = meta.send_tab_head_seq;
+        meta.send_tab_head_seq = meta.send_tab_head_seq.saturating_add(1);
+        let seq = meta.send_tab_head_seq;
 
-    inbox.push(SendTabRecord {
-        seq,
-        id: item_id.clone(),
-        target_device_id,
-        payload,
-        created_at_ms: now,
-    });
-    if inbox.len() > state.config.max_send_tab_inbox {
-        let excess = inbox.len() - state.config.max_send_tab_inbox;
-        inbox.drain(0..excess);
+        inbox.push(SendTabRecord {
+            seq,
+            id: item_id.clone(),
+            target_device_id,
+            payload,
+            created_at_ms: now,
+        });
+        if inbox.len() > st.config.max_send_tab_inbox {
+            let excess = inbox.len() - st.config.max_send_tab_inbox;
+            inbox.drain(0..excess);
+        }
+
+        save_send_tab_inbox(&st, &ns_owned, &inbox)?;
+        meta.send_tab_inbox.clear();
+        st.save_ns_meta(&ns_owned, &meta)?;
+
+        Ok(json_resp(
+            StatusCode::CREATED,
+            serde_json::json!({
+                "namespaceId": ns_owned,
+                "id": item_id,
+                "seq": seq,
+                "createdAtMs": now,
+            }),
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
     }
-
-    if let Err(resp) = save_send_tab_inbox(state, ns, &inbox) {
-        return resp;
-    }
-    meta.send_tab_inbox.clear();
-    if let Err(resp) = state.save_ns_meta(ns, &meta) {
-        return resp;
-    }
-
-    json_resp(
-        StatusCode::CREATED,
-        serde_json::json!({
-            "namespaceId": ns,
-            "id": item_id,
-            "seq": seq,
-            "createdAtMs": now,
-        }),
-    )
 }
 
 pub(super) async fn handle_get_send_tab(
@@ -433,70 +458,73 @@ pub(super) async fn handle_get_send_tab(
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
-    let mut meta = match state.authorize_ns(ns, &bearer, false) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    let st = Arc::clone(state);
+    let ns_owned = ns.to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut meta = st.authorize_ns(&ns_owned, &bearer, false)?;
 
-    let now = state.now_ms();
-    let mut inbox = load_send_tab_inbox(state, ns, &meta.send_tab_inbox);
-    let before_len = inbox.len();
-    inbox.retain(|item| {
-        item.target_device_id.is_some()
-            || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
-    });
-    let ttl_pruned = inbox.len() != before_len;
-
-    let matched: Vec<SendTabRecord> = inbox
-        .iter()
-        .filter(|item| {
-            item.seq > since_seq
-                && match (&target_device, &item.target_device_id) {
-                    (Some(want), Some(actual)) => want == actual,
-                    _ => true,
-                }
-        })
-        .cloned()
-        .collect();
-
-    let mut modified = ttl_pruned || !meta.send_tab_inbox.is_empty();
-    if consume && !matched.is_empty() {
-        let max_seq = matched.last().map_or(0, |m| m.seq);
-        let prev_len = inbox.len();
+        let now = st.now_ms();
+        let mut inbox = load_send_tab_inbox(&st, &ns_owned, &meta.send_tab_inbox);
+        let before_len = inbox.len();
         inbox.retain(|item| {
-            // Never delete broadcast items (target_device_id IS NULL) on per-device consume=true;
-            // rely on since_seq + TTL + max_send_tab_inbox cap.
-            let Some(ref actual_target) = item.target_device_id else {
-                return true;
-            };
-            let matches_target = match &target_device {
-                Some(want) => want == actual_target,
-                None => true,
-            };
-            !(item.seq > since_seq && item.seq <= max_seq && matches_target)
+            item.target_device_id.is_some()
+                || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
         });
-        if inbox.len() != prev_len {
-            modified = true;
-        }
-    }
-    if modified {
-        if let Err(resp) = save_send_tab_inbox(state, ns, &inbox) {
-            return resp;
-        }
-        if !meta.send_tab_inbox.is_empty() {
-            meta.send_tab_inbox.clear();
-            if let Err(resp) = state.save_ns_meta(ns, &meta) {
-                return resp;
+        let ttl_pruned = inbox.len() != before_len;
+
+        let matched: Vec<SendTabRecord> = inbox
+            .iter()
+            .filter(|item| {
+                item.seq > since_seq
+                    && match (&target_device, &item.target_device_id) {
+                        (Some(want), Some(actual)) => want == actual,
+                        _ => true,
+                    }
+            })
+            .cloned()
+            .collect();
+
+        let mut modified = ttl_pruned || !meta.send_tab_inbox.is_empty();
+        if consume && !matched.is_empty() {
+            let max_seq = matched.last().map_or(0, |m| m.seq);
+            let prev_len = inbox.len();
+            inbox.retain(|item| {
+                // Never delete broadcast items (target_device_id IS NULL) on per-device consume=true;
+                // rely on since_seq + TTL + max_send_tab_inbox cap.
+                let Some(ref actual_target) = item.target_device_id else {
+                    return true;
+                };
+                let matches_target = match &target_device {
+                    Some(want) => want == actual_target,
+                    None => true,
+                };
+                !(item.seq > since_seq && item.seq <= max_seq && matches_target)
+            });
+            if inbox.len() != prev_len {
+                modified = true;
             }
         }
-    }
+        if modified {
+            save_send_tab_inbox(&st, &ns_owned, &inbox)?;
+            if !meta.send_tab_inbox.is_empty() {
+                meta.send_tab_inbox.clear();
+                st.save_ns_meta(&ns_owned, &meta)?;
+            }
+        }
 
-    json_resp(
-        StatusCode::OK,
-        serde_json::json!({
-            "namespaceId": ns,
-            "headSeq": meta.send_tab_head_seq,
-            "items": matched,
-        }),
-    )
+        Ok(json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "namespaceId": ns_owned,
+                "headSeq": meta.send_tab_head_seq,
+                "items": matched,
+            }),
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(resp)) | Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal task error"),
+    }
 }

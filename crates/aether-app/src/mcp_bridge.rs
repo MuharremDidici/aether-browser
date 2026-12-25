@@ -5,7 +5,7 @@
 use aether_core::models::now_millis;
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 /// Error codes shared with `aether-cli`.
 pub const BRIDGE_ERR_UNAUTHORIZED: i64 = -32001;
 pub(crate) const BRIDGE_ERR_POLICY_DENIED: i64 = -32003;
-pub const BRIDGE_ERR_CHECKPOINT_REQUIRED: i64 = -32004;
 pub(crate) const BRIDGE_ERR_NOT_FOUND: i64 = -32005;
 pub(crate) const BRIDGE_ERR_INVALID_PARAMS: i64 = -32602;
 pub(crate) const BRIDGE_ERR_INTERNAL: i64 = -32603;
@@ -534,19 +533,15 @@ where
                         };
                         return;
                     };
-                    let mut guard = PipeDisconnectGuard {
+                    let guard = PipeDisconnectGuard {
                         handle: raw_handle,
                         read_file: Some(file),
                         write_file: Some(write_file),
                     };
-                    if let (Some(reader), Some(writer)) =
-                        (guard.read_file.take(), guard.write_file.take())
+                    if let (Some(mut reader_ref), Some(writer_ref)) =
+                        (guard.read_file.as_ref(), guard.write_file.as_ref())
                     {
-                        let mut reader_ref = &reader;
-                        let writer_ref = &writer;
                         serve_stream(&mut reader_ref, writer_ref, &expected_tok, &*disp);
-                        guard.read_file = Some(reader);
-                        guard.write_file = Some(writer);
                     }
                 });
             }
@@ -715,29 +710,10 @@ fn wake_listener(pipe_path: &str) {
     let _ = std::os::unix::net::UnixStream::connect(pipe_path);
 }
 
-/// Convenience helper constructing an error payload for `BRIDGE_ERR_CHECKPOINT_REQUIRED`.
-#[allow(dead_code)]
-pub fn checkpoint_required_response(
-    id: Value,
-    reason: String,
-    tier: u8,
-    challenge: Value,
-) -> McpBridgeResponse {
-    McpBridgeResponse::err(
-        id,
-        BRIDGE_ERR_CHECKPOINT_REQUIRED,
-        reason,
-        Some(json!({
-            "decision": "requires_checkpoint",
-            "tier": tier,
-            "challenge": challenge,
-        })),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::fs::OpenOptions;
     use uuid::Uuid;
 

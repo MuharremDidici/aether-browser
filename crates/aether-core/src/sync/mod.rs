@@ -66,11 +66,13 @@ pub use persistence::{
 
 pub use reconcile::reconcile_local_storage;
 
+#[cfg(test)]
+pub use relay_v2::{open_pairing_bundle, seal_pairing_bundle};
 pub use relay_v2::{
     build_joiner_hello, complete_initiator_bundle, decode_pairing_bundle_root_key,
     derive_pairing_auth_key, derive_relay_bearer_token, generate_pairing_secret,
-    open_initiator_bundle, open_pairing_bundle, open_send_tab_payload, random_sync_root_key,
-    seal_pairing_bundle, seal_send_tab_payload, validate_pairing_secret, validate_relay_url,
+    open_initiator_bundle, open_send_tab_payload, random_sync_root_key,
+    seal_send_tab_payload, validate_pairing_secret, validate_relay_url,
     validate_relay_url_syntax, verify_joiner_hello, InitiatorBundleMessage, JoinerHelloMessage,
     PairCreateResponse, PairDeleteResponse, PairGetMsgResponse, PairPostMsgResponse,
     PairingKeyBundle, PollSentTabsResponse, PullDeltasResponse, PushDeltaResponse,

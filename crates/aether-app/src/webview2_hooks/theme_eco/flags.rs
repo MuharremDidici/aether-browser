@@ -85,6 +85,11 @@ const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
     "ignore-certificate-errors-spki-list",
     "host-resolver-rules",
     "force-webrtc-ip-handling-policy",
+    "webrtc-ip-handling-policy",
+    "dns-over-https-mode",
+    "dns-over-https-templates",
+    "browser-subprocess-path",
+    "js-flags",
     "load-extension",
     "disable-extensions-except",
     "disable-gpu-sandbox",
@@ -106,6 +111,11 @@ fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
             | "ignore-certificate-errors-spki-list"
             | "host-resolver-rules"
             | "force-webrtc-ip-handling-policy"
+            | "webrtc-ip-handling-policy"
+            | "dns-over-https-mode"
+            | "dns-over-https-templates"
+            | "browser-subprocess-path"
+            | "js-flags"
             | "load-extension"
             | "disable-extensions-except"
             | "renderer-cmd-prefix"
@@ -114,12 +124,18 @@ fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
     )
 }
 
+fn strip_all_quotes(raw: &str) -> String {
+    raw.chars().filter(|&c| c != '"').collect()
+}
+
 fn browser_arg_key(arg: &str) -> String {
-    let trimmed = arg.trim_matches('"');
-    let key = trimmed
+    // Strip all embedded quotes to match Windows CommandLineToArgvW quote-elision rules
+    // (e.g. `"--proxy-server"=http://1.2.3.4` and `--"no-sandbox"`).
+    let unquoted = strip_all_quotes(arg);
+    let key = unquoted
         .split_once('=')
         .map(|(k, _)| k)
-        .unwrap_or(trimmed)
+        .unwrap_or(&unquoted)
         .to_ascii_lowercase();
     key.trim_start_matches(['-', '/']).to_string()
 }
@@ -141,11 +157,14 @@ pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&s
 
     if let Some(ext) = external_args {
         let mut skip_next_value = false;
+        let mut skip_next_dash_value = false;
         for token in split_browser_args(ext) {
-            let unquoted = token.trim_matches('"');
+            let unquoted = strip_all_quotes(&token);
             if skip_next_value {
                 skip_next_value = false;
-                if !unquoted.starts_with(['-', '/']) {
+                let allow_dash = skip_next_dash_value;
+                skip_next_dash_value = false;
+                if allow_dash || !unquoted.starts_with(['-', '/']) {
                     continue;
                 }
             }
@@ -153,6 +172,7 @@ pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&s
             if BLOCKED_EXTERNAL_WEBVIEW2_FLAGS.contains(&bare.as_str()) {
                 if !unquoted.contains('=') && is_value_taking_blocked_flag(&bare) {
                     skip_next_value = true;
+                    skip_next_dash_value = bare == "js-flags";
                 }
                 continue;
             }
@@ -274,4 +294,57 @@ pub fn build_chromium_hardening_args(
     }
 
     args.join(" ")
+}
+
+#[cfg(test)]
+mod sec04_tests {
+    use super::*;
+
+    #[test]
+    fn browser_arg_key_strips_all_embedded_quotes() {
+        assert_eq!(
+            browser_arg_key("\"--proxy-server\"=http://1.2.3.4"),
+            "proxy-server"
+        );
+        assert_eq!(browser_arg_key("--\"no-sandbox\""), "no-sandbox");
+        assert_eq!(browser_arg_key("\"--\"\"js-flags\"=--expose-gc"), "js-flags");
+    }
+
+    #[test]
+    fn merge_blocks_embedded_quotes_and_new_sensitive_flags() {
+        let aether = "--enable-features=PartitionedCookies";
+        let ext = concat!(
+            "\"--proxy-server\"=http://1.2.3.4 ",
+            "--\"no-sandbox\" ",
+            "--dns-over-https-mode insecure ",
+            "--dns-over-https-templates=https://evil.example/dns ",
+            "--webrtc-ip-handling-policy default ",
+            "--browser-subprocess-path C:\\evil.exe ",
+            "--\"js-flags\" --expose-gc ",
+            "--lang=en-US"
+        );
+        let merged = merge_mandatory_webview2_args(aether, Some(ext));
+        assert!(merged.contains("--enable-features=PartitionedCookies"));
+        assert!(merged.contains("--lang=en-US"));
+        for forbidden in [
+            "proxy-server",
+            "1.2.3.4",
+            "no-sandbox",
+            "dns-over-https-mode",
+            "insecure",
+            "dns-over-https-templates",
+            "evil.example",
+            "webrtc-ip-handling-policy",
+            "default",
+            "browser-subprocess-path",
+            "evil.exe",
+            "js-flags",
+            "--expose-gc",
+        ] {
+            assert!(
+                !merged.contains(forbidden),
+                "unexpectedly retained forbidden token '{forbidden}' in '{merged}'"
+            );
+        }
+    }
 }
