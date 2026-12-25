@@ -12,7 +12,7 @@ import {
 import type { SshKeyAlgorithm, VaultSshKeySummary } from '@shared/types';
 import { formatRelativeDays } from '../../vault/vaultUtils';
 
-export interface VaultSshKeysSectionProps {
+interface VaultSshKeysSectionProps {
   compact: boolean;
   busy: boolean;
   sshKeys: VaultSshKeySummary[];

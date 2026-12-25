@@ -8,10 +8,11 @@ import type {
   VaultStatus,
 } from '@shared/security-types';
 import { flushClipboardAutoClear } from '../../../utils/clipboard';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { normalizeTimestampMs } from '../../vault/vaultUtils';
 import type { ShowToastFn, TranslateFn } from './vaultTypes';
 
-export interface UseVaultAuthParams {
+interface UseVaultAuthParams {
   api: AetherAPI;
   helloStatus: VaultHelloStatus | null;
   setStatus: React.Dispatch<React.SetStateAction<VaultStatus | null>>;
@@ -86,7 +87,10 @@ export function useVaultAuth({
 
   const applyLockoutError = useCallback(
     async (fallbackMsg: string) => {
-      const st = await api.vault.getStatus().catch(() => null);
+      const st = await api.vault.getStatus().catch((err) => {
+        logIgnoredError('useVaultAuth.applyLockoutError', err);
+        return null;
+      });
       if (st) {
         setStatus(st);
         const lockedMs = normalizeTimestampMs(st.lockedUntil);

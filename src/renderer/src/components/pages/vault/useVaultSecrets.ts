@@ -5,7 +5,7 @@ import { clipboardAutoClear } from '../../../utils/clipboard';
 import { loadClipboardTimeoutSecs } from '../../vault/vaultUtils';
 import type { DetailCopyField, ShowToastFn, TranslateFn } from './vaultTypes';
 
-export interface UseVaultSecretsParams {
+interface UseVaultSecretsParams {
   api: AetherAPI;
   mountedRef: React.RefObject<boolean>;
   setActionError: (msg: string) => void;
@@ -48,6 +48,7 @@ export interface VaultSecretsController {
   setGenIncludeNumber: (v: boolean) => void;
   generatedPreview: string;
   handleGenerate: (applyToForm?: boolean) => Promise<void>;
+  applyPreviewToForm: (password?: string) => void;
   toggleGenerator: () => void;
   closeGenerator: () => void;
   resetSecretsState: () => void;
@@ -245,6 +246,16 @@ export function useVaultSecrets({
     ]
   );
 
+  const applyPreviewToForm = useCallback(
+    (password?: string) => {
+      const target = password ?? generatedPreview;
+      if (target) {
+        onApplyGeneratedPassword(target);
+      }
+    },
+    [generatedPreview, onApplyGeneratedPassword]
+  );
+
   const toggleGenerator = useCallback(() => {
     const next = !generatorOpen;
     setGeneratorOpen(next);
@@ -301,6 +312,7 @@ export function useVaultSecrets({
     setGenIncludeNumber,
     generatedPreview,
     handleGenerate,
+    applyPreviewToForm,
     toggleGenerator,
     closeGenerator,
     resetSecretsState,

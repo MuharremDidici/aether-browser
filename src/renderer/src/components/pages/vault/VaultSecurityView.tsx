@@ -34,7 +34,7 @@ import { AUTO_LOCK_OPTIONS } from './vaultTypes';
 
 type TargetMode = Exclude<VaultProtectionMode, 'none'>;
 
-export interface VaultSecurityViewProps {
+interface VaultSecurityViewProps {
   status: VaultStatus;
   helloStatus: VaultHelloStatus | null;
   helloBusy: boolean;

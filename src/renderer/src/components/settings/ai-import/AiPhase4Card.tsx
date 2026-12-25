@@ -16,6 +16,7 @@ import {
 } from '../../../store/useBrowserStore';
 import { createTl, useI18n } from '../../../i18n';
 import { getHostname } from '../../../utils/format';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { isSafeHttpUrl } from '../../../utils/navigation';
 import { SettingCard } from '../SettingsPrimitives';
 
@@ -147,7 +148,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
           setSkillSuggestions(list.map((s) => s.id));
           setTaskSkillId((prev) => prev || list[0]?.id || '');
         }
-      }).catch(() => {});
+      }).catch((err) => logIgnoredError('AiPhase4Card.skillsList', err));
     }
   }, [isPure, loadVoiceStatus, loadTasks, api]);
 

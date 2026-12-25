@@ -5,7 +5,7 @@ import { isSafeHttpUrl } from '../../utils/navigation';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SettingCard, SettingRow } from './SettingsPrimitives';
 
-export interface StartupInstallerCardsProps {
+interface StartupInstallerCardsProps {
   installStatus: AppInstallStatus | null;
   installingWindows: boolean;
   desktopShortcut: boolean;

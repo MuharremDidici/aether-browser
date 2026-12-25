@@ -78,7 +78,7 @@ export const SettingsNavSidebar: React.FC<{
           }}
           placeholder={t('settings.searchPlaceholder')}
           aria-label={t('settings.searchPlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
+          className="flex-1 min-w-0 bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
         />
         {settingsSearch && (
           <button

@@ -295,7 +295,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
               className="absolute inset-0 bg-chrome-bg"
               style={{ opacity: highContrast ? 0.85 : 0.65 }}
             />
-            <span className="relative z-10 text-micro font-semibold text-chrome">
+            <span className="relative text-micro font-semibold text-chrome">
               {t('ntp.customWallpaper')}
             </span>
           </div>

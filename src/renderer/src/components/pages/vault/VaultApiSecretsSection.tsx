@@ -4,7 +4,7 @@ import type { VaultApiSecretSummary } from '@shared/types';
 import { useI18n } from '../../../i18n';
 import { formatRelativeDays } from '../../vault/vaultUtils';
 
-export interface VaultApiSecretsSectionProps {
+interface VaultApiSecretsSectionProps {
   compact: boolean;
   busy: boolean;
   apiSecrets: VaultApiSecretSummary[];

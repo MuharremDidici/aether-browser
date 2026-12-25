@@ -6,7 +6,7 @@ import { ModalShell } from '../ModalShell';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
 
-export interface VaultChangePasswordModalProps {
+interface VaultChangePasswordModalProps {
   open: boolean;
   onClose: () => void;
   helloEnabled?: boolean;

@@ -12,7 +12,7 @@ import { useI18n } from '../../i18n';
 import { useApi, useToast } from '../../store/useBrowserStore';
 import { ModalShell } from '../ModalShell';
 
-export interface VaultImportExportModalProps {
+interface VaultImportExportModalProps {
   open: boolean;
   onClose: () => void;
   onImported: () => Promise<void> | void;

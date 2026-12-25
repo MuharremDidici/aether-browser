@@ -25,7 +25,7 @@ import { AnchoredPopover } from '../../AnchoredPopover';
 import { PageHeader } from '../../ui/PageHeader';
 import { AUTO_LOCK_OPTIONS, type VaultView } from './vaultTypes';
 
-export interface VaultHeaderProps {
+interface VaultHeaderProps {
   /** Optional legacy fields retained for backwards-compatible standalone usage */
   view?: VaultView;
   cardsCount?: number;
@@ -376,7 +376,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                 value={search}
                 onChange={(e) => onChangeSearch(e.target.value)}
                 placeholder={t('vault.searchPlaceholder')}
-                className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
+                className="flex-1 min-w-0 bg-transparent text-caption focus-visible:outline-none placeholder:text-chrome-muted"
               />
             </div>
           )}

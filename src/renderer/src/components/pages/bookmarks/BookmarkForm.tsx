@@ -1,7 +1,7 @@
 import React from 'react';
 import { FolderPlus } from 'lucide-react';
 
-export interface BookmarkFormProps {
+interface BookmarkFormProps {
   compact: boolean;
   isEditing: boolean;
   formTitle: string;

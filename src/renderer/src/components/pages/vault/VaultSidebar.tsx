@@ -16,7 +16,7 @@ import type { VaultHealthReport, VaultProtectionMode } from '@shared/security-ty
 import { useI18n } from '../../../i18n';
 import type { VaultView } from './vaultTypes';
 
-export interface VaultSidebarProps {
+interface VaultSidebarProps {
   compact: boolean;
   view: VaultView;
   protectionMode: VaultProtectionMode | undefined;

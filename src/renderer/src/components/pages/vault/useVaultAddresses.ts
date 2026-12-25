@@ -5,7 +5,7 @@ import type { VaultAddress, VaultAddressInput } from '@shared/security-types';
 import type { VaultAutofillContextValue } from '../../../store/types';
 import type { ShowToastFn, TranslateFn } from './vaultTypes';
 
-export interface UseVaultAddressesParams {
+interface UseVaultAddressesParams {
   api: AetherAPI;
   vaultAutofillRef: React.RefObject<VaultAutofillContextValue | null>;
   vaultAddresses: VaultAddress[];

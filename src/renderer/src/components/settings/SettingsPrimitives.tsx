@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { fuzzyMatch } from '../../utils/format';
 
-export interface SettingsSearchContextValue {
+interface SettingsSearchContextValue {
   query: string;
   focusedLabel: string;
   focusSeq: number;
@@ -67,7 +67,7 @@ export const SettingCard: React.FC<{
         focused
           ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
           : matched
-            ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
+            ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]'
             : ''
       }`}
     >

@@ -155,7 +155,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={t('newtab.customize')}
-        className="surface-popover aether-pop-in relative z-10 w-[340px] max-w-[92vw] h-full bg-tonal-surface-low flex flex-col overflow-hidden"
+        className="surface-popover aether-pop-in relative w-[340px] max-w-[92vw] h-full bg-tonal-surface-low flex flex-col overflow-hidden"
       >
         {/* Drawer Header */}
         <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--aether-border)] shrink-0">
@@ -324,7 +324,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                 }}
               >
                 <div aria-hidden="true" className="absolute inset-0 bg-chrome-bg opacity-55" />
-                <span className="relative z-10 px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-semibold text-chrome">
+                <span className="relative px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-semibold text-chrome">
                   {t('ntp.customWallpaper')}
                 </span>
               </div>

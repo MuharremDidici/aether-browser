@@ -5,6 +5,7 @@ import type { SecurityAuditSummary, ShieldConfig } from '@shared/security-types'
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatNumber } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { NEVER_SAVE_CHANGED_EVENT, loadNeverSaveOrigins } from '../vault/vaultUtils';
 import { SectionTitle } from './SettingsPrimitives';
 import { BounceTrackerCard } from './privacy/BounceTrackerCard';
@@ -67,7 +68,7 @@ export const PrivacySecuritySection: React.FC<{
         .then((audit) => {
           if (active) setSecurityAudit(audit);
         })
-        .catch(() => {});
+        .catch((err) => logIgnoredError('PrivacySecuritySection.getAudit', err));
     }
     return () => {
       active = false;
@@ -224,6 +225,7 @@ export const PrivacySecuritySection: React.FC<{
 
       <DomainRulesCards
         forgetfulDomains={forgetfulDomains}
+        customWhitelist={settings.shield.customWhitelist ?? []}
         customBlocklist={settings.shield.customBlocklist}
         neverSaveOrigins={neverSaveOrigins}
         onUpdateShield={updateShieldSafe}

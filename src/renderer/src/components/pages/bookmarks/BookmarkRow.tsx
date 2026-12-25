@@ -4,7 +4,7 @@ import type { Bookmark } from '@shared/types';
 import { isSafeChromeImageSrc } from '../../../utils/format';
 import { Checkbox } from '../../Checkbox';
 
-export interface BookmarkRowProps {
+interface BookmarkRowProps {
   bm: Bookmark;
   compact: boolean;
   canDragReorder: boolean;

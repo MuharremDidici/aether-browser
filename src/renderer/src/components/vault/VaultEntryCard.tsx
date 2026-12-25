@@ -33,7 +33,7 @@ export function getEntryMonogram(title: string, origin: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-export interface VaultEntryCardProps {
+interface VaultEntryCardProps {
   compact?: boolean;
   selected?: boolean;
   entry: VaultEntrySummary;

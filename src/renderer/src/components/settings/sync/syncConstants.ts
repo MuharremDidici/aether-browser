@@ -19,7 +19,7 @@ export type ExtendedSyncStatus = SyncStatus & {
   hasWebdavToken?: boolean;
 };
 
-export interface ExtendedSetTierConfig {
+interface ExtendedSetTierConfig {
   byocProvider?: ByocProvider;
   byocPath?: string;
   endpointUrl?: string;
@@ -40,7 +40,7 @@ export interface RelaySendTabItem {
   sentAtMs?: number;
 }
 
-export interface ExtendedSyncPairingResult {
+interface ExtendedSyncPairingResult {
   ok: boolean;
   code?: string;
   pairingCode?: string;

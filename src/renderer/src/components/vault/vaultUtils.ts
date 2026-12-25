@@ -1,9 +1,9 @@
 export const MIN_MASTER_PASSWORD_LENGTH = 10;
-export const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
+const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
 export const NEVER_SAVE_CHANGED_EVENT = 'aether:vault-never-save-changed';
 export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
 export const CLIPBOARD_TIMEOUT_OPTIONS = [15, 30, 60, 120] as const;
-export const DEFAULT_CLIPBOARD_TIMEOUT_SECS = 30;
+const DEFAULT_CLIPBOARD_TIMEOUT_SECS = 30;
 
 const VAULT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -91,7 +91,7 @@ export function saveClipboardTimeoutSecs(secs: number): number {
   return clamped;
 }
 
-export function getAgeDays(ts?: number | null, nowMs = Date.now()): number | null {
+function getAgeDays(ts?: number | null, nowMs = Date.now()): number | null {
   const ms = normalizeTimestampMs(ts);
   if (!ms) return null;
   const diff = Math.max(0, nowMs - ms);

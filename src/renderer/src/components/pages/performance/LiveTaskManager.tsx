@@ -184,7 +184,7 @@ export const LiveTaskManager: React.FC<{
                 onChange={(e) => setTaskSearch(e.target.value)}
                 placeholder={t('perf.filterTasks')}
                 aria-label={t('perf.filterTasks')}
-                className="w-36 sm:w-44 bg-transparent text-micro outline-none placeholder:text-chrome-muted"
+                className="w-36 sm:w-44 bg-transparent text-micro focus-visible:outline-none placeholder:text-chrome-muted"
               />
               {taskSearch && (
                 <button
@@ -234,7 +234,7 @@ export const LiveTaskManager: React.FC<{
         className="overflow-x-auto overflow-y-auto max-h-[420px]"
       >
         <table className="w-full text-start text-caption">
-          <thead className="bg-tonal-surface text-chrome-muted text-micro sticky top-0 z-10">
+          <thead className="bg-tonal-surface text-chrome-muted text-micro sticky top-0 z-chromeOverlay">
             <tr>
               <th aria-sort={getAriaSort('name')} className="px-4 py-2">
                 <button

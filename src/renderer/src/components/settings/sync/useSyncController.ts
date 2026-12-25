@@ -5,6 +5,7 @@ import { useApi, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { scorePasswordStrength } from '../../vault/vaultUtils';
 import { clipboardAutoClear } from '../../../utils/clipboard';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import {
   DEFAULT_SYNC_STATUS,
   MIN_SYNC_PASSPHRASE_LENGTH,
@@ -18,7 +19,7 @@ import {
 export function useSyncController(onSettingSaved?: () => void) {
   const api = useApi();
   const { showToast } = useToast();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [status, setStatus] = useState<SyncStatus>(DEFAULT_SYNC_STATUS);
   const [passphrase, setPassphrase] = useState('');
@@ -104,7 +105,7 @@ export function useSyncController(onSettingSaved?: () => void) {
           }
         }
       })
-      .catch(() => {});
+      .catch((err) => logIgnoredError('useSyncController.getStatus', err));
 
     const unsub = api.on.syncStatusUpdated((next) => {
       if (!active) return;
@@ -609,7 +610,12 @@ export function useSyncController(onSettingSaved?: () => void) {
   };
 
   const formattedLastSync = status.lastSyncAt
-    ? t('sync.lastSyncLabel', { time: new Date(status.lastSyncAt).toLocaleString() })
+    ? t('sync.lastSyncLabel', {
+        time: new Intl.DateTimeFormat(lang, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(new Date(status.lastSyncAt)),
+      })
     : t('sync.neverSynced');
   const hasSavedEndpoint = Boolean(status.endpointUrl && status.endpointUrl.trim().length > 0);
   const showUnauthenticatedWarning =

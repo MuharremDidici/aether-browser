@@ -99,7 +99,10 @@ export const SyncKeyCard: React.FC<{
                 </button>
               </div>
             </div>
-            <code className="block font-mono text-micro break-all select-all text-chrome">
+            <code
+              dir="ltr"
+              className="block font-mono text-micro break-all select-all text-chrome [unicode-bidi:isolate]"
+            >
               {revealSecret ? generatedSecret : 'AETHER-••••••••-••••••••-••••••••-••••••••'}
             </code>
             <p className="text-micro text-[var(--aether-warning-fg)]">
@@ -111,12 +114,13 @@ export const SyncKeyCard: React.FC<{
         <form onSubmit={onUseRecoverySecret} className="flex flex-col sm:flex-row gap-2">
           <input
             type="password"
+            dir="ltr"
             autoComplete="off"
             value={recoveryInput}
             onChange={(e) => onRecoveryInputChange(e.target.value)}
             placeholder={t('sync.recoverySecretPlaceholder')}
             aria-label={t('sync.recoverySecretLabel')}
-            className="flex-1 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="flex-1 px-3 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 [unicode-bidi:isolate]"
           />
           <button
             type="submit"

@@ -13,7 +13,7 @@ import type {
   VaultView,
 } from './vaultTypes';
 
-export interface UseVaultEntriesParams {
+interface UseVaultEntriesParams {
   api: AetherAPI;
   compact: boolean;
   view: VaultView;

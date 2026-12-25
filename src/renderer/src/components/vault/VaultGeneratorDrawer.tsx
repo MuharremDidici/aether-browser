@@ -12,7 +12,7 @@ const SEPARATOR_OPTIONS = [
   { value: ' ', label: '␣' },
 ] as const;
 
-export interface VaultGeneratorDrawerProps {
+interface VaultGeneratorDrawerProps {
   compact?: boolean;
   genMode?: 'random' | 'passphrase';
   onChangeMode?: (mode: 'random' | 'passphrase') => void;
@@ -39,6 +39,7 @@ export interface VaultGeneratorDrawerProps {
   onChangeCapitalize?: (v: boolean) => void;
   onChangeIncludeNumber?: (v: boolean) => void;
   onGenerate: (applyToForm: boolean) => void;
+  onUsePassword?: (password: string) => void;
   onCopy: (text: string, label: string) => void;
   onClose: () => void;
 }
@@ -90,6 +91,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   onChangeCapitalize,
   onChangeIncludeNumber,
   onGenerate,
+  onUsePassword,
   onCopy,
   onClose,
 }) => {
@@ -236,10 +238,13 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
       </div>
 
       <div className={`flex ${compact ? 'flex-col' : 'flex-wrap items-center'} gap-2`}>
-        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest font-mono text-body tracking-wide select-all break-all">
+        <div
+          dir="ltr"
+          className="flex-1 min-w-0 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest font-mono text-body tracking-wide select-all break-all [unicode-bidi:isolate]"
+        >
           {generatedPreview ? renderColorizedPassword(generatedPreview) : '—'}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             type="button"
             onClick={() => onGenerate(showForm)}
@@ -248,6 +253,22 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             <RefreshCw className="w-3.5 h-3.5" />
             {t('vault.generate')}
           </button>
+          {generatedPreview && (onUsePassword || showForm) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onUsePassword) {
+                  onUsePassword(generatedPreview);
+                } else {
+                  onGenerate(true);
+                }
+              }}
+              className="aether-btn-secondary px-3 py-2 shrink-0 font-semibold"
+            >
+              <Check className="w-3.5 h-3.5 text-tonal-teal" />
+              {t('vault.usePassword')}
+            </button>
+          )}
           {generatedPreview && (
             <button
               type="button"
@@ -296,7 +317,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
                   key={opt.value}
                   type="button"
                   aria-pressed={genSeparator === opt.value}
-                  aria-label={`${t('vault.genSeparator')} ${opt.label}`}
+                  aria-label={`${t('vault.genSeparator')} ${opt.value === ' ' ? t('vault.genSeparatorSpace') : opt.label}`}
                   onClick={() => onChangeSeparator?.(opt.value)}
                   className={`w-7 h-6 rounded-ae-sm font-mono text-caption font-semibold transition-colors ${
                     genSeparator === opt.value

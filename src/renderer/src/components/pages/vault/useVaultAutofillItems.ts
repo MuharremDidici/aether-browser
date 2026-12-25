@@ -3,11 +3,12 @@ import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultAddress, VaultCardSummary } from '@shared/security-types';
 import { VaultAutofillContext } from '../../../store/useBrowserStore';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { useVaultAddresses, type VaultAddressesController } from './useVaultAddresses';
 import { useVaultCards, type VaultCardsController } from './useVaultCards';
 import type { ShowToastFn, TranslateFn } from './vaultTypes';
 
-export interface UseVaultAutofillItemsParams {
+interface UseVaultAutofillItemsParams {
   api: AetherAPI;
   search: string;
   mountedRef: React.RefObject<boolean>;
@@ -53,10 +54,16 @@ export function useVaultAutofillItems({
     try {
       const [cardsList, addressesList] = await Promise.all([
         typeof api.vault.getCards === 'function'
-          ? api.vault.getCards().catch(() => [] as VaultCardSummary[])
+          ? api.vault.getCards().catch((err) => {
+              logIgnoredError('useVaultAutofillItems.getCards', err);
+              return [] as VaultCardSummary[];
+            })
           : Promise.resolve([] as VaultCardSummary[]),
         typeof api.vault.getAddresses === 'function'
-          ? api.vault.getAddresses().catch(() => [] as VaultAddress[])
+          ? api.vault.getAddresses().catch((err) => {
+              logIgnoredError('useVaultAutofillItems.getAddresses', err);
+              return [] as VaultAddress[];
+            })
           : Promise.resolve([] as VaultAddress[]),
       ]);
       if (mountedRef.current) {

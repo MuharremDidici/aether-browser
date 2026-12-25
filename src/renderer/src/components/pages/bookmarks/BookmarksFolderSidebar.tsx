@@ -1,7 +1,7 @@
 import React from 'react';
 import { Edit2, Folder, Trash2 } from 'lucide-react';
 
-export interface BookmarksFolderSidebarProps {
+interface BookmarksFolderSidebarProps {
   compact: boolean;
   defaultFolderId: string;
   totalCount: number;

@@ -192,7 +192,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               }
             }}
             placeholder={searchPlaceholder}
-            className="flex-1 min-w-0 bg-transparent text-body text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-body text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
           />
 
           {query.length > 0 && (

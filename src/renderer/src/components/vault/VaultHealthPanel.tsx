@@ -7,7 +7,7 @@ import type {
 } from '@shared/security-types';
 import { useI18n } from '../../i18n';
 
-export type HealthFilterKind =
+type HealthFilterKind =
   | 'all'
   | 'breached'
   | 'weak'
@@ -16,7 +16,7 @@ export type HealthFilterKind =
   | 'old'
   | 'missingTotp';
 
-export interface VaultHealthPanelProps {
+interface VaultHealthPanelProps {
   compact?: boolean;
   entries: VaultEntrySummary[];
   health: VaultHealthReport | null;
@@ -127,14 +127,14 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             <div className="text-micro font-medium text-tonal-teal">
               {t('vault.healthScore')}
             </div>
-            <div className={`font-display text-4xl font-bold tabular-nums ${entries.length === 0 ? 'text-chrome-muted' : scoreColor}`}>
+            <div className={`font-display text-display font-bold tabular-nums ${entries.length === 0 ? 'text-chrome-muted' : scoreColor}`}>
               {entries.length === 0 ? '—' : health ? `${health.score}/100` : '—'}
             </div>
           </div>
           <div className="flex-1 min-w-[200px] max-w-md space-y-1.5">
             <div className="h-2.5 rounded-full bg-tonal-surface-high overflow-hidden">
               <div
-                className={`h-full w-full origin-left rtl:origin-right transition-transform duration-150 ${
+                className={`h-full w-full origin-left rtl:origin-right transition-transform duration-ae-micro ${
                   entries.length === 0
                     ? 'bg-tonal-surface-highest'
                     : (health?.score ?? 100) >= 85
@@ -374,7 +374,7 @@ const HealthStat: React.FC<{
           : 'bg-tonal-tile hover:bg-tonal-surface'
       }`}
     >
-      <div className={`text-lg font-bold tabular-nums ${toneClass}`}>{count}</div>
+      <div className={`text-subhead font-bold tabular-nums ${toneClass}`}>{count}</div>
       <div className="text-micro text-chrome-muted leading-tight">{label}</div>
     </button>
   );

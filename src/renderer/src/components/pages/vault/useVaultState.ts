@@ -7,6 +7,7 @@ import type {
   VaultStatus,
 } from '@shared/security-types';
 import { flushClipboardAutoClear } from '../../../utils/clipboard';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { normalizeTimestampMs } from '../../vault/vaultUtils';
 import { useVaultAuth, type VaultAuthController } from './useVaultAuth';
 import {
@@ -26,7 +27,7 @@ import type {
 } from './vaultTypes';
 import { EMPTY_ENTRY_FORM } from './vaultTypes';
 
-export interface UseVaultStateParams {
+interface UseVaultStateParams {
   api: AetherAPI;
   compact: boolean;
   view: VaultView;
@@ -49,7 +50,7 @@ export interface UseVaultStateParams {
   shouldFetchTotpOnLoad: () => boolean;
 }
 
-export interface VaultStateController {
+interface VaultStateController {
   status: VaultStatus | null;
   setStatus: React.Dispatch<React.SetStateAction<VaultStatus | null>>;
   helloStatus: VaultHelloStatus | null;
@@ -240,7 +241,7 @@ export function useVaultState({
       .then((hs) => {
         if (mountedRef.current) setHelloStatus(hs);
       })
-      .catch(() => {});
+      .catch((err) => logIgnoredError('useVaultState.helloStatus', err));
   }, [api, mountedRef]);
 
   const loadVault = useCallback(async () => {

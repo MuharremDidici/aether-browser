@@ -27,9 +27,10 @@ import {
   useTunnel,
 } from '../../../store/useBrowserStore';
 import { formatCountdown, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../../utils/format';
+import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { getLocalizedWorkspaceName } from '../../TabItem';
 
-export type BentoWidgetId = 'focus' | 'tasks' | 'privacy' | 'brief' | 'continue';
+type BentoWidgetId = 'focus' | 'tasks' | 'privacy' | 'brief' | 'continue';
 
 interface BentoPrefs {
   hiddenIds: BentoWidgetId[];
@@ -111,7 +112,7 @@ const BentoHideOverlayButton: React.FC<{
       onClick={onHide}
       aria-label={label}
       title={label}
-      className="absolute top-3 end-3 w-6 h-6 rounded-ae-md bg-tonal-surface hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg flex items-center justify-center transition-colors z-10"
+      className="absolute top-3 end-3 w-6 h-6 rounded-ae-md bg-tonal-surface hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg flex items-center justify-center transition-colors z-chromeOverlay"
     >
       <X className="w-3.5 h-3.5" />
     </button>
@@ -156,7 +157,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
         </div>
 
         <div className="py-5 px-2 border-y border-[var(--aether-border)] text-center space-y-1">
-          <div className="font-mono text-[38px] font-bold tracking-tight tabular-nums text-tonal-indigo leading-none">
+          <div className="font-mono text-display font-bold tracking-tight tabular-nums text-tonal-indigo leading-none">
             {formatCountdown(focusTimer.secondsLeft)}
           </div>
           <div className="text-caption text-chrome-muted">
@@ -215,8 +216,8 @@ const DailyBriefCard: React.FC<{
       .then((items) => {
         if (active && Array.isArray(items)) setReadingItems(items.filter((x) => !x.isRead));
       })
-      .catch(() => {
-        // ignore IPC errors in unit tests
+      .catch((err) => {
+        logIgnoredError('NtpBentoGrid.readingList', err);
       });
     return () => {
       active = false;
@@ -584,7 +585,7 @@ const PrivacyPerfCard: React.FC<{
 });
 PrivacyPerfCard.displayName = 'PrivacyPerfCard';
 
-export interface NtpBentoGridProps {
+interface NtpBentoGridProps {
   isPrivateMode: boolean;
   recentHistory: HistoryEntry[];
   closedTabsCount: number;

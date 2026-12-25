@@ -8,7 +8,7 @@ import type { VaultEntriesController } from './useVaultEntries';
 import { VaultEntryDetail } from './VaultEntryDetail';
 import type { DetailCopyField, EntryQuickFilter, EntrySortOption } from './vaultTypes';
 
-export interface VaultEntriesListProps {
+interface VaultEntriesListProps {
   compact: boolean;
   entriesCount: number;
   showForm: boolean;
@@ -120,7 +120,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
             value={search}
             onChange={(e) => onChangeSearch(e.target.value)}
             placeholder={t('vault.searchPlaceholder')}
-            className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-caption focus-visible:outline-none placeholder:text-chrome-muted"
           />
           {search.length > 0 && (
             <button
@@ -142,7 +142,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
               aria-label={t('vault.sortRecentUsed')}
               value={sortBy}
               onChange={(e) => onChangeSortBy(e.target.value as EntrySortOption)}
-              className="h-8.5 ps-6 pe-2 rounded-ae-lg bg-tonal-tile text-micro font-medium text-chrome shadow-ae-rest border border-transparent focus:border-[var(--aether-tonal-indigo)] outline-none"
+              className="h-8.5 ps-6 pe-2 rounded-ae-lg bg-tonal-tile text-micro font-medium text-chrome shadow-ae-rest border border-transparent focus:border-[var(--aether-tonal-indigo)] focus-visible:outline-none"
             >
               <option value="lastUsed">{t('vault.sortRecentUsed')}</option>
               <option value="updated">{t('vault.sortRecentUpdated')}</option>

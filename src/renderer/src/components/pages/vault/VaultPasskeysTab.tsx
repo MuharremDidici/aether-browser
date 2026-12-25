@@ -21,7 +21,7 @@ import { formatRelativeDays } from '../../vault/vaultUtils';
 import { VaultApiSecretsSection } from './VaultApiSecretsSection';
 import { VaultSshKeysSection } from './VaultSshKeysSection';
 
-export interface VaultPasskeysTabProps {
+interface VaultPasskeysTabProps {
   compact: boolean;
   onCopySecret: (text: string, label: string) => Promise<boolean>;
   onCountsLoaded?: (passkeysCount: number, sshCount: number) => void;

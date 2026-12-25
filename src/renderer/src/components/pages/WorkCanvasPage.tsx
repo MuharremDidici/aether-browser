@@ -2,20 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Compass,
   Copy,
-  ExternalLink,
-  EyeOff,
   FileCode2,
   Loader2,
   Lock,
-  Play,
   Shield,
   Square,
-  Table2,
 } from 'lucide-react';
 import type {
   WorkCanvas,
   WorkExpedition,
-  WorkExpeditionStatus,
   WorkSourceCitation,
 } from '@shared/types';
 import {
@@ -25,84 +20,17 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { createTl, useI18n } from '../../i18n';
-import { getHostname, isInternalUrl } from '../../utils/format';
+import { isInternalUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
-import { Checkbox } from '../Checkbox';
-import { EmptyState } from '../ui/EmptyState';
 import { PageHeader } from '../ui/PageHeader';
-
-function getStatusBadgeMeta(
-  status: WorkExpeditionStatus,
-  tl: (key: string, fallback: string) => string
-): { label: string; className: string } {
-  switch (status) {
-    case 'pending':
-      return {
-        label: tl('work.statusPending', 'Pending'),
-        className: 'bg-tonal-surface text-chrome-muted',
-      };
-    case 'running':
-      return {
-        label: tl('work.statusRunning', 'Running'),
-        className: 'bg-tonal-indigo text-tonal-on-indigo',
-      };
-    case 'paused-checkpoint':
-      return {
-        label: tl('work.statusPausedForCheckpoint', 'Checkpoint'),
-        className: 'bg-status-warning-bg text-status-warning-fg',
-      };
-    case 'completed':
-      return {
-        label: tl('work.statusCompleted', 'Completed'),
-        className: 'bg-tonal-teal-soft text-tonal-on-teal-soft',
-      };
-    case 'budget-exhausted':
-      return {
-        label: tl('work.statusBudgetExhausted', 'Budget Reached'),
-        className: 'bg-status-warning-bg text-status-warning-fg',
-      };
-    case 'cancelled':
-      return {
-        label: tl('work.statusCancelled', 'Cancelled'),
-        className: 'bg-tonal-surface text-chrome-muted',
-      };
-  }
-}
-
-function isExpeditionActive(status: WorkExpeditionStatus): boolean {
-  return status === 'pending' || status === 'running' || status === 'paused-checkpoint';
-}
-
-function normalizeComparableUrl(raw: string): string | null {
-  const safe = isSafeHttpUrl(raw);
-  if (!safe) return null;
-  try {
-    const u = new URL(safe);
-    const path = u.pathname === '/' ? '' : u.pathname;
-    const hash =
-      u.hash && (u.hash.startsWith('#/') || u.hash.startsWith('#!')) ? u.hash : '';
-    return `${u.origin}${path}${u.search}${hash}`;
-  } catch {
-    return null;
-  }
-}
-
-function urlsMatch(a: string, b: string): boolean {
-  const na = normalizeComparableUrl(a);
-  const nb = normalizeComparableUrl(b);
-  return Boolean(na && nb && na === nb);
-}
-
-function formatCompactUrl(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    const host = u.hostname.replace(/^www\./i, '');
-    const path = u.pathname === '/' ? '' : u.pathname;
-    return `${host}${path}` || rawUrl;
-  } catch {
-    return rawUrl;
-  }
-}
+import { WorkComparisonMatrix } from './work/WorkComparisonMatrix';
+import { WorkExpeditionForm } from './work/WorkExpeditionForm';
+import { WorkExpeditionSidebar } from './work/WorkExpeditionSidebar';
+import {
+  getStatusBadgeMeta,
+  isExpeditionActive,
+  urlsMatch,
+} from './work/workCanvasUtils';
 
 export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
@@ -363,7 +291,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
   );
 
   const handleOpenCitation = useCallback(
-    (citation: WorkSourceCitation) => handleOpenUrl(citation.url, citation.tabId),
+    (citation: WorkSourceCitation) => void handleOpenUrl(citation.url, citation.tabId),
     [handleOpenUrl]
   );
 
@@ -432,127 +360,19 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
           }
         />
 
-        <form
+        <WorkExpeditionForm
+          goal={goal}
+          maxSteps={maxSteps}
+          starting={starting}
+          eligibleTabs={eligibleTabs}
+          selectedTabIds={selectedTabIds}
+          workspaceMap={workspaceMap}
+          onGoalChange={setGoal}
+          onMaxStepsChange={setMaxSteps}
+          onToggleTab={handleToggleTab}
           onSubmit={(e) => void handleStartExpedition(e)}
-          className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3.5"
-        >
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-end">
-            <label className="block space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
-                {tl('work.goalLabel', 'Research Goal')}
-              </span>
-              <input
-                type="text"
-                value={goal}
-                maxLength={500}
-                onChange={(e) => setGoal(e.target.value)}
-                placeholder={tl(
-                  'work.goalPlaceholder',
-                  'Compare pricing, features, and limits across selected tabs…'
-                )}
-                className="aether-input text-caption"
-              />
-            </label>
-
-            <div className="flex items-end gap-2">
-              <label className="space-y-1">
-                <span className="block text-micro font-medium text-chrome-muted">
-                  {tl('work.budgetLabel', 'Step Budget')}
-                </span>
-                <select
-                  aria-label={tl('work.budgetLabel', 'Step Budget')}
-                  value={maxSteps}
-                  onChange={(e) => setMaxSteps(Number(e.target.value) as 4 | 8 | 12)}
-                  className="px-2.5 py-2 rounded-ae-md bg-tonal-tile shadow-ae-rest font-mono tabular-nums text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                >
-                  {([4, 8, 12] as const).map((budget) => (
-                    <option key={budget} value={budget}>
-                      {budget} {tl('work.stepsUnit', 'steps')}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <button
-                type="submit"
-                disabled={starting}
-                className="aether-btn-primary px-4 py-2 shrink-0"
-              >
-                {starting ? (
-                  <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play aria-hidden="true" className="w-3.5 h-3.5 fill-current" />
-                )}
-                <span>
-                  {starting
-                    ? tl('work.startingExpedition', 'Starting…')
-                    : tl('work.startExpedition', 'Start Expedition')}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-micro text-chrome-muted">
-              <span className="font-medium">
-                {tl('work.selectTabsLabel', 'Source Tabs')}
-              </span>
-              <span className="font-mono tabular-nums">
-                {selectedTabIds.length} {tl('work.selectedTabsCount', 'selected')}
-              </span>
-            </div>
-            {eligibleTabs.length === 0 ? (
-              <p className="text-caption text-chrome-muted py-1">
-                {tl('work.noEligibleTabs', 'Open one or more web pages to start an expedition.')}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pe-1">
-                {eligibleTabs.map((tab) => {
-                  const ws = workspaceMap.get(tab.workspaceId);
-                  const isPrivate = Boolean(tab.isPrivate || ws?.isPrivate);
-                  const isStrict = Boolean(ws?.strictIsolation);
-                  const host = getHostname(tab.url);
-                  const title = tab.title?.trim() || host || tab.url;
-                  return (
-                    <div
-                      key={tab.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile shadow-ae-rest"
-                    >
-                      <Checkbox
-                        checked={selectedTabIds.includes(tab.id)}
-                        onChange={(checked) => handleToggleTab(tab.id, checked)}
-                        label={
-                          <span className="min-w-0 block">
-                            <span className="block text-micro font-medium text-chrome truncate">
-                              {title}
-                            </span>
-                            <span className="block text-micro font-mono text-chrome-muted truncate">
-                              {host}
-                            </span>
-                          </span>
-                        }
-                      />
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isPrivate && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-status-warning-bg text-micro font-medium text-status-warning-fg">
-                            <EyeOff aria-hidden="true" className="w-2.5 h-2.5" />
-                            <span>{tl('work.privateBadge', 'Private')}</span>
-                          </span>
-                        )}
-                        {isStrict && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium">
-                            <Shield aria-hidden="true" className="w-2.5 h-2.5" />
-                            <span>{tl('work.strictBadge', 'Strict')}</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </form>
+          tl={tl}
+        />
 
         {activeExpedition && (
           <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3">
@@ -638,225 +458,25 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
         )}
 
         <div className="grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-4 items-start">
-          <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3 min-w-0">
-            <div className="flex items-center gap-2">
-              <Table2 aria-hidden="true" className="w-4 h-4 text-tonal-indigo shrink-0" />
-              <h2 className="text-subhead font-bold text-chrome truncate">
-                {canvas?.title || tl('work.canvasTitle', 'Comparison Matrix')}
-              </h2>
-            </div>
+          <WorkComparisonMatrix
+            canvas={canvas}
+            hasAnyRowUrl={hasAnyRowUrl}
+            onOpenUrl={(rawUrl, tabId) => void handleOpenUrl(rawUrl, tabId)}
+            onOpenCitation={handleOpenCitation}
+            tl={tl}
+          />
 
-            {!canvas || canvas.columns.length === 0 || canvas.rows.length === 0 ? (
-              <EmptyState
-                compact
-                icon={<Table2 aria-hidden="true" className="w-5 h-5" />}
-                title={tl('work.emptyCanvasTitle', 'No comparison canvas yet')}
-                description={tl(
-                  'work.emptyCanvasDescription',
-                  'Select open tabs, describe your research goal, and start an expedition to synthesize a cited matrix.'
-                )}
-              />
-            ) : (
-              <div className="overflow-x-auto">
-                <table
-                  data-testid="work-comparison-table"
-                  className="w-full text-start border-collapse text-caption"
-                >
-                  <thead>
-                    <tr className="border-b border-chrome">
-                      <th className="py-2 pe-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
-                        {tl('work.entityColumn', 'Entity')}
-                      </th>
-                      {canvas.columns.map((col) => (
-                        <th
-                          key={col}
-                          className="py-2 px-3 font-medium text-micro text-chrome-muted whitespace-nowrap"
-                        >
-                          {col}
-                        </th>
-                      ))}
-                      {hasAnyRowUrl && (
-                        <th className="py-2 ps-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
-                          {tl('work.linkColumn', 'Link')}
-                        </th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {canvas.rows.map((row, rowIdx) => {
-                      const safeRowUrl = row.url ? isSafeHttpUrl(row.url) : null;
-                      const rowQuote =
-                        row.cells
-                          .flatMap((c) => c.citations)
-                          .find((c) => safeRowUrl && urlsMatch(c.url, safeRowUrl) && c.quote?.trim())
-                          ?.quote?.trim() || '';
-                      return (
-                        <tr
-                          key={`${row.entity}-${rowIdx}`}
-                          className="border-b border-[var(--aether-border)]/70 last:border-b-0 align-top"
-                        >
-                          <td className="py-2.5 pe-3 font-semibold text-chrome max-w-[280px]">
-                            {safeRowUrl ? (
-                              <button
-                                type="button"
-                                title={safeRowUrl}
-                                onClick={() => void handleOpenUrl(safeRowUrl)}
-                                className="group inline-flex items-start gap-1.5 text-start text-chrome hover:text-tonal-indigo hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-ae-sm"
-                              >
-                                <span className="break-words">{row.entity}</span>
-                                <ExternalLink
-                                  aria-hidden="true"
-                                  className="w-3 h-3 shrink-0 mt-0.5 opacity-60 group-hover:opacity-100"
-                                />
-                              </button>
-                            ) : (
-                              <span className="break-words">{row.entity}</span>
-                            )}
-                          </td>
-                          {canvas.columns.map((col, colIdx) => {
-                            const cell = row.cells[colIdx];
-                            const visibleCitations =
-                              cell?.citations?.filter(
-                                (citation) =>
-                                  !(colIdx === 0 && safeRowUrl && urlsMatch(citation.url, safeRowUrl))
-                              ) ?? [];
-                            return (
-                              <td key={col} className="py-2.5 px-3 text-chrome-secondary min-w-[160px]">
-                                <div className="space-y-1.5">
-                                  <div className="break-words">{cell?.value || '—'}</div>
-                                  {visibleCitations.length > 0 && (
-                                    <div className="flex flex-wrap gap-1">
-                                      {visibleCitations.map((citation, cIdx) => {
-                                        const safe = isSafeHttpUrl(citation.url);
-                                        return (
-                                          <button
-                                            key={`${citation.tabId}-${citation.url}-${cIdx}`}
-                                            type="button"
-                                            disabled={!safe}
-                                            title={citation.quote || citation.url}
-                                            onClick={() => void handleOpenCitation(citation)}
-                                            className="inline-flex items-center gap-1 max-w-[200px] px-1.5 py-0.5 rounded-full bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft text-micro text-chrome-secondary transition-colors disabled:opacity-45"
-                                          >
-                                            <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
-                                            <span className="truncate">
-                                              {citation.title?.trim() || getHostname(citation.url)}
-                                            </span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                            );
-                          })}
-                          {hasAnyRowUrl && (
-                            <td className="py-2.5 ps-3 whitespace-nowrap">
-                              {safeRowUrl ? (
-                                <button
-                                  type="button"
-                                  data-testid={`work-row-link-${rowIdx}`}
-                                  title={rowQuote ? `${rowQuote}\n${safeRowUrl}` : safeRowUrl}
-                                  onClick={() => void handleOpenUrl(safeRowUrl)}
-                                  className="inline-flex items-center gap-1 max-w-[220px] px-2 py-1 rounded-full bg-tonal-tile hover:bg-tonal-teal-soft hover:text-tonal-on-teal-soft font-mono text-micro text-chrome-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                                >
-                                  <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">{formatCompactUrl(safeRowUrl)}</span>
-                                </button>
-                              ) : (
-                                <span className="text-chrome-muted">—</span>
-                              )}
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <aside className="space-y-4 min-w-0">
-            <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
-              <h2 className="text-caption font-medium text-chrome-muted">
-                {tl('work.stepLogTitle', 'Expedition Steps')}
-              </h2>
-              {!activeExpedition || activeExpedition.steps.length === 0 ? (
-                <p className="text-micro text-chrome-muted">
-                  {tl('work.noStepsYet', 'No expedition steps recorded yet.')}
-                </p>
-              ) : (
-                <ol className="max-h-64 overflow-y-auto space-y-1.5">
-                  {activeExpedition.steps.map((step) => (
-                    <li
-                      key={`${step.stepIndex}-${step.timestampUnix}`}
-                      className="px-2.5 py-2 rounded-ae-md bg-tonal-tile space-y-0.5 text-micro"
-                    >
-                      <div className="flex items-center gap-1.5 font-mono text-chrome-muted">
-                        <span className="font-semibold">#{step.stepIndex}</span>
-                        <span className="truncate text-chrome">{step.action}</span>
-                      </div>
-                      <p className="text-chrome-secondary break-words">{step.summary}</p>
-                      {step.targetUrl && (
-                        <div className="font-mono text-chrome-muted truncate">
-                          {getHostname(step.targetUrl)}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-
-            <section className="rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5">
-              <h2 className="text-caption font-medium text-chrome-muted">
-                {tl('work.recentExpeditions', 'Recent Expeditions')}
-              </h2>
-              {expeditions.length === 0 ? (
-                <p className="text-micro text-chrome-muted">
-                  {tl('work.noExpeditions', 'No expeditions yet.')}
-                </p>
-              ) : (
-                <ul className="max-h-56 overflow-y-auto space-y-1.5">
-                  {expeditions.map((exp) => {
-                    const selected = exp.id === activeExpedition?.id;
-                    const badge = getStatusBadgeMeta(exp.status, tl);
-                    return (
-                      <li key={exp.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveExpeditionId(exp.id);
-                            setPreviewOpen(false);
-                            setMarkdownPreview(null);
-                            void hydrateCanvas(exp.id);
-                          }}
-                          className={`w-full text-start px-2.5 py-2 rounded-ae-md transition-colors space-y-1 ${
-                            selected
-                              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
-                              : 'bg-tonal-tile hover:bg-tonal-surface'
-                          }`}
-                        >
-                          <div className="text-micro font-semibold text-chrome truncate">
-                            {exp.goal}
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-micro">
-                            <span className={`px-1.5 py-0.5 rounded-full font-medium leading-none ${badge.className}`}>
-                              {badge.label}
-                            </span>
-                            <span className="font-mono tabular-nums text-chrome-muted">
-                              {exp.stepsUsed}/{exp.maxSteps}
-                            </span>
-                          </div>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          </aside>
+          <WorkExpeditionSidebar
+            activeExpedition={activeExpedition}
+            expeditions={expeditions}
+            onSelectExpedition={(expId) => {
+              setActiveExpeditionId(expId);
+              setPreviewOpen(false);
+              setMarkdownPreview(null);
+              void hydrateCanvas(expId);
+            }}
+            tl={tl}
+          />
         </div>
       </div>
     </div>

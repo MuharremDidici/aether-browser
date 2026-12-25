@@ -13,6 +13,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate, formatTime } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { openUrlInBrowser } from '../../utils/navigation';
 import {
   createNotesSaveController,
@@ -167,7 +168,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           setNotesLoaded(true);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        logIgnoredError('NewTabPage.loadNotes', err);
         if (active) {
           showToastRef.current(tRef.current('common.actionFailed'), 'error');
         }
@@ -193,7 +195,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             setNotesLoaded(true);
           }
         })
-        .catch(() => {});
+        .catch((err) => logIgnoredError('NewTabPage.refreshNotes', err));
     };
 
     window.addEventListener('aether:notes-updated', onNotesUpdated);
@@ -395,14 +397,15 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-chrome-bg"
-          style={{ opacity: settings.highContrast ? 0.88 : 0.72 }}
+          style={{ opacity: settings.highContrast ? 0.9 : 0.86 }}
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-3 sm:py-4">
+      <div className="relative h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-3 sm:py-4">
         <div className="max-w-[1160px] w-full mx-auto space-y-5 my-auto py-2">
           <NtpHeader
             isPrivateMode={isPrivateMode}
+            hasWallpaper={Boolean(effectiveWallpaperUrl)}
             showClock={widgets.showClock}
             dateStr={dateStr}
             timeStr={timeStr}
@@ -491,7 +494,11 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
         <div
           data-ntp-dock="true"
-          className="relative z-10 w-full pt-3 flex items-center justify-between gap-4"
+          className={`relative w-full flex items-center justify-between gap-4 ${
+            effectiveWallpaperUrl
+              ? 'mt-3 px-3.5 py-2 rounded-ae-xl bg-tonal-surface-low'
+              : 'pt-3'
+          }`}
         >
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             <NtpTelemetryBar

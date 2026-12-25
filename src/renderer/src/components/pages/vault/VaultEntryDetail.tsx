@@ -28,7 +28,7 @@ import {
 } from '../../vault/vaultUtils';
 import type { DetailCopyField } from './vaultTypes';
 
-export interface VaultEntryDetailProps {
+interface VaultEntryDetailProps {
   entry: VaultEntrySummary;
   revealedPassword: string | undefined;
   confirmingDelete: boolean;

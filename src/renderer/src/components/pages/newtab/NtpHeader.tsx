@@ -3,6 +3,7 @@ import { SlidersHorizontal, VenetianMask } from 'lucide-react';
 
 interface NtpHeaderProps {
   isPrivateMode: boolean;
+  hasWallpaper?: boolean;
   showClock: boolean;
   dateStr: string;
   timeStr: string;
@@ -14,6 +15,7 @@ interface NtpHeaderProps {
 
 export const NtpHeader: React.FC<NtpHeaderProps> = ({
   isPrivateMode,
+  hasWallpaper = false,
   showClock,
   dateStr,
   timeStr,
@@ -29,7 +31,7 @@ export const NtpHeader: React.FC<NtpHeaderProps> = ({
           <VenetianMask className="w-6 h-6" />
         </div>
         <div className="space-y-1">
-          <h1 className="text-heading sm:text-[26px] font-semibold tracking-tight text-chrome">
+          <h1 className="text-heading font-semibold tracking-tight text-chrome">
             {t('private.ntpTitle')}
           </h1>
           <p className="text-body text-chrome-secondary max-w-lg mx-auto leading-relaxed">
@@ -43,11 +45,15 @@ export const NtpHeader: React.FC<NtpHeaderProps> = ({
   return (
     <div className="flex flex-wrap items-end justify-between gap-4 select-none">
       {showClock ? (
-        <div className="space-y-1">
+        <div
+          className={`space-y-1 ${
+            hasWallpaper ? 'rounded-ae-xl bg-tonal-surface-low px-4 py-2.5' : ''
+          }`}
+        >
           <div className="text-caption font-medium text-chrome-secondary tabular-nums">
             {dateStr} · {timeStr}
           </div>
-          <h1 className="font-display text-display sm:text-[34px] font-bold tracking-[-0.03em] leading-tight text-chrome">
+          <h1 className="font-display text-display font-bold tracking-[-0.03em] leading-tight text-chrome">
             {greeting}
           </h1>
         </div>
