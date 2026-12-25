@@ -252,7 +252,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
       {/* Unified Windows Controls when Titlebar is collapsed in Vertical Tabs Mode */}
       {isVerticalLayout && (
-        <WindowControls iconColorClassName="text-chrome-muted" />
+        <WindowControls iconColorClassName="text-chrome-secondary" />
       )}
 
       {/* Responsive Overflow Popover below 960px */}
@@ -352,7 +352,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
       {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}
       {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden z-20">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden">
           <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}

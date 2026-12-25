@@ -300,6 +300,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       onClose: handleClose,
       onToggleMute: handleToggleMute,
       onContextMenu: handleContextMenu,
+      onReorder: handleReorder,
       onPointerDownTab: handleTabPointerDown,
       onHoverStart: handleHoverStart,
       onHoverEnd: handleHoverEnd,
@@ -321,6 +322,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       handleClose,
       handleToggleMute,
       handleContextMenu,
+      handleReorder,
       handleTabPointerDown,
       handleHoverStart,
       handleHoverEnd,
@@ -406,7 +408,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
       {!verticalTabsCollapsed && (
         <div
-          className={`${isNarrowWidth ? 'px-1.5' : 'px-2.5'} pt-2 pb-1.5 space-y-1.5 relative z-30 shrink-0`}
+          className={`${isNarrowWidth ? 'px-1.5' : 'px-2.5'} pt-2 pb-1.5 space-y-1.5 relative shrink-0`}
         >
           <div className="rounded-ae-lg bg-tonal-surface p-0.5 flex items-center gap-1">
             <VerticalWorkspaceRail
@@ -442,7 +444,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             </div>
           )}
           {(filterOpen || filter.trim().length > 0) && (
-            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-tonal-tile border border-chrome focus-within:border-accent focus-within:bg-tonal-surface-lowest focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow] duration-ae-micro ease-ae-out">
+            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-ae-md bg-tonal-tile border border-chrome focus-within:border-accent focus-within:bg-tonal-surface-lowest focus-within:shadow-ae-focus transition-[border-color,background-color,box-shadow] duration-ae-micro ease-ae-out">
               <Search className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
               <input
                 ref={filterInputRef}
@@ -457,7 +459,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 }}
                 placeholder={t('tabs.filterTabs')}
                 aria-label={t('tabs.filterTabs')}
-                className="w-full bg-transparent text-micro text-chrome outline-none placeholder:text-chrome-muted"
+                className="w-full bg-transparent text-micro text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
               />
               <button
                 type="button"
@@ -467,7 +469,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   setFilter('');
                   setFilterOpen(false);
                 }}
-                className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
               >
                 <X className="w-3 h-3" strokeWidth={1.75} />
               </button>
@@ -598,7 +600,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           }}
           onDoubleClick={() => commitWidth(DEFAULT_VERTICAL_WIDTH)}
           onPointerDown={handleResizePointerDown}
-          className="group/resize absolute top-2 bottom-2 -end-[5px] w-2.5 flex items-center justify-center cursor-col-resize z-20 focus-visible:outline-none"
+          className="group/resize absolute top-2 bottom-2 -end-[5px] w-2.5 flex items-center justify-center cursor-col-resize z-chromeOverlay focus-visible:outline-none"
         >
           <span
             aria-hidden="true"

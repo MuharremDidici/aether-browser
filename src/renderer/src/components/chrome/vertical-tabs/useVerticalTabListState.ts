@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type React from 'react';
 import type { SplitViewState, Tab, TabFolder, TabGroup, Workspace } from '@shared/types';
+import { moveTabByOffset } from '../../../hooks/useTabDrag';
 import {
   buildTabFolderTree,
   getEssentialsTabs,
@@ -322,16 +323,48 @@ export function useVerticalTabListState({
 
 export function handleVerticalTabListKeyDown(
   e: React.KeyboardEvent<HTMLDivElement>,
-  container: HTMLDivElement | null
+  container: HTMLDivElement | null,
+  actions?: {
+    tabs: readonly Tab[];
+    onReorder?: (fromId: string, toId: string, placeAfter: boolean) => void | Promise<void>;
+    onClose?: (tabId: string) => void | Promise<unknown>;
+  }
 ): void {
+  if (!container) return;
+  const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+  if (!current) return;
+  const currentTabId = current.closest<HTMLElement>('[data-tab-id]')?.dataset.tabId;
+
+  // UX-04: Delete closes the focused non-pinned tab
+  if (e.key === 'Delete' && currentTabId && actions?.onClose) {
+    const targetTab = actions.tabs.find((item) => item.id === currentTabId);
+    if (targetTab && !targetTab.isPinned) {
+      e.preventDefault();
+      void actions.onClose(targetTab.id);
+    }
+    return;
+  }
+
+  // UX-04: Alt+Shift+ArrowUp/Down reorders the focused tab within its pin tier
+  if (
+    e.altKey &&
+    e.shiftKey &&
+    (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+    currentTabId &&
+    actions?.onReorder
+  ) {
+    e.preventDefault();
+    const offset = e.key === 'ArrowDown' ? 1 : -1;
+    moveTabByOffset(actions.tabs, currentTabId, offset, actions.onReorder);
+    return;
+  }
+
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home' && e.key !== 'End') {
     return;
   }
-  if (!container) return;
   const els = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
   if (els.length === 0) return;
-  const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
-  const idx = current ? els.indexOf(current) : -1;
+  const idx = els.indexOf(current);
   if (idx === -1) return;
   e.preventDefault();
   const nextIdx =

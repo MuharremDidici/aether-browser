@@ -15,7 +15,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { UnifiedIslandBar } from './components/UnifiedIslandBar';
 import { Sidebar } from './components/Sidebar';
 import { isInternalUrl } from './utils/format';
+import { logIgnoredError } from './utils/logIgnoredError';
 import { isSplitViewShowingForTab } from './utils/splitView';
+import { ChromeErrorBoundary } from './shell/ChromeErrorBoundary';
 import {
   AuraCaptionBar,
   BookmarksBar,
@@ -172,7 +174,7 @@ const BrowserShell: React.FC = () => {
         maxButtonRect: null,
         sidebarStageRect: null,
       };
-      api.window.setInsets(fsPayload).catch(() => {});
+      api.window.setInsets(fsPayload).catch((err) => logIgnoredError('App.setInsetsFullscreen', err));
       return;
     }
     if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
@@ -247,7 +249,7 @@ const BrowserShell: React.FC = () => {
       maxButtonRect,
       sidebarStageRect,
     };
-    api.window.setInsets(payload).catch(() => {});
+    api.window.setInsets(payload).catch((err) => logIgnoredError('App.setInsets', err));
   }, [api]);
 
   const scheduleSyncInsetsRef = useRef<() => void>(() => {});
@@ -306,11 +308,11 @@ const BrowserShell: React.FC = () => {
   useEffect(() => {
     if (chromeReadySentRef.current) return;
     chromeReadySentRef.current = true;
-    api.window.chromeReady?.().catch(() => {});
+    api.window.chromeReady?.().catch((err) => logIgnoredError('App.chromeReady', err));
   }, [api]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || settings.eco?.mode === 'ultra-eco') return;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
       cancelIdleCallback?: (id: number) => void;
@@ -325,7 +327,7 @@ const BrowserShell: React.FC = () => {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, []);
+  }, [settings.eco?.mode]);
 
   // Close previously open floating overlays when entering fullscreen for a clean canvas
   useEffect(() => {
@@ -511,7 +513,7 @@ const BrowserShell: React.FC = () => {
                     onMouseEnter={() => setAutoHideRevealed(true)}
                     onFocus={() => setAutoHideRevealed(true)}
                     onClick={() => setAutoHideRevealed(true)}
-                    className="fixed top-2 bottom-2 start-0 w-[6px] z-30 bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
+                    className="fixed top-2 bottom-2 start-0 w-[6px] z-chromeOverlay bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
                   />
                 )}
                 <div
@@ -556,16 +558,20 @@ const BrowserShell: React.FC = () => {
                       : 'opacity-0 pointer-events-none'
                   }`}
                 >
-                  <Suspense fallback={null}>
-                    <VerticalTabBar />
-                  </Suspense>
+                  <ChromeErrorBoundary scope="vertical-tab-bar">
+                    <Suspense fallback={null}>
+                      <VerticalTabBar />
+                    </Suspense>
+                  </ChromeErrorBoundary>
                 </div>
               </>
             ) : (
               <div className={useFramedCanvas ? 'pt-0 pb-2 ps-2 h-full flex shrink-0' : 'contents'}>
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
+                <ChromeErrorBoundary scope="vertical-tab-bar">
+                  <Suspense fallback={null}>
+                    <VerticalTabBar />
+                  </Suspense>
+                </ChromeErrorBoundary>
               </div>
             )}
           </div>
@@ -579,9 +585,11 @@ const BrowserShell: React.FC = () => {
             <>
               {useVerticalAura ? (
                 <div ref={toolbarRegionRef} className="contents">
-                  <Suspense fallback={null}>
-                    <AuraCaptionBar />
-                  </Suspense>
+                  <ChromeErrorBoundary scope="aura-caption-bar">
+                    <Suspense fallback={null}>
+                      <AuraCaptionBar />
+                    </Suspense>
+                  </ChromeErrorBoundary>
                 </div>
               ) : useIslandHeader ? (
                 <div ref={toolbarRegionRef} className="contents">
@@ -589,25 +597,37 @@ const BrowserShell: React.FC = () => {
                 </div>
               ) : (
                 <div ref={toolbarRegionRef} className="contents">
-                  <Suspense fallback={null}>
-                    <Titlebar />
-                    <Toolbar />
-                  </Suspense>
+                  <ChromeErrorBoundary scope="titlebar">
+                    <Suspense fallback={null}>
+                      <Titlebar />
+                    </Suspense>
+                  </ChromeErrorBoundary>
+                  <ChromeErrorBoundary scope="toolbar">
+                    <Suspense fallback={null}>
+                      <Toolbar />
+                    </Suspense>
+                  </ChromeErrorBoundary>
                 </div>
               )}
               {settings.showBookmarksBar && (
                 <div ref={bookmarksRegionRef} className="contents">
-                  <Suspense fallback={null}>
-                    <BookmarksBar />
-                  </Suspense>
+                  <ChromeErrorBoundary scope="bookmarks-bar">
+                    <Suspense fallback={null}>
+                      <BookmarksBar />
+                    </Suspense>
+                  </ChromeErrorBoundary>
                 </div>
               )}
               {isSplitActive && (
-                <Suspense fallback={null}>
-                  <SplitViewBar />
-                </Suspense>
+                <ChromeErrorBoundary scope="split-view-bar">
+                  <Suspense fallback={null}>
+                    <SplitViewBar />
+                  </Suspense>
+                </ChromeErrorBoundary>
               )}
-              <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+              <ChromeErrorBoundary scope="findbar">
+                <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+              </ChromeErrorBoundary>
             </>
           )}
 
@@ -624,15 +644,19 @@ const BrowserShell: React.FC = () => {
             }`}
           >
             {!edgeToEdge && !useVerticalAura && useIslandHeader && glassDrawerOpen && (
-              <Suspense fallback={null}>
-                <GlassDrawer />
-              </Suspense>
+              <ChromeErrorBoundary scope="glass-drawer">
+                <Suspense fallback={null}>
+                  <GlassDrawer />
+                </Suspense>
+              </ChromeErrorBoundary>
             )}
             {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
               <div ref={verticalRegionRef} className="contents">
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
+                <ChromeErrorBoundary scope="vertical-tab-bar">
+                  <Suspense fallback={null}>
+                    <VerticalTabBar />
+                  </Suspense>
+                </ChromeErrorBoundary>
               </div>
             )}
             <SplitViewStage

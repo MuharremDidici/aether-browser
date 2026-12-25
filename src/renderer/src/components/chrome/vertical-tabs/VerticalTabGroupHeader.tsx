@@ -154,7 +154,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                       e.stopPropagation();
                       onCreateTabInGroup(group.id);
                     }}
-                    className="w-5 h-5 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <Plus className="w-3 h-3" strokeWidth={1.75} />
                   </button>
@@ -248,7 +248,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
             e.stopPropagation();
             onUngroup();
           }}
-          className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+          className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
         >
           <X className="w-3 h-3" strokeWidth={1.75} />
         </button>

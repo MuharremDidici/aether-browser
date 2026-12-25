@@ -158,7 +158,7 @@ export function elideHostPreservingRegistrableDomain(host: string, maxChars: num
     : `….${registrable}`;
 }
 
-export function normalizeUrlKey(raw: string): string {
+function normalizeUrlKey(raw: string): string {
   try {
     const u = new URL(raw);
     u.hash = '';
@@ -192,7 +192,7 @@ export function formatDisplaySubtitle(raw: string): string {
   }
 }
 
-export function isTransientAuthUrl(raw: string): boolean {
+function isTransientAuthUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
     const h = u.hostname.toLowerCase();

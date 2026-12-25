@@ -147,6 +147,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       splitLayout: splitView.layout ?? ('cols-2' as SplitLayoutPreset),
       splitMaxPanes: capabilities.splitMaxPanes ?? 2,
       globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
+      defaultZoomFactor: settings.defaultZoomFactor ?? 1,
     };
     const shellStateRef = useRef(shellState);
     shellStateRef.current = shellState;

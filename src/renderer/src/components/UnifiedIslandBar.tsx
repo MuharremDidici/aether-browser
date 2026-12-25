@@ -166,7 +166,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+        className={`app-no-drag relative flex items-center gap-1.5 h-7 px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
           activePopover === 'workspace'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
             : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
@@ -185,7 +185,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         <ChevronDown className="w-3 h-3 text-chrome-muted" />
       </button>
 
-      {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
+      {isPrivateMode && <PrivateModeBadge className="relative" />}
 
       {/* Steady-Width Address Capsule (calibrated for 1280–1366px Island tab headroom) */}
       <div className="w-[clamp(160px,21vw,320px)] min-w-0 shrink">
@@ -196,7 +196,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <HorizontalTabStrip capsule />
 
       {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
-      <div className="relative z-10 flex items-center gap-1 shrink-0">
+      <div className="relative flex items-center gap-1 shrink-0">
         <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
         {mediaTabCount > 0 && (
@@ -395,7 +395,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       )}
 
       {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden z-20">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden">
           <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}

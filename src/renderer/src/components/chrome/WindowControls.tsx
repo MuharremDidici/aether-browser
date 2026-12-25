@@ -23,7 +23,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
     const { t } = useI18n();
 
     return (
-      <div className={`app-no-drag relative z-10 flex items-center shrink-0 ${className}`}>
+      <div className={`app-no-drag relative flex items-center shrink-0 ${className}`}>
         <button
           type="button"
           aria-label={t('titlebar.minimize')}

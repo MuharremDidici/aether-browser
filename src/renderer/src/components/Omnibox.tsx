@@ -29,6 +29,16 @@ import { useOmniboxSubmit } from './omnibox/useOmniboxSubmit';
 import { useOmniboxSuggestions } from './omnibox/useOmniboxSuggestions';
 import { elideHostPreservingRegistrableDomain, expandCtrlEnterHost, splitUrlForDisplay } from './omnibox/omniboxUtils';
 
+function isUrlLikeDraft(raw: string): boolean {
+  const v = raw.trim();
+  if (!v) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return true;
+  if (/^aether:\/\//i.test(v) || /^about:/i.test(v)) return true;
+  if (/^localhost(?::\d+)?(?:\/|$)/i.test(v)) return true;
+  if (/\s/.test(v)) return false;
+  return /^[^\s]+\.[^\s]{2,}/i.test(v);
+}
+
 export const Omnibox: React.FC<{
   compactIsland?: boolean;
   captionInline?: boolean;
@@ -386,18 +396,18 @@ export const Omnibox: React.FC<{
           captionInline
             ? isCaptionActive
               ? isPrivateMode
-                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface shadow-[0_0_0_2px_var(--aether-private-border)]'
-                : 'h-[28px] px-2.5 gap-1.5 border-accent bg-tonal-tile shadow-[0_0_0_2px_var(--aether-accent-ring)]'
+                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface ring-2 ring-[var(--aether-private-border)]'
+                : 'h-[28px] px-2.5 gap-1.5 border-accent bg-tonal-tile shadow-ae-focus'
               : isPrivateMode
                 ? 'group h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
                 : 'group h-[28px] px-2.5 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
             : `h-[32px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
-                    ? 'border-[var(--aether-private-border)] shadow-[0_0_0_2px_var(--aether-private-border)] bg-chrome-surface'
-                    : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring),var(--aether-shadow-rest)] bg-tonal-tile'
+                    ? 'border-[var(--aether-private-border)] ring-2 ring-[var(--aether-private-border)] bg-chrome-surface'
+                    : 'border-accent shadow-ae-focus bg-tonal-tile'
                   : isPrivateMode
-                    ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                    ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-ae-rest'
                     : 'bg-tonal-tile border-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-tonal-surface-highest)] shadow-ae-rest'
               }`
         }`}
@@ -407,7 +417,6 @@ export const Omnibox: React.FC<{
         )}
         <OmniboxSecurityButton
           secState={secState}
-          captionInline={captionInline}
           isSiteInfoOpen={activePopover === 'site-info'}
           siteSecurityLabel={t('omnibox.siteSecurity')}
           permissionsTitle={t('siteInfo.permissions')}
@@ -446,7 +455,7 @@ export const Omnibox: React.FC<{
           <input
             ref={inputRef}
             type="text"
-            dir="ltr"
+            dir={isEditing && displayedInputValue.trim() && !isUrlLikeDraft(displayedInputValue) ? 'auto' : 'ltr'}
             style={{ unicodeBidi: 'isolate' }}
             role="combobox"
             aria-autocomplete="list"
@@ -515,8 +524,8 @@ export const Omnibox: React.FC<{
             placeholder={t('omnibox.placeholder')}
             className={
               captionInline && !isCaptionActive
-                ? 'absolute inset-0 w-full h-full opacity-0 cursor-text outline-none'
-                : `w-full bg-transparent text-body font-normal outline-none placeholder:text-chrome-muted ${
+                ? 'absolute inset-0 w-full h-full opacity-0 cursor-text focus-visible:outline-none'
+                : `w-full bg-transparent text-body font-normal focus-visible:outline-none placeholder:text-chrome-muted ${
                     displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
                   }`
             }
@@ -554,8 +563,8 @@ export const Omnibox: React.FC<{
                 setPageActionsOpen(false);
                 setActivePopover('shield');
               }}
-              className={`inline-flex items-center justify-center h-5 rounded-full shrink-0 transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                (activeTab?.blockedCount ?? 0) > 0 ? 'px-1.5 gap-1' : 'w-5'
+              className={`inline-flex items-center justify-center h-6 min-h-6 rounded-full shrink-0 transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                (activeTab?.blockedCount ?? 0) > 0 ? 'px-1.5 gap-1' : 'w-6 min-w-6'
               } ${
                 settings.shield.enabled
                   ? (activeTab?.blockedCount ?? 0) > 0

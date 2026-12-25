@@ -695,7 +695,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               autoFocus
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
           <label className="block space-y-1">
@@ -706,7 +706,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setEditUrl(e.target.value);
                 if (editUrlError) setEditUrlError('');
               }}
-              className={`w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome font-mono focus:outline-none focus-visible:ring-2 ${
+              className={`w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome font-mono focus-visible:outline-none focus-visible:ring-2 ${
                 editUrlError
                   ? 'ring-1 ring-[var(--aether-danger-border)] focus-visible:ring-[var(--aether-danger-fg)]'
                   : 'focus-visible:ring-[var(--aether-tonal-indigo)]'
@@ -721,7 +721,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
             <input
               value={editFolder}
               onChange={(e) => setEditFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
           <div className="flex items-center justify-end gap-2 pt-1">

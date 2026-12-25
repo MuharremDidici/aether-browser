@@ -6,7 +6,7 @@ import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from 
 import { getGroupColorHex } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 
-export const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
+const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
   contentVisibility: 'auto',
   containIntrinsicSize: 'auto 116px',
 };
@@ -177,7 +177,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
                 e.stopPropagation();
                 onToggleMute();
               }}
-              className="p-1 rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+              className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
             >
               {tab.isMuted ? (
                 <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -193,7 +193,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
                 e.stopPropagation();
                 onToggleHibernate();
               }}
-              className="p-1 rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+              className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
             >
               <Moon className="w-3 h-3" />
             </button>
@@ -205,7 +205,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
                 e.stopPropagation();
                 onOpenSplit();
               }}
-              className="p-1 rounded-ae-xs hover:bg-chrome-surface text-accent"
+              className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-accent"
             >
               <Columns2 className="w-3 h-3" />
             </button>
@@ -218,7 +218,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
+                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
               >
                 <X className="w-3 h-3" />
               </button>

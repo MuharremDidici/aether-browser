@@ -245,8 +245,19 @@ export function useHorizontalTabStrip() {
       );
       return;
     }
-    const canLeft = el.scrollLeft > 4;
-    const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0) {
+      setScrollState((prev) =>
+        prev.canLeft || prev.canRight ? { canLeft: false, canRight: false } : prev
+      );
+      return;
+    }
+    const isRtl =
+      typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+    const absLeft = Math.abs(el.scrollLeft);
+    // DES-03/UX-02: Normalize signed Chromium/WebView2 RTL scrollLeft (0 at start/right, -maxScroll at end/left)
+    const canLeft = isRtl ? el.scrollWidth - el.clientWidth - absLeft > 4 : el.scrollLeft > 4;
+    const canRight = isRtl ? absLeft > 4 : el.scrollWidth - el.clientWidth - el.scrollLeft > 4;
     setScrollState((prev) =>
       prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }
     );
@@ -454,6 +465,7 @@ export function useHorizontalTabStrip() {
     unpinnedTabs,
     pinnedIds,
     visibleUnpinnedIds,
+    stripTabs,
     focusableTabId,
     selectedSet,
     handleActivate,
@@ -461,5 +473,6 @@ export function useHorizontalTabStrip() {
     handleClose,
     handleToggleMute,
     handleContextMenu,
+    handleReorder,
   };
 }

@@ -10,7 +10,6 @@ export interface DisplayUrlParts {
 
 export interface OmniboxSecurityButtonProps {
   secState: 'internal' | 'secure' | 'warning' | 'insecure' | string;
-  captionInline: boolean;
   isSiteInfoOpen: boolean;
   siteSecurityLabel: string;
   permissionsTitle: string;
@@ -19,7 +18,6 @@ export interface OmniboxSecurityButtonProps {
 
 export const OmniboxSecurityButton: React.FC<OmniboxSecurityButtonProps> = ({
   secState,
-  captionInline,
   isSiteInfoOpen,
   siteSecurityLabel,
   permissionsTitle,
@@ -46,9 +44,7 @@ export const OmniboxSecurityButton: React.FC<OmniboxSecurityButtonProps> = ({
         if (e.button === 0) e.preventDefault();
       }}
       onClick={onClick}
-      className={`flex items-center justify-center rounded-full transition-colors shrink-0 ${
-        captionInline ? 'w-5 h-5' : 'w-6 h-6'
-      } ${
+      className={`flex items-center justify-center rounded-full transition-colors shrink-0 w-6 h-6 min-w-6 min-h-6 ${
         isSiteInfoOpen
           ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
           : secState === 'insecure' || secState === 'warning'

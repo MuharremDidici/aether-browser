@@ -153,7 +153,7 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                     aria-label={featuredTab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                     title={featuredTab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                     onClick={() => onToggleMute(featuredTab.id)}
-                    className="p-1 rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
                   >
                     {featuredTab.isMuted ? (
                       <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -166,7 +166,7 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                     aria-label={featuredTab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                     title={featuredTab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                     onClick={() => onToggleHibernate(featuredTab)}
-                    className="p-1 rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                   >
                     <Moon className="w-3 h-3" />
                   </button>
@@ -175,7 +175,7 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                     aria-label={t('tabs.openSplit')}
                     title={t('tabs.openSplit')}
                     onClick={() => onOpenSplit(featuredTab.id)}
-                    className="p-1 rounded-ae-xs hover:bg-chrome-surface text-accent"
+                    className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-chrome-surface text-accent"
                   >
                     <Columns2 className="w-3 h-3" />
                   </button>
@@ -185,7 +185,7 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                       aria-label={t('tabs.closeTab')}
                       title={t('tabs.closeTab')}
                       onClick={() => onCloseTab(featuredTab.id)}
-                      className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
+                      className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-status-danger-fg"
                     >
                       <X className="w-3 h-3" />
                     </button>

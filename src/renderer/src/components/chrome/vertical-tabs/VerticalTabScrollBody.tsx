@@ -1,6 +1,8 @@
 import React from 'react';
 import { Layers, Plus, Search } from 'lucide-react';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { SplitViewState, Tab, TabGroup, Workspace } from '@shared/types';
+import { useSettingsCore } from '../../../store/useBrowserStore';
 import type { TabFolderTreeNode } from '../../../store/tabIslands';
 import { useI18n } from '../../../i18n';
 import { PinnedTabsGrid } from './PinnedTabsGrid';
@@ -86,6 +88,9 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
     onNewTab,
   }) => {
     const { t } = useI18n();
+    const { settings } = useSettingsCore();
+    const newTabShortcut =
+      resolveEffectiveShortcuts(settings.shortcutOverrides)['tab.new'] || 'Ctrl+T';
 
     return (
       <div
@@ -97,7 +102,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         {externalDropPreview.active && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute start-2 end-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-popover"
+            className="pointer-events-none absolute start-2 end-2 h-0.5 bg-accent rounded-full shadow-ae-focus z-chromeOverlay"
             style={{
               top: `calc(${Math.max(0.02, Math.min(0.98, externalDropPreview.ratio ?? 0.5)) * 100}%)`,
             }}
@@ -132,7 +137,14 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         <div
           role="tablist"
           aria-orientation="vertical"
-          onKeyDown={(e) => handleVerticalTabListKeyDown(e, listRef.current)}
+          aria-label={t('tabs.verticalListAria')}
+          onKeyDown={(e) =>
+            handleVerticalTabListKeyDown(e, listRef.current, {
+              tabs: filteredTabs,
+              onReorder: shared.onReorder,
+              onClose: shared.onClose,
+            })
+          }
           className="space-y-1.5"
         >
           <PinnedTabsGrid
@@ -193,14 +205,14 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
           className={`flex items-center gap-2 h-[33px] rounded-ae-lg border border-transparent text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.985] ${
             verticalTabsCollapsed ? 'justify-center w-9 mx-auto' : 'w-full px-2.5'
           }`}
-          title={`${t('tabs.newTab')} (Ctrl+T)`}
+          title={`${t('tabs.newTab')} (${newTabShortcut})`}
         >
           <Plus className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.75} />
           {!verticalTabsCollapsed && (
             <>
               <span className="truncate">{t('tabs.newTab')}</span>
               {!isNarrowWidth && (
-                <kbd className="aether-kbd ms-auto shrink-0 opacity-75">Ctrl+T</kbd>
+                <kbd className="aether-kbd ms-auto shrink-0 opacity-75">{newTabShortcut}</kbd>
               )}
             </>
           )}

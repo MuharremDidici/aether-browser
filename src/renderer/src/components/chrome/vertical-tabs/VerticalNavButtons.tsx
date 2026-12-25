@@ -134,9 +134,9 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
             }`}
           >
             {verticalTabsCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" strokeWidth={1.75} />
+              <PanelLeftOpen className="w-4 h-4 rtl:scale-x-[-1]" strokeWidth={1.75} />
             ) : (
-              <PanelLeftClose className="w-4 h-4" strokeWidth={1.75} />
+              <PanelLeftClose className="w-4 h-4 rtl:scale-x-[-1]" strokeWidth={1.75} />
             )}
           </button>
           {!verticalTabsCollapsed && (
@@ -152,7 +152,7 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
                   : 'text-chrome-secondary hover:text-chrome'
               }`}
             >
-              <PanelLeftDashed className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <PanelLeftDashed className="w-3.5 h-3.5 rtl:scale-x-[-1]" strokeWidth={1.75} />
             </button>
           )}
           {verticalTabsCollapsed && (

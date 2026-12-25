@@ -5,6 +5,7 @@ import {
   useCutoutVersion,
   useOmniboxOverlay,
 } from '../store/useBrowserStore';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 function shouldPreserveChromeFocus(hasStaticFloatingUi: boolean): boolean {
   if (hasStaticFloatingUi) return true;
@@ -216,7 +217,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           return;
         }
         lastCutoutSigRef.current = emptySig;
-        api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
+        api.window.setOverlayCutouts([], false, preserveChromeFocus).catch((err) => logIgnoredError('OverlayCutoutSync.clearCutouts', err));
       };
 
       function syncCutouts() {
@@ -326,7 +327,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 
         if (sig !== lastCutoutSigRef.current) {
           lastCutoutSigRef.current = sig;
-          api.window.setOverlayCutouts(rects, interactive, preserveChromeFocus).catch(() => {});
+          api.window.setOverlayCutouts(rects, interactive, preserveChromeFocus).catch((err) => logIgnoredError('OverlayCutoutSync.setCutouts', err));
         }
       }
 

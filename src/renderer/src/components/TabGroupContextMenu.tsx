@@ -148,7 +148,7 @@ export const TabGroupContextMenu: React.FC<{
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
               aria-label={t('tabs.groupNamePlaceholder')}
-              className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <button
               type="submit"
@@ -159,7 +159,7 @@ export const TabGroupContextMenu: React.FC<{
           </div>
         </form>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-0.5 flex-wrap">
           {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
             const hex = getGroupColorHex(c);
             const label = t(GROUP_COLOR_I18N_KEYS[c]) || TAB_GROUP_COLORS[c]?.label || c;
@@ -171,11 +171,16 @@ export const TabGroupContextMenu: React.FC<{
                 aria-pressed={group.color === c}
                 title={label}
                 onClick={() => void handleRecolor(c)}
-                className={`w-4 h-4 rounded-full transition-transform ${
-                  group.color === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'hover:scale-110'
-                }`}
-                style={{ backgroundColor: hex }}
-              />
+                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-4 h-4 rounded-full transition-transform ${
+                    group.color === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'hover:scale-110'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              </button>
             );
           })}
         </div>

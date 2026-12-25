@@ -14,6 +14,7 @@ import {
   useVaultAutofill,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import { isInternalUrl } from '../utils/format';
 import {
   CheckpointModal,
@@ -40,7 +41,7 @@ export const StatusBarPill: React.FC<{
     <div
       data-aether-cutout={needsCutout ? 'true' : undefined}
       data-aether-cutout-persistent={needsCutout ? 'true' : undefined}
-      className="fixed bottom-1.5 start-1.5 z-popover max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-micro text-chrome-muted truncate pointer-events-none shadow-ae-rest"
+      className="fixed bottom-1.5 start-1.5 z-chromeOverlay max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-micro text-chrome-muted truncate pointer-events-none shadow-ae-rest"
     >
       {trimmed}
     </div>
@@ -68,7 +69,7 @@ export const TorConnectReloader: React.FC = React.memo(() => {
       currentTab &&
       !isInternalUrl(currentTab.url)
     ) {
-      api.tabs.reload(currentTab.id, true).catch(() => {});
+      api.tabs.reload(currentTab.id, true).catch((err) => logIgnoredError('TorConnectReloader.reload', err));
     }
   }, [api, tunnelStatus.state, tunnelStatus.mode]);
 
@@ -194,7 +195,7 @@ export const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.m
     useEffect(() => {
       if (prevTelemetryActiveRef.current === isPerfOpen) return;
       prevTelemetryActiveRef.current = isPerfOpen;
-      api.performance.setTelemetryActive(isPerfOpen).catch(() => {});
+      api.performance.setTelemetryActive(isPerfOpen).catch((err) => logIgnoredError('PerfTelemetryWatcher.setTelemetryActive', err));
     }, [api, isPerfOpen]);
 
     return null;

@@ -379,7 +379,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               onChange={(e) => setTitleDraft(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
               aria-label={t('newtab.siteNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <input
               ref={urlInputRef}
@@ -391,7 +391,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               }}
               placeholder={t('quickLinks.urlPlaceholder')}
               aria-label={t('quickLinks.urlPlaceholder')}
-              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro font-mono text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro font-mono text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             {formError && (
               <p role="alert" className="text-micro text-status-danger-fg px-0.5">
