@@ -802,7 +802,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(container.querySelector('.aether-omnibox')).toBeTruthy();
   });
 
-  it('10. VerticalTabBar keeps ungrouped tabs before groups when ordered before groups, and HorizontalTabStrip renders non-contiguous group headers', () => {
+  it('10. VerticalTabBar keeps ungrouped tabs before groups when ordered before groups, and HorizontalTabStrip coalesces non-contiguous group headers', () => {
     const group: TabGroup = {
       id: 'g1',
       name: 'Work Group',
@@ -846,8 +846,12 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
       </TestProviders>
     );
     const groupHeaders = screen.getAllByText('Work Group');
-    expect(groupHeaders).toHaveLength(2);
-    expect(hContainer.querySelectorAll('[data-tab-id]').length).toBe(3);
+    expect(groupHeaders).toHaveLength(1);
+    expect(
+      Array.from(hContainer.querySelectorAll('[data-tab-id]')).map((el) =>
+        el.getAttribute('data-tab-id')
+      )
+    ).toEqual(['g1t1', 'g1t2', 'u2']);
   });
 
   it('11. Performance: zero-blur popovers, ecoReducedMotion disables spin/pulse, RegionCapture uses 4 scrim divs, and GlassDrawer/EcoStatusButton isolate metrics', async () => {

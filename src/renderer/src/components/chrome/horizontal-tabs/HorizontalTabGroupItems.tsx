@@ -88,10 +88,15 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
   const seenGroups = new Set<string>();
   const nodes: React.ReactNode[] = [];
   const ungroupedSet = new Set(ungroupedDomains);
-  const groupCounts = new Map<string, number>();
+  const groupMembersMap = new Map<string, Tab[]>();
   for (const ut of unpinnedTabs) {
     if (ut.groupId && groupMap.has(ut.groupId)) {
-      groupCounts.set(ut.groupId, (groupCounts.get(ut.groupId) ?? 0) + 1);
+      const members = groupMembersMap.get(ut.groupId);
+      if (members) {
+        members.push(ut);
+      } else {
+        groupMembersMap.set(ut.groupId, [ut]);
+      }
     }
   }
 
@@ -122,71 +127,66 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
     if (!tab) break;
     if (tab.groupId && groupMap.has(tab.groupId)) {
       const grp = groupMap.get(tab.groupId)!;
-      const hex = getGroupColorHex(grp.color);
-      let j = i + 1;
-      while (j < unpinnedTabs.length && unpinnedTabs[j]?.groupId === grp.id) {
-        j++;
+      if (seenGroups.has(grp.id)) {
+        i++;
+        continue;
       }
-      const segmentTabs = unpinnedTabs.slice(i, j);
+      seenGroups.add(grp.id);
+      const hex = getGroupColorHex(grp.color);
+      const groupTabs = groupMembersMap.get(grp.id) ?? [tab];
+      const totalGroupCount = groupTabs.length;
       if (grp.collapsed) {
-        if (!seenGroups.has(grp.id)) {
-          seenGroups.add(grp.id);
-          const count = groupCounts.get(grp.id) ?? segmentTabs.length;
-          nodes.push(
-            <button
-              key={`grp-${grp.id}-${i}`}
-              type="button"
-              aria-expanded={false}
-              onClick={() => api.groups.update(grp.id, { collapsed: false })}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setTabContextMenu(null);
-                setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
-              }}
-              className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-ae-md border text-micro font-semibold text-chrome shrink-0 hover:opacity-90 ${
-                capsule
-                  ? 'transition-[opacity,transform] active:scale-[0.97]'
-                  : 'mb-[4px] transition-opacity'
-              }`}
-              style={{
-                backgroundColor: `${hex}24`,
-                borderColor: `${hex}4d`,
-              }}
-              title={`${grp.name} (${count})`}
-            >
-              <span
-                aria-hidden="true"
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: hex }}
-              />
-              <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
-              <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
-                {grp.name}
-              </span>
-              <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
-                {count}
-              </span>
-            </button>
-          );
-        }
-        i = j;
+        nodes.push(
+          <button
+            key={`grp-${grp.id}`}
+            type="button"
+            aria-expanded={false}
+            onClick={() => api.groups.update(grp.id, { collapsed: false })}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setTabContextMenu(null);
+              setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
+            }}
+            className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-ae-md border text-micro font-semibold text-chrome shrink-0 hover:opacity-90 ${
+              capsule
+                ? 'transition-[opacity,transform] active:scale-[0.97]'
+                : 'mb-[4px] transition-opacity'
+            }`}
+            style={{
+              backgroundColor: `${hex}24`,
+              borderColor: `${hex}4d`,
+            }}
+            title={`${grp.name} (${totalGroupCount})`}
+          >
+            <span
+              aria-hidden="true"
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: hex }}
+            />
+            <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
+            <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
+              {grp.name}
+            </span>
+            <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
+              {totalGroupCount}
+            </span>
+          </button>
+        );
+        i++;
         continue;
       }
 
-      const totalGroupCount = groupCounts.get(grp.id) ?? segmentTabs.length;
-      const isContinuation = seenGroups.has(grp.id);
-      seenGroups.add(grp.id);
-      const firstSegmentTabId = segmentTabs[0]?.id;
+      const firstGroupTabId = groupTabs[0]?.id;
       const groupHeaderDragStyle =
         dragState &&
         !dragState.tab.isPinned &&
         !dragState.isDetaching &&
-        firstSegmentTabId &&
-        dragState.tabId !== firstSegmentTabId
+        firstGroupTabId &&
+        dragState.tabId !== firstGroupTabId
           ? getTabDragTransformStyle(
               dragState,
-              firstSegmentTabId,
+              firstGroupTabId,
               false,
               'horizontal',
               visibleUnpinnedIds
@@ -195,7 +195,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
 
       nodes.push(
         <button
-          key={`grp-${grp.id}-${i}`}
+          key={`grp-${grp.id}`}
           type="button"
           aria-expanded={true}
           onClick={() => api.groups.update(grp.id, { collapsed: true })}
@@ -226,28 +226,23 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
           <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
             {grp.name}
           </span>
-          {isContinuation && (
-            <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
-              {segmentTabs.length}
-            </span>
-          )}
         </button>
       );
 
-      for (const segTab of segmentTabs) {
+      for (const groupTab of groupTabs) {
         nodes.push(
           <TabItem
-            key={segTab.id}
-            tab={segTab}
-            isActive={segTab.id === activeTabId}
-            isSelected={selectedSet.has(segTab.id)}
-            tabIndex={segTab.id === focusableTabId ? 0 : -1}
-            isInSplit={splitTabIds.has(segTab.id)}
+            key={groupTab.id}
+            tab={groupTab}
+            isActive={groupTab.id === activeTabId}
+            isSelected={selectedSet.has(groupTab.id)}
+            tabIndex={groupTab.id === focusableTabId ? 0 : -1}
+            isInSplit={splitTabIds.has(groupTab.id)}
             variant="horizontal"
             capsule={capsule}
             reducedMotion={ecoReducedMotion}
             groupColorHex={hex}
-            workspaceColorHex={workspaceColorById.get(segTab.workspaceId) ?? workspaceColorHex}
+            workspaceColorHex={workspaceColorById.get(groupTab.workspaceId) ?? workspaceColorHex}
             unifiedMode={isUnifiedStrip}
             onActivate={onActivate}
             onMultiSelect={onMultiSelect}
@@ -255,12 +250,12 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             onToggleMute={onToggleMute}
             onContextMenu={onContextMenu}
             onPointerDownTab={onPointerDownTab}
-            isDragging={dragState?.tabId === segTab.id}
-            isDetaching={dragState?.tabId === segTab.id && dragState.isDetaching}
+            isDragging={dragState?.tabId === groupTab.id}
+            isDetaching={dragState?.tabId === groupTab.id && dragState.isDetaching}
             dragStyle={getTabDragTransformStyle(
               dragState,
-              segTab.id,
-              segTab.isPinned,
+              groupTab.id,
+              groupTab.isPinned,
               'horizontal',
               visibleUnpinnedIds
             )}
@@ -270,7 +265,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
           />
         );
       }
-      i = j;
+      i++;
       continue;
     }
 

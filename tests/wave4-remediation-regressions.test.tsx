@@ -13,13 +13,14 @@ import type {
   SplitViewState,
   Tab,
   TabFolder,
+  TabGroup,
 } from '@shared/types';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { translateCached } from '../src/renderer/src/i18n/localeCache';
 import { SUPPORTED_LANGUAGES, TRANSLATIONS } from './helpers/translations';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
+import { ApiContext, BrowserProvider } from '../src/renderer/src/store/useBrowserStore';
 import {
-  ApiContext,
   AppUpdateContext,
   BookmarksContext,
   DEFAULT_APP_UPDATE_STATE,
@@ -31,6 +32,7 @@ import {
   TabsCoreContext,
   ToastActionsContext,
   ToastListContext,
+  TunnelContext,
   VaultAutofillContext,
 } from '../src/renderer/src/store/contexts';
 import type { ToastItem } from '../src/renderer/src/store/types';
@@ -41,7 +43,14 @@ import { ToastContainer } from '../src/renderer/src/components/ToastContainer';
 import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
 import { AiMemoryDrawer } from '../src/renderer/src/components/panels/ai/AiMemoryDrawer';
 import { VerticalFoldersSection } from '../src/renderer/src/components/chrome/vertical-tabs/VerticalFoldersSection';
-import type { VerticalTabRowSharedProps } from '../src/renderer/src/components/chrome/vertical-tabs/types';
+import {
+  buildVerticalUnpinnedEntries,
+  computeVisibleUnpinnedIds,
+  type VerticalTabRowSharedProps,
+} from '../src/renderer/src/components/chrome/vertical-tabs/types';
+import { buildHorizontalUnpinnedItems } from '../src/renderer/src/components/chrome/horizontal-tabs/HorizontalTabGroupItems';
+import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
+import { TabItem } from '../src/renderer/src/components/TabItem';
 import { useVerticalTabResize } from '../src/renderer/src/components/chrome/vertical-tabs/useVerticalTabResize';
 import { OnboardingModal } from '../src/renderer/src/components/OnboardingModal';
 import { ThemeAppearanceSection } from '../src/renderer/src/components/settings/ThemeAppearanceSection';
@@ -947,5 +956,227 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
     expect(detectSpy).toHaveBeenCalledTimes(2);
     expect(await screen.findByText('Firefox')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('18. AuraCaptionBar reserves minmax(max-content,1fr) for WindowControls and hides pill labels until 2xl', async () => {
+    const api = createPreviewFallbackAPI();
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <TunnelContext.Provider
+              value={{
+                tunnelStatus: {
+                  mode: 'doh',
+                  state: 'connected',
+                  message: '',
+                  torBootstrapPercent: 0,
+                },
+              } as never}
+            >
+              <I18nProvider>
+                <AuraCaptionBar />
+              </I18nProvider>
+            </TunnelContext.Provider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
+
+    const header = document.querySelector('header')!;
+    expect(header.className).toContain(
+      'grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
+    );
+    expect(header.className).toContain('pe-0');
+
+    const controlCenterBtn = document.querySelector('[data-control-center-anchor="caption"]')!;
+    const controlCenterLabel = Array.from(controlCenterBtn.querySelectorAll('span')).find((el) =>
+      el.textContent?.includes(translateCached('en', 'controlCenter.title'))
+    );
+    expect(controlCenterLabel?.className).toContain('hidden 2xl:inline');
+    expect(controlCenterBtn.parentElement?.className).toContain('gap-1.5');
+
+    const tunnelBtn = screen.getByRole('button', {
+      name: new RegExp(translateCached('en', 'tunnel.title')),
+    });
+    const tunnelLabel = Array.from(tunnelBtn.querySelectorAll('span')).find((el) =>
+      el.className.includes('font-mono')
+    );
+    expect(tunnelLabel?.className).toContain('hidden 2xl:inline');
+  });
+
+  it('19. buildVerticalUnpinnedEntries coalesces fragmented tab groups at first occurrence', () => {
+    const groups: TabGroup[] = [
+      { id: 'test', name: 'Test', color: 'indigo', collapsed: false, workspaceId: 'ws-default' },
+      { id: 'debenem', name: 'debenem', color: 'emerald', collapsed: false, workspaceId: 'ws-default' },
+    ];
+    const groupMap = new Map(groups.map((g) => [g.id, g]));
+    const tabA = { ...makeTab('A', 'https://a.example'), groupId: 'test' };
+    const tabB = { ...makeTab('B', 'https://b.example'), groupId: 'debenem' };
+    const tabC = { ...makeTab('C', 'https://c.example'), groupId: 'test' };
+    const tabD = { ...makeTab('D', 'https://d.example'), groupId: null };
+
+    const entries = buildVerticalUnpinnedEntries([tabA, tabB, tabC, tabD], groupMap, '', false, []);
+    const groupEntries = entries.filter((e) => e.kind === 'group');
+    expect(groupEntries).toHaveLength(2);
+    expect(groupEntries[0]).toMatchObject({
+      kind: 'group',
+      key: 'v-grp-test',
+      totalCount: 2,
+      collapsed: false,
+    });
+    if (groupEntries[0]?.kind === 'group') {
+      expect(groupEntries[0].tabs.map((t) => t.id)).toEqual(['A', 'C']);
+      expect(groupEntries[0].previewTabs?.map((t) => t.id)).toEqual(['A', 'C']);
+    }
+    expect(groupEntries[1]).toMatchObject({
+      kind: 'group',
+      key: 'v-grp-debenem',
+      totalCount: 1,
+      collapsed: false,
+    });
+    if (groupEntries[1]?.kind === 'group') {
+      expect(groupEntries[1].tabs.map((t) => t.id)).toEqual(['B']);
+    }
+    expect(entries[2]).toMatchObject({ kind: 'single', key: 'D' });
+    expect(computeVisibleUnpinnedIds(entries, 'A', {}, false)).toEqual(['A', 'C', 'B', 'D']);
+
+    const collapsedMap = new Map<string, TabGroup>([
+      ['test', { ...groups[0]!, collapsed: true }],
+      ['debenem', groups[1]!],
+    ]);
+    const collapsedEntries = buildVerticalUnpinnedEntries(
+      [tabA, tabB, tabC, tabD],
+      collapsedMap,
+      '',
+      false,
+      []
+    );
+    const collapsedGroups = collapsedEntries.filter((e) => e.kind === 'group');
+    expect(collapsedGroups).toHaveLength(2);
+    expect(collapsedGroups[0]).toMatchObject({ kind: 'group', totalCount: 2, collapsed: true });
+    expect(computeVisibleUnpinnedIds(collapsedEntries, 'B', {}, false)).toEqual(['B', 'D']);
+  });
+
+  it('20. buildHorizontalUnpinnedItems coalesces fragmented tab groups into a single header per group', () => {
+    const api = createPreviewFallbackAPI();
+    const groups: TabGroup[] = [
+      { id: 'test', name: 'Test', color: 'indigo', collapsed: false, workspaceId: 'ws-default' },
+      { id: 'debenem', name: 'debenem', color: 'emerald', collapsed: false, workspaceId: 'ws-default' },
+    ];
+    const groupMap = new Map(groups.map((g) => [g.id, g]));
+    const tabA = { ...makeTab('A', 'https://a.example'), groupId: 'test' };
+    const tabB = { ...makeTab('B', 'https://b.example'), groupId: 'debenem' };
+    const tabC = { ...makeTab('C', 'https://c.example'), groupId: 'test' };
+
+    const items = buildHorizontalUnpinnedItems({
+      api,
+      capsule: false,
+      ecoReducedMotion: true,
+      unpinnedTabs: [tabA, tabB, tabC],
+      visibleUnpinnedIds: ['A', 'C', 'B'],
+      groupMap,
+      activeTabId: 'A',
+      focusableTabId: 'A',
+      selectedSet: new Set<string>(),
+      splitView: {
+        enabled: false,
+        leftTabId: null,
+        rightTabId: null,
+        activePane: 'left',
+        ratio: 0.5,
+      },
+      autoTabIslands: false,
+      ungroupedDomains: [],
+      collapsedIslands: {},
+      toggleIslandCollapsed: vi.fn(),
+      ungroupIslandDomain: vi.fn(),
+      workspaceColorHex: '#2563eb',
+      workspaceColorById: new Map<string, string>(),
+      isUnifiedStrip: false,
+      onActivate: vi.fn(),
+      onMultiSelect: vi.fn(),
+      onClose: vi.fn(),
+      onToggleMute: vi.fn(),
+      onContextMenu: vi.fn(),
+      setTabContextMenu: vi.fn(),
+      setGroupContextMenu: vi.fn(),
+      dragState: null,
+      onPointerDownTab: vi.fn(),
+      onHoverStart: vi.fn(),
+      onHoverEnd: vi.fn(),
+      t: (k) => translateCached('en', k),
+    });
+
+    const { container } = render(
+      <TestShell api={api} tabs={[tabA, tabB, tabC]}>
+        <div>{items}</div>
+      </TestShell>
+    );
+
+    const headers = Array.from(container.querySelectorAll('button[aria-expanded]'));
+    expect(headers.map((el) => el.getAttribute('title'))).toEqual(['Test (2)', 'debenem (1)']);
+    expect(
+      Array.from(container.querySelectorAll('[data-tab-id]')).map((el) =>
+        el.getAttribute('data-tab-id')
+      )
+    ).toEqual(['A', 'C', 'B']);
+    expect(headers[0]?.querySelector('.font-mono')).toBeNull();
+  });
+
+  it('21. TabItem suppresses redundant inner active accent pip inside expanded group cards and index.css refines active group pill', () => {
+    const tab = { ...makeTab('grp-active', 'https://example.com'), groupId: 'test' };
+    const sharedProps = {
+      tab,
+      isActive: true,
+      isInSplit: false,
+      variant: 'vertical' as const,
+      groupColorHex: '#3b82f6',
+      onActivate: vi.fn(),
+      onClose: vi.fn(),
+      onToggleMute: vi.fn(),
+      onContextMenu: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      <TestShell tabs={[tab]}>
+        <TabItem {...sharedProps} inGroupContainer={true} collapsed={false} />
+      </TestShell>
+    );
+    expect(
+      container.querySelector('[data-tab-id="grp-active"] > span.rounded-full.w-\\[3px\\]')
+    ).toBeNull();
+
+    rerender(
+      <TestShell tabs={[tab]}>
+        <TabItem {...sharedProps} inGroupContainer={true} collapsed={true} />
+      </TestShell>
+    );
+    expect(
+      container.querySelector('[data-tab-id="grp-active"] > span.rounded-full.w-\\[3px\\]')
+    ).toBeTruthy();
+
+    rerender(
+      <TestShell tabs={[tab]}>
+        <TabItem {...sharedProps} inGroupContainer={false} collapsed={false} />
+      </TestShell>
+    );
+    expect(
+      container.querySelector('[data-tab-id="grp-active"] > span.rounded-full.w-\\[3px\\]')
+    ).toBeTruthy();
+
+    rerender(
+      <TestShell tabs={[tab]}>
+        <TabItem {...sharedProps} inGroupContainer={true} collapsed={false} isInSplit={true} />
+      </TestShell>
+    );
+    expect(
+      container.querySelector('[data-tab-id="grp-active"] > span.rounded-full.w-\\[3px\\]')
+    ).toBeTruthy();
+
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'src/renderer/src/index.css'), 'utf8');
+    expect(css).toContain('.aether-group-card .aether-tab-row-active:not(.aether-tab-row-private)');
+    expect(css).toContain('--aether-tab-fade-bg: var(--aether-tonal-tile)');
   });
 });

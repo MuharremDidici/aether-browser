@@ -50,7 +50,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag aether-aura-caption aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(0,1fr)_minmax(160px,560px)_minmax(0,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
+      className="app-drag aether-aura-caption aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 ps-2.5 pe-0 grid grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)] items-center gap-2 select-none overflow-x-clip overflow-y-visible"
     >
       <div className="flex items-center gap-1.5 min-w-0 justify-self-start">
         {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed to avoid duplication */}
@@ -85,7 +85,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
       </div>
 
       <div className="flex items-center gap-1 h-full shrink-0 justify-self-end">
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             data-tab-overview-trigger="true"
@@ -106,10 +106,10 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
 
           <FocusTimerPill />
           {tunnelActive && (
-            <TunnelStatusButton size="sm" compactLabelBreakpoint="xl" />
+            <TunnelStatusButton size="sm" compactLabelBreakpoint="2xl" />
           )}
 
-          <ControlCenterPill anchorSource="caption" size="sm" labelBreakpoint="xl" />
+          <ControlCenterPill anchorSource="caption" size="sm" labelBreakpoint="2xl" />
         </div>
 
         <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] mx-1 shrink-0" />

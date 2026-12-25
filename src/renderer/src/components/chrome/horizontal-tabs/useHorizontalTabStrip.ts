@@ -267,13 +267,31 @@ export function useHorizontalTabStrip() {
   const visibleUnpinnedIds = useMemo(() => {
     const ids: string[] = [];
     const ungroupedSet = new Set(ungroupedDomains);
+    const groupMembersMap = new Map<string, Tab[]>();
+    for (const ut of unpinnedTabs) {
+      if (ut.groupId && groupMap.has(ut.groupId)) {
+        const members = groupMembersMap.get(ut.groupId);
+        if (members) {
+          members.push(ut);
+        } else {
+          groupMembersMap.set(ut.groupId, [ut]);
+        }
+      }
+    }
+    const seenGroups = new Set<string>();
     let i = 0;
     while (i < unpinnedTabs.length) {
       const tab = unpinnedTabs[i];
       if (!tab) break;
       if (tab.groupId && groupMap.has(tab.groupId)) {
         const grp = groupMap.get(tab.groupId)!;
-        if (!grp.collapsed) ids.push(tab.id);
+        if (!seenGroups.has(grp.id)) {
+          seenGroups.add(grp.id);
+          if (!grp.collapsed) {
+            const members = groupMembersMap.get(grp.id) ?? [tab];
+            for (const member of members) ids.push(member.id);
+          }
+        }
         i++;
         continue;
       }
