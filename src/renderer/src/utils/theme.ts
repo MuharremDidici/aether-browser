@@ -603,9 +603,15 @@ export function applyThemeToDocument(
       : '#352b54'
     : getEffectiveTonalSurfaceHighestHex(theme, resolvedHighContrast);
   const minContrast = resolvedHighContrast ? 7.0 : 4.5;
-  const resolvedAccentHex = resolvedHighContrast
-    ? computeAccessibleAccentText(activeAccent.hex, darkPolarity, surfaceHex, 7.0, elevatedHex)
-    : activeAccent.hex;
+  const uiMinContrast = resolvedHighContrast ? 7.0 : 3.0;
+  const resolvedAccentHex = computeAccessibleAccentText(
+    activeAccent.hex,
+    darkPolarity,
+    surfaceHex,
+    uiMinContrast,
+    elevatedHex,
+    tonalSurfaceHighestHex
+  );
   const { r, g, b } = hexToRgb(resolvedAccentHex);
   const accentHover =
     !resolvedHighContrast && studioTokens?.accentHover
@@ -653,7 +659,8 @@ export function applyThemeToDocument(
         darkPolarity,
         surfaceHex,
         minContrast,
-        elevatedHex
+        elevatedHex,
+        tonalSurfaceHighestHex
       );
   const tonalPrimaryHover = authoredThemeTokens
     ? authoredThemeTokens.tonalIndigoHover

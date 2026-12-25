@@ -349,6 +349,7 @@ export interface BrowserSettings {
   todayAutoArchiveHours?: number;
   globalLauncherEnabled?: boolean;
   gestureBindings?: Record<string, string>;
+  gestureTrailEnabled: boolean;
   aetherMods?: AetherModManifest[];
   safeMode?: boolean;
 }

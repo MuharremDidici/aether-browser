@@ -85,6 +85,7 @@ mod tests {
             right: 0,
             bottom: 0,
             sidebar_stage_rect: None,
+            glance_stage_rect: None,
         };
         let bounds = compute_split_bounds(1204, 884, insets, 0.5, 4);
         assert_eq!(
@@ -115,6 +116,7 @@ mod tests {
                 right: -5,
                 bottom: -15,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             },
         );
         assert_eq!(
@@ -136,6 +138,7 @@ mod tests {
                 right: 0,
                 bottom: 0,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             },
             0.99,
             4,
@@ -152,6 +155,7 @@ mod tests {
                 right: 0,
                 bottom: 0,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             },
             f64::NAN,
             4,
@@ -168,6 +172,7 @@ mod tests {
                 right: 0,
                 bottom: 0,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             },
             f64::INFINITY,
             4,
@@ -184,6 +189,7 @@ mod tests {
                 right: 10,
                 bottom: 10,
                 sidebar_stage_rect: None,
+                glance_stage_rect: None,
             },
             0.5,
             i32::MAX,

@@ -383,6 +383,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   todayAutoArchiveHours: 24,
   globalLauncherEnabled: true,
   gestureBindings: {},
+  gestureTrailEnabled: true,
   aetherMods: [],
   safeMode: false,
 };

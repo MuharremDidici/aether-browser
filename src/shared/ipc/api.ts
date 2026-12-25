@@ -552,7 +552,14 @@ export interface AetherAPI {
     joinPairing?(
       codeOrOpts:
         | string
-        | { code: string; roomId?: string; relayUrl?: string; allowLoopbackHttp?: boolean }
+        | {
+            code: string;
+            pairingSecret?: string;
+            roomId?: string;
+            roomToken?: string;
+            relayUrl?: string;
+            allowLoopbackHttp?: boolean;
+          }
     ): Promise<SyncOperationResult>;
     setTier?(
       tier: SyncTier,

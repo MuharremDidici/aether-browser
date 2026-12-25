@@ -15,11 +15,19 @@ export interface SyncPairingResult {
   ok: boolean;
   code?: string;
   pairingCode?: string;
+  pairingSecret?: string;
+  recoverySecret?: string;
   roomId?: string | null;
+  roomToken?: string | null;
   relayUrl?: string | null;
   expiresAt?: number | null;
   expiresAtMs?: number | null;
-  mode?: 'relay-code-room-e2ee' | 'offline-code' | string;
+  mode?:
+    | 'relay-x25519-e2ee'
+    | 'relay-code-room-e2ee'
+    | 'offline-recovery-secret'
+    | 'offline-code'
+    | string;
   saltFingerprint?: string;
   status?: SyncStatus;
   error?: string;
