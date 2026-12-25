@@ -1,115 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Globe,
-  GlobeLock,
-  RefreshCw,
-  Server,
-  ShieldOff,
-  SlidersHorizontal,
-  Waypoints,
-  Zap,
-} from 'lucide-react';
-import type { TunnelConfig, TunnelMode, TunnelStatus } from '@shared/security-types';
-
-type ExtendedTunnelStatus = TunnelStatus & {
-  onionSupported?: boolean;
-  firstPartyIsolation?: boolean;
-  torBridges?: string[];
-  torEphemeralPrivate?: boolean;
-  quicDirect?: boolean;
-};
-import {
-  useApi,
-  useOverlayCore,
-  useSettingsCore,
-  useTabsCore,
-  useToast,
-  useTunnel,
-} from '../../store/useBrowserStore';
-import { tl, useI18n } from '../../i18n';
-import {
-  formatBytes,
-  formatNumber,
-  isInternalUrl,
-  isValidCustomProxyUrl,
-  resolveIntlLocale,
-} from '../../utils/format';
-import { logIgnoredError } from '../../utils/logIgnoredError';
+import React from 'react';
+import { GlobeLock, SlidersHorizontal } from 'lucide-react';
+import { usePopoverState } from '../../store/useBrowserStore';
+import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { TunnelPopoverTorAdvanced } from './TunnelPopoverTorAdvanced';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
-
-const DOH_PROVIDERS: Array<{ id: string; labelKey: string }> = [
-  { id: 'cloudflare', labelKey: 'doh.cloudflare' },
-  { id: 'quad9', labelKey: 'doh.quad9' },
-  { id: 'google', labelKey: 'doh.google' },
-  { id: 'mullvad', labelKey: 'doh.mullvad' },
-  { id: 'nextdns', labelKey: 'doh.nextdns' },
-  { id: 'adguard', labelKey: 'doh.adguard' },
-  { id: 'custom', labelKey: 'doh.custom' },
-];
-
-function isValidCustomDohUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && parsed.hostname.includes('.');
-  } catch {
-    return false;
-  }
-}
+import { useTunnelPopoverState } from './tunnel/useTunnelPopoverState';
+import { TunnelModeSection } from './tunnel/TunnelModeSection';
+import { TunnelProxySection } from './tunnel/TunnelProxySection';
+import { TunnelTorSection } from './tunnel/TunnelTorSection';
+import { TunnelDnsSection } from './tunnel/TunnelDnsSection';
+import { TunnelTelemetrySection } from './tunnel/TunnelTelemetrySection';
 
 export const TunnelPopover: React.FC = () => {
-  const api = useApi();
-  const { settings } = useSettingsCore();
-  const { activeTab, openInternalPage } = useTabsCore();
-  const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const {
-    tunnelStatus,
-    tunnelConfig,
-    tunnelTesting,
-    lastTestResult,
-    setTunnelMode,
-    quickToggleTunnel,
-    updateTunnelConfig,
-    newTorCircuit,
-    testTunnelConnection,
-  } = useTunnel();
-  const { t, lang } = useI18n();
-
-  const [switchingMode, setSwitchingMode] = useState<TunnelMode | null>(null);
-  const [rotatingCircuit, setRotatingCircuit] = useState(false);
-  const [liveTunnelConfig, setLiveTunnelConfig] = useState<TunnelConfig | null>(null);
-  const effectiveTunnelConfig = liveTunnelConfig ?? tunnelConfig;
-  const [customDohDraft, setCustomDohDraft] = useState(
-    () => settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || ''
-  );
-  const [savingCustomDoh, setSavingCustomDoh] = useState(false);
-  const [customDohError, setCustomDohError] = useState('');
-  const [customProxyDraft, setCustomProxyDraft] = useState(
-    () => effectiveTunnelConfig.customProxyUrl || ''
-  );
-  const [savingCustomProxy, setSavingCustomProxy] = useState(false);
-  const [customProxyError, setCustomProxyError] = useState('');
-  const [bridgesDraft, setBridgesDraft] = useState(
-    () => (effectiveTunnelConfig.torBridges ?? []).join('\n')
-  );
-  const customProxyDirtyRef = React.useRef(false);
-  const bridgesDirtyRef = React.useRef(false);
-  const [savingBridges, setSavingBridges] = useState(false);
-  const [torAdvancedOpen, setTorAdvancedOpen] = useState(false);
-  const [proxyExpanded, setProxyExpanded] = useState(() => tunnelStatus.mode === 'proxy');
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { t } = useI18n();
 
   const isOpen = activePopover === 'tunnel';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -119,68 +28,11 @@ export const TunnelPopover: React.FC = () => {
     ariaLabelButtonSelector(t('toolbar.moreTools')),
   ]);
 
-  const regionNames = useMemo(() => {
-    try {
-      return new Intl.DisplayNames([resolveIntlLocale(lang) ?? lang], { type: 'region' });
-    } catch {
-      return null;
-    }
-  }, [lang]);
-
-  useEffect(() => {
-    setCustomDohDraft(settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || '');
-    setCustomDohError('');
-  }, [settings.shield.dohCustomUrl, tunnelStatus.dohCustomUrl, isOpen]);
-
-  useEffect(() => {
-    setLiveTunnelConfig(null);
-  }, [tunnelConfig]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      customProxyDirtyRef.current = false;
-      bridgesDirtyRef.current = false;
-      setLiveTunnelConfig(null);
-      return;
-    }
-    if (typeof api.tunnel.getConfig !== 'function') return;
-    let active = true;
-    api.tunnel
-      .getConfig()
-      .then((cfg) => {
-        if (active && cfg) setLiveTunnelConfig(cfg);
-      })
-      .catch((err) => {
-        logIgnoredError('TunnelPopover.getConfig', err);
-      });
-    return () => {
-      active = false;
-    };
-  }, [isOpen, api]);
-
-  useEffect(() => {
-    if (customProxyDirtyRef.current) return;
-    setCustomProxyDraft(effectiveTunnelConfig.customProxyUrl || '');
-    setCustomProxyError('');
-  }, [effectiveTunnelConfig.customProxyUrl, isOpen]);
-
-  useEffect(() => {
-    if (bridgesDirtyRef.current) return;
-    setBridgesDraft((effectiveTunnelConfig.torBridges ?? []).join('\n'));
-  }, [effectiveTunnelConfig.torBridges, isOpen]);
-
-  useEffect(() => {
-    if (tunnelStatus.mode === 'proxy') {
-      setProxyExpanded(true);
-    }
-    if (!isOpen) {
-      setTorAdvancedOpen(false);
-    }
-  }, [tunnelStatus.mode, isOpen]);
+  const state = useTunnelPopoverState(isOpen);
 
   if (!isOpen) return null;
 
-  const extTunnelStatus = tunnelStatus as ExtendedTunnelStatus;
+  const { tunnelStatus, extTunnelStatus } = state;
   const isEnabled = tunnelStatus.mode !== 'off';
   const isError = tunnelStatus.state === 'error';
   const isConnecting = tunnelStatus.state === 'connecting';
@@ -190,209 +42,26 @@ export const TunnelPopover: React.FC = () => {
   const isFastDpi = tunnelStatus.mode === 'fast-dpi';
   const isDohTunnelActive = isDohMode || isFastDpi;
   const torPercent = Math.max(0, Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0)));
-  const currentDohProvider = settings.shield.dohProvider || tunnelStatus.dohProvider || 'cloudflare';
-  const isCustomDoh = currentDohProvider === 'custom';
 
-  const statusBadge = (() => {
-    if (isError) {
-      return {
+  const statusBadge = isError
+    ? {
         label: t('tunnel.statusError'),
         cls: 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]',
-      };
-    }
-    if (tunnelStatus.mode === 'off') {
-      return {
-        label: t('tunnel.statusOff'),
-        cls: 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted',
-      };
-    }
-    if (isConnecting) {
-      return {
-        label: t('tunnel.statusConnecting'),
-        cls: 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]',
-      };
-    }
-    return {
-      label: t('tunnel.statusConnected'),
-      cls: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]',
-    };
-  })();
-
-  const handleSelectMode = async (mode: TunnelMode) => {
-    if (switchingMode !== null) return;
-    setSwitchingMode(mode);
-    try {
-      await setTunnelMode(mode);
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    } finally {
-      setSwitchingMode(null);
-    }
-  };
-
-  const handlePowerToggle = async () => {
-    if (switchingMode !== null) return;
-    setSwitchingMode(isEnabled ? 'off' : 'fast-dpi');
-    try {
-      await quickToggleTunnel();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    } finally {
-      setSwitchingMode(null);
-    }
-  };
-
-  const handleNewCircuit = async () => {
-    if (rotatingCircuit) return;
-    setRotatingCircuit(true);
-    try {
-      const ok = await newTorCircuit();
-      if (ok) {
-        showToast(
-          tl(
-            t,
-            'tunnel.circuitRotatedReloadHint',
-            'New Tor circuit ready. Reload the page when ready to use the new identity.'
-          ),
-          'info'
-        );
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    } finally {
-      setRotatingCircuit(false);
-    }
-  };
-
-  const handleDohProviderChange = async (provider: string) => {
-    setCustomDohError('');
-    try {
-      await api.security.updateShieldConfig({
-        dohEnabled: true,
-        dohProvider: provider,
-      });
-      if (provider !== 'custom') {
-        showToast(t('tunnel.toastConfigSaved'), 'shield');
-      }
-    } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : t('common.actionFailed');
-      showToast(msg, 'error');
-    }
-  };
-
-  const handleSaveCustomDoh = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = customDohDraft.trim();
-    if (!isValidCustomDohUrl(trimmed)) {
-      setCustomDohError(t('privacy.invalidDohUrl'));
-      return;
-    }
-    setCustomDohError('');
-    setSavingCustomDoh(true);
-    try {
-      await api.security.updateShieldConfig({
-        dohEnabled: true,
-        dohProvider: 'custom',
-        dohCustomUrl: trimmed,
-      });
-      showToast(t('tunnel.toastConfigSaved'), 'shield');
-    } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : t('privacy.invalidDohUrl');
-      setCustomDohError(msg);
-      showToast(msg, 'error');
-    } finally {
-      setSavingCustomDoh(false);
-    }
-  };
-
-  const handleSaveCustomProxy = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = customProxyDraft.trim();
-    if (!isValidCustomProxyUrl(trimmed)) {
-      setCustomProxyError(t('tunnel.invalidProxyUrl'));
-      return;
-    }
-    setCustomProxyError('');
-    setSavingCustomProxy(true);
-    try {
-      const next = await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
-      customProxyDirtyRef.current = false;
-      if (next && activeTab && !isInternalUrl(activeTab.url)) {
-        api.tabs.reload(activeTab.id, true).catch((err) => {
-          logIgnoredError('TunnelPopover.reloadAfterProxy', err);
-        });
-      }
-    } catch {
-      setCustomProxyError(t('tunnel.invalidProxyUrl'));
-      showToast(t('common.actionFailed'), 'error');
-    } finally {
-      setSavingCustomProxy(false);
-    }
-  };
-
-  const handleSaveBridges = async () => {
-    if (savingBridges) return;
-    setSavingBridges(true);
-    try {
-      const lines = bridgesDraft
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      await updateTunnelConfig({ torBridges: lines });
-      bridgesDirtyRef.current = false;
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    } finally {
-      setSavingBridges(false);
-    }
-  };
-
-  const modeCards: Array<{
-    mode: TunnelMode;
-    title: string;
-    desc: string;
-    badge?: string;
-    icon: React.ReactNode;
-    activeClass: string;
-  }> = [
-    {
-      mode: 'off',
-      title: t('tunnel.modeOff'),
-      desc: t('tunnel.modeOffDesc'),
-      icon: <ShieldOff className="w-4 h-4 text-chrome-muted" />,
-      activeClass: 'bg-[var(--aether-tonal-surface-high)] ring-1 ring-[var(--aether-border-strong)]',
-    },
-    {
-      mode: 'doh',
-      title: t('tunnel.modeDoh'),
-      desc: t('tunnel.modeDohDesc'),
-      icon: <Globe className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass:
-        'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_50%,transparent)]',
-    },
-    {
-      mode: 'fast-dpi',
-      title: t('tunnel.modeFastDpi'),
-      desc: t('tunnel.modeFastDpiDesc'),
-      badge: t('tunnel.recommendedBadge'),
-      icon: <Zap className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
-      activeClass:
-        'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_35%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)]',
-    },
-    {
-      mode: 'tor',
-      title: t('tunnel.modeTor'),
-      desc: t('tunnel.modeTorDesc'),
-      icon: <Waypoints className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass:
-        'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_50%,transparent)]',
-    },
-  ];
-
-  const rawTorStatus = (tunnelStatus.torStatusText || '').trim();
-  const sanitizedTorStatusText =
-    rawTorStatus && !rawTorStatus.includes('(preview)') ? rawTorStatus : '';
-  const sanitizedLastError = (tunnelStatus.lastError || '').trim();
+    : tunnelStatus.mode === 'off'
+      ? {
+          label: t('tunnel.statusOff'),
+          cls: 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted',
+        }
+      : isConnecting
+        ? {
+            label: t('tunnel.statusConnecting'),
+            cls: 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]',
+          }
+        : {
+            label: t('tunnel.statusConnected'),
+            cls: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]',
+          };
 
   const headerIconClass = isError
     ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
@@ -404,10 +73,11 @@ export const TunnelPopover: React.FC = () => {
           ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
           : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted';
 
+  const rawTorStatus = (tunnelStatus.torStatusText || '').trim();
+  const sanitizedTorStatusText =
+    rawTorStatus && !rawTorStatus.includes('(preview)') ? rawTorStatus : '';
+  const sanitizedLastError = (tunnelStatus.lastError || '').trim();
   const hasTelemetry = isEnabled && tunnelStatus.proxyPort > 0;
-  const dohQueriesTotal = tunnelStatus.dohQueriesTotal ?? 0;
-  const blockedLeaks = tunnelStatus.blockedLeaks ?? 0;
-  const torCircuitGen = tunnelStatus.torCircuitGeneration ?? 0;
 
   return (
     <AnchoredPopover
@@ -436,9 +106,9 @@ export const TunnelPopover: React.FC = () => {
         <ToggleSwitch
           ariaLabel={t('tunnel.powerToggle')}
           checked={isEnabled}
-          disabled={switchingMode !== null}
+          disabled={state.switchingMode !== null}
           onChange={() => {
-            void handlePowerToggle();
+            void state.handlePowerToggle();
           }}
         />
       }
@@ -450,7 +120,7 @@ export const TunnelPopover: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => void openInternalPage('settings?section=privacy')}
+            onClick={() => void state.openInternalPage('settings?section=privacy')}
             className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
           >
             <SlidersHorizontal className="w-3 h-3" />
@@ -460,451 +130,95 @@ export const TunnelPopover: React.FC = () => {
       }
     >
       <div className="p-3.5 space-y-2.5">
-        {/* Actionable Error Banner */}
-        {isError && sanitizedLastError && (
-          <div className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] text-micro text-[var(--aether-danger-fg)] space-y-2 shadow-ae-rest">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span className="break-words leading-snug">{sanitizedLastError}</span>
-            </div>
-            {isTor && (
-              <button
-                type="button"
-                disabled={switchingMode !== null}
-                onClick={() => void handleSelectMode('tor')}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile text-[var(--aether-danger-fg)] text-micro font-semibold shadow-ae-rest hover:opacity-90 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin' : ''}`} />
-                {t('tunnel.torRetry')}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* 4 Selectable Primary Tunnel Modes (Off, DoH, Fast DPI, Tor) */}
-        <div
-          className="space-y-1.5"
-          role="radiogroup"
-          aria-label={t('tunnel.title')}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.key === 'Process') return;
-            if (
-              e.key !== 'ArrowDown' &&
-              e.key !== 'ArrowRight' &&
-              e.key !== 'ArrowUp' &&
-              e.key !== 'ArrowLeft' &&
-              e.key !== 'Home' &&
-              e.key !== 'End'
-            ) {
-              return;
-            }
-            const radios = Array.from(
-              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])')
-            );
-            if (radios.length === 0) return;
-            const currentEl = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="radio"]');
-            const currentIdx = currentEl ? radios.indexOf(currentEl) : -1;
-            const isRtl =
-              typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-            const nextKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
-            const prevKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
-            e.preventDefault();
-            let nextIdx = 0;
-            if (e.key === 'ArrowDown' || e.key === nextKey) {
-              nextIdx = currentIdx >= 0 ? (currentIdx + 1) % radios.length : 0;
-            } else if (e.key === 'ArrowUp' || e.key === prevKey) {
-              nextIdx = currentIdx >= 0 ? (currentIdx - 1 + radios.length) % radios.length : radios.length - 1;
-            } else if (e.key === 'Home') {
-              nextIdx = 0;
-            } else if (e.key === 'End') {
-              nextIdx = radios.length - 1;
-            }
-            const nextBtn = radios[nextIdx];
-            const nextMode = nextBtn?.dataset.tunnelMode as (typeof modeCards)[number]['mode'] | undefined;
-            nextBtn?.focus();
-            if (nextMode && switchingMode === null) {
-              void handleSelectMode(nextMode);
-            }
+        <TunnelModeSection
+          currentMode={tunnelStatus.mode}
+          isError={isError}
+          isTor={isTor}
+          sanitizedLastError={sanitizedLastError}
+          switchingMode={state.switchingMode}
+          onSelectMode={(mode) => {
+            void state.handleSelectMode(mode);
           }}
-        >
-          {modeCards.map((card, cardIdx) => {
-            const selected = tunnelStatus.mode === card.mode;
-            const hasSelected = modeCards.some((c) => c.mode === tunnelStatus.mode);
-            const radioTabIndex = selected || (!hasSelected && cardIdx === 0) ? 0 : -1;
-            return (
-              <button
-                key={card.mode}
-                type="button"
-                role="radio"
-                data-tunnel-mode={card.mode}
-                tabIndex={radioTabIndex}
-                aria-checked={selected}
-                disabled={switchingMode !== null}
-                onClick={() => {
-                  void handleSelectMode(card.mode);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors disabled:opacity-60 ${
-                  selected
-                    ? card.activeClass
-                    : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
-                }`}
-              >
-                <span className="shrink-0">{card.icon}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-caption font-semibold text-chrome truncate">
-                      {card.title}
-                    </span>
-                    {card.badge && (
-                      <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0">
-                        {card.badge}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-micro text-chrome-muted truncate mt-0.5">
-                    {card.desc}
-                  </div>
-                </div>
-                <span
-                  aria-hidden="true"
-                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
-                    selected ? 'border-[var(--aether-tonal-indigo)]' : 'border-[var(--aether-border-strong)]'
-                  }`}
-                >
-                  {selected && <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-indigo)]" />}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          t={t}
+        />
 
-        {/* Compact Custom Proxy Toggle + Inline Editor */}
-        <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setProxyExpanded((v) => !v)}
-              className="flex items-center gap-2 min-w-0 text-start text-caption font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
-            >
-              <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-              <span className="truncate">{t('tunnel.modeProxy')}</span>
-              {tunnelStatus.customProxyDisplay && (
-                <span className="text-micro font-mono tabular-nums text-chrome-muted truncate max-w-[120px]">
-                  {tunnelStatus.customProxyDisplay}
-                </span>
-              )}
-            </button>
-            <ToggleSwitch
-              size="sm"
-              ariaLabel={t('tunnel.modeProxy')}
-              checked={isProxy}
-              disabled={switchingMode !== null}
-              onChange={(checked) => {
-                if (checked) {
-                  setProxyExpanded(true);
-                  if (isValidCustomProxyUrl(customProxyDraft.trim())) {
-                    void handleSelectMode('proxy');
-                  }
-                } else if (isProxy) {
-                  void handleSelectMode('off');
-                }
-              }}
-            />
-          </div>
+        <TunnelProxySection
+          isProxy={isProxy}
+          proxyExpanded={state.proxyExpanded}
+          onToggleExpanded={() => state.setProxyExpanded((v) => !v)}
+          onExpand={() => state.setProxyExpanded(true)}
+          customProxyDisplay={tunnelStatus.customProxyDisplay}
+          switchingMode={state.switchingMode}
+          customProxyDraft={state.customProxyDraft}
+          savingCustomProxy={state.savingCustomProxy}
+          customProxyError={state.customProxyError}
+          onDraftChange={state.handleCustomProxyDraftChange}
+          onSave={(e) => {
+            void state.handleSaveCustomProxy(e);
+          }}
+          onSelectMode={(mode) => {
+            void state.handleSelectMode(mode);
+          }}
+          t={t}
+        />
 
-          {(isProxy || proxyExpanded) && (
-            <form onSubmit={(e) => void handleSaveCustomProxy(e)} className="space-y-1.5 pt-1">
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="tunnel-custom-proxy-url"
-                  type="text"
-                  value={customProxyDraft}
-                  onChange={(e) => {
-                    customProxyDirtyRef.current = true;
-                    setCustomProxyDraft(e.target.value);
-                    if (customProxyError) setCustomProxyError('');
-                  }}
-                  placeholder={t('tunnel.customProxyPlaceholder')}
-                  aria-label={t('tunnel.customProxyLabel')}
-                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={savingCustomProxy || !customProxyDraft.trim()}
-                  className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
-                >
-                  <Check className="w-3 h-3" />
-                  {t('tunnel.saveCustomProxy')}
-                </button>
-              </div>
-              {customProxyError && (
-                <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
-                  {customProxyError}
-                </p>
-              )}
-              <p className="text-micro text-chrome-muted leading-snug">
-                {t('tunnel.customProxyHint')}
-              </p>
-            </form>
-          )}
-        </div>
-
-        {/* Live Tor Bootstrap Progress + Circuit Action + Collapsible Advanced Tor Settings */}
         {isTor && (
-          <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-micro">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-semibold text-[var(--aether-tonal-indigo)] truncate">
-                  {t('tunnel.torProgressLabel')}
-                </span>
-                <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0">
-                  {t('tunnel.torEngineLabel')}
-                </span>
-              </div>
-              <span className="font-mono font-bold tabular-nums text-[var(--aether-tonal-teal)] shrink-0">
-                {torPercent}%
-              </span>
-            </div>
-
-            <div
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={torPercent}
-              aria-label={t('tunnel.torProgressLabel')}
-              className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
-            >
-              <div
-                className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left rtl:origin-right transition-transform duration-ae-state"
-                style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
-              />
-            </div>
-
-            {(sanitizedTorStatusText || torCircuitGen > 0) && (
-              <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
-                <span className="truncate">{sanitizedTorStatusText}</span>
-                {torCircuitGen > 0 && (
-                  <span className="font-mono shrink-0 tabular-nums text-chrome-secondary">
-                    {t('tunnel.circuitGen', { gen: torCircuitGen })}
-                  </span>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={rotatingCircuit}
-              onClick={() => {
-                void handleNewCircuit();
-              }}
-              className="aether-btn-primary w-full py-1.5 px-2.5 rounded-ae-md text-caption"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
-              {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
-            </button>
-
-            <TunnelPopoverTorAdvanced
-              torAdvancedOpen={torAdvancedOpen}
-              onToggleOpen={() => setTorAdvancedOpen((v) => !v)}
-              tunnelConfig={effectiveTunnelConfig}
-              torEphemeralFallback={extTunnelStatus.torEphemeralPrivate}
-              onionSupported={extTunnelStatus.onionSupported}
-              regionNames={regionNames}
-              bridgesDraft={bridgesDraft}
-              savingBridges={savingBridges}
-              onBridgesDraftChange={(value) => {
-                bridgesDirtyRef.current = true;
-                setBridgesDraft(value);
-              }}
-              onSaveBridges={() => void handleSaveBridges()}
-              onChangeExitCountry={(next) => {
-                void updateTunnelConfig({ torExitCountry: next })
-                  .then((res) => {
-                    if (res && activeTab && !isInternalUrl(activeTab.url)) {
-                      api.tabs.reload(activeTab.id, true).catch((err) => {
-                        logIgnoredError('TunnelPopover.reloadAfterExitCountry', err);
-                      });
-                    }
-                  })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'));
-              }}
-              onToggleEphemeralPrivate={(v) => {
-                void updateTunnelConfig({ torEphemeralPrivate: v }).catch(() =>
-                  showToast(t('common.actionFailed'), 'error')
-                );
-              }}
-              t={t}
-            />
-          </div>
+          <TunnelTorSection
+            torPercent={torPercent}
+            sanitizedTorStatusText={sanitizedTorStatusText}
+            torCircuitGen={tunnelStatus.torCircuitGeneration ?? 0}
+            isError={isError}
+            rotatingCircuit={state.rotatingCircuit}
+            onNewCircuit={() => {
+              void state.handleNewCircuit();
+            }}
+            torAdvancedOpen={state.torAdvancedOpen}
+            onToggleTorAdvanced={() => state.setTorAdvancedOpen((v) => !v)}
+            tunnelConfig={state.effectiveTunnelConfig}
+            torEphemeralFallback={extTunnelStatus.torEphemeralPrivate}
+            onionSupported={extTunnelStatus.onionSupported}
+            regionNames={state.regionNames}
+            bridgesDraft={state.bridgesDraft}
+            savingBridges={state.savingBridges}
+            onBridgesDraftChange={state.handleBridgesDraftChange}
+            onSaveBridges={() => {
+              void state.handleSaveBridges();
+            }}
+            onChangeExitCountry={state.handleChangeExitCountry}
+            onToggleEphemeralPrivate={state.handleToggleEphemeralPrivate}
+            t={t}
+          />
         )}
 
-        {/* Compact DoH Provider Selector */}
-        <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="tunnel-doh-provider"
-              className="text-caption font-semibold text-chrome flex items-center gap-1.5 min-w-0"
-            >
-              <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
-              <span className="truncate">{t('tunnel.dohQuickLabel')}</span>
-            </label>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {typeof tunnelStatus.dohLastLatencyMs === 'number' &&
-                tunnelStatus.dohLastLatencyMs > 0 && (
-                  <span className="text-micro font-mono text-[var(--aether-tonal-teal)] tabular-nums">
-                    {tunnelStatus.dohLastLatencyMs} ms
-                  </span>
-                )}
-              <span
-                className={`aether-badge shrink-0 ${
-                  isDohTunnelActive
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted'
-                }`}
-              >
-                {isDohTunnelActive ? t('tunnel.dohActiveBadge') : t('tunnel.dohInactiveBadge')}
-              </span>
-            </div>
-          </div>
+        <TunnelDnsSection
+          currentDohProvider={state.currentDohProvider}
+          isDohTunnelActive={isDohTunnelActive}
+          dohLastLatencyMs={tunnelStatus.dohLastLatencyMs}
+          customDohDraft={state.customDohDraft}
+          savingCustomDoh={state.savingCustomDoh}
+          customDohError={state.customDohError}
+          onProviderChange={(provider) => {
+            void state.handleDohProviderChange(provider);
+          }}
+          onCustomDohDraftChange={state.handleCustomDohDraftChange}
+          onSaveCustomDoh={(e) => {
+            void state.handleSaveCustomDoh(e);
+          }}
+          t={t}
+        />
 
-          <select
-            id="tunnel-doh-provider"
-            aria-label={t('tunnel.dohQuickLabel')}
-            value={currentDohProvider}
-            onChange={(e) => {
-              void handleDohProviderChange(e.target.value);
-            }}
-            className="aether-input w-full px-2.5 py-1.5 text-caption"
-          >
-            {DOH_PROVIDERS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {t(p.labelKey)}
-              </option>
-            ))}
-          </select>
-
-          {isCustomDoh && (
-            <form onSubmit={(e) => void handleSaveCustomDoh(e)} className="space-y-1.5">
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="url"
-                  value={customDohDraft}
-                  onChange={(e) => {
-                    setCustomDohDraft(e.target.value);
-                    if (customDohError) setCustomDohError('');
-                  }}
-                  placeholder={t('doh.customUrlPlaceholder')}
-                  aria-label={t('tunnel.customDohLabel')}
-                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-micro font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={savingCustomDoh || !customDohDraft.trim()}
-                  className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
-                >
-                  <Check className="w-3 h-3" />
-                  {t('tunnel.saveCustomDoh')}
-                </button>
-              </div>
-              {customDohError && (
-                <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
-                  {customDohError}
-                </p>
-              )}
-            </form>
-          )}
-        </div>
-
-        {/* Status / Telemetry & Connection Test Line */}
-        <div className="space-y-2">
-          {hasTelemetry && (
-            <div className="grid grid-cols-3 gap-1.5 text-center">
-              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-                <div className="text-caption font-mono font-semibold text-chrome tabular-nums truncate">
-                  :{tunnelStatus.proxyPort}
-                </div>
-                <div className="text-micro text-chrome-muted truncate">
-                  {t('tunnel.localProxy')}
-                </div>
-              </div>
-              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-                <div className="text-caption font-mono font-semibold text-chrome tabular-nums truncate">
-                  {dohQueriesTotal > 0
-                    ? formatNumber(dohQueriesTotal, lang)
-                    : formatBytes(tunnelStatus.bytesProxied)}
-                </div>
-                <div className="text-micro text-chrome-muted truncate">
-                  {dohQueriesTotal > 0
-                    ? t('tunnel.dohQueries')
-                    : t('tunnel.activeConns', { count: tunnelStatus.activeConnections })}
-                </div>
-              </div>
-              <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-                <div className="text-caption font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums truncate">
-                  {isTor || blockedLeaks > 0
-                    ? formatNumber(blockedLeaks, lang)
-                    : tunnelStatus.dpiActive
-                      ? 'SNI'
-                      : 'DoH'}
-                </div>
-                <div className="text-micro text-chrome-muted truncate">
-                  {isTor || blockedLeaks > 0
-                    ? t('tunnel.blockedLeaks')
-                    : tunnelStatus.dpiActive
-                      ? t('tunnel.dpiActive')
-                      : t('tunnel.trustZeroDnsLeak')}
-                </div>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={tunnelTesting}
-            onClick={() => {
-              void testTunnelConnection();
-            }}
-            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-50 transition-colors"
-          >
-            <Activity className={`w-3.5 h-3.5 ${tunnelTesting ? 'animate-pulse motion-reduce:animate-none text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-tonal-teal)]'}`} />
-            {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
-          </button>
-
-          {lastTestResult && (
-            <div
-              className={`rounded-ae-lg px-3 py-2 text-micro space-y-0.5 shadow-ae-rest ${
-                lastTestResult.ok
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                  : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 font-semibold">
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {lastTestResult.ok ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="truncate font-mono tabular-nums">
-                    {lastTestResult.ok
-                      ? typeof lastTestResult.latencyMs === 'number'
-                        ? t('tunnel.testSuccess', { ms: lastTestResult.latencyMs })
-                        : t('tunnel.testSuccessNoMs')
-                      : t('tunnel.testFailed')}
-                  </span>
-                </span>
-                <span className="aether-badge font-mono bg-tonal-tile text-chrome shrink-0">
-                  {lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}
-                </span>
-              </div>
-              {lastTestResult.message && !lastTestResult.message.includes('(preview)') && (
-                <div className="text-micro opacity-90 break-words leading-snug">
-                  {lastTestResult.message}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        <TunnelTelemetrySection
+          hasTelemetry={hasTelemetry}
+          isTor={isTor}
+          tunnelStatus={tunnelStatus}
+          tunnelTesting={state.tunnelTesting}
+          lastTestResult={state.lastTestResult}
+          lang={state.lang}
+          onTestConnection={() => {
+            void state.testTunnelConnection();
+          }}
+          t={t}
+        />
       </div>
     </AnchoredPopover>
   );
