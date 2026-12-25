@@ -127,16 +127,19 @@ fn compute_tab_insert_index_opens_adjacent_after_parent_and_keeps_pinned_grouped
 
     // Opening another child from t1 inserts after t1-c1 (index 3), before t2
     assert_eq!(
-        compute_tab_insert_index(&tabs, "ws-default", false, Some("t1")),
+        compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"), None),
         3
     );
     // Opening a normal unpinned tab without parent appends at end (index 4)
     assert_eq!(
-        compute_tab_insert_index(&tabs, "ws-default", false, None),
+        compute_tab_insert_index(&tabs, "ws-default", false, None, None),
         4
     );
     // Opening a pinned tab inserts right after existing pinned tabs (index 1)
-    assert_eq!(compute_tab_insert_index(&tabs, "ws-default", true, None), 1);
+    assert_eq!(
+        compute_tab_insert_index(&tabs, "ws-default", true, None, None),
+        1
+    );
 }
 
 #[test]
@@ -589,11 +592,11 @@ fn tab_activation_history_deduplicates_prunes_and_child_tabs_insert_next_to_open
     opener.is_pinned = false;
 
     let mut tabs = vec![opener, tail];
-    let idx1 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    let idx1 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"), None);
     assert_eq!(idx1, 1);
     tabs.insert(idx1, child1);
 
-    let idx2 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    let idx2 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"), None);
     assert_eq!(idx2, 2);
 
     prune_tab_activation_history(&mut history, &tabs);

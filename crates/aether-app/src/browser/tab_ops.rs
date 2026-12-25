@@ -140,13 +140,15 @@ pub fn select_next_tab_on_close(
     select_next_tab_in_workspace(remaining_tabs, removed_idx, ws)
 }
 
-/// Computes the insertion index for a new tab inside `workspace_id`, grouping pinned tabs at the
-/// front and opening child links immediately adjacent to `opener_tab_id` (after consecutive kids).
+/// Computes the insertion index for a new tab inside `workspace_id`, keeping pinned tabs at the
+/// front, appending explicitly grouped tabs to their existing group block, and opening child links
+/// immediately adjacent to `opener_tab_id` without splitting an existing tab group.
 pub fn compute_tab_insert_index(
     tabs: &[Tab],
     workspace_id: &str,
     is_pinned: bool,
     opener_tab_id: Option<&str>,
+    group_id: Option<&str>,
 ) -> usize {
     if is_pinned {
         if let Some(last_pinned) = tabs
@@ -161,17 +163,37 @@ pub fn compute_tab_insert_index(
             .unwrap_or(tabs.len());
     }
 
+    let target_group = group_id.filter(|g| !g.is_empty());
+    if let Some(gid) = target_group {
+        if let Some(last_group_idx) = tabs.iter().rposition(|t| {
+            t.workspace_id == workspace_id && !t.is_pinned && t.group_id.as_deref() == Some(gid)
+        }) {
+            return last_group_idx + 1;
+        }
+    }
+
     if let Some(opener_id) = opener_tab_id {
         if let Some(opener_idx) = tabs
             .iter()
             .position(|t| t.id == opener_id && t.workspace_id == workspace_id)
         {
+            let opener_gid = tabs[opener_idx].group_id.as_deref();
             let mut idx = opener_idx + 1;
             while idx < tabs.len()
                 && tabs[idx].workspace_id == workspace_id
                 && tabs[idx].parent_tab_id.as_deref() == Some(opener_id)
             {
                 idx += 1;
+            }
+            if let Some(og) = opener_gid {
+                if target_group != Some(og) {
+                    while idx < tabs.len()
+                        && tabs[idx].workspace_id == workspace_id
+                        && tabs[idx].group_id.as_deref() == Some(og)
+                    {
+                        idx += 1;
+                    }
+                }
             }
             return idx;
         }
@@ -250,7 +272,43 @@ pub(crate) fn prepare_adopted_live_tab(tab: &mut Tab, now: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::internal_page_default_title;
+    use super::{compute_tab_insert_index, internal_page_default_title};
+    use aether_core::models::Tab;
+
+    fn mk_tab(id: &str, ws: &str, pinned: bool, group_id: Option<&str>) -> Tab {
+        Tab {
+            id: id.into(),
+            url: format!("https://{id}.example.com"),
+            title: id.into(),
+            favicon: String::new(),
+            workspace_id: ws.into(),
+            group_id: group_id.map(String::from),
+            island_id: None,
+            is_pinned: pinned,
+            is_private: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            is_pip: false,
+            is_hibernated: false,
+            is_suspended: false,
+            media_paused: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: 1.0,
+            last_active_at: 0,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            blocked_count: None,
+            parent_tab_id: None,
+            scroll_y: None,
+            thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
+        }
+    }
 
     #[test]
     fn internal_page_titles_handle_vault_performance_and_suffixes() {
@@ -274,5 +332,46 @@ mod tests {
         assert_eq!(internal_page_default_title("aether://profiles"), "Profiles");
         assert_eq!(internal_page_default_title("aether://work"), "Aether Work");
         assert_eq!(internal_page_default_title("aether://newtab"), "New Tab");
+    }
+
+    #[test]
+    fn ungrouped_child_from_group_opener_inserts_after_group_block() {
+        let tabs = vec![
+            mk_tab("A", "ws-1", false, Some("Test")),
+            mk_tab("C", "ws-1", false, Some("Test")),
+            mk_tab("D", "ws-1", false, None),
+        ];
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("A"), None),
+            2
+        );
+        // New tab in a distinct group also avoids splitting Test.
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("A"), Some("Other")),
+            2
+        );
+    }
+
+    #[test]
+    fn new_tab_with_existing_group_appends_after_last_member() {
+        let tabs = vec![
+            mk_tab("P", "ws-1", true, Some("Test")),
+            mk_tab("A", "ws-1", false, Some("Test")),
+            mk_tab("C", "ws-1", false, Some("Test")),
+            mk_tab("D", "ws-1", false, None),
+        ];
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, None, Some("Test")),
+            3
+        );
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", false, Some("D"), Some("Test")),
+            3
+        );
+        // Pinned tab ignores group_id and stays at the pinned boundary.
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-1", true, None, Some("Test")),
+            1
+        );
     }
 }
