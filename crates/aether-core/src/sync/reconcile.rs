@@ -290,7 +290,7 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
             .iter()
             .filter(|h| {
                 !h.id.is_empty()
-                    && !h.workspace_id.as_deref().is_some_and(&is_excluded_ws)
+                    && !h.workspace_id.as_deref().is_some_and(is_excluded_ws)
                     && is_safe_synced_url(&h.url, false)
             })
             .take(5000)
@@ -632,7 +632,7 @@ impl StorageManager {
                     .iter()
                     .filter(|h| {
                         !h.id.is_empty()
-                            && !h.workspace_id.as_deref().is_some_and(&is_excluded_ws)
+                            && !h.workspace_id.as_deref().is_some_and(is_excluded_ws)
                             && is_safe_synced_url(&h.url, false)
                     })
                     .cloned()
