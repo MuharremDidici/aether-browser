@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Loader2, AlertTriangle, Trash2 } from 'lucide-react';
-import { useApi, useOverlayCore, useToast } from '../store/useBrowserStore';
+import { useApi, useModalOverlayState, useOverlayActions, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Checkbox } from './Checkbox';
 import { ModalShell } from './ModalShell';
 
 export const ClearDataModal: React.FC = () => {
   const api = useApi();
-  const { clearDataModalOpen, setClearDataModalOpen } = useOverlayCore();
+  const { clearDataModalOpen } = useModalOverlayState();
+  const { setClearDataModalOpen } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
 

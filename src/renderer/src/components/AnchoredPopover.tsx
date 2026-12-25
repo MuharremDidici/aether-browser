@@ -4,6 +4,7 @@ import { POPOVER_WIDTHS } from '@shared/generatedTokens';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useOptionalI18n } from '../i18n';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
+import { markBackgroundInert } from './ModalShell';
 
 function useOptionalCloseLabel(): string {
   const i18n = useOptionalI18n();
@@ -180,11 +181,23 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   const defaultCloseLabel = useOptionalCloseLabel();
   const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
   const titleId = useId();
+  const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const lastCoordsRef = useRef<{ top: number; left: number; maxHeight: number } | null>(null);
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
     null
   );
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const releaseInert = overlayRef.current
+      ? markBackgroundInert(overlayRef.current)
+      : undefined;
+    return () => {
+      releaseInert?.();
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
+  }, [isOpen]);
 
   useFocusTrap(isOpen, panelRef, {
     onEscape: onClose,
@@ -333,13 +346,6 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     size,
   ]);
 
-  useEffect(() => {
-    if (!isOpen || typeof window === 'undefined') return;
-    return () => {
-      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
-    };
-  }, [isOpen]);
-
   if (!isOpen) return null;
 
   const hasHeader = title !== undefined || icon !== undefined || headerExtra !== undefined;
@@ -358,6 +364,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
   const content = (
     <div
+      ref={overlayRef}
       className="fixed inset-0 z-popover"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -368,7 +375,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={ariaLabel}
+        aria-label={title !== undefined ? undefined : ariaLabel}
         aria-labelledby={title !== undefined ? titleId : undefined}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -390,7 +397,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in aether-glass-popover flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-flyout focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${resolvedWidthClassName} ${className}`}
+        className={`aether-pop-in aether-glass-popover flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${resolvedWidthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">

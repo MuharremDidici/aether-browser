@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Clock, RotateCw, X } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
-import { useApi, useOverlayCore, useTabsCore } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useOverlayActions, useTabsList } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { SiteFavicon } from './SiteFavicon';
@@ -19,8 +19,9 @@ export interface NavigationClusterProps {
 export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
   ({ children, className = '' }) => {
     const api = useApi();
-    const { activeTab, activeTabId, activeWorkspace, activeWorkspaceId } = useTabsCore();
-    const { registerDismissHandler } = useOverlayCore();
+    const { activeTab, activeTabId } = useActiveTab();
+    const { activeWorkspace, activeWorkspaceId } = useTabsList();
+    const { registerDismissHandler } = useOverlayActions();
     const { t } = useI18n();
 
     const [navHistoryMenu, setNavHistoryMenu] = useState<'back' | 'forward' | null>(null);

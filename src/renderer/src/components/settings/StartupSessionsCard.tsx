@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import type { SessionSnapshot } from '@shared/types';
-import { useApi, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useTabsList, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate } from '../../utils/format';
 import { SettingCard } from './SettingsPrimitives';
@@ -9,7 +9,7 @@ import { SettingCard } from './SettingsPrimitives';
 export const StartupSessionsCard: React.FC = () => {
   const api = useApi();
   const { showToast } = useToast();
-  const { tabs } = useTabsCore();
+  const { tabs } = useTabsList();
   const { t, lang } = useI18n();
 
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);

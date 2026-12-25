@@ -7,13 +7,7 @@ import type {
   RagQueryResult, ScheduledPilotTask,
   ScheduledTaskStatus, VoiceSessionState,
 } from '@shared/types';
-import {
-  useApi,
-  useCapabilities,
-  useSettingsCore,
-  useTabsCore,
-  useToast,
-} from '../../../store/useBrowserStore';
+import { useApi, useCapabilities, useSettingsCore, useTabsList, useToast } from '../../../store/useBrowserStore';
 import { createTl, useI18n } from '../../../i18n';
 import { getHostname } from '../../../utils/format';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
@@ -59,7 +53,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const api = useApi();
   const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
-  const { workspaces, activeWorkspaceId } = useTabsCore();
+  const { workspaces, activeWorkspaceId } = useTabsList();
   const { showToast } = useToast();
   const { t } = useI18n();
   const tl = useMemo(() => createTl(t), [t]);

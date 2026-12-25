@@ -11,12 +11,13 @@ import {
 import type { ReadingListItem } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
+  useActiveTab,
   useApi,
   useMetrics,
-  useOverlayCore,
+  useOverlayActions,
   useSettingsCore,
   useShieldStats,
-  useTabsCore,
+  useTabsList,
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { SiteFavicon } from './chrome/SiteFavicon';
@@ -39,16 +40,10 @@ export const GlassDrawer: React.FC = React.memo(() => {
   const { t } = useI18n();
   const api = useApi();
   const { settings } = useSettingsCore();
-  const {
-    tabs,
-    workspaceTabs,
-    activeTabId,
-    workspaces,
-    activeWorkspace,
-    activeWorkspaceId,
-  } = useTabsCore();
+  const { tabs, workspaceTabs, workspaces, activeWorkspace, activeWorkspaceId } = useTabsList();
+  const { activeTabId } = useActiveTab();
   const isPrivateWorkspace = Boolean(activeWorkspace?.isPrivate);
-  const { setGlassDrawerOpen, setSidebarPanel, focusOmnibox } = useOverlayCore();
+  const { setGlassDrawerOpen, setSidebarPanel, focusOmnibox } = useOverlayActions();
   const { shieldStats } = useShieldStats();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = settings.framedCanvas ?? true;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Flame, Trash2 } from 'lucide-react';
-import { useApi, useOverlayCore, useToast } from '../../../store/useBrowserStore';
+import { useApi, useOverlayActions, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { SettingCard } from '../SettingsPrimitives';
 
@@ -11,7 +11,7 @@ interface SiteDataCardProps {
 export const SiteDataCard: React.FC<SiteDataCardProps> = ({ clearDataShortcut }) => {
   const api = useApi();
   const { showToast } = useToast();
-  const { setClearDataModalOpen } = useOverlayCore();
+  const { setClearDataModalOpen } = useOverlayActions();
   const { t } = useI18n();
   const [panicConfirm, setPanicConfirm] = useState(false);
   const [burning, setBurning] = useState(false);

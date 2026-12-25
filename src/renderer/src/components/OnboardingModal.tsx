@@ -5,6 +5,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Globe,
   Layers,
@@ -59,6 +60,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [step, setStep] = useState(0);
   const [finishing, setFinishing] = useState(false);
   const [applyingPersona, setApplyingPersona] = useState<PersonaPreset | null>(null);
+  const [expandedStep0Panel, setExpandedStep0Panel] = useState<'none' | 'language' | 'theme'>('none');
 
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowser[]>([]);
   const [detectingBrowsers, setDetectingBrowsers] = useState(false);
@@ -504,93 +506,165 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               </div>
             </section>
 
-            <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
-              <h3 className="text-caption font-semibold text-chrome">{t('onboarding.languageLabel')}</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {languages.map((l) => {
-                  const active = lang === l.code;
-                  return (
-                    <button
-                      key={l.code}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setLang(l.code)}
-                      className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
-                        active
-                          ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                          : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={expandedStep0Panel === 'language'}
+                  aria-controls="onboarding-language-panel"
+                  onClick={() =>
+                    setExpandedStep0Panel((cur) => (cur === 'language' ? 'none' : 'language'))
+                  }
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--aether-tonal-surface-high)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Globe className="w-3.5 h-3.5 text-chrome-secondary shrink-0" />
+                    <span className="text-caption font-semibold text-chrome truncate">
+                      {t('onboarding.languageLabel')}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="text-micro text-chrome-muted truncate max-w-[120px]">
+                      {languages.find((l) => l.code === lang)?.nativeName ?? lang}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-chrome-muted transition-transform duration-ae-state ${
+                        expandedStep0Panel === 'language' ? 'rotate-180' : ''
                       }`}
-                    >
-                      <Globe className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{l.nativeName}</span>
-                    </button>
-                  );
-                })}
+                    />
+                  </span>
+                </button>
               </div>
-            </section>
 
-            <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
-              <h3 className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {THEME_DEFINITIONS.map((th) => {
-                  const active = settings.theme === th.id;
-                  const isSystem = th.id === 'system';
-                  return (
-                    <button
-                      key={th.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => handleSelectTheme(th.id)}
-                      className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
-                        active
-                          ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
-                          : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+              <div className="rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={expandedStep0Panel === 'theme'}
+                  aria-controls="onboarding-theme-panel"
+                  onClick={() =>
+                    setExpandedStep0Panel((cur) => (cur === 'theme' ? 'none' : 'theme'))
+                  }
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--aether-tonal-surface-high)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="text-caption font-semibold text-chrome truncate">
+                    {t('onboarding.themeLabel')}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <span className="text-micro text-chrome-muted truncate max-w-[120px]">
+                      {t(
+                        THEME_DEFINITIONS.find((th) => th.id === settings.theme)?.labelKey ??
+                          'theme.system'
+                      )}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-chrome-muted transition-transform duration-ae-state ${
+                        expandedStep0Panel === 'theme' ? 'rotate-180' : ''
                       }`}
-                    >
-                      <div
-                        className="w-full h-11 rounded-ae-md overflow-hidden flex flex-col border"
-                        style={{
-                          background: isSystem
-                            ? `linear-gradient(135deg, ${darkPreviewSwatches.bg} 50%, ${lightPreviewSwatches.bg} 50%)`
-                            : th.swatches.bg,
-                          borderColor: th.swatches.border,
-                        }}
+                    />
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {expandedStep0Panel === 'language' && (
+              <section
+                id="onboarding-language-panel"
+                aria-label={t('onboarding.languageLabel')}
+                className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5"
+              >
+                <h3 className="text-caption font-semibold text-chrome">{t('onboarding.languageLabel')}</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {languages.map((l) => {
+                    const active = lang === l.code;
+                    return (
+                      <button
+                        key={l.code}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setLang(l.code)}
+                        className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
+                          active
+                            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                            : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                        }`}
+                      >
+                        <Globe className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{l.nativeName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {expandedStep0Panel === 'theme' && (
+              <section
+                id="onboarding-theme-panel"
+                aria-label={t('onboarding.themeLabel')}
+                className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5"
+              >
+                <h3 className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {THEME_DEFINITIONS.map((th) => {
+                    const active = settings.theme === th.id;
+                    const isSystem = th.id === 'system';
+                    return (
+                      <button
+                        key={th.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleSelectTheme(th.id)}
+                        className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
+                          active
+                            ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
+                            : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+                        }`}
                       >
                         <div
-                          className="h-3 px-1.5 flex items-center"
+                          className="w-full h-11 rounded-ae-md overflow-hidden flex flex-col border"
                           style={{
-                            backgroundColor: isSystem
-                              ? darkPreviewSwatches.surface
-                              : th.swatches.surface,
+                            background: isSystem
+                              ? `linear-gradient(135deg, ${darkPreviewSwatches.bg} 50%, ${lightPreviewSwatches.bg} 50%)`
+                              : th.swatches.bg,
+                            borderColor: th.swatches.border,
                           }}
                         >
-                          <span
-                            className="h-1 w-6 rounded-full opacity-75"
-                            style={{ backgroundColor: th.swatches.text }}
-                          />
+                          <div
+                            className="h-3 px-1.5 flex items-center"
+                            style={{
+                              backgroundColor: isSystem
+                                ? darkPreviewSwatches.surface
+                                : th.swatches.surface,
+                            }}
+                          >
+                            <span
+                              className="h-1 w-6 rounded-full opacity-75"
+                              style={{ backgroundColor: th.swatches.text }}
+                            />
+                          </div>
+                          <div className="flex-1 p-1.5 flex items-end">
+                            <span
+                              className="h-1.5 w-1/2 rounded-full opacity-60"
+                              style={{ backgroundColor: th.swatches.text }}
+                            />
+                          </div>
                         </div>
-                        <div className="flex-1 p-1.5 flex items-end">
+                        <div className="flex items-center justify-between gap-1 px-0.5">
                           <span
-                            className="h-1.5 w-1/2 rounded-full opacity-60"
-                            style={{ backgroundColor: th.swatches.text }}
-                          />
+                            className={`text-caption truncate ${
+                              active ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome font-medium'
+                            }`}
+                          >
+                            {t(th.labelKey)}
+                          </span>
+                          {active && <Check className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />}
                         </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-1 px-0.5">
-                        <span
-                          className={`text-caption truncate ${
-                            active ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome font-medium'
-                          }`}
-                        >
-                          {t(th.labelKey)}
-                        </span>
-                        {active && <Check className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </>
         )}
 

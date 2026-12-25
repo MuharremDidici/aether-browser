@@ -14,9 +14,9 @@ import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
 import {
   useApi,
   useMetrics,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -70,8 +70,8 @@ export const EcoPopover: React.FC = () => {
   const { settings } = useSettingsCore();
   const { metrics } = useMetrics();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { openInternalPage } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { openInternalPage } = useTabsActions();
   const { t } = useI18n();
 
   const limiter = settings.resourceLimiter;

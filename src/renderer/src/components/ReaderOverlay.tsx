@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useApi, useOverlayCore, useSettingsCore, useToast } from '../store/useBrowserStore';
+import {
+  useApi,
+  useModalOverlayState,
+  useOverlayActions,
+  useSettingsCore,
+  useToast,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
@@ -20,7 +26,8 @@ export { parseSafeReaderBlocks };
 export const ReaderOverlay: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { readerContent, setReaderContent } = useOverlayCore();
+  const { readerContent } = useModalOverlayState();
+  const { setReaderContent } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);

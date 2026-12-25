@@ -9,13 +9,7 @@ import type {
   WorkspaceRouteMode,
   WorkspaceTunnelLane,
 } from '@shared/types';
-import {
-  useApi,
-  useOverlayCore,
-  useSettingsCore,
-  useTabsCore,
-  useToast,
-} from '../../store/useBrowserStore';
+import { useApi, usePopoverState, useSettingsCore, useTabsList, useToast } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
 import { formatTime } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
@@ -35,8 +29,8 @@ import { useWorkspacePopoverState } from './workspace/useWorkspacePopoverState';
 export const WorkspacePopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { workspaces, activeWorkspaceId, workspaceTabs, tabs, tabStripScope } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { workspaces, activeWorkspaceId, workspaceTabs, tabs, tabStripScope } = useTabsList();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 

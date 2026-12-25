@@ -273,7 +273,7 @@ export const SyncTierCard: React.FC<{
                   aria-label={t('sync.pairCodeCopy')}
                   title={t('sync.pairCodeCopy')}
                   onClick={() => void handleCopyValue(pairingCode, t('sync.pairCodeLabel'), false)}
-                  className="p-1 rounded-ae-sm hover:bg-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_14%,transparent)] shrink-0"
+                  className="min-w-6 min-h-6 inline-flex items-center justify-center p-1 rounded-ae-sm hover:bg-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_14%,transparent)] shrink-0"
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </button>
@@ -301,7 +301,7 @@ export const SyncTierCard: React.FC<{
                       onClick={() =>
                         void handleCopyValue(pairingRoomId, t('sync.roomIdAria'), false)
                       }
-                      className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
@@ -323,7 +323,7 @@ export const SyncTierCard: React.FC<{
                     aria-label={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
                     title={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
                     onClick={() => setRevealRoomToken((v) => !v)}
-                    className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
                   >
                     {revealRoomToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                   </button>
@@ -334,7 +334,7 @@ export const SyncTierCard: React.FC<{
                     onClick={() =>
                       void handleCopyValue(pairingRoomToken, t('sync.roomTokenLabel'), true)
                     }
-                    className="p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
                   >
                     <Copy className="w-3 h-3" />
                   </button>

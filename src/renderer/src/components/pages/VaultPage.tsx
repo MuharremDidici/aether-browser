@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
-import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { hasActiveFocusTrap } from '../../hooks/useFocusTrap';
 import { useI18n } from '../../i18n';
 import { logIgnoredError } from '../../utils/logIgnoredError';
@@ -80,7 +80,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { activeTab } = useTabsCore();
+  const { activeTab } = useActiveTab();
   const { showToast } = useToast();
   const { t } = useI18n();
 

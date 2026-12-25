@@ -3,9 +3,13 @@ import { LayoutGrid } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
+  useActiveTab,
   useApi,
-  useOverlayCore,
-  useTabsCore,
+  useModalOverlayState,
+  useOverlayActions,
+  usePopoverState,
+  useSidebarState,
+  useTabsList,
   useTunnel,
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
@@ -27,15 +31,13 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const { t } = useI18n();
   const api = useApi();
   const { tunnelStatus } = useTunnel();
-  const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { activeWorkspace } = useTabsList();
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const {
-    activePopover,
-    setActivePopover,
-    verticalTabsCollapsed,
-    visualSwitcherOpen,
-    setVisualSwitcherOpen,
-  } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { verticalTabsCollapsed } = useSidebarState();
+  const { visualSwitcherOpen } = useModalOverlayState();
+  const { setVisualSwitcherOpen } = useOverlayActions();
   const handleBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
     tabId: activeTabId ?? undefined,

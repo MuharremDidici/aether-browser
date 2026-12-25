@@ -1,7 +1,7 @@
 import React from 'react';
 import { Activity } from 'lucide-react';
 import type { EcoMode } from '@shared/types';
-import { useApi, useSettingsCore, useTabsCore } from '../../../store/useBrowserStore';
+import { useApi, useSettingsCore, useTabsActions } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from '../../settings/SettingsPrimitives';
@@ -12,7 +12,7 @@ export const PerformanceSettingsSection: React.FC<{
 }> = ({ compact, onRunUpdate }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { openInternalPage } = useTabsCore();
+  const { openInternalPage } = useTabsActions();
   const { t } = useI18n();
 
   const ecoModeLabels: Record<EcoMode, string> = {
@@ -169,7 +169,7 @@ export const PerformanceSettingsSection: React.FC<{
               }
               className="px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-accent shadow-ae-rest text-caption font-mono tabular-nums text-chrome"
             >
-              {[10, 30, 60, 120, 300, 600].map((secs) => (
+              {[0, 5, 10, 30, 60, 120, 300, 600].map((secs) => (
                 <option key={secs} value={secs}>
                   {secs} {t('common.unitSecShort')}
                 </option>

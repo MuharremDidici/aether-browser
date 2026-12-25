@@ -509,7 +509,18 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         return { ok: true, action: 'saved' };
       },
       async dismissPrompt() {},
-      async fillTab() {
+      async fillTab(tabId: string, entryId: string) {
+        if (!state.vaultUnlocked) {
+          return { ok: false };
+        }
+        const targetId = tabId || state.activeTabId;
+        const tab = state.tabs.find((x) => x.id === targetId);
+        if (!tab || tab.isPrivate) {
+          return { ok: false };
+        }
+        if (entryId && !state.vaultEntries.some((e) => e.id === entryId)) {
+          return { ok: false };
+        }
         return { ok: true };
       },
       async getAutofillState(tabId?: string): Promise<VaultAutofillStatePayload> {

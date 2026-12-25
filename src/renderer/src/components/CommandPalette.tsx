@@ -15,12 +15,15 @@ import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { HistoryEntry } from '@shared/types';
 import { AetherMonogram } from './chrome/AetherMonogram';
 import {
+  useActiveTab,
   useApi,
   useBookmarks,
   useCapabilities,
-  useOverlayCore,
+  useModalOverlayState,
+  useOverlayActions,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
+  useTabsList,
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -54,31 +57,22 @@ export const CommandPalette: React.FC = () => {
   const capabilities = useCapabilities();
   const aiEnabled = capabilities.aiPosture !== 'pure';
   const { settings } = useSettingsCore();
-  const {
-    tabs,
-    activeTab,
-    activeTabId,
-    workspaces,
-    activeWorkspace,
-    activeWorkspaceId,
-    splitView,
-    toggleReaderMode,
-    openInternalPage,
-  } = useTabsCore();
+  const { tabs, workspaces, activeWorkspace, activeWorkspaceId, splitView } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { toggleReaderMode, openInternalPage } = useTabsActions();
   const { bookmarks } = useBookmarks();
+  const { commandPaletteOpen, zenMode } = useModalOverlayState();
   const {
-    commandPaletteOpen,
     setCommandPaletteOpen,
     setActivePopover,
     setSidebarPanel,
     setClearDataModalOpen,
-    zenMode,
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
     openGlance,
-  } = useOverlayCore();
+  } = useOverlayActions();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 

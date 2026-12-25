@@ -147,7 +147,6 @@ export async function executeShortcutAction(
     (shortcutId === 'privacy.clear-data' ||
       shortcutId === 'tab.visual-switcher' ||
       shortcutId === 'privacy.shieldPanel' ||
-      shortcutId === 'security.shieldPopover' ||
       shortcutId === 'tools.screenshot' ||
       shortcutId === 'view.sidebar')
   ) {
@@ -395,7 +394,6 @@ export async function executeShortcutAction(
       await api.window.newWindow({ isPrivate: true });
       break;
     case 'privacy.shieldPanel':
-    case 'security.shieldPopover':
       setActivePopover('shield');
       break;
     case 'tab.search':

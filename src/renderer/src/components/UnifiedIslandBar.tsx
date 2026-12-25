@@ -15,10 +15,13 @@ import {
 } from 'lucide-react';
 import {
   ProfilesContext,
+  useActiveTab,
   useApi,
-  useOverlayCore,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useSidebarState,
+  useTabsList,
   useTunnel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -58,22 +61,11 @@ const LazyProfileSwitcherPopover = lazy(() =>
 export const UnifiedIslandBar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const {
-    tabs,
-    activeTab,
-    workspaces,
-    activeWorkspace,
-    activeWorkspaceId,
-    splitView,
-  } = useTabsCore();
-  const {
-    sidebarPanel,
-    setSidebarPanel,
-    toggleSidebarPanel,
-    activePopover,
-    setActivePopover,
-    registerDismissHandler,
-  } = useOverlayCore();
+  const { tabs, workspaces, activeWorkspace, activeWorkspaceId, splitView } = useTabsList();
+  const { activeTab } = useActiveTab();
+  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { registerDismissHandler } = useOverlayActions();
   const { tunnelStatus } = useTunnel();
   const profilesCtx = useContext(ProfilesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;

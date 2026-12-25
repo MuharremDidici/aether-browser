@@ -25,9 +25,9 @@ import {
   useApi,
   useDownloads,
   useFocusTimer,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsActions,
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -51,7 +51,7 @@ export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): Re
 
 export const FocusTimerPill: React.FC = () => {
   const { focusTimer } = useFocusTimer();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
 
   if (!focusTimer.running) return null;
@@ -99,7 +99,7 @@ export const TunnelStatusButton: React.FC<{
 }> = ({ className = '', size = 'md', compactLabelBreakpoint = 'lg' }) => {
   const { tunnelStatus } = useTunnel();
   const { settings } = useSettingsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
@@ -210,7 +210,7 @@ export const DownloadsBadgeButton: React.FC<{
 }> = ({ className = '', size = 'md', hideWhenIdle = false }) => {
   const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
   const { settings } = useSettingsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
@@ -517,7 +517,7 @@ export const ToolbarExtensionStrip: React.FC<{ isPrivateMode: boolean }> = React
   ({ isPrivateMode }) => {
     const api = useApi();
     const { settings } = useSettingsCore();
-    const { openInternalPage } = useTabsCore();
+    const { openInternalPage } = useTabsActions();
     const extensionsCtx = useContext(ExtensionsContext);
     const { t } = useI18n();
 

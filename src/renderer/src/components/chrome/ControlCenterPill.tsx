@@ -1,7 +1,7 @@
 import React from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { useOverlayCore, useSettingsCore, useTunnel } from '../../store/useBrowserStore';
+import { usePopoverState, useSettingsCore, useTunnel } from '../../store/useBrowserStore';
 import { shouldReduceMotionForEco } from '../../utils/theme';
 import { setControlCenterAnchorSource, type ControlCenterAnchorSource } from '../popovers/usePopoverAnchor';
 import { getControlCenterDotClass } from './ToolbarPrimitives';
@@ -21,7 +21,7 @@ export const ControlCenterPill: React.FC<ControlCenterPillProps> = React.memo(
     const { t } = useI18n();
     const { settings } = useSettingsCore();
     const { tunnelStatus } = useTunnel();
-    const { activePopover, setActivePopover } = useOverlayCore();
+    const { activePopover, setActivePopover } = usePopoverState();
 
     const isOpen = activePopover === 'control-center';
     const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);

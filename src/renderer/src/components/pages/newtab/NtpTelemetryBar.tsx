@@ -1,12 +1,7 @@
 import React from 'react';
 import { Cpu, Leaf, Moon, Shield, ShieldCheck } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import {
-  useMetrics,
-  useOverlayCore,
-  useShieldStats,
-  useTunnel,
-} from '../../../store/useBrowserStore';
+import { useMetrics, useOverlayActions, useShieldStats, useTunnel } from '../../../store/useBrowserStore';
 import { formatMB, formatNumber } from '../../../utils/format';
 
 interface NtpTelemetryBarProps {
@@ -25,7 +20,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const { tunnelStatus } = useTunnel();
-  const { setActivePopover } = useOverlayCore();
+  const { setActivePopover } = useOverlayActions();
   const { t, lang } = useI18n();
 
   if (!showShieldStats && !showEcoStats) return null;

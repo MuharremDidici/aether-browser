@@ -25,7 +25,9 @@ import type { Bookmark, Tab, TranslateStatePayload, Workspace } from '@shared/ty
 import {
   useApi,
   useAutofillOverlay,
-  useOverlayCore,
+  useModalOverlayState,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
   useShieldStats,
   useToast,
@@ -57,7 +59,7 @@ const ShieldOmniboxButton: React.FC<{
 }> = ({ blockedOnPage, onBeforeActionOpen }) => {
   const { settings } = useSettingsCore();
   const { shieldStats } = useShieldStats();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
 
   return (
@@ -135,13 +137,9 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const {
-    activePopover,
-    setActivePopover,
-    setQrModalOpen,
-    readerContent,
-    registerDismissHandler,
-  } = useOverlayCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { setQrModalOpen, registerDismissHandler } = useOverlayActions();
+  const { readerContent } = useModalOverlayState();
   const { passwordPrompt, autofillState } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -644,7 +642,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
-  const { registerDismissHandler } = useOverlayCore();
+  const { registerDismissHandler } = useOverlayActions();
   const titleInputRef = useRef<HTMLInputElement>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);

@@ -77,7 +77,7 @@
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.88);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.96);
   --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.35);
-  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.86);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.88);
   --aether-mica-top-highlight: none;
   --aether-shadow-rest: 0 1px 2px rgba(24, 28, 80, 0.05);
   --aether-shadow-raised: 0 4px 12px -4px rgba(24, 28, 80, 0.08), 0 0 0 1px var(--aether-border);
@@ -200,7 +200,7 @@
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.88);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.96);
   --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px rgba(255, 255, 255, 0.36);
-  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.86);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.88);
   --aether-mica-top-highlight: none;
   --aether-shadow-rest: 0 1px 2px rgba(24, 28, 80, 0.05);
   --aether-shadow-raised: 0 2px 8px rgba(31, 28, 24, 0.07), 0 0 0 1px rgba(31, 28, 24, 0.04);
@@ -1451,12 +1451,12 @@ html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion
 }
 
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-glass-popover {
-  background-color: rgb(var(--aether-surface-rgb) / 0.96);
+  background-color: var(--aether-glass-popover);
 }
 
 html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-glass-popover,
 html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-glass-popover {
-  background-color: rgb(var(--aether-elevated-rgb) / 0.94);
+  background-color: var(--aether-glass-popover);
 }
 
 /* Spatial Studio & Fluent Surface Primitives (layered so Tailwind utilities can override cleanly) */

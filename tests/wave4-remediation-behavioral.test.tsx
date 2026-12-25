@@ -49,6 +49,15 @@ import { PermissionPromptBanner } from '../src/renderer/src/components/Permissio
 import { ShieldPopover } from '../src/renderer/src/components/popovers/ShieldPopover';
 import { DomainRulesCards } from '../src/renderer/src/components/settings/privacy/DomainRulesCards';
 import { TunnelPopover } from '../src/renderer/src/components/popovers/TunnelPopover';
+import {
+  getIgnoredErrorsForTests,
+  logIgnoredError,
+  resetIgnoredErrorsForTests,
+} from '../src/renderer/src/utils/logIgnoredError';
+import {
+  resetTabIslandsForTests,
+  ungroupIslandDomain,
+} from '../src/renderer/src/store/tabIslands';
 
 function makeTab(id: string, overrides: Partial<Tab> = {}): Tab {
   return {
@@ -1116,5 +1125,21 @@ describe('Wave 4 Remediation Behavioral Regressions (FE-01/04/07/08, UX-01/02/03
         torBridges: ['obfs4 192.0.2.1:443', 'snowflake 192.0.2.2:80'],
       });
     });
+  });
+
+  it('resetIgnoredErrorsForTests/getIgnoredErrorsForTests and resetTabIslandsForTests reset module state cleanly', () => {
+    resetIgnoredErrorsForTests();
+    logIgnoredError('wave6.testScope', new Error('boom'));
+    const entries = getIgnoredErrorsForTests();
+    expect(entries.length).toBe(1);
+    expect(entries[0]?.scope).toBe('wave6.testScope');
+    resetIgnoredErrorsForTests();
+    expect(getIgnoredErrorsForTests().length).toBe(0);
+
+    resetTabIslandsForTests();
+    ungroupIslandDomain('example.com');
+    expect(localStorage.getItem('aether.ungroupedIslands')).toContain('example.com');
+    resetTabIslandsForTests();
+    expect(localStorage.getItem('aether.ungroupedIslands')).toBeNull();
   });
 });

@@ -16,7 +16,7 @@ import {
   shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
 } from './omniboxUtils';
-import { useCapabilities, useOverlayCore } from '../../store/useBrowserStore';
+import { useCapabilities, useOverlayActions } from '../../store/useBrowserStore';
 import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
 
 interface UseOmniboxSubmitParams {
@@ -68,7 +68,7 @@ export function useOmniboxSubmit({
 }: UseOmniboxSubmitParams) {
   const capabilities = useCapabilities();
   const aiEnabled = capabilities.aiPosture !== 'pure';
-  const { setSidebarPanel } = useOverlayCore();
+  const { setSidebarPanel } = useOverlayActions();
 
   const dispatchAiPrompt = useCallback(
     (rawPrompt: string) => {

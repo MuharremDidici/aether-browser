@@ -1,3 +1,4 @@
+import { logIgnoredError } from '../utils/logIgnoredError';
 import type { LanguageCode, TranslationDictionary } from './types';
 
 const localeCache: Partial<Record<LanguageCode, TranslationDictionary>> = {};
@@ -98,7 +99,9 @@ export async function loadLocale(code: LanguageCode): Promise<TranslationDiction
         throw err;
       });
     inFlight.en = enPromise;
-    void enPromise.catch(() => undefined);
+    void enPromise.catch((err) => {
+      logIgnoredError('localeCache.preloadEn', err);
+    });
   }
 
   const cached = localeCache[code];

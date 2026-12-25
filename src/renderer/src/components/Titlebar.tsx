@@ -1,12 +1,7 @@
 import React from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import {
-  useApi,
-  useOverlayCore,
-  useSettingsCore,
-  useTabsCore,
-} from '../store/useBrowserStore';
+import { useActiveTab, useApi, usePopoverState, useSettingsCore, useTabsList } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
@@ -19,8 +14,9 @@ import { WindowControls } from './chrome/WindowControls';
 export const Titlebar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { activeTab, activeWorkspace } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activeTab } = useActiveTab();
+  const { activeWorkspace } = useTabsList();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { t } = useI18n();
 
   const isHorizontal = settings.tabLayout === 'horizontal';

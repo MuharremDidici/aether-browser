@@ -11,7 +11,7 @@ import {
   type TabDropTarget,
 } from './tabDragUtils';
 
-export function getElementTransformOffset(el: HTMLElement): { tx: number; ty: number } {
+function getElementTransformOffset(el: HTMLElement): { tx: number; ty: number } {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
     return { tx: 0, ty: 0 };
   }
@@ -167,7 +167,7 @@ export function computeAutoScrollStep(params: {
   return { dx: 0, dy: 0 };
 }
 
-export function computeGridSlotOffsets(
+function computeGridSlotOffsets(
   matching: TabCandidateRect[],
   draggedIndex: number,
   targetIndex: number

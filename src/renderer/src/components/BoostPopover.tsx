@@ -17,11 +17,11 @@ import {
 } from 'lucide-react';
 import {
   isCapabilityEnabled,
+  useActiveTab,
   useApi,
   useBoosts,
   useCapabilities,
-  useOverlayCore,
-  useTabsCore,
+  usePopoverState,
   useToast,
 } from '../store/useBrowserStore';
 import {
@@ -57,8 +57,8 @@ function getOriginSafe(url?: string): string {
 export const BoostPopover: React.FC = () => {
   const api = useApi();
   const { boosts, updateSiteBoost, resetSiteBoost } = useBoosts();
-  const { activeTab, activeTabId } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { activePopover, setActivePopover } = usePopoverState();
   const capabilities = useCapabilities();
   const { showToast } = useToast();
   const { t } = useI18n();

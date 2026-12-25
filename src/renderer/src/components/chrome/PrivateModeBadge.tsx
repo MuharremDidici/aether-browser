@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, VenetianMask, X } from 'lucide-react';
-import { useApi, useOverlayCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useOverlayActions, useTabsList, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 
@@ -14,8 +14,9 @@ export interface PrivateModeBadgeProps {
 export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
   ({ variant = 'default', align = 'start', side = 'bottom', className = '' }) => {
     const api = useApi();
-    const { tabs, activeTab, activeWorkspace, workspaces } = useTabsCore();
-    const { focusOmnibox, registerDismissHandler } = useOverlayCore();
+    const { tabs, activeWorkspace, workspaces } = useTabsList();
+    const { activeTab } = useActiveTab();
+    const { focusOmnibox, registerDismissHandler } = useOverlayActions();
     const { showToast } = useToast();
     const { t } = useI18n();
 

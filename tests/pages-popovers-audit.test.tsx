@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { TabsCoreTestProvider } from './helpers/tabsCoreTestWrapper';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -17,7 +18,6 @@ import {
   OverlayContext,
   SettingsContext,
   ShieldStatsContext,
-  TabsCoreContext,
   TabsRefContext,
   type OverlayContextValue,
   type SettingsContextValue,
@@ -192,7 +192,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
             TabsRefContext.Provider,
             { value: { current: [audibleTab] } },
             React.createElement(
-              TabsCoreContext.Provider,
+              TabsCoreTestProvider,
               { value: makeTabsCoreValue([audibleTab]) },
               React.createElement(
                 OverlayContext.Provider,
@@ -242,7 +242,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
             ShieldStatsContext.Provider,
             { value: shieldStatsValue },
             React.createElement(
-              TabsCoreContext.Provider,
+              TabsCoreTestProvider,
               { value: makeTabsCoreValue([webTab]) },
               React.createElement(
                 OverlayContext.Provider,
@@ -270,7 +270,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
             ShieldStatsContext.Provider,
             { value: shieldStatsValue },
             React.createElement(
-              TabsCoreContext.Provider,
+              TabsCoreTestProvider,
               { value: makeTabsCoreValue([internalTab]) },
               React.createElement(
                 OverlayContext.Provider,
@@ -301,7 +301,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: makeTabsCoreValue([internalTab]) },
             React.createElement(
               OverlayContext.Provider,
@@ -323,7 +323,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: makeTabsCoreValue([internalTab]) },
             React.createElement(
               OverlayContext.Provider,
@@ -433,7 +433,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: makeTabsCoreValue([internalTab]) },
             React.createElement(
               OverlayContext.Provider,

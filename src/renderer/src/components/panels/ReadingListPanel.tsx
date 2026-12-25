@@ -14,7 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import type { ReadingListItem } from '@shared/types';
-import { useApi, useOverlayCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  useActiveTab,
+  useApi,
+  useModalOverlayState,
+  useOverlayActions,
+  useTabsActions,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import {
   formatDate,
@@ -59,8 +66,10 @@ const FaviconBadge: React.FC<{ favicon?: string; url: string }> = ({ favicon, ur
 export const ReadingListPanel: React.FC = () => {
   const api = useApi();
   const { showToast } = useToast();
-  const { activeTab, activeTabId, toggleReaderMode } = useTabsCore();
-  const { readerContent, setReaderContent } = useOverlayCore();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { toggleReaderMode } = useTabsActions();
+  const { readerContent } = useModalOverlayState();
+  const { setReaderContent } = useOverlayActions();
   const { t, lang } = useI18n();
 
   const [items, setItems] = useState<ReadingListItem[]>([]);

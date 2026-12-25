@@ -353,8 +353,10 @@ export function scheduleClipboardAutoClear(value: string, delayMs = 30_000): voi
 
 /**
  * Copies `value` to clipboard and schedules auto-clear after `delayMs`.
- * Prioritizes the native Win32 clipboard bridge (privacy flags + blur-safe scrub),
- * falling back to `navigator.clipboard.writeText` only when unavailable or failed.
+ * Prioritizes the native Win32 clipboard bridge (privacy flags + blur-safe scrub).
+ * When a native bridge is registered (desktop host), fails closed if `writeSensitive`
+ * returns `false` or throws so Win32 clipboard exclusion flags are never bypassed.
+ * Falls back to `navigator.clipboard.writeText` only in non-native web preview hosts.
  */
 export async function clipboardAutoClear(value: string, delayMs = 30_000): Promise<boolean> {
   if (nativeClipboardBridge) {
@@ -364,8 +366,10 @@ export async function clipboardAutoClear(value: string, delayMs = 30_000): Promi
         scheduleClipboardAutoClear(value, delayMs);
         return true;
       }
+      return false;
     } catch (err) {
       logIgnoredError('clipboard.nativeWriteSensitive', err);
+      return false;
     }
   }
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {

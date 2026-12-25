@@ -2,14 +2,16 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { BookMarked, Bot, ChevronRight, StickyNote } from 'lucide-react';
 import type { AiPosture, SidebarApp } from '@shared/types';
 import {
+  type ExtendedSidebarPanel,
   useApi,
   useCapabilities,
-  useOverlayCore,
+  useOverlayActions,
   useSettingsCore,
   useSidebarApp,
-  useTabsCore,
+  useSidebarState,
+  useTabsActions,
+  useTabsList,
   useToast,
-  type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
 import { createTl, useI18n } from '../i18n';
 import { logIgnoredError } from '../utils/logIgnoredError';
@@ -112,8 +114,10 @@ export const Sidebar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const capabilities = useCapabilities();
-  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel, invalidateCutouts } = useOverlayCore();
-  const { activeWorkspaceId, activeWorkspace, openInternalPage } = useTabsCore();
+  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
+  const { invalidateCutouts } = useOverlayActions();
+  const { activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { openInternalPage } = useTabsActions();
   const {
     sidebarAppState,
     openSidebarApp: openDockedSidebarApp,

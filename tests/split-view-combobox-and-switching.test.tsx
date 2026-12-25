@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TabsCoreTestProvider } from './helpers/tabsCoreTestWrapper';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +26,6 @@ import {
   BrowserProvider,
   SettingsCoreContext,
   type SettingsCoreContextValue,
-  TabsCoreContext,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
 
@@ -263,11 +263,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
         <BrowserProvider>
           <ApiContext.Provider value={api}>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'third-1', splitView)}>
+              <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'third-1', splitView)}>
                 <I18nProvider>
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
@@ -281,11 +281,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
         <BrowserProvider>
           <ApiContext.Provider value={api}>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'left-1', splitView)}>
+              <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'left-1', splitView)}>
                 <I18nProvider>
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
@@ -300,11 +300,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
         <BrowserProvider>
           <ApiContext.Provider value={api}>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'right-1', splitView)}>
+              <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'right-1', splitView)}>
                 <I18nProvider>
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
@@ -349,11 +349,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
         <BrowserProvider>
           <ApiContext.Provider value={api}>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={makeTabsCoreValue(tabs, 'right-1', splitView)}>
+              <TabsCoreTestProvider value={makeTabsCoreValue(tabs, 'right-1', splitView)}>
                 <I18nProvider>
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
@@ -506,11 +506,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
         <BrowserProvider>
           <ApiContext.Provider value={api}>
             <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
-              <TabsCoreContext.Provider value={makeTabsCoreValue(tabs, 'p3', splitView, ws1)}>
+              <TabsCoreTestProvider value={makeTabsCoreValue(tabs, 'p3', splitView, ws1)}>
                 <I18nProvider>
                   <SplitViewBar />
                 </I18nProvider>
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
@@ -623,11 +623,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
       utils = render(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, otherTab], 'o-1', splitView, ws1)}>
+            <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, otherTab], 'o-1', splitView, ws1)}>
               <I18nProvider>
                 <VerticalTabBar />
               </I18nProvider>
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -649,11 +649,11 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
       utils.rerender(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, otherTab], 'o-1', splitView, ws2)}>
+            <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, otherTab], 'o-1', splitView, ws2)}>
               <I18nProvider>
                 <VerticalTabBar />
               </I18nProvider>
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -684,7 +684,7 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
       render(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, settingsTab], 'settings-1', splitView)}>
+            <TabsCoreTestProvider value={makeTabsCoreValue([leftTab, rightTab, settingsTab], 'settings-1', splitView)}>
               <I18nProvider>
                 <SplitViewStage
                   edgeToEdge={false}
@@ -704,7 +704,7 @@ describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
                   }}
                 />
               </I18nProvider>
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </ApiContext.Provider>
         </BrowserProvider>
       );

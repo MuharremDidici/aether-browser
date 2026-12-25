@@ -10,10 +10,11 @@ import {
   User,
 } from 'lucide-react';
 import {
+  useActiveTab,
   useApi,
   useAutofillOverlay,
-  useOverlayCore,
-  useTabsCore,
+  usePopoverState,
+  useTabsActions,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -35,8 +36,9 @@ import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAncho
 
 export const PasswordPopover: React.FC = () => {
   const api = useApi();
-  const { activeTabId, openInternalPage } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
+  const { activePopover, setActivePopover } = usePopoverState();
   const { passwordPrompt, setPasswordPrompt, autofillState, setAutofillState } =
     useAutofillOverlay();
   const { showToast } = useToast();

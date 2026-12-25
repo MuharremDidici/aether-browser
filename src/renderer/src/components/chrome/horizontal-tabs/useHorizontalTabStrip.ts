@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Tab, TabGroup } from '@shared/types';
 import {
+  useActiveTab,
   useApi,
+  useModalOverlayState,
   useOmniboxOverlay,
-  useOverlayCore,
+  useOverlayActions,
+  usePopoverState,
   useSettingsCore,
-  useTabsCore,
+  useTabsList,
 } from '../../../store/useBrowserStore';
 import {
   getTabIslandKey,
@@ -36,21 +39,16 @@ export function useHorizontalTabStrip() {
     workspaceTabs,
     tabStripScope,
     lockedWorkspaceIds,
-    activeTabId,
     tabGroups,
     workspaces,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
-  } = useTabsCore();
-  const {
-    activePopover,
-    setActivePopover,
-    tabContextMenu,
-    setTabContextMenu,
-    focusOmnibox,
-    closeAllOverlays,
-  } = useOverlayCore();
+  } = useTabsList();
+  const { activeTabId } = useActiveTab();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { tabContextMenu } = useModalOverlayState();
+  const { setTabContextMenu, focusOmnibox, closeAllOverlays } = useOverlayActions();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const selectedTabIds = useSelectedTabIds();
 

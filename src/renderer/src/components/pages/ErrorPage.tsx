@@ -20,7 +20,15 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL } from '@shared/constants';
-import { useApi, useSettingsCore, useTabsCore, useToast, useTunnel } from '../../store/useBrowserStore';
+import {
+  useActiveTab,
+  useApi,
+  useSettingsCore,
+  useTabsActions,
+  useTabsList,
+  useToast,
+  useTunnel,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isSafeNavigationUrl } from '../../utils/format';
 import { ModalShell } from '../ModalShell';
@@ -67,7 +75,9 @@ function isRetryableTargetUrl(url: string): boolean {
 export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ url, tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { tabs, activeTab, activeTabId, openInternalPage } = useTabsCore();
+  const { tabs } = useTabsList();
+  const { activeTab, activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
   const resolvedTabId = tabId ?? activeTabId;
   const resolvedTab = useMemo(
     () => (tabId ? (tabs.find((item) => item.id === tabId) ?? activeTab) : activeTab),

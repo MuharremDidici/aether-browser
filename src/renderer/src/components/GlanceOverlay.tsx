@@ -10,11 +10,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import {
-  useApi,
-  useOverlayCore,
-  useToast,
-} from '../store/useBrowserStore';
+import { useApi, useGlanceState, useToast } from '../store/useBrowserStore';
 import { stripTrackingParamsLocal } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
@@ -69,7 +65,7 @@ function normalizeGlanceView(raw: unknown): NormalizedGlanceView {
 
 export const GlanceOverlay: React.FC = () => {
   const api = useApi();
-  const { glance, closeGlance, promoteGlanceToTab, promoteGlanceToSplit } = useOverlayCore();
+  const { glance, closeGlance, promoteGlanceToTab, promoteGlanceToSplit } = useGlanceState();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);

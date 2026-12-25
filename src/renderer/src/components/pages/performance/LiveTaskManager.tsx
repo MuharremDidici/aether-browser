@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
-import { useApi, useMetrics, useTabsCore } from '../../../store/useBrowserStore';
+import { useApi, useMetrics, useTabsList } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { useVirtualList } from '../../../hooks/useVirtualList';
 import { CoreProcessRow, TabTaskRow } from './TaskManagerRows';
@@ -15,7 +15,7 @@ export const LiveTaskManager: React.FC<{
 }> = React.memo(({ compact, runPerfIpc, onKillTabProcess }) => {
   const api = useApi();
   const { metrics } = useMetrics();
-  const { tabs } = useTabsCore();
+  const { tabs } = useTabsList();
   const { t } = useI18n();
 
   const [taskSearch, setTaskSearch] = useState('');

@@ -1,13 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_NTP_WIDGETS } from '@shared/constants';
 import type { NtpWidgetConfig } from '@shared/types';
-import {
-  useApi,
-  useAppUpdate,
-  useSettingsCore,
-  useTabsCore,
-  useToast,
-} from '../../store/useBrowserStore';
+import { useActiveTab, useApi, useAppUpdate, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
 import { ThemeAppearanceSection } from '../settings/ThemeAppearanceSection';
@@ -81,7 +75,7 @@ export const SettingsPage: React.FC<{
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { updateState } = useAppUpdate();
-  const { activeTab } = useTabsCore();
+  const { activeTab } = useActiveTab();
   const { t } = useI18n();
 
   const ntpWidgets: NtpWidgetConfig = settings.ntpWidgets ?? DEFAULT_NTP_WIDGETS;

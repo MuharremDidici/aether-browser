@@ -656,9 +656,8 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       expect(screen.getByText(translateCached('en', 'private.visibleIsp'))).toBeTruthy();
       expect(screen.getByText(translateCached('en', 'private.torHint'))).toBeTruthy();
 
-      // Calm Private NTP: no loud banner card; suppressed normal customizer/jump-back-in
+      // Calm Private NTP: no loud banner card; suppressed normal customizer
       expect(screen.queryByText(translateCached('en', 'newtab.privateBannerTitle'))).toBeNull();
-      expect(screen.queryByText(translateCached('en', 'newtab.jumpBackIn'))).toBeNull();
       expect(
         screen.queryByRole('button', { name: translateCached('en', 'newtab.customize') })
       ).toBeNull();

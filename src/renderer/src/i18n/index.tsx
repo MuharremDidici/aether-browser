@@ -100,9 +100,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else {
         let cancelled = false;
         void loadLocale(normalized)
-          .catch(() => {
+          .catch((err) => {
+            logIgnoredError('i18n.loadLocale', err);
             if (normalized !== 'en' && !getCachedLocale('en')) {
-              return loadLocale('en').catch(() => undefined);
+              return loadLocale('en').catch((fallbackErr) => {
+                logIgnoredError('i18n.loadFallbackEn', fallbackErr);
+                return undefined;
+              });
             }
             return undefined;
           })

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TabsCoreTestProvider } from './helpers/tabsCoreTestWrapper';
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
@@ -19,7 +20,6 @@ import type { SettingsContextValue } from '../src/renderer/src/store/types';
 import {
   BrowserProvider,
   OverlayContext,
-  TabsCoreContext,
   type OverlayContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
@@ -291,11 +291,11 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     const html = renderToStaticMarkup(
       <BrowserProvider>
         <I18nProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
+          <TabsCoreTestProvider value={tabsValue}>
             <OverlayContext.Provider value={makeOverlayValue({ glassDrawerOpen: true })}>
               <GlassDrawer />
             </OverlayContext.Provider>
-          </TabsCoreContext.Provider>
+          </TabsCoreTestProvider>
         </I18nProvider>
       </BrowserProvider>
     );
@@ -339,7 +339,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       const res = render(
         <BrowserProvider>
           <I18nProvider>
-            <TabsCoreContext.Provider value={splitTabsValue}>
+            <TabsCoreTestProvider value={splitTabsValue}>
               <SplitViewStage
                 edgeToEdge={false}
                 useFramedCanvas
@@ -359,7 +359,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
                 viewportRef={vpRef}
                 bindViewportRef={() => {}}
               />
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </I18nProvider>
         </BrowserProvider>
       );
@@ -586,9 +586,9 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         <BrowserProvider>
           <SettingsContext.Provider value={barSettings}>
             <I18nProvider>
-              <TabsCoreContext.Provider value={tabsValue}>
+              <TabsCoreTestProvider value={tabsValue}>
                 {el}
-              </TabsCoreContext.Provider>
+              </TabsCoreTestProvider>
             </I18nProvider>
           </SettingsContext.Provider>
         </BrowserProvider>
@@ -654,11 +654,11 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       <BrowserProvider>
         <SettingsContext.Provider value={settingsValue}>
           <I18nProvider>
-            <TabsCoreContext.Provider value={tabsValue}>
+            <TabsCoreTestProvider value={tabsValue}>
               <OverlayContext.Provider value={makeOverlayValue({ glassDrawerOpen: true })}>
                 <GlassDrawer />
               </OverlayContext.Provider>
-            </TabsCoreContext.Provider>
+            </TabsCoreTestProvider>
           </I18nProvider>
         </SettingsContext.Provider>
       </BrowserProvider>
@@ -836,9 +836,9 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     const splitHtml = renderToStaticMarkup(
       <BrowserProvider>
         <I18nProvider>
-          <TabsCoreContext.Provider value={splitTabsValue}>
+          <TabsCoreTestProvider value={splitTabsValue}>
             <SplitViewBar />
-          </TabsCoreContext.Provider>
+          </TabsCoreTestProvider>
         </I18nProvider>
       </BrowserProvider>
     );
@@ -1088,11 +1088,11 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     const switcherHtml = renderToStaticMarkup(
       <BrowserProvider>
         <I18nProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
+          <TabsCoreTestProvider value={tabsValue}>
             <OverlayContext.Provider value={makeOverlayValue({ visualSwitcherOpen: true })}>
               <VisualTabSwitcher />
             </OverlayContext.Provider>
-          </TabsCoreContext.Provider>
+          </TabsCoreTestProvider>
         </I18nProvider>
       </BrowserProvider>
     );
@@ -1106,11 +1106,11 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     const tabSearchHtml = renderToStaticMarkup(
       <BrowserProvider>
         <I18nProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
+          <TabsCoreTestProvider value={tabsValue}>
             <OverlayContext.Provider value={makeOverlayValue({ activePopover: 'tab-search' })}>
               <TabSearchPopover />
             </OverlayContext.Provider>
-          </TabsCoreContext.Provider>
+          </TabsCoreTestProvider>
         </I18nProvider>
       </BrowserProvider>
     );

@@ -244,16 +244,25 @@ describe('Wave 1 Frontend Contracts: Clipboard Auto-Clear', () => {
     const clearIfMatches = vi.fn(async () => true);
     registerNativeClipboardBridge({ writeSensitive, clearIfMatches });
 
-    // Native write returns false -> falls back to navigator.clipboard.writeText, then schedules clear
+    // SEC-37: Native write returns false -> fail closed (do NOT fall back to unprotected DOM clipboard)
     const ok = await clipboardAutoClear('fallback-secret', 500);
-    expect(ok).toBe(true);
+    expect(ok).toBe(false);
     expect(writeSensitive).toHaveBeenCalledWith('fallback-secret');
-    expect(writeText).toHaveBeenCalledWith('fallback-secret');
-    expect(domClip).toBe('fallback-secret');
+    expect(writeText).not.toHaveBeenCalled();
+    expect(domClip).toBe('');
 
-    // Timer fires while still blurred -> native clearIfMatches runs without navigator.clipboard.readText
+    // Without a native bridge (non-native web preview), DOM clipboard fallback still works + schedules clear
+    registerNativeClipboardBridge(null);
+    const previewOk = await clipboardAutoClear('preview-secret', 500);
+    expect(previewOk).toBe(true);
+    expect(writeText).toHaveBeenCalledWith('preview-secret');
+    expect(domClip).toBe('preview-secret');
+
+    // Re-registering the native bridge clears via native clearIfMatches without DOM readText while blurred
+    registerNativeClipboardBridge({ writeSensitive, clearIfMatches });
+    scheduleClipboardAutoClear('native-pending', 500);
     await vi.advanceTimersByTimeAsync(500);
-    expect(clearIfMatches).toHaveBeenCalledWith('fallback-secret');
+    expect(clearIfMatches).toHaveBeenCalledWith('native-pending');
     expect(readText).not.toHaveBeenCalled();
   });
 });

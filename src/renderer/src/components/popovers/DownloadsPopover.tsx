@@ -14,13 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {
-  useApi,
-  useDownloads,
-  useOverlayCore,
-  useTabsCore,
-  useToast,
-} from '../../store/useBrowserStore';
+import { useApi, useDownloads, usePopoverState, useTabsActions, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
@@ -84,8 +78,8 @@ function formatEtaSeconds(
 export const DownloadsPopover: React.FC = () => {
   const api = useApi();
   const { downloads, clearUnreadDownload } = useDownloads();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { openInternalPage } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { openInternalPage } = useTabsActions();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 

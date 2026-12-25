@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { TabsCoreTestProvider } from './helpers/tabsCoreTestWrapper';
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
@@ -10,7 +11,6 @@ import type { Tab } from '../src/shared/types';
 import {
   BrowserProvider,
   OverlayContext,
-  TabsCoreContext,
   type OverlayContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
@@ -183,7 +183,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: tabsCore },
             React.createElement(UnifiedIslandBar)
           )
@@ -201,7 +201,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: tabsCore },
             React.createElement(Toolbar)
           )
@@ -224,7 +224,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: makeTabsCoreValue([audibleTab]) },
             React.createElement(VerticalTabBar)
           )
@@ -244,7 +244,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
+            TabsCoreTestProvider,
             { value: makeTabsCoreValue([silentTab]) },
             React.createElement(VerticalTabBar)
           )

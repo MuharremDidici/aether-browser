@@ -6,6 +6,7 @@ import { App } from './App';
 import { loadLocale, normalizeLang } from './i18n/localeCache';
 import { getAetherAPI } from './services/aetherClient';
 import { prefetchInitialSnapshot } from './store/bootSnapshot';
+import { logIgnoredError } from './utils/logIgnoredError';
 import {
   VALID_THEMES,
   applyLocaleDirectionToDocument,
@@ -170,9 +171,12 @@ async function bootstrapRenderer(): Promise<void> {
 
   try {
     await loadLocale(initialLang);
-  } catch {
+  } catch (err) {
+    logIgnoredError('main.loadInitialLocale', err);
     if (initialLang !== 'en') {
-      await loadLocale('en').catch(() => {});
+      await loadLocale('en').catch((fallbackErr) => {
+        logIgnoredError('main.loadFallbackLocale', fallbackErr);
+      });
     }
   }
 

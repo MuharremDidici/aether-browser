@@ -27,13 +27,14 @@ import type {
   SiteShieldOverride,
 } from '@shared/security-types';
 import {
+  useActiveTab,
   useApi,
   useCapabilities,
-  useOverlayCore,
+  usePopoverState,
   useSettingsCore,
   useShieldStats,
   useSiteSecurity,
-  useTabsCore,
+  useTabsActions,
   useToast,
 } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
@@ -54,8 +55,9 @@ export const ShieldPopover: React.FC = () => {
   const { settings } = useSettingsCore();
   const { shieldStats, recentBlocked } = useShieldStats();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlayCore();
-  const { activeTab, openInternalPage } = useTabsCore();
+  const { activePopover, setActivePopover } = usePopoverState();
+  const { activeTab } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { t, lang } = useI18n();
 

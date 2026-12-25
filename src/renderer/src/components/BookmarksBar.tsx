@@ -12,7 +12,14 @@ import {
 } from 'lucide-react';
 import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
 import type { Bookmark } from '@shared/types';
-import { useApi, useBookmarks, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
+import {
+  useActiveTab,
+  useApi,
+  useBookmarks,
+  useOverlayActions,
+  useTabsActions,
+  useToast,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { AnchoredPopover } from './AnchoredPopover';
@@ -62,9 +69,10 @@ const BookmarkFavicon: React.FC<{ src?: string; className?: string }> = ({
 
 export const BookmarksBar: React.FC = React.memo(() => {
   const api = useApi();
-  const { activeTabId, openInternalPage } = useTabsCore();
+  const { activeTabId } = useActiveTab();
+  const { openInternalPage } = useTabsActions();
   const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { registerDismissHandler } = useOverlayCore();
+  const { registerDismissHandler } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<{ bm: Bookmark; x: number; y: number } | null>(null);

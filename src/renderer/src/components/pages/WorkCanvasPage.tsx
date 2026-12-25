@@ -13,12 +13,7 @@ import type {
   WorkExpedition,
   WorkSourceCitation,
 } from '@shared/types';
-import {
-  useApi,
-  useSettingsCore,
-  useTabsCore,
-  useToast,
-} from '../../store/useBrowserStore';
+import { useApi, useSettingsCore, useTabsActions, useTabsList, useToast } from '../../store/useBrowserStore';
 import { createTl, useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
@@ -35,7 +30,8 @@ import {
 export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { tabs, workspaces, openInternalPage } = useTabsCore();
+  const { tabs, workspaces } = useTabsList();
+  const { openInternalPage } = useTabsActions();
   const { showToast } = useToast();
   const { t } = useI18n();
 

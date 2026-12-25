@@ -1,10 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Minimize2, X } from 'lucide-react';
-import {
-  useApi,
-  useOmniboxOverlay,
-  useOverlayCore,
-} from '../store/useBrowserStore';
+import { useApi, useFindBarState, useOmniboxOverlay, useOverlayActions } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { UnifiedIslandBar } from '../components/UnifiedIslandBar';
 import { AuraCaptionBar, FindBar, Titlebar, Toolbar } from './lazyComponents';
@@ -38,7 +34,8 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
   }) => {
     const api = useApi();
     const { t } = useI18n();
-    const { findBarOpen, focusOmnibox } = useOverlayCore();
+    const { findBarOpen } = useFindBarState();
+    const { focusOmnibox } = useOverlayActions();
     const { omniboxDropdownOpen } = useOmniboxOverlay();
     const [hintVisible, setHintVisible] = useState(false);
     const [revealedChromeHeight, setRevealedChromeHeight] = useState<number | null>(null);
