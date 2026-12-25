@@ -10,16 +10,11 @@ default = []
 cef-native = ["dep:cef"]
 
 [dependencies]
-aether-core = { path = "../aether-core" }
+aether-core = { path = "../aether-core", features = ["extensions-pkg"] }
 aether-engine-api = { path = "../aether-engine-api" }
 aether-shield = { path = "../aether-shield" }
-base64.workspace = true
 dirs.workspace = true
-ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
-flate2 = "1"
 hex = "0.4"
-p256 = "0.13"
-rsa = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -27,5 +22,10 @@ url.workspace = true
 cef = { version = "158.1.1", optional = true, default-features = false }
 
 [dev-dependencies]
+base64.workspace = true
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+flate2 = "1"
+p256 = "0.13"
 rand = { workspace = true }
+rsa = "0.9"
 tempfile = "3"

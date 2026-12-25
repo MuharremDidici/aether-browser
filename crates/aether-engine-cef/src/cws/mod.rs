@@ -24,25 +24,15 @@ pub use self::manifest::{
 pub use self::zip::{extract_crx_or_zip, ArchiveExtractReport};
 pub(crate) use self::zip::{extract_zip_bounded, validate_zip_entry_path};
 
+pub use aether_core::extensions_pkg::{
+    chromium_id_from_manifest_key, chromium_id_from_public_key, chromium_id_from_raw_bytes,
+    is_valid_chromium_id, CWS_CRX_UPDATE_ENDPOINT, DEFAULT_UPDATE_CHECK_INTERVAL_SECS,
+    MAX_EXTENSION_FILES, MAX_EXTENSION_UNCOMPRESSED_BYTES,
+};
 use aether_engine_api::EngineError;
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fmt;
 use url::Url;
-
-/// Maximum cumulative uncompressed size allowed for a single extension archive (64 MB).
-pub const MAX_EXTENSION_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
-
-/// Maximum number of entries allowed inside a single extension archive.
-pub const MAX_EXTENSION_FILES: usize = 2_048;
-
-/// Default interval between extension `update_url` checks (6 hours).
-pub const DEFAULT_UPDATE_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
-
-/// CWS CRX3 download endpoint.
-pub const CWS_CRX_UPDATE_ENDPOINT: &str = "https://clients2.google.com/service/update2/crx";
 
 /// Default `chrome.action` popup latency budget (ms) with `extension-views-excluded` fix.
 pub const ACTION_POPUP_LATENCY_BUDGET_MS: u32 = 35;
@@ -100,46 +90,6 @@ impl From<CwsError> for EngineError {
             other => EngineError::ExtensionError(other.to_string()),
         }
     }
-}
-
-/// Validates that `id` is a 32-character Chromium extension ID (`'a'..='p'`).
-pub fn is_valid_chromium_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
-}
-
-/// Converts a raw 16-byte slice into a 32-character Chromium `a..p` extension ID.
-pub fn chromium_id_from_raw_bytes(bytes16: &[u8]) -> Option<String> {
-    if bytes16.len() < 16 {
-        return None;
-    }
-    let mut out = String::with_capacity(32);
-    for &b in &bytes16[..16] {
-        out.push((b'a' + (b >> 4)) as char);
-        out.push((b'a' + (b & 0x0f)) as char);
-    }
-    Some(out)
-}
-
-/// Computes Chromium's deterministic 32-char `a..p` ID from a DER SubjectPublicKeyInfo slice.
-pub fn chromium_id_from_public_key(der_public_key: &[u8]) -> Option<String> {
-    if der_public_key.is_empty() {
-        return None;
-    }
-    let digest = Sha256::digest(der_public_key);
-    chromium_id_from_raw_bytes(&digest[..16])
-}
-
-/// Decodes a base64 `manifest.json` `"key"` field and derives its 32-char Chromium ID.
-pub fn chromium_id_from_manifest_key(key_b64: &str) -> Option<String> {
-    let cleaned: String = key_b64
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    if cleaned.is_empty() {
-        return None;
-    }
-    let der = B64.decode(cleaned).ok()?;
-    chromium_id_from_public_key(&der)
 }
 
 /// Extracts a 32-character Chromium extension ID from a Chrome Web Store item URL.
