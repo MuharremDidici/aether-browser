@@ -2,6 +2,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { BrowserSnapshot } from '@shared/types';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
+import { useLatestRef } from '../../hooks/useLatestRef';
 
 export interface DeferredBootstrapOptions {
   api: AetherAPI;
@@ -28,8 +29,7 @@ export function useDeferredBootstrap(
 ): MutableRefObject<boolean> {
   const bootstrapCoordinator = useBootstrapCoordinator();
   const mountedRef = useRef(true);
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
+  const optionsRef = useLatestRef(options);
 
   useEffect(() => {
     mountedRef.current = true;

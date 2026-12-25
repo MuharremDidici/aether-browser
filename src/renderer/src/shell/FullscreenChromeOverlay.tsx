@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react
 import { Minimize2, X } from 'lucide-react';
 import { useApi, useFindBarState, useOmniboxOverlay, useOverlayActions } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { UnifiedIslandBar } from '../components/UnifiedIslandBar';
 import { AuraCaptionBar, FindBar, Titlebar, Toolbar } from './lazyComponents';
 
@@ -41,10 +42,8 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     const [revealedChromeHeight, setRevealedChromeHeight] = useState<number | null>(null);
     const chromeContainerRef = useRef<HTMLDivElement>(null);
     const pendingFocusSearchRef = useRef<boolean | null>(null);
-    const omniboxOpenRef = useRef(omniboxDropdownOpen);
-    omniboxOpenRef.current = omniboxDropdownOpen;
-    const pinnedRef = useRef(pinned);
-    pinnedRef.current = pinned;
+    const omniboxOpenRef = useLatestRef(omniboxDropdownOpen);
+    const pinnedRef = useLatestRef(pinned);
 
     useEffect(() => {
       if (!isFullScreen) {

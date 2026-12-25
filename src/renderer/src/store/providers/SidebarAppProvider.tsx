@@ -63,19 +63,21 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const openSidebarApp = useCallback(
     async (appId: string, url: string, width?: number): Promise<SidebarAppState | null> => {
+      const reqEpoch = ++epochRef.current;
       try {
         const next = await api.sidebar.openApp({ appId, url, width });
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setSidebarAppState(next);
         }
         return next;
       } catch (err) {
-        const msg =
-          err instanceof Error && err.message.trim()
-            ? err.message
-            : translateCached(langRef.current, 'common.actionFailed');
-        telemetryDispatch?.showToast(msg, 'error');
+        if (mountedRef.current && epochRef.current === reqEpoch) {
+          const msg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : translateCached(langRef.current, 'common.actionFailed');
+          telemetryDispatch?.showToast(msg, 'error');
+        }
         return null;
       }
     },
@@ -83,10 +85,10 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   );
 
   const closeSidebarApp = useCallback(async (): Promise<SidebarAppState | null> => {
+    const reqEpoch = ++epochRef.current;
     try {
       const next = await api.sidebar.closeApp();
-      if (mountedRef.current) {
-        epochRef.current += 1;
+      if (mountedRef.current && epochRef.current === reqEpoch) {
         setSidebarAppState(next);
       }
       return next;
@@ -98,10 +100,10 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const resizeSidebarApp = useCallback(
     async (width: number): Promise<SidebarAppState | null> => {
+      const reqEpoch = ++epochRef.current;
       try {
         const next = await api.sidebar.resize(width);
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setSidebarAppState(next);
         }
         return next;
@@ -115,19 +117,21 @@ export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const navigateSidebarApp = useCallback(
     async (url: string): Promise<SidebarAppState | null> => {
+      const reqEpoch = ++epochRef.current;
       try {
         const next = await api.sidebar.navigate(url);
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setSidebarAppState(next);
         }
         return next;
       } catch (err) {
-        const msg =
-          err instanceof Error && err.message.trim()
-            ? err.message
-            : translateCached(langRef.current, 'common.actionFailed');
-        telemetryDispatch?.showToast(msg, 'error');
+        if (mountedRef.current && epochRef.current === reqEpoch) {
+          const msg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : translateCached(langRef.current, 'common.actionFailed');
+          telemetryDispatch?.showToast(msg, 'error');
+        }
         return null;
       }
     },

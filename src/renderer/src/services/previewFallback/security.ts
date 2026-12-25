@@ -332,21 +332,35 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         ttlSecs?: number;
       }): Promise<SyncPairingResult> {
         const exp = Date.now() + (opts?.ttlSecs ? opts.ttlSecs * 1000 : 300_000);
+        const hasRelay = Boolean(opts?.relayUrl);
         return {
           ok: true,
           code: 'AE7H9R',
           pairingCode: 'AE7H9R',
-          roomId: opts?.relayUrl ? 'preview-room-1' : null,
+          ...(hasRelay
+            ? {
+                pairingSecret: 'preview-pairing-secret',
+                roomToken: 'preview-room-token',
+              }
+            : {}),
+          roomId: hasRelay ? 'preview-room-1' : null,
           relayUrl: opts?.relayUrl ?? null,
           expiresAt: exp,
           expiresAtMs: exp,
-          mode: opts?.relayUrl ? 'relay-code-room-e2ee' : 'offline-code',
+          mode: hasRelay ? 'relay-x25519-e2ee' : 'offline-code',
         };
       },
       async joinPairing(
         codeOrOpts:
           | string
-          | { code: string; roomId?: string; relayUrl?: string; allowLoopbackHttp?: boolean }
+          | {
+              code: string;
+              pairingSecret?: string;
+              roomId?: string;
+              roomToken?: string;
+              relayUrl?: string;
+              allowLoopbackHttp?: boolean;
+            }
       ) {
         const rawCode = typeof codeOrOpts === 'string' ? codeOrOpts : codeOrOpts.code;
         const clean = rawCode.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
@@ -361,7 +375,13 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         }
         const roomId = typeof codeOrOpts === 'string' ? null : (codeOrOpts.roomId ?? null);
         const relayUrl = typeof codeOrOpts === 'string' ? null : (codeOrOpts.relayUrl ?? null);
-        const mode = relayUrl ? 'relay-code-room-e2ee' : 'offline-code';
+        const hasPairingSecret =
+          typeof codeOrOpts !== 'string' && Boolean(codeOrOpts.pairingSecret?.trim());
+        const mode = relayUrl
+          ? hasPairingSecret
+            ? 'relay-x25519-e2ee'
+            : 'relay-code-room-e2ee'
+          : 'offline-code';
         state.syncStatus = {
           ...state.syncStatus,
           configured: true,

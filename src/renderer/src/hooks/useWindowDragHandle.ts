@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 import { startWindowDrag } from '../services/aetherClient';
+import { useLatestRef } from './useLatestRef';
 
 const DEFAULT_DRAG_INTERACTIVE_SELECTOR =
   'button, a, input, select, textarea, form, [role="button"], [role="tab"], [data-tab-id], [data-no-drag="true"], .app-no-drag';
@@ -24,8 +25,7 @@ export function useWindowDragHandle({
 }: UseWindowDragHandleOptions): (e: React.MouseEvent<HTMLElement>) => void {
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const lastClickRef = useRef<{ time: number; x: number; y: number } | null>(null);
-  const optionsRef = useRef({ onToggleMaximize, tabId, interactiveSelector, disabled });
-  optionsRef.current = { onToggleMaximize, tabId, interactiveSelector, disabled };
+  const optionsRef = useLatestRef({ onToggleMaximize, tabId, interactiveSelector, disabled });
 
   useEffect(() => {
     return () => {

@@ -16,6 +16,7 @@ import {
   useVaultAutofill,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { isInternalUrl } from '../utils/format';
 import {
@@ -56,8 +57,7 @@ export const TorConnectReloader: React.FC = React.memo(() => {
   const api = useApi();
   const { tunnelStatus } = useTunnel();
   const { activeTab } = useActiveTab();
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
+  const activeTabRef = useLatestRef(activeTab);
   const prevTunnelStateRef = useRef(tunnelStatus.state);
 
   useEffect(() => {

@@ -29,6 +29,7 @@ import {
   useWindowState,
 } from '../store/useBrowserStore';
 import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
+import { useLatestRef } from '../hooks/useLatestRef';
 import { useI18n } from '../i18n';
 import { isSplitViewShowingForTab } from '../utils/splitView';
 import { executeShortcutAction, type ShortcutShellState } from './shortcutRunner';
@@ -51,8 +52,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
     const { toggleReaderMode, openInternalPage } = useTabsActions();
     const tabsRef = useTabsRef();
     const { refreshBookmarks } = useBookmarksActions();
-    const refreshBookmarksRef = useRef(refreshBookmarks);
-    refreshBookmarksRef.current = refreshBookmarks;
+    const refreshBookmarksRef = useLatestRef(refreshBookmarks);
     const { omniboxDropdownOpenRef } = useOmniboxOverlayDispatch();
     const {
       sidebarPanel,
@@ -86,23 +86,16 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
     const { sidebarAppState, closeSidebarApp } = useSidebarApp();
     const { t } = useI18n();
 
-    const findBarOpenRef = useRef(findBarOpen);
-    findBarOpenRef.current = findBarOpen;
+    const findBarOpenRef = useLatestRef(findBarOpen);
     const lastSidebarPanelRef = useRef<Exclude<typeof sidebarPanel, 'none'>>('ai');
     useEffect(() => {
       if (sidebarPanel !== 'none') {
         lastSidebarPanelRef.current = sidebarPanel;
       }
     }, [sidebarPanel]);
-    if (sidebarPanel !== 'none') {
-      lastSidebarPanelRef.current = sidebarPanel;
-    }
-    const tRef = useRef(t);
-    tRef.current = t;
-    const onDismissFullscreenChromeRef = useRef(onDismissFullscreenChrome);
-    onDismissFullscreenChromeRef.current = onDismissFullscreenChrome;
-    const settingsDispatchRef = useRef(settingsDispatch);
-    settingsDispatchRef.current = settingsDispatch;
+    const tRef = useLatestRef(t);
+    const onDismissFullscreenChromeRef = useLatestRef(onDismissFullscreenChrome);
+    const settingsDispatchRef = useLatestRef(settingsDispatch);
 
     const hasStaticOverlay =
       activePopover !== 'none' ||
@@ -151,8 +144,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
       defaultZoomFactor: settings.defaultZoomFactor ?? 1,
     };
-    const shellStateRef = useRef(shellState);
-    shellStateRef.current = shellState;
+    const shellStateRef = useLatestRef(shellState);
 
     const runShortcut = useCallback(
       async (shortcutId: string, source: 'chrome' | 'web' = 'chrome') => {
@@ -216,10 +208,9 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       ]
     );
 
-    const runShortcutRef = useRef(runShortcut);
-    runShortcutRef.current = runShortcut;
+    const runShortcutRef = useLatestRef(runShortcut);
 
-    const escapeContextRef = useRef({
+    const escapeContextRef = useLatestRef({
       hasStaticOverlay,
       hasFullscreenChrome: windowState.isFullScreen && fullscreenChromeRevealed,
       hasPrompt: Boolean(currentPrompt),
@@ -227,14 +218,6 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       activeTabId,
       activeWorkspaceId,
     });
-    escapeContextRef.current = {
-      hasStaticOverlay,
-      hasFullscreenChrome: windowState.isFullScreen && fullscreenChromeRevealed,
-      hasPrompt: Boolean(currentPrompt),
-      hasSidebar: sidebarPanel !== 'none' || Boolean(sidebarAppState.open),
-      activeTabId,
-      activeWorkspaceId,
-    };
 
     // Subscribe to shortcuts forwarded by native Rust WebView2 or mouse gestures.
     // On `zapperSelected`, Rust has already persisted and applied CSS, so only reconcile local state.
@@ -291,8 +274,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       };
     }, [api, setCommandPaletteOpen]);
 
-    const overridesRef = useRef(settings.shortcutOverrides);
-    overridesRef.current = settings.shortcutOverrides;
+    const overridesRef = useLatestRef(settings.shortcutOverrides);
     const comboToActionMap = useMemo(() => {
       const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);
       const map = new Map<string, ShortcutActionId>();
@@ -303,8 +285,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       }
       return map;
     }, [settings.shortcutOverrides]);
-    const comboToActionMapRef = useRef(comboToActionMap);
-    comboToActionMapRef.current = comboToActionMap;
+    const comboToActionMapRef = useLatestRef(comboToActionMap);
 
     // Global keyboard listener inside renderer chrome (bound once, supports custom shortcut overrides)
     useEffect(() => {

@@ -1,8 +1,9 @@
-import { use, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { use, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MediaSessionInfo, Tab } from '@shared/types';
 import { TabsCoreContext, TabsRefContext, useApi } from '../store/useBrowserStore';
 import { buildLocalMediaSessions } from '../utils/media';
 import { logIgnoredError } from '../utils/logIgnoredError';
+import { useLatestRef } from './useLatestRef';
 
 const EMPTY_TABS: Tab[] = [];
 
@@ -22,10 +23,11 @@ export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
     isOpen ? buildLocalMediaSessions(tabs) : []
   );
   const tabsRef = useRef<Tab[]>(tabs);
-  tabsRef.current = tabs;
+  useLayoutEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
   const mountedRef = useRef(true);
-  const isOpenRef = useRef(isOpen);
-  isOpenRef.current = isOpen;
+  const isOpenRef = useLatestRef(isOpen);
   const reqSeqRef = useRef(0);
 
   useEffect(() => {

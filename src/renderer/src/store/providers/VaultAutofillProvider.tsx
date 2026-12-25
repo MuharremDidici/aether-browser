@@ -137,16 +137,20 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       const [cards, addresses] = await Promise.all([
         api.vault.getCards().catch((err) => {
           logIgnoredError('VaultAutofillProvider.getCards', err);
-          return [] as VaultCardSummary[];
+          return null;
         }),
         api.vault.getAddresses().catch((err) => {
           logIgnoredError('VaultAutofillProvider.getAddresses', err);
-          return [] as VaultAddress[];
+          return null;
         }),
       ]);
       if (bootMountedRef.current && epochRef.current === reqEpoch) {
-        setVaultCards(Array.isArray(cards) ? cards : []);
-        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
+        if (Array.isArray(cards)) {
+          setVaultCards(cards);
+        }
+        if (Array.isArray(addresses)) {
+          setVaultAddresses(addresses);
+        }
       }
     } catch (err) {
       logIgnoredError('VaultAutofillProvider.refreshAll', err);

@@ -1,4 +1,12 @@
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import { DEFAULT_WORKSPACES } from '@shared/constants';
 import type {
@@ -21,25 +29,18 @@ import {
   getWorkspacePinnedTabs,
   pruneClosedIslandDomains,
 } from '../tabIslands';
-import {
-  collectDownloadNotifications,
-  seedDownloadNotificationSets,
-} from '../../utils/downloads';
 import { isInternalUrl } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
-import { reconcileTabsPreservingRefs } from '../tabSharing';
-import {
-  fetchSnapshotWithRetry,
-  hydrateAuxiliaryBootstrapCollections,
-} from './tabsBootstrapHydration';
-import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import { translateCached } from '../../i18n/localeCache';
 import {
   ActiveTabContext,
+  ActiveTabSummaryContext,
   BookmarksActionsContext,
   BookmarksContext,
   DownloadsContext,
   FindResultContext,
+  HostFaviconMapContext,
   SettingsCoreContext,
   SiteSecurityContext,
   TabsActionsContext,
@@ -48,6 +49,8 @@ import {
   TabsRefContext,
   TranslateStatesContext,
   WindowStateContext,
+  WorkspaceSummaryContext,
+  WorkspaceTabsCountContext,
   useApi,
   useOverlayDispatch,
   useSettingsDispatch,
@@ -66,16 +69,22 @@ import type {
   TranslateStatesContextValue,
   WindowStateContextValue,
 } from '../types';
-import { normalizeShellSettings } from './SettingsProvider';
 import {
   SINGLETON_INTERNAL_HOSTS,
-  applyTranslateStateUpdate,
-  buildNormalizedTabUrlMap,
   executeSiteSecurityRefresh,
   getInternalPageHost,
-  pruneTranslateStates,
-  resolveActiveTabForWorkspace,
 } from './tabsProviderHelpers';
+import {
+  areHostFaviconMapsEqual,
+  buildActiveTabSummary,
+  buildHostFaviconMap,
+  isActiveTabSummaryEqual,
+  isWorkspaceSummaryEqual,
+  type ActiveTabSummary,
+  type HostFaviconMap,
+  type WorkspaceSummary,
+} from './tabsSummarySelectors';
+import { useTabsSubscriptions } from './useTabsSubscriptions';
 
 export { executeSiteSecurityRefresh } from './tabsProviderHelpers';
 
@@ -200,10 +209,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     [workspaces]
   );
 
-  const lockedWorkspaceIdSet = useMemo(
-    () => new Set(lockedWorkspaceIds),
-    [lockedWorkspaceIds]
-  );
+  const lockedWorkspaceIdSet = useMemo(() => new Set(lockedWorkspaceIds), [lockedWorkspaceIds]);
 
   const visibleTabs = useMemo(
     () =>
@@ -290,271 +296,71 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     [api, activeTabIdForSec, activeTabUrlForSec]
   );
 
-  // Initial bootstrap & IPC subscriptions for core browser state
-  useEffect(() => {
-    let mounted = true;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  const epochs = useMemo(
+    () => ({
+      tabsEpochRef,
+      groupsEpochRef,
+      foldersEpochRef,
+      workspacesListEpochRef,
+      activeWorkspaceEpochRef,
+      splitViewEpochRef,
+      windowStateEpochRef,
+      downloadsEpochRef,
+      bookmarksEpochRef,
+      secReqSeqRef,
+    }),
+    []
+  );
 
-    const settingsSeqRef = settingsDispatch.settingsPushedSeqRef;
-    const shieldStatsSeqRef = telemetryDispatch.shieldStatsPushedSeqRef;
+  const refs = useMemo(
+    () => ({
+      tabsRef,
+      workspacesRef,
+      activeWorkspaceIdRef,
+      activeTabIdRef,
+      lastSecTargetRef,
+      hydratedSecTargetRef,
+      downloadsBootstrappedRef,
+      notifiedStartedIdsRef,
+      notifiedTerminalIdsRef,
+    }),
+    []
+  );
 
-    async function bootstrap() {
-      const startTabsEpoch = tabsEpochRef.current;
-      const startGroupsEpoch = groupsEpochRef.current;
-      const startFoldersEpoch = foldersEpochRef.current;
-      const startWorkspacesListEpoch = workspacesListEpochRef.current;
-      const startActiveWorkspaceEpoch = activeWorkspaceEpochRef.current;
-      const startSplitEpoch = splitViewEpochRef.current;
-      const startWindowEpoch = windowStateEpochRef.current;
-      const startDownloadsEpoch = downloadsEpochRef.current;
-      const startBookmarksEpoch = bookmarksEpochRef.current;
-      const startSecSeq = secReqSeqRef.current;
-      const startSettingsEpoch = settingsSeqRef?.current ?? 0;
-      const startShieldEpoch = shieldStatsSeqRef?.current ?? 0;
+  const setters = useMemo(
+    () => ({
+      setReady,
+      setBootstrapError,
+      setTabs,
+      setActiveTabId,
+      setTabGroups,
+      setTabFolders,
+      setWorkspaces,
+      setActiveWorkspaceId,
+      setSplitView,
+      setWindowState,
+      setActiveSiteSecurity,
+      setDownloads,
+      setHasUnreadDownload,
+      setBookmarks,
+      setFindResult,
+      setTranslateStates,
+      setUncleanShutdown,
+    }),
+    []
+  );
 
-      try {
-        const snapshot = await fetchSnapshotWithRetry(
-          api,
-          () => mounted,
-          (timer) => {
-            retryTimer = timer;
-          }
-        );
-        if (!mounted) return;
-        bootstrapCoordinator?.publishSnapshot(snapshot);
-        setBootstrapError(null);
-        if (tabsEpochRef.current === startTabsEpoch) {
-          const nextTabs = reconcileTabsPreservingRefs(tabsRef.current, snapshot.tabs);
-          tabsRef.current = nextTabs;
-          activeTabIdRef.current = snapshot.activeTabId;
-          setTabs(nextTabs);
-          setActiveTabId(snapshot.activeTabId);
-          setTranslateStates((prev) => pruneTranslateStates(prev, nextTabs));
-        }
-        if (groupsEpochRef.current === startGroupsEpoch) {
-          setTabGroups(snapshot.tabGroups);
-        }
-        if (snapshot.tabFolders && foldersEpochRef.current === startFoldersEpoch) {
-          setTabFolders(snapshot.tabFolders);
-        }
-        if (workspacesListEpochRef.current === startWorkspacesListEpoch) {
-          workspacesRef.current = snapshot.workspaces;
-          setWorkspaces(snapshot.workspaces);
-        }
-        if (activeWorkspaceEpochRef.current === startActiveWorkspaceEpoch) {
-          activeWorkspaceIdRef.current = snapshot.activeWorkspaceId;
-          setActiveWorkspaceId(snapshot.activeWorkspaceId);
-        }
-        syncWorkspaceAndPrivateTheme(
-          tabsRef.current,
-          activeTabIdRef.current,
-          workspacesRef.current,
-          activeWorkspaceIdRef.current
-        );
-        if (splitViewEpochRef.current === startSplitEpoch) {
-          setSplitView(snapshot.splitView);
-        }
-        if (windowStateEpochRef.current === startWindowEpoch) {
-          setWindowState(snapshot.windowState);
-        }
-        setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
-        const startBoostsEpoch = settingsDispatch.boostsEpochRef?.current ?? 0;
-        if (snapshot.activeSiteSecurity && secReqSeqRef.current === startSecSeq) {
-          const snapActiveTab = snapshot.tabs.find(
-            (t) => t.id === snapshot.activeTabId && t.workspaceId === snapshot.activeWorkspaceId
-          );
-          const secTarget = {
-            tabId: snapActiveTab?.id ?? snapshot.activeTabId ?? null,
-            url: snapActiveTab?.url ?? snapshot.activeSiteSecurity.url ?? null,
-          };
-          lastSecTargetRef.current = secTarget;
-          hydratedSecTargetRef.current = secTarget;
-          setActiveSiteSecurity(snapshot.activeSiteSecurity);
-        }
-        if (!settingsSeqRef || settingsSeqRef.current === startSettingsEpoch) {
-          const normalizedSettings = normalizeShellSettings(snapshot.settings);
-          langRef.current = normalizeLang(normalizedSettings.language);
-          settingsDispatch.markSettingsHydrated?.();
-          settingsDispatch.setSettings(normalizedSettings);
-          settingsDispatch.syncAccentFromSettings(normalizedSettings);
-        }
-        if (!shieldStatsSeqRef || shieldStatsSeqRef.current === startShieldEpoch) {
-          telemetryDispatch.setShieldStats(snapshot.shieldStats);
-        }
-
-        hydrateAuxiliaryBootstrapCollections({
-          api,
-          boot: snapshot.bootstrap,
-          isMounted: () => mounted,
-          startBookmarksEpoch,
-          getBookmarksEpoch: () => bookmarksEpochRef.current,
-          setBookmarks,
-          startDownloadsEpoch,
-          getDownloadsEpoch: () => downloadsEpochRef.current,
-          downloadsBootstrappedRef,
-          notifiedStartedIdsRef,
-          notifiedTerminalIdsRef,
-          setDownloads,
-          startBoostsEpoch,
-          getBoostsEpoch: () => settingsDispatch.boostsEpochRef?.current ?? 0,
-          setBoosts: settingsDispatch.setBoosts,
-        });
-      } catch (err) {
-        console.warn('[useBrowserStore] Bootstrap failed:', err);
-        if (mounted) {
-          bootstrapCoordinator?.publishSnapshot(null);
-          setBootstrapError(
-            err instanceof Error && err.message.trim()
-              ? err.message
-              : translateCached(langRef.current, 'common.actionFailed')
-          );
-        }
-      } finally {
-        if (mounted) setReady(true);
-      }
-    }
-
-    // Subscribe to push events BEFORE initiating async snapshot fetches so live updates are never lost
-    const unsubs = [
-      api.on.tabsUpdated((payload) => {
-        const prevTabsById = buildNormalizedTabUrlMap(tabsRef.current);
-        tabsEpochRef.current += 1;
-        const nextTabs = reconcileTabsPreservingRefs(tabsRef.current, payload.tabs);
-        tabsRef.current = nextTabs;
-        activeTabIdRef.current = payload.activeTabId;
-        setTabs(nextTabs);
-        setActiveTabId(payload.activeTabId);
-        if (payload.activeWorkspaceId) {
-          activeWorkspaceEpochRef.current += 1;
-          activeWorkspaceIdRef.current = payload.activeWorkspaceId;
-          setActiveWorkspaceId(payload.activeWorkspaceId);
-        }
-        syncWorkspaceAndPrivateTheme(
-          nextTabs,
-          payload.activeTabId,
-          workspacesRef.current,
-          activeWorkspaceIdRef.current
-        );
-        setTranslateStates((prev) => pruneTranslateStates(prev, nextTabs, prevTabsById));
-      }),
-      api.on.groupsUpdated((groups) => {
-        groupsEpochRef.current += 1;
-        setTabGroups(groups);
-      }),
-      api.on.workspacesUpdated((payload) => {
-        workspacesListEpochRef.current += 1;
-        activeWorkspaceEpochRef.current += 1;
-        workspacesRef.current = payload.workspaces;
-        activeWorkspaceIdRef.current = payload.activeWorkspaceId;
-        setWorkspaces(payload.workspaces);
-        setActiveWorkspaceId(payload.activeWorkspaceId);
-        // Keep activeTabId consistent with the newly active workspace (null when empty)
-        const currentTabs = tabsRef.current;
-        const nextActiveId = resolveActiveTabForWorkspace(
-          currentTabs,
-          activeTabIdRef.current,
-          payload.activeWorkspaceId
-        );
-        activeTabIdRef.current = nextActiveId;
-        setActiveTabId(nextActiveId);
-        syncWorkspaceAndPrivateTheme(
-          currentTabs,
-          nextActiveId,
-          payload.workspaces,
-          payload.activeWorkspaceId
-        );
-      }),
-      api.on.splitViewUpdated((state) => {
-        splitViewEpochRef.current += 1;
-        setSplitView(state);
-      }),
-      api.on.windowStateUpdated((state) => {
-        windowStateEpochRef.current += 1;
-        setWindowState(state);
-      }),
-      api.on.downloadsUpdated((d) => {
-        downloadsEpochRef.current += 1;
-        if (!downloadsBootstrappedRef.current) {
-          seedDownloadNotificationSets(
-            d,
-            notifiedStartedIdsRef.current,
-            notifiedTerminalIdsRef.current
-          );
-          downloadsBootstrappedRef.current = true;
-          setDownloads(d);
-          return;
-        }
-        const batch = collectDownloadNotifications(
-          d,
-          notifiedStartedIdsRef.current,
-          notifiedTerminalIdsRef.current
-        );
-        if (batch.clearUnread) {
-          setHasUnreadDownload(false);
-        }
-        if (batch.markUnread) {
-          setHasUnreadDownload(true);
-        }
-        for (const ev of batch.events) {
-          if (ev.type === 'started') {
-            telemetryDispatch.showToast(
-              translateCached(langRef.current, 'downloads.startedToast', {
-                name: ev.item.filename,
-              }),
-              'info'
-            );
-          } else if (ev.type === 'completed') {
-            telemetryDispatch.showToast(
-              translateCached(langRef.current, 'downloads.completedToast', {
-                name: ev.item.filename,
-              }),
-              'success'
-            );
-          } else if (ev.type === 'interrupted') {
-            telemetryDispatch.showToast(
-              translateCached(langRef.current, 'downloads.failedToast', {
-                name: ev.item.filename,
-              }),
-              'error'
-            );
-          }
-        }
-        setDownloads(d);
-      }),
-      api.on.findInPageResult((r) => setFindResult(r)),
-      api.on.translateState((payload) => {
-        if (!payload?.tabId) return;
-        setTranslateStates((prev) => applyTranslateStateUpdate(prev, payload, tabsRef.current));
-      }),
-      ...(api.on.foldersUpdated
-        ? [
-            api.on.foldersUpdated((folders) => {
-              foldersEpochRef.current += 1;
-              setTabFolders(folders);
-            }),
-          ]
-        : []),
-    ];
-
-    void bootstrap();
-
-    return () => {
-      mounted = false;
-      if (retryTimer !== null) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      unsubs.forEach((u) => u());
-    };
-  }, [
+  useTabsSubscriptions({
     api,
     bootstrapCoordinator,
     settingsDispatch,
     telemetryDispatch,
-    syncWorkspaceAndPrivateTheme,
     bootstrapAttempt,
-    langRef,
-  ]);
+    epochs,
+    refs,
+    setters,
+    syncWorkspaceAndPrivateTheme,
+  });
 
   // Clear stale hover status bar text when activeTabId changes or navigates to aether://
   useEffect(() => {
@@ -705,14 +511,49 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     [api, telemetryDispatch, langRef]
   );
 
+  const prevWorkspaceSummaryRef = useRef<WorkspaceSummary | null>(null);
+  const workspaceSummary = useMemo<WorkspaceSummary>(() => {
+    const candidate: WorkspaceSummary = {
+      activeWorkspaceId,
+      activeWorkspace,
+      workspaces,
+      lockedWorkspaceIds,
+      tabStripScope,
+    };
+    const prev = prevWorkspaceSummaryRef.current;
+    if (prev && isWorkspaceSummaryEqual(prev, candidate)) return prev;
+    return candidate;
+  }, [activeWorkspaceId, activeWorkspace, workspaces, lockedWorkspaceIds, tabStripScope]);
+
+  const prevActiveTabSummaryRef = useRef<ActiveTabSummary | null>(null);
+  const activeTabSummary = useMemo<ActiveTabSummary | null>(() => {
+    const candidate = buildActiveTabSummary(activeTab);
+    if (isActiveTabSummaryEqual(prevActiveTabSummaryRef.current, candidate)) {
+      return prevActiveTabSummaryRef.current;
+    }
+    return candidate;
+  }, [activeTab]);
+
+  const prevFaviconMapRef = useRef<HostFaviconMap>({});
+  const hostFaviconMap = useMemo<HostFaviconMap>(() => {
+    const candidate = buildHostFaviconMap(tabs);
+    if (areHostFaviconMapsEqual(prevFaviconMapRef.current, candidate)) {
+      return prevFaviconMapRef.current;
+    }
+    return candidate;
+  }, [tabs]);
+
+  useLayoutEffect(() => {
+    prevWorkspaceSummaryRef.current = workspaceSummary;
+    prevActiveTabSummaryRef.current = activeTabSummary;
+    prevFaviconMapRef.current = hostFaviconMap;
+  }, [workspaceSummary, activeTabSummary, hostFaviconMap]);
+
   const downloadsValue = useMemo<DownloadsContextValue>(
     () => ({ downloads, hasUnreadDownload, clearUnreadDownload }),
     [downloads, hasUnreadDownload, clearUnreadDownload]
   );
-  const windowStateValue = useMemo<WindowStateContextValue>(
-    () => ({ windowState }),
-    [windowState]
-  );
+  const windowStateValue = useMemo<WindowStateContextValue>(() => ({ windowState }), [windowState]);
   const siteSecurityValue = useMemo<SiteSecurityContextValue>(
     () => ({ activeSiteSecurity, refreshSiteSecurity }),
     [activeSiteSecurity, refreshSiteSecurity]
@@ -730,7 +571,6 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     () => ({ translateStates }),
     [translateStates]
   );
-
   const tabsActionsValue = useMemo<TabsActionsContextValue>(
     () => ({
       retryBootstrap,
@@ -741,12 +581,10 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     }),
     [retryBootstrap, dismissCrashBanner, openInternalPage, toggleReaderMode, closeTabsToRight]
   );
-
   const activeTabValue = useMemo<ActiveTabContextValue>(
     () => ({ activeTabId, activeTab }),
     [activeTabId, activeTab]
   );
-
   const tabsListValue = useMemo<TabsListContextValue>(
     () => ({
       ready,
@@ -787,13 +625,8 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       bootstrapError,
     ]
   );
-
   const coreValue = useMemo<TabsCoreContextValue>(
-    () => ({
-      ...tabsListValue,
-      ...activeTabValue,
-      ...tabsActionsValue,
-    }),
+    () => ({ ...tabsListValue, ...activeTabValue, ...tabsActionsValue }),
     [tabsListValue, activeTabValue, tabsActionsValue]
   );
 
@@ -807,13 +640,21 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
                 <TranslateStatesContext.Provider value={translateStatesValue}>
                   <TabsRefContext.Provider value={tabsRef}>
                     <TabsActionsContext.Provider value={tabsActionsValue}>
-                      <TabsListContext.Provider value={tabsListValue}>
-                        <ActiveTabContext.Provider value={activeTabValue}>
-                          <TabsCoreContext.Provider value={coreValue}>
-                            {children}
-                          </TabsCoreContext.Provider>
-                        </ActiveTabContext.Provider>
-                      </TabsListContext.Provider>
+                      <WorkspaceSummaryContext.Provider value={workspaceSummary}>
+                        <WorkspaceTabsCountContext.Provider value={workspaceTabs.length}>
+                          <HostFaviconMapContext.Provider value={hostFaviconMap}>
+                            <ActiveTabSummaryContext.Provider value={activeTabSummary}>
+                              <TabsListContext.Provider value={tabsListValue}>
+                                <ActiveTabContext.Provider value={activeTabValue}>
+                                  <TabsCoreContext.Provider value={coreValue}>
+                                    {children}
+                                  </TabsCoreContext.Provider>
+                                </ActiveTabContext.Provider>
+                              </TabsListContext.Provider>
+                            </ActiveTabSummaryContext.Provider>
+                          </HostFaviconMapContext.Provider>
+                        </WorkspaceTabsCountContext.Provider>
+                      </WorkspaceSummaryContext.Provider>
                     </TabsActionsContext.Provider>
                   </TabsRefContext.Provider>
                 </TranslateStatesContext.Provider>

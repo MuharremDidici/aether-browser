@@ -25,6 +25,8 @@ export {
   restoreAetherChromeLocalStorage,
   snapshotAetherChromeLocalStorage,
   stripTrackingParamsLocal,
+  type NativeInvokeOptions,
+  type NativeInvokeWithOptionsFn,
   type NativeIpcWindow,
   type StorageSnapshotReader,
   type StorageSnapshotTarget,
