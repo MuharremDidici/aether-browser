@@ -100,7 +100,7 @@ pub fn generate_bearer_token() -> aether_vault::Zeroizing<String> {
 
 /// Constant-time byte-slice comparison preventing timing side channels on bearer token verification.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    aether_core::sync::constant_time_eq(a, b)
+    aether_core::crypto_util::constant_time_eq(a, b)
 }
 
 /// Computes the deterministic per-user, per-profile pipe/socket path for `data_dir`.

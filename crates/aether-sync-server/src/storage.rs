@@ -12,11 +12,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub(super) fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    aether_core::crypto_util::hex_encode(bytes)
 }
 
 pub(super) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {

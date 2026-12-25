@@ -194,7 +194,6 @@ pub enum UserEvent {
         action: String,
         text: String,
     },
-    #[allow(dead_code)]
     SelectionTranslateRequested {
         tab_id: String,
         request_id: String,

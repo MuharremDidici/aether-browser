@@ -6,14 +6,9 @@ pub fn post_chrome_json<W: AsWebViewRef + ?Sized>(_webview: &W, _json: &str) -> 
 pub fn write_text_to_clipboard(_text: &str) -> bool {
     false
 }
-#[allow(dead_code)]
-pub fn read_text_from_clipboard() -> Option<String> {
-    None
-}
 pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
     false
 }
-pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 #[allow(clippy::too_many_arguments)]
 pub fn send_selection_translation_start<W: AsWebViewRef + ?Sized>(
     _webview: &W,

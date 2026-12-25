@@ -2,6 +2,7 @@ mod matching;
 mod math;
 mod resolve;
 mod suggestions;
+mod suggestions_builders;
 
 #[cfg(test)]
 mod tests;

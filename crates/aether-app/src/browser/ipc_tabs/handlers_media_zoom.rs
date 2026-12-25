@@ -105,29 +105,6 @@ impl BrowserEngine {
                     json!({ "ok": false, "error": "Tab webview is not available" }),
                 ))
             }
-            "tab:context-action" => {
-                let obj = msg.args.first().cloned().unwrap_or(json!({}));
-                if obj.get("action").and_then(|v| v.as_str()) != Some("save-image") {
-                    return None;
-                }
-                let tab_id = obj
-                    .get("tabId")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| self.tab_state.active_tab_id.clone())
-                    .unwrap_or_default();
-                let raw_img_url = obj.get("payload").and_then(|v| v.as_str()).unwrap_or("");
-                let Ok(img_url) = super::super::ipc_data::validate_http_https_url(raw_img_url)
-                else {
-                    return Some(IpcReply::Immediate(
-                        msg.id.clone(),
-                        true,
-                        json!({ "ok": false }),
-                    ));
-                };
-                self.spawn_save_image_task(msg.id.clone(), tab_id, img_url);
-                Some(IpcReply::Deferred)
-            }
             _ => None,
         }
     }
@@ -229,7 +206,6 @@ impl BrowserEngine {
         window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
-            "tab:context-action" => Ok(self.handle_tab_context_action(args, window)),
             "tab:navigate" => {
                 self.navigate(&arg_str(args, 0), &arg_str(args, 1), window);
                 Ok(Value::Null)
@@ -312,40 +288,9 @@ impl BrowserEngine {
                 }
                 Ok(Value::Null)
             }
-            "tabs:set-scroll-y" => Ok(self.handle_tab_set_scroll_y(args)),
             _ => return None,
         };
         Some(res)
-    }
-
-    fn handle_tab_set_scroll_y(&mut self, args: &[Value]) -> Value {
-        let (id, scroll_y) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-            (
-                obj.get("tabId")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| self.tab_state.active_tab_id.clone())
-                    .unwrap_or_default(),
-                obj.get("scrollY")
-                    .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
-                    .unwrap_or(0),
-            )
-        } else {
-            (
-                arg_str(args, 0),
-                args.get(1)
-                    .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
-                    .unwrap_or(0),
-            )
-        };
-        let clamped = u32::try_from(scroll_y).unwrap_or(u32::MAX);
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            tab.scroll_y = Some(clamped);
-            self.persist_session();
-            json!(true)
-        } else {
-            json!(false)
-        }
     }
 
     fn handle_ipc_tab_zoom_and_tools(

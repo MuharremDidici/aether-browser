@@ -69,6 +69,48 @@ pub(super) fn require_obj<'a>(
 
 const MAX_JSON_MERGE_DEPTH: usize = 64;
 
+const SENSITIVE_CREDENTIAL_FIELDS: &[&str] = &[
+    "webdavPassword",
+    "webdavToken",
+    "masterPassword",
+    "apiKey",
+];
+
+fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize) {
+    if depth > MAX_JSON_MERGE_DEPTH {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if SENSITIVE_CREDENTIAL_FIELDS.contains(&k.as_str()) {
+                    if let Value::String(secret) = v {
+                        zeroize::Zeroize::zeroize(secret);
+                    } else {
+                        zeroize_sensitive_value_recursive(v, depth + 1);
+                    }
+                } else {
+                    zeroize_sensitive_value_recursive(v, depth + 1);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                zeroize_sensitive_value_recursive(item, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Zeroizes sensitive credential string fields (`webdavPassword`, `webdavToken`, `masterPassword`,
+/// `apiKey`) inside an owned IPC argument list after dispatch completes.
+pub(crate) fn zeroize_sensitive_ipc_args(args: &mut [Value]) {
+    for arg in args.iter_mut() {
+        zeroize_sensitive_value_recursive(arg, 0);
+    }
+}
+
 fn merge_json_values_recursive(cur: &mut Value, patch: &Value, depth: usize) -> Result<(), String> {
     if depth > MAX_JSON_MERGE_DEPTH {
         return Err(format!(
@@ -176,16 +218,23 @@ impl BrowserEngine {
 
     #[cfg(test)]
     pub fn handle_ipc_raw(&mut self, raw: &str, window: &Window) -> Option<IpcReply> {
-        let msg = parse_ipc_message(raw)?;
-        self.handle_ipc_message(&msg, window)
+        let mut msg = parse_ipc_message(raw)?;
+        self.handle_ipc_message(&mut msg, window)
     }
 
     pub(crate) fn handle_ipc_message(
         &mut self,
-        msg: &IpcMessage,
+        msg: &mut IpcMessage,
         window: &Window,
     ) -> Option<IpcReply> {
         self.refresh_from_sync_if_dirty();
+
+        let reply = self.dispatch_ipc_message(msg, window);
+        zeroize_sensitive_ipc_args(&mut msg.args);
+        reply
+    }
+
+    fn dispatch_ipc_message(&mut self, msg: &IpcMessage, window: &Window) -> Option<IpcReply> {
 
         if let Some((domain, _)) = msg.channel.split_once(':') {
             let deferred = match domain {
@@ -394,5 +443,29 @@ mod tests {
         let patch_deep = build_nested(66);
         let err = merge_json_object_patch(&mut cur_deep, Some(&patch_deep), "deep").unwrap_err();
         assert!(err.contains("nesting depth"));
+    }
+
+    #[test]
+    fn zeroize_sensitive_ipc_args_wipes_credential_fields_and_keeps_metadata() {
+        let mut args = vec![
+            json!({
+                "webdavPassword": "secret-dav-password",
+                "webdavToken": "secret-dav-token",
+                "masterPassword": "secret-master-password",
+                "apiKey": "sk-secret-api-key",
+                "username": "alice",
+                "nested": [{ "apiKey": "nested-key", "url": "https://example.com" }],
+            }),
+            json!("non-object"),
+        ];
+        super::zeroize_sensitive_ipc_args(&mut args);
+        assert_eq!(args[0]["webdavPassword"], json!(""));
+        assert_eq!(args[0]["webdavToken"], json!(""));
+        assert_eq!(args[0]["masterPassword"], json!(""));
+        assert_eq!(args[0]["apiKey"], json!(""));
+        assert_eq!(args[0]["nested"][0]["apiKey"], json!(""));
+        assert_eq!(args[0]["username"], json!("alice"));
+        assert_eq!(args[0]["nested"][0]["url"], json!("https://example.com"));
+        assert_eq!(args[1], json!("non-object"));
     }
 }

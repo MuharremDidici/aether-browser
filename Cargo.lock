@@ -101,7 +101,6 @@ version = "4.6.1"
 dependencies = [
  "aether-core",
  "aether-engine-api",
- "aether-engine-cef",
  "aether-pilot",
  "aether-platform",
  "aether-platform-win",
@@ -128,6 +127,7 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows 0.60.0",
+ "zeroize",
 ]
 
 [[package]]

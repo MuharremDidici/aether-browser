@@ -2,7 +2,6 @@
 
 use super::BrowserEngine;
 use crate::webview2_hooks;
-use aether_core::models::INTERNAL_PROTOCOL;
 use serde_json::json;
 use tao::window::Window;
 
@@ -82,10 +81,8 @@ impl BrowserEngine {
                     .and_then(|id| self.tabs.iter().find(|t| t.id == id))
                     .cloned()
                 {
-                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
-                        && !tab.url.starts_with("view-source:")
-                    {
-                        let vs = format!("view-source:{}", tab.url);
+                    if can_view_source_url(&tab.url) {
+                        let vs = format!("view-source:{}", tab.url.trim());
                         self.create_tab(
                             Some(vs),
                             Some(tab.workspace_id),
@@ -129,6 +126,16 @@ impl BrowserEngine {
     }
 }
 
+pub(crate) fn can_view_source_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
 pub(crate) fn should_emit_page_escape_for_chrome(
     html_fullscreen: bool,
     f11_fullscreen: bool,
@@ -150,15 +157,11 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "ui.toggle-zen-mode"
             | "tools.findInPage"
             | "tools.globalLauncher"
-            | "tab.find"
             | "tab.search"
             | "tab.visual-switcher"
             | "privacy.clear-data"
             | "privacy.shieldPanel"
             | "app.settings"
-            | "app.bookmarks"
-            | "app.history"
-            | "app.downloads"
             | "tools.bookmarks"
             | "tools.bookmark"
             | "tools.history"
@@ -229,5 +232,25 @@ mod tests {
         assert!(should_emit_page_escape_for_chrome(true, false));
         assert!(should_emit_page_escape_for_chrome(false, true));
         assert!(should_emit_page_escape_for_chrome(true, true));
+    }
+
+    #[test]
+    fn view_source_and_legacy_shortcut_arms_are_strictly_gated() {
+        assert!(super::can_view_source_url("https://example.com/page"));
+        assert!(super::can_view_source_url("HTTP://example.com"));
+        assert!(!super::can_view_source_url("file:///C:/secret.txt"));
+        assert!(!super::can_view_source_url("aether://settings"));
+        assert!(!super::can_view_source_url("view-source:https://example.com"));
+        assert!(!super::can_view_source_url("data:text/html,hi"));
+        assert!(!super::can_view_source_url("about:blank"));
+
+        for removed in [
+            "app.bookmarks",
+            "app.history",
+            "app.downloads",
+            "tab.find",
+        ] {
+            assert!(!shortcut_requires_chrome_focus(removed));
+        }
     }
 }

@@ -203,7 +203,7 @@ impl LocaleStrings {
                 mini_full_page: "Traduire la page",
                 mini_truncated: "Tronqué",
                 mini_private_blocked: "La traduction externe est désactivée en navigation privée.",
-                mini_forgetful_blocked: "La traduction externe est désactivée sur les domaines éphémères.",
+                mini_forgetful_blocked: "La traduction externe est désactivée sur les domaines amnésiques.",
                 mini_same_language: "Le texte sélectionné est déjà dans cette langue. Choisissez une autre langue.",
                 mini_rate_limited: "Service temporairement limité. Réessayez dans un instant.",
                 mini_timeout: "La demande de traduction a expiré.",
@@ -253,7 +253,7 @@ impl LocaleStrings {
                 mini_full_page: "Traducir página completa",
                 mini_truncated: "Recortado",
                 mini_private_blocked: "La traducción externa está desactivada en modo privado.",
-                mini_forgetful_blocked: "La traducción externa está desactivada en dominios volátiles.",
+                mini_forgetful_blocked: "La traducción externa está desactivada en dominios desmemoriados.",
                 mini_same_language: "El texto seleccionado ya está en este idioma. Elige otro idioma.",
                 mini_rate_limited: "Servicio limitado temporalmente. Inténtalo más tarde.",
                 mini_timeout: "La solicitud de traducción agotó el tiempo.",
@@ -303,7 +303,7 @@ impl LocaleStrings {
                 mini_full_page: "ترجمة الصفحة بالكامل",
                 mini_truncated: "مقتطع",
                 mini_private_blocked: "الترجمة الخارجية معطلة في الوضع الخاص.",
-                mini_forgetful_blocked: "الترجمة الخارجية معطلة في النطاقات المؤقتة.",
+                mini_forgetful_blocked: "الترجمة الخارجية معطلة في النطاقات النسيانية.",
                 mini_same_language: "النص المحدد بهذه اللغة بالفعل. اختر لغة أخرى.",
                 mini_rate_limited: "خدمة الترجمة محدودة مؤقتًا. حاول لاحقًا.",
                 mini_timeout: "انتهت مهلة طلب الترجمة.",
@@ -353,7 +353,7 @@ impl LocaleStrings {
                 mini_full_page: "תרגם את כל העמוד",
                 mini_truncated: "קוצר",
                 mini_private_blocked: "תרגום חיצוני מושבת במצב פרטי.",
-                mini_forgetful_blocked: "תרגום חיצוני מושבת עבור דומיינים שנמחקים.",
+                mini_forgetful_blocked: "תרגום חיצוני מושבת עבור דומיינים שכחניים.",
                 mini_same_language: "הטקסט שנבחר כבר בשפה זו. בחר שפה אחרת.",
                 mini_rate_limited: "שירות התרגום מוגבל זמנית. נסה שוב בעוד רגע.",
                 mini_timeout: "בקשת התרגום פקעה.",
@@ -403,7 +403,7 @@ impl LocaleStrings {
                 mini_full_page: "ترجمه کل صفحه",
                 mini_truncated: "کوتاه‌شده",
                 mini_private_blocked: "ترجمه خارجی در حالت خصوصی غیرفعال است.",
-                mini_forgetful_blocked: "ترجمه خارجی برای دامنه‌های فراموش‌شونده غیرفعال است.",
+                mini_forgetful_blocked: "ترجمه خارجی برای دامنه‌های فراموش‌کار غیرفعال است.",
                 mini_same_language: "متن انتخاب‌شده از قبل به این زبان است. زبان دیگری انتخاب کنید.",
                 mini_rate_limited: "سرویس ترجمه موقتاً محدود شده است. کمی بعد دوباره تلاش کنید.",
                 mini_timeout: "زمان درخواست ترجمه به پایان رسید.",
@@ -588,6 +588,28 @@ mod tests {
             assert!(!loc.ask_ai_selection.trim().is_empty());
             assert!(!loc.rewrite_ai_selection.trim().is_empty());
             assert!(!loc.translate_page.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn forgetful_domains_terminology_is_harmonized_across_all_eight_locales() {
+        let expected_terms = [
+            ("en", "Forgetful"),
+            ("tr", "Unutkan"),
+            ("de", "vergessliche"),
+            ("fr", "amnésiques"),
+            ("es", "desmemoriados"),
+            ("ar", "النسيانية"),
+            ("he", "שכחניים"),
+            ("fa", "فراموش‌کار"),
+        ];
+        for (lang, term) in expected_terms {
+            let loc = LocaleStrings::for_language(lang);
+            assert!(
+                loc.mini_forgetful_blocked.contains(term),
+                "expected '{term}' in {lang} mini_forgetful_blocked: {}",
+                loc.mini_forgetful_blocked
+            );
         }
     }
 }

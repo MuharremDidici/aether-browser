@@ -615,8 +615,8 @@ impl BrowserEngine {
         });
     }
 
-    /// Shared dispatcher for page/element context-menu actions invoked either natively
-    /// (`on_native_context_action`) or via Chrome IPC (`handle_tab_context_action`).
+    /// Shared dispatcher for page/element context-menu actions invoked natively
+    /// (`on_native_context_action`).
     fn execute_shared_tab_context_action(
         &mut self,
         tab_id: &str,
@@ -831,58 +831,6 @@ impl BrowserEngine {
             }
             _ => {}
         }
-    }
-
-    pub(super) fn handle_tab_context_action(&mut self, args: &[Value], window: &Window) -> Value {
-        let obj = args.first().cloned().unwrap_or(json!({}));
-        let tab_id = obj
-            .get("tabId")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .or_else(|| self.tab_state.active_tab_id.clone())
-            .unwrap_or_default();
-        let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
-        let payload = obj
-            .get("payload")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        if self.execute_shared_tab_context_action(&tab_id, action, &payload, window) {
-            return json!({ "ok": true });
-        }
-        match action {
-            "copy" => {
-                if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                    let _ = wv.evaluate_script("document.execCommand('copy')");
-                }
-                if !payload.is_empty() {
-                    webview2_hooks::write_text_to_clipboard(&payload);
-                }
-            }
-            "cut" => {
-                if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                    let _ = wv.evaluate_script("document.execCommand('cut')");
-                }
-            }
-            "paste" => {
-                if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                    webview2_hooks::paste_text_in_tab(wv);
-                }
-            }
-            "select-all" => {
-                if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                    let _ = wv.evaluate_script("document.execCommand('selectAll')");
-                }
-            }
-            "copy-text" => {
-                webview2_hooks::write_text_to_clipboard(&payload);
-            }
-            _ => {
-                return json!({ "ok": false });
-            }
-        }
-        json!({ "ok": true })
     }
 }
 

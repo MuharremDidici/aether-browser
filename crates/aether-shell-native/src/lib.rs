@@ -3,7 +3,7 @@
 //!
 //! All palette colors, layout dimensions, DWM backdrop/corner policies, and `WM_NCHITTEST`
 //! hit-testing constants align 1:1 with `crates/aether-app` (`compositor.rs`,
-//! `window_subclass.rs`), `crates/aether-chrome-gpui`, and `src/renderer/src/index.css`.
+//! `window_subclass.rs`) and `src/renderer/src/index.css`.
 
 pub mod compositor;
 pub mod hit_test;

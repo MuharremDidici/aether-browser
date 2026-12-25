@@ -480,13 +480,16 @@ fn handle_tick_metrics_and_runtime_event(
                                 .is_some_and(|bw| !bw.engine.is_private_window_context())
                         })
                 });
-            let cert_bypasses_expired =
-                crate::webview2_hooks::security_cert::sweep_expired_cert_bypass_epoch().is_some();
+            let all_tab_webviews: Vec<&crate::browser::TabWebView> = state
+                .windows
+                .values()
+                .flat_map(|bw| bw.engine.tab_webviews_iter())
+                .collect();
+            let _ = crate::webview2_hooks::security_cert::sweep_expired_cert_bypasses(
+                all_tab_webviews,
+            );
             for (&wid, bw) in &mut state.windows {
                 bw.engine.refresh_from_sync_if_dirty();
-                if cert_bypasses_expired {
-                    bw.engine.clear_expired_cert_error_actions();
-                }
                 bw.engine.sweep_idle_tabs(&bw.window);
                 bw.engine.check_biometric_auto_lock(&bw.window);
                 if Some(wid) == primary_non_private_wid {

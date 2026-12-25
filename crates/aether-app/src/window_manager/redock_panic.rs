@@ -17,7 +17,7 @@ impl WindowManagerState {
 
         webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
         webview2_hooks::cancel_all_downloads();
-        let _ = webview2_hooks::navigation_gate::take_due_bounce_purges(u64::MAX, 0);
+        webview2_hooks::navigation_gate::clear_bounce_tracker();
         if let Some(ref tunnel) = self.runtime.tunnel {
             tunnel.flush_dns_cache();
             let _ = tunnel.rotate_tor_circuit();

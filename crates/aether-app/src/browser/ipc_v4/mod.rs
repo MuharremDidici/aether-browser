@@ -17,7 +17,6 @@ pub use mcp_classify::{DeferredMcpAction, DeferredMcpCommand};
 
 pub(crate) use pwa_ipc::load_installed_pwas;
 pub(crate) use folders_archive::load_tab_folders;
-#[allow(unused_imports)]
 pub(crate) use mcp_classify::clear_ax_snapshot;
 pub(super) use mcp_classify::{
     cache_ax_snapshot, derive_mcp_click_action_kind, get_cached_ax_snapshot,
@@ -115,12 +114,7 @@ impl PendingCheckpoint {
 }
 
 pub(super) fn bytes_to_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    aether_core::crypto_util::hex_encode(bytes)
 }
 
 impl BrowserEngine {

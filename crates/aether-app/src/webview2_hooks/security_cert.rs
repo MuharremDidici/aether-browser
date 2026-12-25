@@ -243,10 +243,6 @@ pub fn sweep_expired_cert_bypass_epoch() -> Option<u64> {
 /// Sweeps expired or explicitly cleared temporary TLS certificate bypasses and clears cached
 /// `ALWAYS_ALLOW` server certificate error actions on every supplied live WebView2 controller.
 /// Returns `true` when controllers were swept.
-///
-/// Exposed for callers that hold live WebView2 controllers directly (`user_event_ops.rs`
-/// currently pairs `sweep_expired_cert_bypass_epoch()` with `clear_expired_cert_error_actions()`).
-#[allow(dead_code)]
 pub fn sweep_expired_cert_bypasses<'a, W: super::AsWebViewRef + 'a>(
     webviews: impl IntoIterator<Item = &'a W>,
 ) -> bool {
@@ -312,11 +308,6 @@ pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(w
 
 #[cfg(not(target_os = "windows"))]
 pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(_webview: &W) {}
-
-/// Clears WebView2's cached `ALWAYS_ALLOW` server certificate error actions on a `TabWebView`.
-pub fn clear_server_cert_error_actions_on_webview(wv: &crate::browser::TabWebView) {
-    clear_server_certificate_error_actions(wv);
-}
 
 /// Validates that a CDP `Security.visibleSecurityStateChanged` event matches the WebView's
 /// current HTTPS `sender.Source()` origin and is not stale relative to `current_top_url`.

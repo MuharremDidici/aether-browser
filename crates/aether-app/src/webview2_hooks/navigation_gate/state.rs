@@ -111,6 +111,17 @@ pub fn remove_bounce_protected_origin(origin_or_host: &str) -> bool {
     removed
 }
 
+/// Clears all bounce-tracking tabs, pending purges, recent history, counters, and protected origins.
+pub fn clear_bounce_tracker() {
+    if let Ok(mut guard) = BOUNCE_TRACKER.lock() {
+        guard.tracker = BounceTracker::default();
+        guard.total_flagged = 0;
+        guard.total_purged = 0;
+        guard.recent_flagged.clear();
+        guard.protected_origins.clear();
+    }
+}
+
 pub fn bounce_tracker_status() -> BounceTrackerStatus {
     let Ok(guard) = BOUNCE_TRACKER.lock() else {
         return BounceTrackerStatus {
@@ -254,5 +265,30 @@ pub fn clear_allowed_local_file_for_tab(tab_id: &str) {
         if let Ok(mut g) = slot.lock() {
             *g = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod bounce_clear_tests {
+    use super::{
+        add_bounce_protected_origin, bounce_tracker_status, clear_bounce_tracker,
+        record_bounce_navigation,
+    };
+
+    #[test]
+    fn clear_bounce_tracker_resets_counters_recent_tabs_pending_and_protected() {
+        clear_bounce_tracker();
+        add_bounce_protected_origin("auth.example.com");
+        let _ = record_bounce_navigation("t-clear-1", "https://a.example/", 1_000, false);
+        let _ = record_bounce_navigation("t-clear-1", "https://tracker.example/", 1_100, false);
+        let _ = record_bounce_navigation("t-clear-1", "https://dest.example/", 1_200, false);
+
+        clear_bounce_tracker();
+        let status = bounce_tracker_status();
+        assert_eq!(status.pending_count, 0);
+        assert_eq!(status.total_flagged, 0);
+        assert_eq!(status.total_purged, 0);
+        assert!(status.recent_flagged.is_empty());
+        assert!(status.protected_origins.is_empty());
     }
 }

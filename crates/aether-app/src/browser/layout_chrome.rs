@@ -589,7 +589,7 @@ impl BrowserEngine {
                 window.set_minimized(true);
                 Ok(Value::Null)
             }
-            "window:maximize-toggle" | "window:maximize" => {
+            "window:maximize-toggle" => {
                 if self.f11_fullscreen || self.html_fullscreen {
                     self.toggle_fullscreen(window);
                     Ok(json!(self.window_state(window)))

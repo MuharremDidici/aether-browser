@@ -188,12 +188,7 @@ pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    aether_core::crypto_util::hex_encode(bytes)
 }
 
 /// Computes deterministic DPAPI optional entropy bound to both the vault's KDF salt and

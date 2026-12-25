@@ -122,7 +122,7 @@ pub(crate) fn validate_extension_source_path(
 }
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    aether_core::crypto_util::hex_encode(&Sha256::digest(bytes))
 }
 
 pub(super) fn remove_dir_all_with_retry(path: &Path, context: &str) -> Result<(), String> {

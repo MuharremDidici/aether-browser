@@ -134,44 +134,15 @@ impl BrowserEngine {
 
     pub(in crate::browser) fn teardown_tab_resources(&mut self, tab_id: &str) {
         webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
-        self.on_tab_closed_cancel_translate(tab_id);
         super::super::ipc_tabs::clear_selection_cancel_flag(tab_id);
         if let Ok(mut sh) = self.shield.lock() {
             sh.prune_tab(tab_id);
         }
         crate::webview2_hooks::navigation_gate::prune_bounce_tab(tab_id);
         self.tab_state.tab_nav_history.remove(tab_id);
-        self.security.pending_allowed_local_files.remove(tab_id);
-        self.vault_ui.password_form_tabs.remove(tab_id);
-        self.security.tab_certificates.remove(tab_id);
-        self.tab_state.tab_media_states.remove(tab_id);
-        let stale_ai_jobs: Vec<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> = self
-            .session
-            .pending_ai_jobs
-            .iter()
-            .filter(|(_, job)| job.tab_id == tab_id)
-            .map(|(k, job)| (k.clone(), std::sync::Arc::clone(&job.cancel_flag)))
-            .collect();
-        for (req_id, cancel_flag) in stale_ai_jobs {
-            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
-            if let Some(job) = self.session.pending_ai_jobs.remove(&req_id) {
-                super::super::ipc_media_ai::clear_ai_attachments(&job.ipc_id);
-                let _ = self.proxy.send_event(crate::events::UserEvent::ResolveIpc {
-                    id: job.ipc_id,
-                    ok: false,
-                    payload: json!("Tab closed before AI request completed"),
-                });
-            }
-        }
-        if self
-            .vault_ui
-            .pending_password_prompt
-            .as_ref()
-            .is_some_and(|p| p.tab_id == tab_id)
-        {
-            self.clear_pending_password_prompt();
-        }
         crate::assets::remove_tab_thumbnail(tab_id);
+        // Delegates translate cancel, AX snapshot/zoom-guard cleanup, pending AI job cancellation,
+        // and tab metadata/hook removals to `cleanup_tab_metadata_and_hooks`.
         self.remove_tab_webview(tab_id);
     }
 

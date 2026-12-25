@@ -9,7 +9,6 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::sanitize::{sanitize_snapshot_for_export, sanitize_snapshot_on_import};
@@ -171,12 +170,9 @@ pub fn normalize_sync_secret(
     }
 }
 
-/// Constant-time equality comparison backed by `subtle::ConstantTimeEq`.
+/// Constant-time equality comparison delegated to [`crate::crypto_util::constant_time_eq`].
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    bool::from(a.ct_eq(b))
+    crate::crypto_util::constant_time_eq(a, b)
 }
 
 /// Validates `scrypt` parameters against DoS / OOM bounds (`<= 256 MiB`).
