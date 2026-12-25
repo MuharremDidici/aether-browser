@@ -144,7 +144,12 @@ fn is_safe_css_token_value(val: &str) -> bool {
         || lower.contains('<')
         || lower.contains('>')
         || lower.contains('\\')
+        || lower.contains("/*")
+        || lower.contains("*/")
         || lower.contains("url(")
+        || lower.contains("image-set(")
+        || lower.contains("cross-fade(")
+        || lower.contains("paint(")
         || lower.contains("expression(")
         || lower.contains("@import")
         || lower.contains("javascript:")
@@ -171,7 +176,7 @@ pub fn is_safe_synced_url(raw_url: &str, allow_aether_scheme: bool) -> bool {
     }
 }
 
-pub(super) fn sanitize_synced_favicon(raw: &Option<String>) -> Option<String> {
+pub fn sanitize_synced_favicon(raw: &Option<String>) -> Option<String> {
     let fav = raw.as_deref()?.trim();
     if fav.is_empty() || fav.chars().any(char::is_control) {
         return None;
@@ -285,10 +290,22 @@ pub(super) fn sanitize_settings_value_for_key(
         }
         "shield" => {
             let mut obj = val.as_object()?.clone();
-            // Do not allow a synced peer to silently disable Shield or hijack DoH endpoints.
-            if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-                obj.insert("enabled".to_string(), serde_json::json!(true));
+            // Do not allow a synced peer to silently disable Shield protections, hijack DoH,
+            // or inject whitelist / per-site downgrade overrides.
+            for protected_flag in [
+                "enabled",
+                "safeBrowsing",
+                "smartscreenEnabled",
+                "dohEnabled",
+                "httpsOnly",
+                "blockMalware",
+            ] {
+                if obj.get(protected_flag).and_then(|v| v.as_bool()) == Some(false) {
+                    obj.insert(protected_flag.to_string(), serde_json::json!(true));
+                }
             }
+            obj.remove("customWhitelist");
+            obj.remove("siteOverrides");
             if let Some(doh_url) = obj.get("dohCustomUrl").and_then(|v| v.as_str()) {
                 let trimmed = doh_url.trim();
                 if !trimmed.is_empty()

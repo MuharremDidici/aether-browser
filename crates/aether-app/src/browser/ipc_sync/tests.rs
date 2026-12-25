@@ -5,7 +5,7 @@ use super::byos::{
     derive_deterministic_pairing_material, merge_synced_open_tabs_into_tabs,
     reload_vault_after_sync,
 };
-use super::handlers_sync::SyncConfigPatch;
+use super::handlers_sync::parse_collections_patch;
 use super::scheduler::{AutoSyncReason, AutoSyncScheduler, AUTO_SYNC_STARTUP_DELAY};
 use aether_core::models::{SavedTab, Tab};
 use aether_core::storage::StorageManager;
@@ -156,16 +156,13 @@ fn deterministic_pairing_material_matches_across_devices_for_passphrase_and_reco
 
 #[test]
 fn sync_collections_patch_supports_optional_history_open_tabs_and_vault() {
-    let patch: SyncConfigPatch = serde_json::from_value(json!({
-        "collections": {
-            "bookmarks": true,
-            "history": true,
-            "openTabs": true,
-            "vault": true
-        }
+    let cols = parse_collections_patch(&json!({
+        "bookmarks": true,
+        "history": true,
+        "openTabs": true,
+        "vault": true
     }))
     .unwrap();
-    let cols = patch.collections.unwrap();
     assert_eq!(cols.bookmarks, Some(true));
     assert_eq!(cols.history, Some(true));
     assert_eq!(cols.open_tabs, Some(true));
@@ -420,7 +417,7 @@ fn byoc_folder_sync_roundtrip_pushes_and_pulls_encrypted_crdt_deltas() {
 
 #[test]
 fn offline_pairing_requires_256bit_secret_or_12char_passphrase_and_guards_existing_key() {
-    use super::handlers_deferred::{create_pairing_core, join_pairing_core};
+    use super::handlers_deferred::{create_pairing_core, join_pairing_core_with_wait};
     use aether_core::sync::{
         load_sync_state, parse_and_normalize_recovery_secret, validate_sync_kdf_meta,
     };
@@ -444,10 +441,12 @@ fn offline_pairing_requires_256bit_secret_or_12char_passphrase_and_guards_existi
     assert!(create_pairing_core(&dir_a, None, None, None, None).is_err());
 
     // Short 6-char codes and <12-char passphrases are strictly rejected offline.
-    assert!(join_pairing_core(&dir_b, "AE7H9R", None, None, None, None, None).is_err());
-    assert!(join_pairing_core(&dir_b, "short-pw", None, None, None, None, None).is_err());
+    let wait = std::time::Duration::from_secs(20);
+    assert!(join_pairing_core_with_wait(&dir_b, "AE7H9R", None, None, None, None, None, wait).is_err());
+    assert!(join_pairing_core_with_wait(&dir_b, "short-pw", None, None, None, None, None, wait).is_err());
 
-    let joined = join_pairing_core(&dir_b, &recovery, None, None, None, None, None).unwrap();
+    let joined =
+        join_pairing_core_with_wait(&dir_b, &recovery, None, None, None, None, None, wait).unwrap();
     assert_eq!(joined["ok"], true);
     assert_eq!(joined["mode"], "offline-recovery-secret");
 

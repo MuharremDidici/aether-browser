@@ -1,13 +1,16 @@
 //! Unit tests and mock Relay v2 HTTP server for `relay_v2`.
 
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use crate::sync::crypto::{derive_sync_pairing_keys, derive_sync_subkeys};
+    use crate::sync::SendTabPayload;
 
     #[test]
     fn relay_url_ssrf_guard_blocks_remote_http_and_private_ips_allows_loopback_when_opted_in() {

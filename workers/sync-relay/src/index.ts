@@ -64,6 +64,8 @@ const DEFAULT_OPEN_NAMESPACE_IDLE_TTL_SECS = 30 * 24 * 60 * 60;
 const NAMESPACE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 const OPEN_NAMESPACE_EVICT_BATCH = 16;
 const R2_DELETE_BATCH_SIZE = 500;
+const MAX_PAIR_RATE_LIMIT_ROWS = 4096;
+const PENDING_R2_DELETE_SWEEP_BATCH = 32;
 const MAX_DELTAS_PER_PULL = 500;
 const DEFAULT_DELTAS_PER_PULL = 100;
 const MISSING_R2_KEY_SENTINEL = "__MISSING__";
@@ -308,6 +310,68 @@ async function deleteR2KeysInBatches(bucket: R2Bucket, keys: string[]): Promise<
   return failed;
 }
 
+async function enqueuePendingR2Deletes(
+  env: Env,
+  keys: string[],
+  nowMs: number,
+): Promise<void> {
+  const realKeys = [...new Set(keys.filter((k) => k && k !== MISSING_R2_KEY_SENTINEL))];
+  for (const key of realKeys) {
+    await env.SYNC_DB.prepare(
+      `INSERT INTO pending_r2_deletes (r2_key, failed_at_ms, attempts)
+       VALUES (?, ?, 1)
+       ON CONFLICT(r2_key) DO UPDATE SET
+         failed_at_ms = excluded.failed_at_ms,
+         attempts = attempts + 1`,
+    )
+      .bind(key, nowMs)
+      .run()
+      .catch((err) => {
+        console.error("[sync-relay] failed to record pending R2 delete retry", { key, err });
+      });
+  }
+}
+
+async function sweepPendingR2Deletes(
+  env: Env,
+  nowMs: number,
+  maxBatch = PENDING_R2_DELETE_SWEEP_BATCH,
+): Promise<number> {
+  let rows: Array<{ r2_key: string }> = [];
+  try {
+    const res = await env.SYNC_DB.prepare(
+      "SELECT r2_key FROM pending_r2_deletes ORDER BY failed_at_ms ASC LIMIT ?",
+    )
+      .bind(maxBatch)
+      .all<{ r2_key: string }>();
+    rows = res.results ?? [];
+  } catch {
+    return 0;
+  }
+  if (rows.length === 0) return 0;
+
+  const keys = rows.map((r) => r.r2_key);
+  const failedSet = new Set(await deleteR2KeysInBatches(env.SYNC_BUCKET, keys));
+  let swept = 0;
+  for (const key of keys) {
+    if (failedSet.has(key)) {
+      await env.SYNC_DB.prepare(
+        "UPDATE pending_r2_deletes SET failed_at_ms = ?, attempts = attempts + 1 WHERE r2_key = ?",
+      )
+        .bind(nowMs, key)
+        .run()
+        .catch(() => undefined);
+    } else {
+      await env.SYNC_DB.prepare("DELETE FROM pending_r2_deletes WHERE r2_key = ?")
+        .bind(key)
+        .run()
+        .catch(() => undefined);
+      swept++;
+    }
+  }
+  return swept;
+}
+
 async function evictIdleOpenNamespaces(
   env: Env,
   nowMs: number,
@@ -361,10 +425,11 @@ async function evictIdleOpenNamespaces(
     if (r2Keys.length > 0) {
       const failedKeys = await deleteR2KeysInBatches(env.SYNC_BUCKET, r2Keys);
       if (failedKeys.length > 0) {
-        console.error("[sync-relay] orphan R2 objects left after namespace eviction", {
+        console.error("[sync-relay] orphan R2 objects queued for retry after namespace eviction", {
           namespaceId: row.namespace_id,
           failedCount: failedKeys.length,
         });
+        await enqueuePendingR2Deletes(env, failedKeys, nowMs);
       }
     }
     if (deltaRows.length > 0) {
@@ -378,6 +443,7 @@ async function evictIdleOpenNamespaces(
       .run()
       .catch(() => undefined);
   }
+  await sweepPendingR2Deletes(env, nowMs);
   return evicted;
 }
 
@@ -393,25 +459,51 @@ async function checkScopedRateLimitD1(
   const cutoffMs = nowMs - windowMs;
   const keyHash = await hmacSha256Hex(pepper, bucketId);
 
-  // Only prune rows strictly older than the active window (using a 1h floor so longer windows survive).
-  const pruneCutoffMs = nowMs - Math.max(windowMs, 60 * 60 * 1000);
+  // Prune rows strictly older than the longest configured window (with a 1h floor).
+  const maxActiveWindowMs = Math.max(
+    windowMs,
+    parsePositiveInt(env.PAIR_CREATE_RATE_WINDOW_SECS, DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS) * 1000,
+    parsePositiveInt(env.NS_RATE_WINDOW_SECS, DEFAULT_NS_RATE_WINDOW_SECS) * 1000,
+    60 * 60 * 1000,
+  );
   await env.SYNC_DB.prepare("DELETE FROM pair_rate_limits WHERE window_start_ms <= ?")
-    .bind(pruneCutoffMs)
+    .bind(nowMs - maxActiveWindowMs)
     .run()
     .catch(() => undefined);
 
-  const upsert = await env.SYNC_DB.prepare(
-    `INSERT INTO pair_rate_limits (ip_hash, window_start_ms, count)
-     VALUES (?, ?, 1)
-     ON CONFLICT(ip_hash) DO UPDATE SET
-       count = CASE WHEN window_start_ms <= ? THEN 1 ELSE count + 1 END,
-       window_start_ms = CASE WHEN window_start_ms <= ? THEN ? ELSE window_start_ms END
-     WHERE window_start_ms <= ? OR count < ?`,
+  // First try updating an existing row atomically if its window reset or count < limit.
+  const updated = await env.SYNC_DB.prepare(
+    `UPDATE pair_rate_limits
+     SET count = CASE WHEN window_start_ms <= ? THEN 1 ELSE count + 1 END,
+         window_start_ms = CASE WHEN window_start_ms <= ? THEN ? ELSE window_start_ms END
+     WHERE ip_hash = ? AND (window_start_ms <= ? OR count < ?)`,
   )
-    .bind(keyHash, nowMs, cutoffMs, cutoffMs, nowMs, cutoffMs, limit)
+    .bind(cutoffMs, cutoffMs, nowMs, keyHash, cutoffMs, limit)
     .run();
 
-  if (!upsert.meta || (upsert.meta.changes ?? 0) === 0) {
+  if (updated.meta && (updated.meta.changes ?? 0) > 0) {
+    return { allowed: true };
+  }
+
+  const existing = await env.SYNC_DB.prepare(
+    "SELECT 1 AS hit FROM pair_rate_limits WHERE ip_hash = ?",
+  )
+    .bind(keyHash)
+    .first<{ hit: number }>();
+  if (existing) {
+    return { allowed: false, retryAfterSecs: windowSecs };
+  }
+
+  // Enforce hard row cap on pair_rate_limits so spoofed IP churn cannot grow D1 unboundedly.
+  const inserted = await env.SYNC_DB.prepare(
+    `INSERT OR IGNORE INTO pair_rate_limits (ip_hash, window_start_ms, count)
+     SELECT ?, ?, 1
+     WHERE (SELECT COUNT(*) FROM pair_rate_limits) < ?`,
+  )
+    .bind(keyHash, nowMs, MAX_PAIR_RATE_LIMIT_ROWS)
+    .run();
+
+  if (!inserted.meta || (inserted.meta.changes ?? 0) === 0) {
     return { allowed: false, retryAfterSecs: windowSecs };
   }
   return { allowed: true };
@@ -1119,31 +1211,46 @@ async function handlePushDelta(
 
   const maxNsDeltas = parsePositiveInt(env.MAX_NS_DELTAS, DEFAULT_MAX_NS_DELTAS);
   const maxNsBytes = parsePositiveInt(env.MAX_NS_BYTES, DEFAULT_MAX_NS_BYTES);
-  const quotaRow = await env.SYNC_DB.prepare(
-    "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_len), 0) AS total_bytes FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?",
-  )
-    .bind(ns, MISSING_R2_KEY_SENTINEL)
-    .first<{ cnt: number; total_bytes: number }>();
-  const deltaCount = quotaRow?.cnt ?? 0;
-  const usedBytes = (quotaRow?.total_bytes ?? 0) + (auth.row.checkpoint_bytes ?? 0);
-  if (deltaCount >= maxNsDeltas) {
-    return jsonResponse(429, { error: "namespace delta count quota exceeded" });
-  }
-  if (usedBytes + deltaBytes.byteLength > maxNsBytes) {
-    return jsonResponse(429, { error: "namespace storage byte quota exceeded" });
-  }
 
-  // Reserve a monotonic seq WITHOUT publishing head_seq visibility until R2 + sync_deltas commit.
+  // Atomically verify per-namespace delta count & byte quotas while reserving the monotonic seq.
   const reserved = await env.SYNC_DB.prepare(
     `UPDATE namespaces
      SET next_delta_seq = MAX(next_delta_seq, head_seq) + 1, updated_at_ms = ?
      WHERE namespace_id = ?
+       AND (SELECT COUNT(*) FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?) < ?
+       AND (COALESCE((SELECT SUM(byte_len) FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?), 0) + checkpoint_bytes + ?) <= ?
      RETURNING next_delta_seq`,
   )
-    .bind(nowMs, ns)
+    .bind(
+      nowMs,
+      ns,
+      ns,
+      MISSING_R2_KEY_SENTINEL,
+      maxNsDeltas,
+      ns,
+      MISSING_R2_KEY_SENTINEL,
+      deltaBytes.byteLength,
+      maxNsBytes,
+    )
     .first<{ next_delta_seq: number }>();
 
   if (!reserved) {
+    const quotaRow = await env.SYNC_DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?) AS cnt,
+         COALESCE((SELECT SUM(byte_len) FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?), 0) AS total_bytes,
+         checkpoint_bytes
+       FROM namespaces
+       WHERE namespace_id = ?`,
+    )
+      .bind(ns, MISSING_R2_KEY_SENTINEL, ns, MISSING_R2_KEY_SENTINEL, ns)
+      .first<{ cnt: number; total_bytes: number; checkpoint_bytes: number }>();
+    if (quotaRow && quotaRow.cnt >= maxNsDeltas) {
+      return jsonResponse(429, { error: "namespace delta count quota exceeded" });
+    }
+    if (quotaRow && quotaRow.total_bytes + quotaRow.checkpoint_bytes + deltaBytes.byteLength > maxNsBytes) {
+      return jsonResponse(429, { error: "namespace storage byte quota exceeded" });
+    }
     return jsonResponse(500, { error: "failed to allocate delta sequence" });
   }
   const seq = reserved.next_delta_seq;
@@ -1160,20 +1267,25 @@ async function handlePushDelta(
     });
   } catch (err) {
     // Record an explicit gap tombstone row so subsequent pulls advance past this failed seq.
+    // Propagate sentinel-insert errors instead of silently advancing head_seq past an unrecorded gap.
     console.error("[sync-relay] R2 put failed; recording gap tombstone", { ns, seq, err });
-    await env.SYNC_DB.prepare(
+    const sentinelRes = await env.SYNC_DB.prepare(
       `INSERT OR IGNORE INTO sync_deltas (namespace_id, seq, r2_key, sha256_hex, byte_len, created_at_ms)
        VALUES (?, ?, ?, '', 0, ?)`,
     )
       .bind(ns, seq, MISSING_R2_KEY_SENTINEL, nowMs)
-      .run()
-      .catch(() => undefined);
-    await env.SYNC_DB.prepare(
+      .run();
+    if (!sentinelRes.success) {
+      throw new Error(`failed to insert gap tombstone for ${ns} seq ${seq}`);
+    }
+    const headRes = await env.SYNC_DB.prepare(
       "UPDATE namespaces SET head_seq = MAX(head_seq, ?), updated_at_ms = ? WHERE namespace_id = ?",
     )
       .bind(seq, nowMs, ns)
-      .run()
-      .catch(() => undefined);
+      .run();
+    if (!headRes.success) {
+      throw new Error(`failed to advance head_seq after gap tombstone for ${ns} seq ${seq}`);
+    }
     return jsonResponse(502, { error: "failed to store delta payload" });
   }
 
@@ -1196,11 +1308,14 @@ async function handlePushDelta(
       .bind(ns, seq)
       .run()
       .catch(() => undefined);
-    await env.SYNC_BUCKET.delete(r2Key).catch((delErr) => {
-      console.error("[sync-relay] failed to roll back R2 delta blob", { r2Key, delErr });
+    await env.SYNC_BUCKET.delete(r2Key).catch(async (delErr) => {
+      console.error("[sync-relay] failed to roll back R2 delta blob; queueing retry", { r2Key, delErr });
+      await enqueuePendingR2Deletes(env, [r2Key], nowMs);
     });
     throw err;
   }
+
+  await sweepPendingR2Deletes(env, nowMs, 8);
 
   return jsonResponse(201, {
     namespaceId: ns,
@@ -1514,8 +1629,9 @@ async function handlePutCheckpoint(
         .bind(ns)
         .first<{ checkpoint_r2_key: string | null }>();
       if (latest?.checkpoint_r2_key !== ckptKey) {
-        await env.SYNC_BUCKET.delete(ckptKey).catch((delErr) => {
-          console.error("[sync-relay] failed to delete losing checkpoint blob", { ckptKey, delErr });
+        await env.SYNC_BUCKET.delete(ckptKey).catch(async (delErr) => {
+          console.error("[sync-relay] failed to delete losing checkpoint blob; queueing retry", { ckptKey, delErr });
+          await enqueuePendingR2Deletes(env, [ckptKey], nowMs);
         });
       }
     } catch {
@@ -1532,8 +1648,9 @@ async function handlePutCheckpoint(
         .bind(ns)
         .first<{ checkpoint_r2_key: string | null }>();
       if (latest?.checkpoint_r2_key !== ckptKey) {
-        await env.SYNC_BUCKET.delete(ckptKey).catch((delErr) => {
-          console.error("[sync-relay] failed to delete CAS-conflict checkpoint blob", { ckptKey, delErr });
+        await env.SYNC_BUCKET.delete(ckptKey).catch(async (delErr) => {
+          console.error("[sync-relay] failed to delete CAS-conflict checkpoint blob; queueing retry", { ckptKey, delErr });
+          await enqueuePendingR2Deletes(env, [ckptKey], nowMs);
         });
       }
     } catch {
@@ -1543,8 +1660,9 @@ async function handlePutCheckpoint(
   }
 
   if (previousKey && previousKey !== ckptKey) {
-    await env.SYNC_BUCKET.delete(previousKey).catch((delErr) => {
-      console.error("[sync-relay] failed to delete previous checkpoint blob", { previousKey, delErr });
+    await env.SYNC_BUCKET.delete(previousKey).catch(async (delErr) => {
+      console.error("[sync-relay] failed to delete previous checkpoint blob; queueing retry", { previousKey, delErr });
+      await enqueuePendingR2Deletes(env, [previousKey], nowMs);
     });
   }
 
@@ -1561,11 +1679,17 @@ async function handlePutCheckpoint(
       toPrune.map((d) => d.r2_key),
     );
     if (failedKeys.length > 0) {
-      console.error("[sync-relay] failed R2 deletes during checkpoint compaction", { ns, failedKeys });
+      console.error("[sync-relay] failed R2 deletes during checkpoint compaction; queueing retry", { ns, failedKeys });
+      await enqueuePendingR2Deletes(env, failedKeys, nowMs);
     }
     await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ? AND seq <= ?")
       .bind(ns, throughSeq)
       .run();
+    if (failedKeys.length === 0) {
+      await sweepPendingR2Deletes(env, nowMs);
+    }
+  } else {
+    await sweepPendingR2Deletes(env, nowMs);
   }
 
   return jsonResponse(

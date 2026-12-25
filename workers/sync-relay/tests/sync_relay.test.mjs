@@ -1216,3 +1216,116 @@ test("SEC-40: non-string role never throws 500 and global PAIR_CREATE_RATE_LIMIT
   );
   assert.equal(third.status, 429);
 });
+
+test("W6 SEC-34/SEC-40: sentinel insert failure propagates and failed R2 deletes queue & sweep", async () => {
+  // 1. Sentinel insert failure MUST propagate instead of silently advancing head_seq.
+  let throwSentinel = true;
+  const envSentinel = makeEnv({}, ({ op, query }) => {
+    if (op === "run" && throwSentinel && query.includes("INSERT OR IGNORE INTO sync_deltas")) {
+      throwSentinel = false;
+      throw new Error("D1 sentinel insert failed");
+    }
+    return undefined;
+  });
+  const origPut = envSentinel.SYNC_BUCKET.put.bind(envSentinel.SYNC_BUCKET);
+  envSentinel.SYNC_BUCKET.put = async () => {
+    throw new Error("R2 put outage");
+  };
+  await assert.rejects(
+    worker.fetch(
+      new Request("https://sync.example/v2/ns/ns_sentinel_prop/deltas", {
+        method: "POST",
+        headers: { Authorization: "Bearer tok-sent" },
+        body: new TextEncoder().encode("payload"),
+      }),
+      envSentinel,
+    ),
+    /D1 sentinel insert failed/,
+  );
+  envSentinel.SYNC_BUCKET.put = origPut;
+
+  // 2. Failed R2 deletes during checkpoint compaction enqueue in pending_r2_deletes and sweep on next write.
+  const envRetry = makeEnv();
+  const ns = "ns_r2_retry_01";
+  const headers = { Authorization: "Bearer tok-retry" };
+  const p1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new TextEncoder().encode("delta-1"),
+    }),
+    envRetry,
+  );
+  assert.equal(p1.status, 201);
+  const deltaKey = envRetry.SYNC_BUCKET.putLog[0];
+
+  const origDel = envRetry.SYNC_BUCKET.delete.bind(envRetry.SYNC_BUCKET);
+  envRetry.SYNC_BUCKET.delete = async () => {
+    throw new Error("transient R2 delete outage");
+  };
+  const ck1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers: { ...headers, "X-Compacted-Through-Seq": "1" },
+      body: new TextEncoder().encode("ckpt-1"),
+    }),
+    envRetry,
+  );
+  assert.equal(ck1.status, 200);
+  const queued = envRetry.SYNC_DB.db
+    .prepare("SELECT r2_key FROM pending_r2_deletes")
+    .all();
+  assert.deepEqual(
+    queued.map((r) => r.r2_key),
+    [deltaKey],
+  );
+
+  // Restore R2 delete and trigger next delta push -> queued key is swept and removed.
+  envRetry.SYNC_BUCKET.delete = origDel;
+  const p2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new TextEncoder().encode("delta-2"),
+    }),
+    envRetry,
+  );
+  assert.equal(p2.status, 201);
+  const remaining = envRetry.SYNC_DB.db
+    .prepare("SELECT r2_key FROM pending_r2_deletes")
+    .all();
+  assert.equal(remaining.length, 0);
+  assert.ok(!envRetry.SYNC_BUCKET.objects.has(deltaKey));
+});
+
+test("W6 SEC-05: pair_rate_limits enforces hard row cap and evicts expired buckets", async () => {
+  const env = makeEnv({ PAIR_CREATE_RATE_LIMIT: "10000", PAIR_CREATE_PER_IP_LIMIT: "10" });
+  const nowMs = Date.now();
+  const insertStmt = env.SYNC_DB.db.prepare(
+    "INSERT INTO pair_rate_limits (ip_hash, window_start_ms, count) VALUES (?, ?, 1)",
+  );
+  for (let i = 0; i < 4096; i++) {
+    insertStmt.run(`hash-${i}`, nowMs);
+  }
+  const capped = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "198.51.100.42" },
+    }),
+    env,
+  );
+  assert.equal(capped.status, 429);
+
+  // Mark two rows expired (>1h old) -> evicted and global + per-IP buckets proceed.
+  env.SYNC_DB.db
+    .prepare("UPDATE pair_rate_limits SET window_start_ms = ? WHERE ip_hash IN ('hash-0', 'hash-1')")
+    .run(nowMs - 2 * 60 * 60 * 1000);
+  const allowed = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "198.51.100.42" },
+    }),
+    env,
+  );
+  assert.equal(allowed.status, 201);
+});

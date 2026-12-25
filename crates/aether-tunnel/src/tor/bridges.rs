@@ -123,9 +123,9 @@ const MAX_BRIDGE_CACHE_FILE_BYTES: u64 = 256 * 1024;
 /// - `<exe_dir>/pt` is always preferred over `<data_dir>/pt` so user-writable state cannot
 ///   shadow the installed application binaries.
 /// - On Unix, `<data_dir>/pt` must not be group- or world-writable (`mode & 0o022 == 0`).
-/// - On Windows, operators/installers should restrict ACLs on `<data_dir>/pt` to the owning user,
-///   SYSTEM, and Administrators; callers launching a PT binary should additionally pass an
-///   Authenticode or pinned SHA-256 verifier via `resolve_pt_binary_path_with_verifier`.
+/// - On Windows, `<data_dir>/pt` must have a non-null DACL where every write-granting
+///   `ACCESS_ALLOWED_ACE` belongs strictly to the current user, `LocalSystem`, `Administrators`,
+///   or `CreatorOwner`.
 fn check_data_dir_pt_acl(pt_dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -141,21 +141,179 @@ fn check_data_dir_pt_acl(pt_dir: &Path) -> Result<(), String> {
             ));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        check_windows_pt_dir_acl(pt_dir)?;
+    }
+    #[cfg(all(not(unix), not(target_os = "windows")))]
     {
         let _ = pt_dir;
     }
     Ok(())
 }
 
-/// Computes lowercase hex SHA-256 of a file using an open handle bounded to 128 MiB so
-/// pre-launch integrity checks require no extra dependencies.
+#[cfg(target_os = "windows")]
+fn check_windows_pt_dir_acl(pt_dir: &Path) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, EqualSid, GetAce, GetTokenInformation, TokenUser,
+        WinBuiltinAdministratorsSid, WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE,
+        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_MAX_SID_SIZE,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
+        WRITE_DAC, WRITE_OWNER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const WRITE_MASK: u32 = FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+
+    let make_well_known_sid = |sid_type: i32| -> Result<Vec<usize>, String> {
+        let mut cb = SECURITY_MAX_SID_SIZE;
+        let words = (cb as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        // SAFETY: `buf` is aligned to `usize` and holds at least `SECURITY_MAX_SID_SIZE` bytes.
+        let ok = unsafe { CreateWellKnownSid(sid_type, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut cb) };
+        if ok == 0 {
+            return Err("failed constructing trusted Windows SID for PT ACL check".into());
+        }
+        Ok(buf)
+    };
+
+    let wide_path: Vec<u16> = pt_dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: Queries current process token user SID, trusted well-known SIDs, and the
+    // directory DACL via documented Win32 APIs using aligned `Vec<usize>` buffers; releases
+    // `token` with `CloseHandle` and `sd` with `LocalFree` before returning.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err("failed opening process token for PT directory ACL check".into());
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            CloseHandle(token);
+            return Err("failed sizing TOKEN_USER buffer for PT directory ACL check".into());
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut user_buf = vec![0usize; words];
+        let tok_ok = GetTokenInformation(
+            token,
+            TokenUser,
+            user_buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if tok_ok == 0 {
+            return Err("failed reading process user SID for PT directory ACL check".into());
+        }
+        let user_sid: PSID = (*(user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid;
+        if user_sid.is_null() {
+            return Err("process token user SID was null during PT directory ACL check".into());
+        }
+
+        let system_buf = make_well_known_sid(WinLocalSystemSid)?;
+        let admins_buf = make_well_known_sid(WinBuiltinAdministratorsSid)?;
+        let creator_buf = make_well_known_sid(WinCreatorOwnerSid)?;
+        let system_sid: PSID = system_buf.as_ptr().cast_mut().cast();
+        let admins_sid: PSID = admins_buf.as_ptr().cast_mut().cast();
+        let creator_sid: PSID = creator_buf.as_ptr().cast_mut().cast();
+
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            wide_path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if status != ERROR_SUCCESS {
+            if !sd.is_null() {
+                LocalFree(sd as HLOCAL);
+            }
+            return Err(format!(
+                "failed inspecting Windows ACL on pluggable transport directory '{}' (win32 error {status})",
+                pt_dir.display()
+            ));
+        }
+        let res = (|| -> Result<(), String> {
+            if dacl.is_null() {
+                return Err(format!(
+                    "pluggable transport directory '{}' has a NULL DACL granting unrestricted write access",
+                    pt_dir.display()
+                ));
+            }
+            let ace_count = (*dacl).AceCount as u32;
+            for i in 0..ace_count {
+                let mut ace_raw: *mut c_void = std::ptr::null_mut();
+                if GetAce(dacl, i, &mut ace_raw) == 0 || ace_raw.is_null() {
+                    return Err(format!(
+                        "failed reading ACE {i} on pluggable transport directory '{}'",
+                        pt_dir.display()
+                    ));
+                }
+                let ace = ace_raw.cast::<ACCESS_ALLOWED_ACE>();
+                if (*ace).Header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                    continue;
+                }
+                if ((*ace).Mask & WRITE_MASK) == 0 {
+                    continue;
+                }
+                let ace_sid = std::ptr::addr_of!((*ace).SidStart).cast_mut().cast::<c_void>();
+                let is_trusted = EqualSid(ace_sid, user_sid) != 0
+                    || EqualSid(ace_sid, system_sid) != 0
+                    || EqualSid(ace_sid, admins_sid) != 0
+                    || EqualSid(ace_sid, creator_sid) != 0;
+                if !is_trusted {
+                    return Err(format!(
+                        "pluggable transport directory '{}' grants write access (mask {:#x}) to an untrusted Windows SID",
+                        pt_dir.display(),
+                        (*ace).Mask
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        if !sd.is_null() {
+            LocalFree(sd as HLOCAL);
+        }
+        res
+    }
+}
+
+/// Computes lowercase hex SHA-256 of a file using an open handle bounded to 128 MiB.
 pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
     use std::io::Read;
     const MAX_PT_BINARY_BYTES: u64 = 128 * 1024 * 1024;
     let file = std::fs::File::open(path)
         .map_err(|e| format!("failed opening pluggable transport binary '{}': {e}", path.display()))?;
-    let mut hasher = Sha256State::new();
+    let mut hasher = Sha256::new();
     let mut limited = file.take(MAX_PT_BINARY_BYTES + 1);
     let mut buf = [0u8; 8192];
     let mut total = 0u64;
@@ -175,7 +333,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize_hex())
+    Ok(aether_core::crypto_util::hex_encode(&hasher.finalize()))
 }
 
 /// Pre-launch integrity verification hook for pluggable transport binaries.
@@ -208,131 +366,145 @@ pub fn verify_pt_binary_file(path: &Path, expected_sha256_hex: Option<&str>) -> 
     Ok(())
 }
 
-/// Minimal FIPS 180-4 SHA-256 implementation (zero external crate dependency).
-struct Sha256State {
-    h: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total_len: u64,
+#[cfg(target_os = "windows")]
+fn verify_pt_authenticode_windows(path: &Path, require_signature: bool) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Security::WinTrust::{
+        WinVerifyTrust, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
+        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    };
+
+    const WINTRUST_ACTION_GENERIC_VERIFY_V2: GUID = GUID {
+        data1: 0x00AA_C56B,
+        data2: 0xCD44,
+        data3: 0x11D0,
+        data4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE],
+    };
+    const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide_path.as_ptr(),
+        hFile: std::ptr::null_mut(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let mut trust_data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        pPolicyCallbackData: std::ptr::null_mut(),
+        pSIPClientData: std::ptr::null_mut(),
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        hWVTStateData: std::ptr::null_mut(),
+        pwszURLReference: std::ptr::null_mut(),
+        dwProvFlags: 0,
+        dwUIContext: 0,
+        pSignatureSettings: std::ptr::null_mut(),
+    };
+
+    // SAFETY: `file_info`, `wide_path`, `action`, and `trust_data` remain valid for both
+    // `WTD_STATEACTION_VERIFY` and the paired `WTD_STATEACTION_CLOSE` cleanup call.
+    let status = unsafe {
+        let verify_status = WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            std::ptr::addr_of_mut!(trust_data).cast(),
+        );
+        trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+        let _ = WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            std::ptr::addr_of_mut!(trust_data).cast(),
+        );
+        verify_status
+    };
+
+    if status == 0 {
+        return Ok(());
+    }
+    if status == TRUST_E_NOSIGNATURE && !require_signature {
+        eprintln!(
+            "[aether-tunnel] warning: pluggable transport '{}' has no Authenticode signature (set AETHER_PT_REQUIRE_SIGNATURE=1 to reject unsigned binaries)",
+            path.display()
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "pluggable transport binary '{}' failed Windows Authenticode verification (status {status:#x})",
+        path.display()
+    ))
 }
 
-impl Sha256State {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
+/// Default pre-launch verification policy for `build_tor_client_config`:
+/// - Fails closed when `AETHER_PT_SHA256_<BINARY>` or `AETHER_PT_SHA256` is configured and
+///   either malformed or mismatched.
+/// - On Windows, runs Authenticode verification via `WinVerifyTrust`, rejecting any invalid or
+///   tampered signature unconditionally and rejecting unsigned binaries when
+///   `AETHER_PT_REQUIRE_SIGNATURE=1` (or `true`).
+pub fn verify_pt_binary_with_policy(path: &Path, transport: &str) -> Result<(), String> {
+    let specific_key = allowed_pt_binary_name(transport).map(|base| {
+        format!(
+            "AETHER_PT_SHA256_{}",
+            base.to_ascii_uppercase().replace('-', "_")
+        )
+    });
+    let pinned_sha256 = specific_key
+        .as_deref()
+        .and_then(|k| std::env::var(k).ok())
+        .or_else(|| std::env::var("AETHER_PT_SHA256").ok());
 
-    fn new() -> Self {
-        Self {
-            h: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-                0x5be0cd19,
-            ],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total_len: 0,
+    if let Some(ref expected) = pinned_sha256 {
+        let trimmed = expected.trim();
+        if trimmed.is_empty() {
+            return Err("configured AETHER_PT_SHA256 digest is empty (fail closed)".into());
         }
+        verify_pt_binary_file(path, Some(trimmed))?;
+        return Ok(());
     }
 
-    fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-        for (&k_i, &w_i) in Self::K.iter().zip(w.iter()) {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(k_i)
-                .wrapping_add(w_i);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+    verify_pt_binary_file(path, None)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let require_sig = std::env::var("AETHER_PT_REQUIRE_SIGNATURE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        verify_pt_authenticode_windows(path, require_sig)?;
     }
 
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let need = 64 - self.buf_len;
-            let take = need.min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
-            self.buf_len += take;
-            data = &data[take..];
-            if self.buf_len == 64 {
-                Self::compress(&mut self.h, &self.buf);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            let block: &[u8; 64] = data[..64].try_into().unwrap();
-            Self::compress(&mut self.h, block);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
+    Ok(())
+}
 
-    fn finalize_hex(mut self) -> String {
-        let bit_len = self.total_len.wrapping_mul(8);
-        self.update(&[0x80]);
-        if self.buf_len > 56 {
-            let pad = 64 - self.buf_len;
-            self.update(&vec![0u8; pad]);
-        }
-        let zeros = 56 - self.buf_len;
-        self.buf[self.buf_len..self.buf_len + zeros].fill(0);
-        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        Self::compress(&mut self.h, &self.buf);
-        let mut out = String::with_capacity(64);
-        for word in self.h {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "{word:08x}");
-        }
-        out
+#[cfg(all(test, target_os = "windows"))]
+pub(super) fn restrict_dir_acl_for_test(dir: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("icacls")
+        .arg(dir)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!(
+            "{}:(OI)(CI)F",
+            std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
+        ))
+        .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+        .output()
+        .map_err(|e| format!("failed invoking icacls: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "icacls failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
+    Ok(())
 }
 
 /// Strictly resolves an allowlisted pluggable transport binary, preferring installed

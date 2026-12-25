@@ -516,18 +516,55 @@ fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_graceful
         "unexpected missing PT error: {missing_err}"
     );
 
-    // Real TorClientConfigBuilder builds cleanly once the PT binary exists under <data_dir>/pt/.
+    // Real TorClientConfigBuilder builds cleanly once the PT binary exists under ACL-safe <data_dir>/pt/.
     let pt_dir = data_dir.as_ref().join("pt");
     std::fs::create_dir_all(&pt_dir).expect("create pt dir");
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("icacls")
+            .arg(&pt_dir)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!(
+                "{}:(OI)(CI)F",
+                std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
+            ))
+            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+            .output()
+            .expect("invoke icacls");
+        assert!(
+            out.status.success(),
+            "icacls failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     let pt_bin = if cfg!(target_os = "windows") {
         "obfs4proxy.exe"
     } else {
         "obfs4proxy"
     };
-    std::fs::write(pt_dir.join(pt_bin), b"stub").expect("write stub pt binary");
-    let (tor_cfg, built_parsed) =
-        aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
-            .expect("build_tor_client_config should succeed ignoring invalid lines");
+    let pt_path = pt_dir.join(pt_bin);
+    std::fs::write(&pt_path, b"stub").expect("write stub pt binary");
+    // On Windows, default policy enforces WinVerifyTrust and rejects the non-PE stub binary.
+    #[cfg(target_os = "windows")]
+    {
+        assert!(
+            aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges).is_err(),
+            "default policy must reject unverified non-PE stub on Windows"
+        );
+    }
+    let stub_sha = aether_tunnel::tor::sha256_file_hex(&pt_path).expect("sha256 stub");
+    assert!(aether_tunnel::tor::build_tor_client_config_with_verifier(
+        data_dir.as_ref(),
+        &raw_bridges,
+        |path, _| aether_tunnel::tor::verify_pt_binary_file(path, Some(&"0".repeat(64))),
+    )
+    .is_err());
+    let (tor_cfg, built_parsed) = aether_tunnel::tor::build_tor_client_config_with_verifier(
+        data_dir.as_ref(),
+        &raw_bridges,
+        |path, _| aether_tunnel::tor::verify_pt_binary_file(path, Some(&stub_sha)),
+    )
+    .expect("build_tor_client_config should succeed once PT binary passes verification");
     assert_eq!(built_parsed.valid_lines.len(), 2);
     let _ = tor_cfg;
 

@@ -85,7 +85,7 @@ pub use relay_v2::{
 pub use sanitize::{
     is_private_partition_or_workspace, is_safe_ai_endpoint_url, is_safe_synced_url,
     sanitize_delta_v2_fields, sanitize_snapshot_on_import, sanitize_sync_extension_update_url,
-    sanitize_sync_note_text, sanitize_sync_task_url,
+    sanitize_sync_note_text, sanitize_sync_task_url, sanitize_synced_favicon,
 };
 
 pub use types::{

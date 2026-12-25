@@ -26,9 +26,11 @@ use tor_rtcompat::PreferredRuntime;
 pub(crate) use self::bridges::sanitize_bridge_lines;
 pub use self::bridges::{
     classify_bridge_transport, parse_tor_bridge_lines, resolve_pt_binary_path,
-    BridgeDiscoveryState, BridgeLineError, CachedBridgeRecord, ParsedBridges,
-    TorBridgeCacheEnvelope, TorBridgeDiscovery, TorBridgeTransport, BRIDGE_CACHE_VERSION,
-    DEFAULT_BRIDGE_CACHE_TTL_MS, DEFAULT_DIRECT_PROBE_TIMEOUT_MS, DEFAULT_STALL_BOOTSTRAP_PCT,
+    resolve_pt_binary_path_with_verifier, sha256_file_hex, verify_pt_binary_file,
+    verify_pt_binary_with_policy, BridgeDiscoveryState, BridgeLineError, CachedBridgeRecord,
+    ParsedBridges, TorBridgeCacheEnvelope, TorBridgeDiscovery, TorBridgeTransport,
+    BRIDGE_CACHE_VERSION, DEFAULT_BRIDGE_CACHE_TTL_MS, DEFAULT_DIRECT_PROBE_TIMEOUT_MS,
+    DEFAULT_STALL_BOOTSTRAP_PCT,
 };
 pub(crate) use self::isolation::parse_exit_country;
 use self::isolation::{
@@ -512,6 +514,21 @@ pub fn build_tor_client_config(
     data_dir: &Path,
     bridge_lines: &[String],
 ) -> Result<(TorClientConfig, ParsedBridges), String> {
+    build_tor_client_config_with_verifier(data_dir, bridge_lines, |path, proto| {
+        bridges::verify_pt_binary_with_policy(path, proto)
+    })
+}
+
+/// Variant of [`build_tor_client_config`] accepting a caller-supplied pluggable-transport
+/// binary verifier hook (pinned SHA-256, Authenticode, or platform policy).
+pub fn build_tor_client_config_with_verifier<F>(
+    data_dir: &Path,
+    bridge_lines: &[String],
+    verifier: F,
+) -> Result<(TorClientConfig, ParsedBridges), String>
+where
+    F: Fn(&Path, &str) -> Result<(), String>,
+{
     let (state_dir, cache_dir) = prepare_tor_dirs(data_dir).map_err(|e| e.to_string())?;
 
     let mut cfg_builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
@@ -536,7 +553,12 @@ pub fn build_tor_client_config(
             let pt_name = proto
                 .parse::<PtTransportName>()
                 .map_err(|e| format!("invalid Tor pluggable transport '{proto}': {e}"))?;
-            let pt_path = resolve_pt_binary_path(data_dir, exe_dir.as_deref(), proto)?;
+            let pt_path = bridges::resolve_pt_binary_path_with_verifier(
+                data_dir,
+                exe_dir.as_deref(),
+                proto,
+                |path| verifier(path, proto),
+            )?;
             let mut tc = TransportConfigBuilder::default();
             tc.protocols(vec![pt_name])
                 .path(CfgPath::new_literal(pt_path))

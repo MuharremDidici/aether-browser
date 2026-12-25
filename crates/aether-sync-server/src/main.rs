@@ -78,6 +78,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(v) = env_usize("AETHER_SYNC_MAX_OPEN_NAMESPACES") {
         config.max_open_namespaces = v;
     }
+    if let Some(v) = env_u64("AETHER_SYNC_OPEN_NAMESPACE_IDLE_TTL_SECS") {
+        config.open_namespace_idle_ttl_secs = v;
+    }
+    if let Some(v) = env_u64("AETHER_SYNC_PAIR_TTL_SECS") {
+        config.pair_ttl_secs = v;
+    }
+    if let Some(v) = env_u64("AETHER_SYNC_PAIR_MAX_ATTEMPTS") {
+        config.pair_max_attempts = v.min(u32::MAX as u64) as u32;
+    }
+    if let Some(v) = env_usize("AETHER_SYNC_MAX_PAIR_MSG_BYTES") {
+        config.max_pair_msg_bytes = v;
+    }
+    if let Some(v) = env_usize("AETHER_SYNC_MAX_ACTIVE_PAIR_ROOMS") {
+        config.max_active_pair_rooms = v;
+    }
+    if let Some(v) = env_usize("AETHER_SYNC_PAIR_CREATE_PER_IP_LIMIT") {
+        config.pair_create_per_ip_limit = v;
+    }
+    if let Some(v) = env_u64("AETHER_SYNC_PAIR_CREATE_RATE_WINDOW_SECS") {
+        config.pair_create_rate_window_secs = v;
+    }
     if let Some(v) = env_usize("AETHER_SYNC_MAX_NS_DELTAS") {
         config.max_ns_deltas = v;
     }
@@ -89,6 +110,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(v) = env_u64("AETHER_SYNC_NS_RATE_WINDOW_SECS") {
         config.ns_rate_window_secs = v;
+    }
+    if let Some(v) = env_usize("AETHER_SYNC_MAX_SEND_TAB_BYTES") {
+        config.max_send_tab_bytes = v;
+    }
+    if let Some(v) = env_usize("AETHER_SYNC_MAX_SEND_TAB_INBOX") {
+        config.max_send_tab_inbox = v;
     }
     if let Some(v) = env_usize("AETHER_SYNC_MAX_CONNS_PER_IP") {
         config.max_conns_per_ip = v;

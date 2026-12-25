@@ -1,41 +1,54 @@
 //! Synchronous `sync:*` IPC handlers for status, configuration, disconnect, pairing, and tiers.
 
 use super::super::BrowserEngine;
-use super::byoc::{enrich_sync_status_json, load_sync_tier_config, save_sync_tier_config};
+use super::byoc::{
+    enrich_sync_status_json, load_sync_tier_config, save_sync_tier_config, validate_safe_local_path,
+};
 use super::scheduler::{
-    set_auto_sync_configured_cache, update_auto_sync_cache_from_state, AUTO_SYNC_SCHEDULER,
-    SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
+    bump_burn_generation, set_auto_sync_configured_cache, update_auto_sync_cache_from_state,
+    AUTO_SYNC_SCHEDULER, SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
 };
 use aether_core::byoc_sync::ByocWebDavTransport;
 use aether_core::sync::{
     load_sync_state, save_sync_state, seal_bearer_token_dpapi, secure_wipe_file,
     validate_relay_url_syntax, validate_sync_endpoint_syntax, wipe_sync_state_file,
-    zeroize_sync_string, SyncLocalState, SyncSnapshot,
+    SyncLocalState, SyncSnapshot,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SyncConfigPatch {
-    pub(super) collections: Option<SyncCollectionsPatch>,
-    endpoint_url: Option<Value>,
-    bearer_token: Option<Value>,
-    auto_sync_enabled: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SyncCollectionsPatch {
     pub(super) bookmarks: Option<bool>,
-    settings: Option<bool>,
-    workspaces: Option<bool>,
-    reading_list: Option<bool>,
+    pub(super) settings: Option<bool>,
+    pub(super) workspaces: Option<bool>,
+    pub(super) reading_list: Option<bool>,
     pub(super) history: Option<bool>,
     pub(super) open_tabs: Option<bool>,
     pub(super) vault: Option<bool>,
+}
+
+pub(super) fn parse_collections_patch(val: &Value) -> Result<SyncCollectionsPatch, String> {
+    let cols = val.as_object().ok_or_else(|| {
+        "Invalid SyncConfigPatch payload: collections must be an object".to_string()
+    })?;
+    let opt_bool = |k: &str| -> Result<Option<bool>, String> {
+        match cols.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("collections.{k} must be a boolean")),
+        }
+    };
+    Ok(SyncCollectionsPatch {
+        bookmarks: opt_bool("bookmarks")?,
+        settings: opt_bool("settings")?,
+        workspaces: opt_bool("workspaces")?,
+        reading_list: opt_bool("readingList")?,
+        history: opt_bool("history")?,
+        open_tabs: opt_bool("openTabs")?,
+        vault: opt_bool("vault")?,
+    })
 }
 
 impl BrowserEngine {
@@ -52,16 +65,20 @@ impl BrowserEngine {
                 Ok(enrich_sync_status_json(&self.runtime.data_dir, &status))
             }
             "sync:configure" => (|| -> Result<Value, String> {
-                let patch: SyncConfigPatch = match args.first() {
-                    None | Some(Value::Null) => SyncConfigPatch::default(),
-                    Some(v) => serde_json::from_value(v.clone())
-                        .map_err(|e| format!("Invalid SyncConfigPatch payload: {e}"))?,
+                // Borrow directly from `args` so sensitive fields like `bearerToken` are never cloned.
+                let obj = match args.first() {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(map)) => Some(map),
+                    Some(_) => {
+                        return Err("Invalid SyncConfigPatch payload: expected object".to_string());
+                    }
                 };
 
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut state = load_sync_state(&self.runtime.data_dir);
 
-                if let Some(cols) = patch.collections {
+                if let Some(cols_val) = obj.and_then(|m| m.get("collections")).filter(|v| !v.is_null()) {
+                    let cols = parse_collections_patch(cols_val)?;
                     if let Some(b) = cols.bookmarks {
                         state.collections.bookmarks = b;
                     }
@@ -85,7 +102,7 @@ impl BrowserEngine {
                     }
                 }
 
-                if let Some(ep_val) = patch.endpoint_url {
+                if let Some(ep_val) = obj.and_then(|m| m.get("endpointUrl")) {
                     match ep_val {
                         Value::Null => {
                             state.endpoint_url = None;
@@ -111,16 +128,20 @@ impl BrowserEngine {
                     }
                 }
 
-                if let Some(enabled) = patch.auto_sync_enabled {
+                if let Some(auto_val) = obj.and_then(|m| m.get("autoSyncEnabled")).filter(|v| !v.is_null()) {
+                    let enabled = auto_val
+                        .as_bool()
+                        .ok_or_else(|| "autoSyncEnabled must be a boolean".to_string())?;
                     state.auto_sync_enabled = enabled;
                 }
 
-                if let Some(tok_val) = patch.bearer_token {
+                if let Some(tok_val) = obj.and_then(|m| m.get("bearerToken")) {
                     match tok_val {
                         Value::Null => {
                             state.encrypted_bearer_token = None;
                         }
-                        Value::String(mut raw) => {
+                        Value::String(raw) => {
+                            // Seal directly from borrowed IPC arg without creating an unzeroized clone.
                             let trimmed = raw.trim();
                             if trimmed.is_empty() {
                                 state.encrypted_bearer_token = None;
@@ -128,7 +149,6 @@ impl BrowserEngine {
                                 let sealed = seal_bearer_token_dpapi(trimmed)?;
                                 state.encrypted_bearer_token = Some(sealed);
                             }
-                            zeroize_sync_string(&mut raw);
                         }
                         _ => return Err("bearerToken must be a string or null".to_string()),
                     }
@@ -154,6 +174,8 @@ impl BrowserEngine {
                     .unwrap_or(false);
 
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                bump_burn_generation(&self.runtime.data_dir);
+                super::handlers_deferred::cancel_active_pairing_watcher();
                 let status = if wipe_local {
                     wipe_sync_state_file(&self.runtime.data_dir);
                     secure_wipe_file(&self.runtime.data_dir.join("sync_tier.json"));
@@ -233,7 +255,14 @@ impl BrowserEngine {
             cfg.byoc_provider = byoc_provider;
         }
         if let Some(p) = byoc_path_arg {
-            cfg.byoc_path = if p.is_empty() { None } else { Some(p) };
+            cfg.byoc_path = if p.is_empty() {
+                None
+            } else if p.starts_with("https://") || p.starts_with("http://") {
+                Some(ByocWebDavTransport::validate_url_syntax(&p)?)
+            } else {
+                validate_safe_local_path(&p)?;
+                Some(p)
+            };
         }
         if let Some(allow_loopback) = obj
             .and_then(|o| o.get("relayAllowLoopbackHttp"))

@@ -163,10 +163,12 @@ impl BrowserEngine {
             .map(String::from)
             .or_else(|| {
                 let cfg = load_sync_tier_config(&self.runtime.data_dir);
-                cfg.byoc_path.or_else(|| {
-                    resolve_byoc_provider_hint(cfg.byoc_provider.as_deref())
-                        .map(|p| p.to_string_lossy().into_owned())
-                })
+                cfg.byoc_path
+                    .filter(|p| validate_safe_local_path(p).is_ok())
+                    .or_else(|| {
+                        resolve_byoc_provider_hint(cfg.byoc_provider.as_deref())
+                            .map(|p| p.to_string_lossy().into_owned())
+                    })
             });
         let data_dir = self.runtime.data_dir.clone();
         let proxy = self.proxy.clone();
@@ -229,18 +231,21 @@ impl BrowserEngine {
 
         if let Some(ref ov) = folder_override {
             let is_url = ov.starts_with("https://") || ov.starts_with("http://");
-            if !is_url {
-                if let Err(err) = validate_safe_local_path(ov) {
-                    let status = {
-                        let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                        load_sync_state(&self.runtime.data_dir).to_status(false)
-                    };
-                    return IpcReply::Immediate(
-                        msg.id.clone(),
-                        true,
-                        json!(error_operation_result(status, err)),
-                    );
-                }
+            let check = if is_url {
+                aether_core::byoc_sync::ByocWebDavTransport::validate_url_syntax(ov).map(|_| ())
+            } else {
+                validate_safe_local_path(ov).map(|_| ())
+            };
+            if let Err(err) = check {
+                let status = {
+                    let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    load_sync_state(&self.runtime.data_dir).to_status(false)
+                };
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!(error_operation_result(status, err)),
+                );
             }
         }
 

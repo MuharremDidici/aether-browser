@@ -605,3 +605,67 @@ fn sec35_sec40_webdav_xml_hardening_checkpoint_sanitize_and_conditional_put() {
     assert_eq!(puts.len(), 1);
     assert!(puts[0].contains("if-none-match: *"));
 }
+
+#[test]
+fn webdav_xml_entity_unescape_is_single_pass_and_put_uses_observed_etag() {
+    use super::webdav::extract_webdav_hrefs;
+    let hrefs = extract_webdav_hrefs(
+        "<D:multistatus><D:response><D:href>/dav/a&amp;lt;b&gt;c&quot;d&apos;e&amp;amp;f</D:href></D:response></D:multistatus>",
+    );
+    assert_eq!(hrefs, vec!["/dav/a&lt;b>c\"d'e&amp;f"]);
+
+    // Verify GET capturing ETag causes subsequent PUT to send If-Match instead of If-None-Match.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_put_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen_put_headers);
+    let srv = std::thread::spawn(move || {
+        use std::io::Read;
+        // 1: GET -> 200 w/ ETag, 2..3: MKCOL x2, 4: PUT -> 200
+        for _ in 0..4 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            let mut content_len = 0usize;
+            let mut hdr_dump = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    hdr_dump.push_str(&line);
+                }
+            }
+            if content_len > 0 {
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body);
+            }
+            if req_line.starts_with("GET ") {
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nETag: \"ckpt-v1\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1",
+                );
+            } else {
+                if req_line.starts_with("PUT ") {
+                    seen_bg.lock().unwrap().push(hdr_dump.to_ascii_lowercase());
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nETag: \"ckpt-v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+    let rel = "AetherSyncV2/checkpoints/0000000001000_000001-dev.ckpt.enc";
+    let dav = ByocWebDavTransport::new_for_test(format!("http://{addr}/dav"), ByocWebDavAuth::None);
+    assert_eq!(dav.get_checkpoint_bytes(rel).unwrap(), b"v1");
+    dav.put_checkpoint_bytes(rel, b"v2").unwrap();
+    srv.join().unwrap();
+    let puts = seen_put_headers.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert!(puts[0].contains("if-match: \"ckpt-v1\""));
+    assert!(!puts[0].contains("if-none-match:"));
+}

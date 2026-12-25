@@ -495,6 +495,23 @@ impl StorageManager {
                 if local_prev.shield.enabled {
                     next_settings.shield.enabled = true;
                 }
+                if local_prev.shield.safe_browsing {
+                    next_settings.shield.safe_browsing = true;
+                }
+                if local_prev.shield.smartscreen_enabled {
+                    next_settings.shield.smartscreen_enabled = true;
+                }
+                if local_prev.shield.doh_enabled {
+                    next_settings.shield.doh_enabled = true;
+                }
+                if local_prev.shield.https_only {
+                    next_settings.shield.https_only = true;
+                }
+                if local_prev.shield.block_malware {
+                    next_settings.shield.block_malware = true;
+                }
+                next_settings.shield.custom_whitelist = local_prev.shield.custom_whitelist;
+                next_settings.shield.site_overrides = local_prev.shield.site_overrides;
                 if local_prev.auto_check_updates {
                     next_settings.auto_check_updates = true;
                 }
