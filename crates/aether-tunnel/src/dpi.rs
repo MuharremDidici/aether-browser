@@ -1,3 +1,10 @@
+//! Plaintext TLS `ClientHello` SNI splitting and HTTP request chunking for FastDPI mitigation.
+//!
+//! Note: This module splits outbound plaintext TLS `ClientHello` records around the SNI extension
+//! and fragments plain HTTP request headers. TLS Encrypted Client Hello (ECH, RFC 9849) wire
+//! encryption is not currently performed here (`doh::EchConfigCache` only parses and caches
+//! HTTPS/SVCB `ech` parameters for future ECH connector support).
+
 use std::net::IpAddr;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

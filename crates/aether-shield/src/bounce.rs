@@ -12,6 +12,8 @@ use crate::{is_local_host, matches_domain_set, normalize_hostname, same_registra
 /// Maximum dwell time (ms) on an intermediate hop to qualify as an automated bounce.
 pub const DEFAULT_BOUNCE_WINDOW_MS: u64 = 2_000;
 const MAX_HOPS_PER_TAB: usize = 8;
+const MAX_TRACKED_TABS: usize = 512;
+const MAX_PENDING_PURGE: usize = 2_048;
 
 #[derive(Debug, Clone)]
 struct TabHop {
@@ -24,6 +26,13 @@ struct TabHop {
 #[derive(Debug, Default, Clone)]
 struct TabRedirectState {
     hops: Vec<TabHop>,
+    last_seen_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingPurgeEntry {
+    flagged_ms: u64,
+    seq: u64,
 }
 
 /// Tracks per-tab navigation redirect chains to identify bounce trackers due for
@@ -33,7 +42,8 @@ pub struct BounceTracker {
     bounce_window_ms: u64,
     protected_domains: HashSet<String>,
     tabs: HashMap<String, TabRedirectState>,
-    pending_purge: HashMap<String, u64>,
+    pending_purge: HashMap<String, PendingPurgeEntry>,
+    seq: u64,
 }
 
 impl Default for BounceTracker {
@@ -49,7 +59,55 @@ impl BounceTracker {
             protected_domains: HashSet::new(),
             tabs: HashMap::new(),
             pending_purge: HashMap::new(),
+            seq: 0,
         }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    fn touch_tab_mut(&mut self, tab_id: &str) -> &mut TabRedirectState {
+        let seq = self.next_seq();
+        if !self.tabs.contains_key(tab_id) && self.tabs.len() >= MAX_TRACKED_TABS {
+            if let Some(oldest_key) = self
+                .tabs
+                .iter()
+                .min_by_key(|(_, st)| st.last_seen_seq)
+                .map(|(k, _)| k.clone())
+            {
+                self.tabs.remove(&oldest_key);
+            }
+        }
+        let tab = self.tabs.entry(tab_id.to_string()).or_default();
+        tab.last_seen_seq = seq;
+        tab
+    }
+
+    fn queue_pending_purge(&mut self, origin: String, now_ms: u64) {
+        if self.pending_purge.contains_key(&origin) {
+            return;
+        }
+        let seq = self.next_seq();
+        if self.pending_purge.len() >= MAX_PENDING_PURGE {
+            if let Some(oldest_origin) = self
+                .pending_purge
+                .iter()
+                .min_by_key(|(_, entry)| (entry.flagged_ms, entry.seq))
+                .map(|(k, _)| k.clone())
+            {
+                self.pending_purge.remove(&oldest_origin);
+            }
+        }
+        self.pending_purge
+            .insert(origin, PendingPurgeEntry { flagged_ms: now_ms, seq });
+    }
+
+    /// Clears all tracked per-tab redirect chains and pending purge origins (e.g. panic burn).
+    pub fn clear(&mut self) {
+        self.tabs.clear();
+        self.pending_purge.clear();
     }
 
     pub fn with_protected_origins<I, S>(origins: I) -> Self
@@ -116,66 +174,74 @@ impl BounceTracker {
     /// Records a top-level navigation hop in `tab_id` at `now_ms`.
     ///
     /// When a 3-hop chain `(origin_a -> intermediate_b -> origin_c)` completes with
-    /// `intermediate_b` visited for `< 2000 ms` without a user gesture on `intermediate_b`,
-    /// returns `Some(intermediate_b_origin)` and schedules it for purging.
+    /// `intermediate_b` visited for `< 2000 ms` without an explicit `record_user_gesture`
+    /// on `intermediate_b`, returns `Some(intermediate_b_origin)` and schedules it for purging.
+    ///
+    /// Note: `_has_user_gesture` on the outgoing navigation is intentionally NOT applied
+    /// retroactively to the previous hop so automated redirects cannot suppress bounce detection;
+    /// callers must call `record_user_gesture` on the active hop when the user interacts with it.
     pub fn record_navigation(
         &mut self,
         tab_id: &str,
         url_or_origin: &str,
         now_ms: u64,
-        has_user_gesture: bool,
+        _has_user_gesture: bool,
     ) -> Option<String> {
         let (origin_c, host_c) = canonical_origin_and_host(url_or_origin)?;
-        let tab = self.tabs.entry(tab_id.to_string()).or_default();
+        let bounce_window_ms = self.bounce_window_ms;
+        let flagged_candidate: Option<(String, String)> = {
+            let tab = self.touch_tab_mut(tab_id);
 
-        // If this transition was triggered by a user gesture on the previous page,
-        // mark that previous hop as user-interactive so it isn't flagged as a bounce.
-        if has_user_gesture {
-            if let Some(prev) = tab.hops.last_mut() {
-                prev.had_user_gesture = true;
-            }
-        }
-
-        // Collapse consecutive same-site (same registrable domain) hops so multi-subdomain
-        // bounce chains (e.g. a.tracker.net -> b.tracker.net -> dest.example) preserve
-        // the original entry time and gesture state for `tracker.net`.
-        if let Some(last) = tab.hops.last_mut() {
-            if last.origin == origin_c || same_registrable_domain_fast(&last.host, &host_c) {
-                if has_user_gesture {
-                    last.had_user_gesture = true;
+            // Collapse consecutive same-site (same registrable domain) hops so multi-subdomain
+            // bounce chains (e.g. a.tracker.net -> b.tracker.net -> dest.example) preserve
+            // the original entry time and gesture state for `tracker.net`.
+            if let Some(last) = tab.hops.last() {
+                if last.origin == origin_c || same_registrable_domain_fast(&last.host, &host_c) {
+                    return None;
                 }
-                return None;
             }
-        }
 
-        let mut flagged: Option<String> = None;
-        if tab.hops.len() >= 2 {
-            let hop_a = &tab.hops[tab.hops.len() - 2];
-            let hop_b = &tab.hops[tab.hops.len() - 1];
-            let dwell_ms = now_ms.saturating_sub(hop_b.entered_ms);
+            let candidate = if tab.hops.len() >= 2 {
+                let hop_a = &tab.hops[tab.hops.len() - 2];
+                let hop_b = &tab.hops[tab.hops.len() - 1];
+                let dwell_ms = now_ms.saturating_sub(hop_b.entered_ms);
 
-            if !hop_b.had_user_gesture
-                && dwell_ms < self.bounce_window_ms
-                && is_distinct_bounce_triple(&hop_a.host, &hop_b.host, &host_c)
-                && !is_local_host(&hop_b.host)
-                && !matches_domain_set(&hop_b.host, &self.protected_domains)
-            {
-                self.pending_purge
-                    .entry(hop_b.origin.clone())
-                    .or_insert(now_ms);
-                flagged = Some(hop_b.origin.clone());
+                if !hop_b.had_user_gesture
+                    && dwell_ms < bounce_window_ms
+                    && is_distinct_bounce_triple(&hop_a.host, &hop_b.host, &host_c)
+                    && !is_local_host(&hop_b.host)
+                {
+                    Some((hop_b.origin.clone(), hop_b.host.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            tab.hops.push(TabHop {
+                origin: origin_c,
+                host: host_c,
+                entered_ms: now_ms,
+                had_user_gesture: false,
+            });
+            if tab.hops.len() > MAX_HOPS_PER_TAB {
+                let excess = tab.hops.len() - MAX_HOPS_PER_TAB;
+                tab.hops.drain(..excess);
             }
-        }
+            candidate
+        };
 
-        tab.hops.push(TabHop {
-            origin: origin_c,
-            host: host_c,
-            entered_ms: now_ms,
-            had_user_gesture: false,
+        let flagged = flagged_candidate.and_then(|(orig, host)| {
+            if matches_domain_set(&host, &self.protected_domains) {
+                None
+            } else {
+                Some(orig)
+            }
         });
-        if tab.hops.len() > MAX_HOPS_PER_TAB {
-            let excess = tab.hops.len() - MAX_HOPS_PER_TAB;
-            tab.hops.drain(..excess);
+
+        if let Some(ref orig) = flagged {
+            self.queue_pending_purge(orig.clone(), now_ms);
         }
 
         flagged
@@ -205,16 +271,18 @@ impl BounceTracker {
             return false;
         };
 
-        let tab = self.tabs.entry(tab_id.to_string()).or_default();
-        tab.hops.push(TabHop {
-            origin: orig_c,
-            host: host_c.clone(),
-            entered_ms: now_ms,
-            had_user_gesture: false,
-        });
-        if tab.hops.len() > MAX_HOPS_PER_TAB {
-            let excess = tab.hops.len() - MAX_HOPS_PER_TAB;
-            tab.hops.drain(..excess);
+        {
+            let tab = self.touch_tab_mut(tab_id);
+            tab.hops.push(TabHop {
+                origin: orig_c,
+                host: host_c.clone(),
+                entered_ms: now_ms,
+                had_user_gesture: false,
+            });
+            if tab.hops.len() > MAX_HOPS_PER_TAB {
+                let excess = tab.hops.len() - MAX_HOPS_PER_TAB;
+                tab.hops.drain(..excess);
+            }
         }
 
         if has_user_gesture || elapsed_ms >= self.bounce_window_ms {
@@ -227,7 +295,7 @@ impl BounceTracker {
             return false;
         }
 
-        self.pending_purge.entry(orig_b).or_insert(now_ms);
+        self.queue_pending_purge(orig_b, now_ms);
         true
     }
 
@@ -244,8 +312,8 @@ impl BounceTracker {
         let mut ready: Vec<String> = self
             .pending_purge
             .iter()
-            .filter_map(|(origin, &flagged_ms)| {
-                if now_ms.saturating_sub(flagged_ms) >= min_age_ms {
+            .filter_map(|(origin, entry)| {
+                if now_ms.saturating_sub(entry.flagged_ms) >= min_age_ms {
                     Some(origin.clone())
                 } else {
                     None
@@ -277,35 +345,29 @@ fn is_distinct_bounce_triple(host_a: &str, host_b: &str, host_c: &str) -> bool {
 
 fn canonical_origin_and_host(input: &str) -> Option<(String, String)> {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || !trimmed.contains("://")
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return None;
     }
-    if trimmed.contains("://") {
-        let parsed = url::Url::parse(trimmed).ok()?;
-        let scheme = parsed.scheme().to_ascii_lowercase();
-        if scheme != "http" && scheme != "https" {
-            return None;
-        }
-        let host = parsed
-            .host_str()?
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        if host.is_empty() {
-            return None;
-        }
-        let origin = match parsed.port() {
-            Some(port) => format!("{scheme}://{host}:{port}"),
-            None => format!("{scheme}://{host}"),
-        };
-        Some((origin, host))
-    } else {
-        let host = normalize_hostname(trimmed);
-        if host.is_empty() {
-            None
-        } else {
-            Some((host.clone(), host))
-        }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
     }
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let origin = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+    Some((origin, host))
 }
 
 #[cfg(test)]
@@ -418,5 +480,50 @@ mod tests {
         bt.record_navigation("tab-sub", "https://b.tracker.net/2", 1_100, false);
         let flagged = bt.record_navigation("tab-sub", "https://dest.example/", 1_200, false);
         assert_eq!(flagged.as_deref(), Some("https://a.tracker.net"));
+    }
+
+    #[test]
+    fn bounce_tracker_caps_maps_rejects_bare_hosts_and_blocks_retroactive_gesture() {
+        let mut bt = BounceTracker::new();
+
+        // Bare hostnames (missing http(s)://) must be rejected so purgeable origins are always canonical.
+        assert!(bt.record_navigation("tab-bare", "tracker.example", 1_000, false).is_none());
+        assert!(!bt.record_redirect_chain(
+            "tab-bare",
+            "news.example",
+            "tracker.example",
+            "shop.example",
+            100,
+            false,
+            1_200,
+        ));
+        assert_eq!(bt.pending_purge_count(), 0);
+
+        // Outgoing navigation gesture flag must NOT retroactively suppress flagging the previous hop.
+        bt.record_navigation("tab-retro", "https://news.example/", 1_000, true);
+        bt.record_navigation("tab-retro", "https://bounce.example/r", 1_050, false);
+        let flagged = bt.record_navigation("tab-retro", "https://dest.example/", 1_200, true);
+        assert_eq!(flagged.as_deref(), Some("https://bounce.example"));
+
+        // pending_purge and tabs are strictly bounded.
+        for i in 0..(MAX_PENDING_PURGE + 100) {
+            let tab = format!("tab-cap-{i}");
+            let mid = format!("https://mid-{i}.example/");
+            assert!(bt.record_redirect_chain(
+                &tab,
+                "https://src.example/",
+                &mid,
+                "https://dst.example/",
+                100,
+                false,
+                10_000 + i as u64,
+            ));
+        }
+        assert!(bt.pending_purge_count() <= MAX_PENDING_PURGE);
+        assert!(bt.tabs.len() <= MAX_TRACKED_TABS);
+
+        bt.clear();
+        assert_eq!(bt.pending_purge_count(), 0);
+        assert!(bt.tabs.is_empty());
     }
 }

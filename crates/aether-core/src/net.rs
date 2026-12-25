@@ -620,8 +620,15 @@ pub fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || v6.is_unique_local()
         // Deprecated site-local fec0::/10
         || (segs[0] & 0xffc0) == 0xfec0
-        // Documentation 2001:db8::/32
+        // Local-use NAT64 64:ff9b:1::/48 (RFC 8215)
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001)
+        // Benchmarking 2001:2::/48 (RFC 5180)
+        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000)
+        // ORCHID 2001:10::/28 (RFC 4843) & ORCHIDv2 2001:20::/28 (RFC 7343)
+        || (segs[0] == 0x2001 && matches!(segs[1] & 0xfff0, 0x0010 | 0x0020))
+        // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
         || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000)
         // Teredo tunneling 2001:0000::/32 (RFC 4380)
         || (segs[0] == 0x2001 && segs[1] == 0x0000)
         // Discard-only 100::/64 (RFC 6666)
@@ -718,7 +725,18 @@ mod tests {
         assert!(is_blocked_ip("fc00::1".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:127.0.0.1".parse().unwrap()));
         assert!(is_blocked_ip("64:ff9b::10.0.0.1".parse().unwrap()));
+        // RFC 8215 local-use NAT64, RFC 5180 benchmarking, ORCHID/ORCHIDv2, RFC 9637 doc
+        assert!(is_blocked_ip("64:ff9b:1::1".parse().unwrap()));
+        assert!(is_blocked_ip("2001:2::1".parse().unwrap()));
+        assert!(is_blocked_ip("2001:10::1".parse().unwrap()));
+        assert!(is_blocked_ip("2001:20::1".parse().unwrap()));
+        assert!(is_blocked_ip("3fff::1".parse().unwrap()));
+        assert!(is_ssrf_blocked_ip("64:ff9b::1.1.1.1".parse().unwrap()));
+        assert!(is_ssrf_blocked_ip("64:ff9b:1::1.1.1.1".parse().unwrap()));
+        assert!(is_ssrf_blocked_ip("2002:0101:0101::1".parse().unwrap()));
+        assert!(is_ssrf_blocked_ip("::ffff:0:1.1.1.1".parse().unwrap()));
         assert!(!is_blocked_ip("1.1.1.1".parse().unwrap()));
         assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!is_ssrf_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
     }
 }

@@ -505,3 +505,40 @@ fn cname_chain_cache_records_extracts_from_wire_and_bounds_entries() {
         .lookup_cname_chain("metrics.publisher.com")
         .is_none());
 }
+
+#[test]
+fn doh_wire_rejects_tc_truncation_excessive_ancount_and_forward_pointers() {
+    // 1. TC=1 truncated DNS response must be rejected
+    let mut tc_pkt = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x1234).unwrap();
+    tc_pkt[2] = 0x83; // QR=1, TC=1, RD=1
+    tc_pkt[3] = 0x80;
+    assert!(decode_dns_response_doh_with_cnames(&tc_pkt, 0x1234, "example.com").is_err());
+
+    // 2. Crafted huge ANCOUNT on tiny packet must fail without large allocation
+    let mut huge_an = vec![0u8; 12];
+    huge_an[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+    huge_an[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+    huge_an[6..8].copy_from_slice(&u16::MAX.to_be_bytes());
+    assert!(decode_dns_response_doh_with_cnames(&huge_an, 0x1234, "example.com").is_err());
+
+    // 3. Forward compression pointer (ptr >= pos) must be rejected
+    let mut fwd_ptr = vec![
+        0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x14, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0x03, b'c', b'o', b'm', 0x00,
+    ];
+    assert!(decode_dns_response(&fwd_ptr, Some(0x1234)).is_err());
+
+    // 4. Self-referencing compression pointer (ptr == pos) must be rejected
+    fwd_ptr[12] = 0xC0;
+    fwd_ptr[13] = 0x0C;
+    assert!(decode_dns_response(&fwd_ptr, Some(0x1234)).is_err());
+
+    // 5. HTTP chunk size rejects leading '+' and non-hex chars
+    assert!(super::http::decode_chunked_body(b"+4\r\ntest\r\n0\r\n\r\n").is_err());
+    assert!(super::http::decode_chunked_body(b"4\r\ntest\r\n0\r\n\r\n").is_ok());
+
+    // 6. DoH tx_id uses CSPRNG rather than strictly incrementing 1, 2, 3...
+    let resolver = DohResolver::new("cloudflare", "");
+    let ids: Vec<u16> = (0..8).map(|_| resolver.next_random_tx_id()).collect();
+    assert_ne!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+}

@@ -3,8 +3,8 @@
 use super::burns::{
     complete_pending_origin_burn, consume_partition_wipe, enqueue_pending_origin_burns,
     load_pending_origin_burns, partition_profile_dir, pending_origin_burns_for_partition,
-    queue_partition_wipe, safely_remove_unmounted_partition_files, PendingOriginBurn,
-    PendingPartitionWipe,
+    queue_partition_wipe, safely_remove_unmounted_partition_files, sanitize_partition_dir,
+    PendingOriginBurn, PendingPartitionWipe,
 };
 use super::domain::{
     collect_origins_to_burn_for_tabs, is_url_forgetful, select_burn_webview_tab_id,
@@ -288,13 +288,31 @@ fn pending_partition_wipe_queues_merges_and_consumes_cleanly() {
 }
 
 #[test]
-fn safely_remove_unmounted_partition_files_clears_cache_and_storage_dirs() {
+fn safely_remove_unmounted_partition_files_clears_expanded_chromium_artifacts() {
     let root = std::env::temp_dir().join(format!("aether-wipe-test-{}", Uuid::new_v4()));
     let prof = partition_profile_dir(&root, "persist:ws-work");
-    let cache_dir = prof.join("EBWebView").join("Default").join("Cache");
-    let ls_dir = prof.join("EBWebView").join("Default").join("Local Storage");
-    let cookies_file = prof.join("EBWebView").join("Default").join("Cookies");
-    let prefs_file = prof.join("EBWebView").join("Default").join("Preferences");
+    let default = prof.join("EBWebView").join("Default");
+    let cache_dir = default.join("Cache");
+    let ls_dir = default.join("Local Storage");
+    let cookies_file = default.join("Cookies");
+    let prefs_file = default.join("Preferences");
+
+    let extra_dirs = [
+        "WebStorage",
+        "File System",
+        "Databases",
+        "blob_storage",
+        "Sessions",
+        "AutofillStrikeDatabase",
+    ];
+    let extra_files = [
+        "SharedStorage",
+        "DIPS",
+        "Trust Tokens",
+        "Login Data",
+        "Top Sites",
+        "TransportSecurity",
+    ];
 
     std::fs::create_dir_all(&cache_dir).unwrap();
     std::fs::create_dir_all(&ls_dir).unwrap();
@@ -302,14 +320,45 @@ fn safely_remove_unmounted_partition_files_clears_cache_and_storage_dirs() {
     std::fs::write(ls_dir.join("000003.log"), b"storage").unwrap();
     std::fs::write(&cookies_file, b"sqlite").unwrap();
     std::fs::write(&prefs_file, b"{}").unwrap();
+    for d in &extra_dirs {
+        let p = default.join(d);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("item"), b"x").unwrap();
+    }
+    for f in &extra_files {
+        std::fs::write(default.join(f), b"x").unwrap();
+    }
+
+    let unrelated_marker = default.join("AetherKeepMarker");
+    std::fs::write(&unrelated_marker, b"keep").unwrap();
 
     safely_remove_unmounted_partition_files(&prof);
 
     assert!(!cache_dir.exists());
     assert!(!ls_dir.exists());
     assert!(!cookies_file.exists());
-    // Unrelated profile metadata file remains intact
-    assert!(prefs_file.exists());
+    assert!(!prefs_file.exists());
+    for d in &extra_dirs {
+        assert!(!default.join(d).exists(), "expected {d} to be removed");
+    }
+    for f in &extra_files {
+        assert!(!default.join(f).exists(), "expected {f} to be removed");
+    }
+    assert!(unrelated_marker.exists());
+
+    // Collision-free partition directory encoding distinguishes ':', '/', '_', and '~'.
+    let a = sanitize_partition_dir("persist:a/b");
+    let b = sanitize_partition_dir("persist_a_b");
+    let c = sanitize_partition_dir("persist:a_b");
+    let d = sanitize_partition_dir("persist:hrome");
+    assert_ne!(a, b);
+    assert_ne!(a, c);
+    assert_ne!(b, c);
+    assert_ne!(d, "persist_chrome");
+    assert_eq!(
+        partition_profile_dir(&root, "persist:chrome"),
+        root.join("Profiles").join("persist_chrome")
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

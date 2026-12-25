@@ -35,7 +35,8 @@ pub use crate::config::{
     TunnelTestResult,
 };
 pub use crate::lanes::{
-    WebRtcIpPolicy, WorkspaceLaneRouter, WorkspaceRouteMode, WorkspaceRoutePolicy,
+    validate_supported_route_mode, WebRtcIpPolicy, WorkspaceLaneRouter, WorkspaceRouteMode,
+    WorkspaceRoutePolicy, WIREGUARD_UNIMPLEMENTED_ERR,
 };
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
 pub use crate::security::is_onion_supported;

@@ -162,28 +162,37 @@ pub fn consume_partition_wipe(
     pending.remove(partition).filter(|w| !w.is_empty())
 }
 
+/// Encodes a partition key into a collision-free, Windows-safe directory name.
+/// Escapes `_`, `:`, `/`, and non-`[A-Za-z0-9-]` bytes using `~` prefixes so distinct
+/// partitions (e.g. `persist:a/b` vs `persist_a_b` vs `persist:a_b`) never collide and
+/// outputs never clash with the reserved `persist_chrome` directory name.
 pub fn sanitize_partition_dir(partition: &str) -> String {
-    let cleaned: String = partition
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "persist_personal".into()
-    } else {
-        cleaned
+    if partition.is_empty() {
+        return "persist_personal".into();
     }
+    let mut out = String::with_capacity(partition.len() + 8);
+    for b in partition.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => out.push(b as char),
+            b'_' => out.push_str("~u"),
+            b':' => out.push_str("~c"),
+            b'/' => out.push_str("~s"),
+            b'~' => out.push_str("~~"),
+            other => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "~x{other:02x}");
+            }
+        }
+    }
+    out
 }
 
 /// Resolves the on-disk WebView2 UserDataFolder for a workspace partition.
 pub fn partition_profile_dir(data_dir: &Path, partition: &str) -> PathBuf {
     if partition == "persist:personal" || partition == "persist:ws-default" {
         data_dir.join("WebView2Profile")
+    } else if partition == "persist:chrome" {
+        data_dir.join("Profiles").join("persist_chrome")
     } else {
         data_dir
             .join("Profiles")
@@ -191,8 +200,21 @@ pub fn partition_profile_dir(data_dir: &Path, partition: &str) -> PathBuf {
     }
 }
 
-/// Best-effort removal of non-locked WebView2 cache and site storage entries inside an
-/// unmounted partition directory during a full wipe or panic burn.
+fn remove_entry_if_exists(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        let _ = std::fs::remove_file(path);
+    } else if meta.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Best-effort removal of non-locked WebView2 cache, session, credential, and site storage
+/// entries inside an unmounted partition directory during a full wipe or panic burn.
 pub fn safely_remove_unmounted_partition_files(profile_dir: &Path) {
     if !profile_dir.exists() {
         return;
@@ -200,7 +222,7 @@ pub fn safely_remove_unmounted_partition_files(profile_dir: &Path) {
 
     let eb_root = profile_dir.join("EBWebView");
     let default_profile = eb_root.join("Default");
-    let target_dirs = [
+    let targets = [
         default_profile.join("Cache"),
         default_profile.join("Code Cache"),
         default_profile.join("GPUCache"),
@@ -212,17 +234,31 @@ pub fn safely_remove_unmounted_partition_files(profile_dir: &Path) {
         default_profile.join("Storage"),
         default_profile.join("Network"),
         default_profile.join("Shared Dictionary"),
-        eb_root.join("GrShaderCache"),
-        eb_root.join("ShaderCache"),
-        eb_root.join("GraphiteDawnCache"),
-    ];
-    for dir in &target_dirs {
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-
-    let target_files = [
+        default_profile.join("WebStorage"),
+        default_profile.join("SharedStorage"),
+        default_profile.join("SharedStorage-wal"),
+        default_profile.join("SharedStorage-shm"),
+        default_profile.join("DIPS"),
+        default_profile.join("DIPS-journal"),
+        default_profile.join("DIPS-wal"),
+        default_profile.join("DIPS-shm"),
+        default_profile.join("Trust Tokens"),
+        default_profile.join("Trust Tokens-journal"),
+        default_profile.join("File System"),
+        default_profile.join("Databases"),
+        default_profile.join("blob_storage"),
+        default_profile.join("Sessions"),
+        default_profile.join("Login Data"),
+        default_profile.join("Login Data-journal"),
+        default_profile.join("Login Data For Account"),
+        default_profile.join("Login Data For Account-journal"),
+        default_profile.join("Top Sites"),
+        default_profile.join("Top Sites-journal"),
+        default_profile.join("Preferences"),
+        default_profile.join("Secure Preferences"),
+        default_profile.join("AutofillStrikeDatabase"),
+        default_profile.join("AutofillStrikeDatabase-journal"),
+        default_profile.join("TransportSecurity"),
         default_profile.join("Cookies"),
         default_profile.join("Cookies-journal"),
         default_profile.join("History"),
@@ -230,10 +266,11 @@ pub fn safely_remove_unmounted_partition_files(profile_dir: &Path) {
         default_profile.join("Visited Links"),
         default_profile.join("Web Data"),
         default_profile.join("Web Data-journal"),
+        eb_root.join("GrShaderCache"),
+        eb_root.join("ShaderCache"),
+        eb_root.join("GraphiteDawnCache"),
     ];
-    for file in &target_files {
-        if file.exists() {
-            let _ = std::fs::remove_file(file);
-        }
+    for path in &targets {
+        remove_entry_if_exists(path);
     }
 }

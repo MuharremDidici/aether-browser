@@ -61,6 +61,32 @@ fn extract_host_fast_cow<'a>(raw_url: &'a str) -> Option<Cow<'a, str>> {
     extract_host_and_dot_fast_cow(raw_url).map(|(host, _)| host)
 }
 
+/// Returns `true` when an ASCII URL authority is safe for zero-`Url::parse` host slicing.
+/// Rejects userinfo (`@`), IPv6 brackets (`[`), backslashes (`\`), percent-encoding (`%`),
+/// ASCII control bytes/whitespace, extra colons, and empty or non-ASCII-digit ports so the
+/// caller always falls back to `url::Url::parse` with `is_preparsed_safe = false`.
+#[inline]
+fn is_safe_ascii_authority(authority: &str) -> bool {
+    if authority.is_empty() || authority.starts_with('[') {
+        return false;
+    }
+    if authority.bytes().any(|b| {
+        b < 0x20 || b == 0x7f || b.is_ascii_whitespace() || matches!(b, b'@' | b'\\' | b'%')
+    }) {
+        return false;
+    }
+    if let Some((host_part, port_part)) = authority.split_once(':') {
+        if host_part.is_empty()
+            || port_part.is_empty()
+            || port_part.contains(':')
+            || !port_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    true
+}
+
 #[inline]
 fn extract_host_and_dot_fast_cow<'a>(raw_url: &'a str) -> Option<(Cow<'a, str>, bool)> {
     let trimmed = raw_url.trim();
@@ -76,11 +102,7 @@ fn extract_host_and_dot_fast_cow<'a>(raw_url: &'a str) -> Option<(Cow<'a, str>, 
         .position(|&b| matches!(b, b'/' | b'?' | b'#'))
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..auth_end];
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.starts_with('[')
-        || authority.bytes().any(|b| b.is_ascii_whitespace())
-    {
+    if !is_safe_ascii_authority(authority) {
         return None;
     }
     let raw_host = match authority.find(':') {
@@ -156,11 +178,7 @@ pub(crate) fn parse_request_target_fast<'a>(
             .position(|&b| matches!(b, b'/' | b'?' | b'#'))
             .unwrap_or(rest.len());
         let authority = &rest[..auth_end];
-        if !authority.is_empty()
-            && !authority.contains('@')
-            && !authority.starts_with('[')
-            && !authority.bytes().any(|b| b.is_ascii_whitespace())
-        {
+        if is_safe_ascii_authority(authority) {
             let raw_host = match authority.find(':') {
                 Some(idx) => &authority[..idx],
                 None => authority,
@@ -320,11 +338,7 @@ pub(crate) fn parse_url_parts<'a>(raw_url: &'a str) -> Option<ParsedUrlParts<'a>
         if !scheme.is_empty() {
             let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             let authority = &rest[..auth_end];
-            if !authority.is_empty()
-                && !authority.contains('@')
-                && !authority.starts_with('[')
-                && !authority.bytes().any(|b| b.is_ascii_whitespace())
-            {
+            if is_safe_ascii_authority(authority) {
                 let host = authority
                     .split(':')
                     .next()
@@ -463,4 +477,35 @@ pub(crate) fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool 
         }
     }
     false
+}
+
+#[cfg(test)]
+mod sec08_tests {
+    use super::*;
+
+    #[test]
+    fn fast_url_parsers_reject_backslash_percent_control_and_bad_port_authorities() {
+        for bad in [
+            "https://evil.example\\payload.js",
+            "https://evil%2eexample/a.js",
+            "https://evil.example\x07/a.js",
+            "https://evil.example:abc/a.js",
+            "https://evil.example:/a.js",
+            "https://evil.example:443:80/a.js",
+        ] {
+            assert!(
+                extract_host_and_dot_fast_cow(bad).is_none(),
+                "extract_host_and_dot_fast_cow must fall back on {bad:?}"
+            );
+            if let Some(parsed) = parse_request_target_fast(bad) {
+                assert!(
+                    !parsed.is_preparsed_safe,
+                    "parse_request_target_fast must never mark {bad:?} is_preparsed_safe"
+                );
+            }
+        }
+        let ok = parse_request_target_fast("https://cdn.example.com:8443/script.js").unwrap();
+        assert!(ok.is_preparsed_safe);
+        assert_eq!(ok.host.as_ref(), "cdn.example.com");
+    }
 }

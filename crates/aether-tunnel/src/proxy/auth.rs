@@ -153,6 +153,9 @@ impl ProxySharedState {
                     || now.saturating_duration_since(v.window_started) < AUTH_FAILURE_WINDOW
             });
             if guard.len() >= AUTH_MAX_TRACKED_SOURCES {
+                // Acceptable only because the switchboard proxy binds strictly to loopback
+                // (127.0.0.1). If ever exposed beyond loopback, replace with LRU/oldest
+                // non-locked eviction instead of clearing all tracked sources.
                 guard.clear();
             }
         }

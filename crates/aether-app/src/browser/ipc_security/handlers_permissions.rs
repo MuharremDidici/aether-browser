@@ -2,8 +2,8 @@
 
 use super::super::{arg_str, BrowserEngine};
 use super::helpers::{
-    apply_permission_prompt_response, build_security_audit_payload, save_site_permission_in_stores,
-    toggle_forgetful_domain_and_persist,
+    apply_permission_prompt_response, build_security_audit_payload,
+    save_site_permission_in_stores_checked, toggle_forgetful_domain_and_persist,
 };
 use crate::webview2_hooks;
 use aether_core::models::SitePermissionRecord;
@@ -62,14 +62,14 @@ impl BrowserEngine {
                 let permission = arg_str(args, 1);
                 let decision = arg_str(args, 2);
                 let mut storage = self.storage_lock();
-                save_site_permission_in_stores(
+                save_site_permission_in_stores_checked(
                     &mut storage,
                     &self.security.permissions_map,
                     &origin,
                     &permission,
                     &decision,
-                );
-                Ok(Value::Null)
+                )
+                .map(|()| Value::Null)
             }
             "security:respond-permission-prompt" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));

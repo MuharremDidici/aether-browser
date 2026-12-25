@@ -6,7 +6,7 @@ use aether_core::models::ShieldConfig;
 
 use super::compile::{compile_categorized_engines, custom_blocklist_fingerprint, ExceptionBuckets};
 use super::format::{
-    compute_snapshot_trailer, map_or_read_snapshot, SnapshotBacking, MMAP_MIN_BYTES,
+    compute_snapshot_trailer, map_or_read_snapshot, SnapshotBacking, MAX_SNAPSHOT_BYTES,
     SNAPSHOT_MAGIC, SNAPSHOT_TRAILER_LEN,
 };
 use crate::scriptlets;
@@ -524,26 +524,22 @@ fn shield_releases_raw_filter_lists_after_compile_and_deduplicates_exceptions() 
 }
 
 #[test]
-fn mmap_snapshot_load_and_small_file_fallback_work_cleanly() {
+fn bounded_snapshot_load_and_small_file_rejection_work_cleanly() {
     let dir = std::env::temp_dir().join(format!(
-        "aether-shield-mmap-{}",
+        "aether-shield-bounded-{}",
         aether_core::models::now_millis()
     ));
     std::fs::create_dir_all(&dir).unwrap();
 
-    // Real compiled engine snapshot exceeds MMAP_MIN_BYTES and loads via memmap2::Mmap
     let source = ShieldEngine::new(ShieldConfig::default());
     let snap_path = dir.join("full_snapshot.bin");
     source.save_snapshot_to_disk(&snap_path).unwrap();
     let file_len = std::fs::metadata(&snap_path).unwrap().len();
-    assert!(
-        file_len >= MMAP_MIN_BYTES,
-        "expected compiled snapshot >= {MMAP_MIN_BYTES} bytes, got {file_len}"
-    );
+    assert!(file_len < MAX_SNAPSHOT_BYTES);
     let backing = map_or_read_snapshot(&snap_path).unwrap();
     assert!(
-        matches!(backing, SnapshotBacking::Mmap(_)),
-        "expected non-empty snapshot >= 4KiB to use Mmap"
+        matches!(backing, SnapshotBacking::Owned(_)),
+        "expected snapshot loader to use bounded owned read (no unsafe mmap)"
     );
     drop(backing);
 
@@ -561,7 +557,6 @@ fn mmap_snapshot_load_and_small_file_fallback_work_cleanly() {
             .blocked
     );
 
-    // Small corrupt/test buffer (< MMAP_MIN_BYTES) falls back cleanly to std::fs::read
     let small_path = dir.join("small_corrupt.bin");
     std::fs::write(&small_path, b"AETHSH05tiny").unwrap();
     let small_backing = map_or_read_snapshot(&small_path).unwrap();
@@ -569,4 +564,59 @@ fn mmap_snapshot_load_and_small_file_fallback_work_cleanly() {
     assert!(restored.load_snapshot_from_disk(&small_path).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn untrusted_custom_lists_strip_badfilter_and_cosmetic_exceptions() {
+    let cfg = ShieldConfig {
+        custom_blocklist: vec![
+            "||pagead2.googlesyndication.com^$badfilter".to_string(),
+            "news.example#@#.ad-banner".to_string(),
+            "news.example#@$#body { display: none; }".to_string(),
+            "news.example#@?#div:has(span)".to_string(),
+            "@@||doubleclick.net^".to_string(),
+            "||evil-custom-tracker.example^".to_string(),
+        ],
+        ..Default::default()
+    };
+    let custom_list = crate::updater::CategorizedRuleList {
+        id: "custom-untrusted".to_string(),
+        category: crate::updater::FilterCategory::Ad,
+        content: [
+            "||pagead2.googlesyndication.com/pagead/js/adsbygoogle.js$badfilter",
+            "news.example#@#.ad-banner",
+            "news.example#@$#.ad-banner { color: red }",
+            "news.example#@?#.ad-banner:has(a)",
+            "@@||pagead2.googlesyndication.com^",
+            "||blocked-by-custom-list.example^",
+        ]
+        .join("\n"),
+        is_trusted: false,
+    };
+    let compiled = super::compile_categorized_engines(&cfg, &[custom_list]);
+    let req = adblock::request::Request::new(
+        "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+        "https://news.example/",
+        "script",
+        "GET",
+    )
+    .unwrap();
+    assert!(
+        compiled.content_engine.check_network_request(&req).should_block(),
+        "untrusted $badfilter / @@ must not disable bundled EasyList rules"
+    );
+    let custom_req = adblock::request::Request::new(
+        "https://blocked-by-custom-list.example/ad.js",
+        "https://news.example/",
+        "script",
+        "GET",
+    )
+    .unwrap();
+    assert!(
+        compiled
+            .content_engine
+            .check_network_request(&custom_req)
+            .should_block(),
+        "legitimate blocking rules in custom lists must remain active"
+    );
 }

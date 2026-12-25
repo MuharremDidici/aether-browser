@@ -1,5 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+const MAX_DNS_ANSWERS: usize = 256;
 
 use crate::security::is_valid_hostname;
 
@@ -363,6 +365,11 @@ fn parse_dns_answers(
     if (flags & 0x8000) == 0 {
         return Err(DohError::WireFormat("DNS packet is not a response".into()));
     }
+    if (flags & 0x0200) != 0 {
+        return Err(DohError::WireFormat(
+            "DNS response is truncated (TC=1)".into(),
+        ));
+    }
 
     let rcode = (flags & 0x000F) as u8;
     if rcode == 3 {
@@ -411,7 +418,13 @@ fn parse_dns_answers(
         }
     }
 
-    let mut answers = Vec::with_capacity(ancount);
+    if ancount > MAX_DNS_ANSWERS {
+        return Err(DohError::WireFormat(
+            "DNS answer count exceeds safety limit".into(),
+        ));
+    }
+    let capped_capacity = (packet.len() / 12).min(MAX_DNS_ANSWERS);
+    let mut answers = Vec::with_capacity(ancount.min(capped_capacity));
     for _ in 0..ancount {
         let (owner, next_pos) = read_dns_name(packet, pos)?;
         pos = next_pos;
@@ -458,18 +471,25 @@ fn parse_dns_answers(
         });
     }
 
-    // Follow valid CNAME chains rooted at the queried domain (handles out-of-order CNAMEs).
-    for _ in 0..answers.len() {
-        let mut grew = false;
-        for ans in &answers {
-            if let Some(ref target) = ans.cname_target {
-                if allowed_names.contains(&ans.owner) && allowed_names.insert(target.clone()) {
-                    grew = true;
+    // Build O(N) CNAME adjacency map and follow chains via BFS/lookup (handles out-of-order CNAMEs).
+    let mut cname_edges: HashMap<&str, Vec<&str>> = HashMap::new();
+    for ans in &answers {
+        if let Some(ref target) = ans.cname_target {
+            cname_edges
+                .entry(ans.owner.as_str())
+                .or_default()
+                .push(target.as_str());
+        }
+    }
+
+    let mut queue: VecDeque<String> = allowed_names.iter().cloned().collect();
+    while let Some(current) = queue.pop_front() {
+        if let Some(targets) = cname_edges.get(current.as_str()) {
+            for &target in targets {
+                if allowed_names.insert(target.to_string()) {
+                    queue.push_back(target.to_string());
                 }
             }
-        }
-        if !grew {
-            break;
         }
     }
 
@@ -477,18 +497,17 @@ fn parse_dns_answers(
     if let Some(mut cursor) = root_name {
         let mut visited = HashSet::new();
         visited.insert(cursor.clone());
-        while let Some(next_target) = answers.iter().find_map(|ans| {
-            if ans.owner == cursor {
-                ans.cname_target.clone()
-            } else {
-                None
-            }
-        }) {
-            if !visited.insert(next_target.clone()) {
+        while let Some(next_target) = cname_edges
+            .get(cursor.as_str())
+            .and_then(|targets| targets.first())
+            .copied()
+        {
+            let next_owned = next_target.to_string();
+            if !visited.insert(next_owned.clone()) {
                 break;
             }
-            cname_chain.push(next_target.clone());
-            cursor = next_target;
+            cname_chain.push(next_owned.clone());
+            cursor = next_owned;
         }
     }
 
@@ -553,6 +572,7 @@ fn decode_dns_response_for_host_with_cnames(
 fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohError> {
     let mut labels: Vec<String> = Vec::new();
     let mut end_pos: Option<usize> = None;
+    let mut visited_ptrs: HashSet<usize> = HashSet::new();
     let mut jumps = 0u8;
 
     loop {
@@ -567,10 +587,13 @@ fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohEr
                 ));
             }
             let ptr = (((len & 0x3F) as usize) << 8) | (packet[pos + 1] as usize);
-            if ptr >= packet.len() {
+            if ptr >= pos || ptr >= packet.len() {
                 return Err(DohError::WireFormat(
-                    "DNS compression pointer out of bounds".into(),
+                    "DNS compression pointer must point backward within packet".into(),
                 ));
+            }
+            if !visited_ptrs.insert(ptr) {
+                return Err(DohError::WireFormat("DNS compression pointer loop".into()));
             }
             if end_pos.is_none() {
                 end_pos = Some(pos + 2);

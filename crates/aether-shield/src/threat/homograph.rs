@@ -87,14 +87,13 @@ pub(super) fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<St
         return None;
     }
 
-    // Check pure-Cyrillic / pure-Greek / confusable-Latin whole-label and hyphen-split
-    // token spoofing against protected brands
+    // Check non-ASCII labels via UTS #39 confusable skeleton against protected brands & SLDs
     for label in &decoded_labels {
         if label.is_ascii() {
             continue;
         }
-        let skeleton = confusable_skeleton(label);
-        if PROTECTED_BRANDS.iter().any(|&brand| skeleton == brand) {
+        let skeleton = uts39_skeleton(label);
+        if is_protected_brand_token(&skeleton) {
             return Some(format!(
                 "IDN homograph spoofing detected: '{label}' mimics protected brand '{skeleton}'"
             ));
@@ -104,11 +103,8 @@ pub(super) fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<St
                 if token.is_ascii() || token.is_empty() {
                     continue;
                 }
-                let token_skeleton = confusable_skeleton(token);
-                if PROTECTED_BRANDS
-                    .iter()
-                    .any(|&brand| token_skeleton == brand)
-                {
+                let token_skeleton = uts39_skeleton(token);
+                if is_protected_brand_token(&token_skeleton) {
                     return Some(format!(
                         "IDN homograph spoofing detected: '{label}' mimics protected brand '{token_skeleton}'"
                     ));
@@ -120,10 +116,26 @@ pub(super) fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<St
     None
 }
 
+fn is_protected_brand_token(skeleton: &str) -> bool {
+    if skeleton.len() < 4 {
+        return false;
+    }
+    PROTECTED_BRANDS.contains(&skeleton)
+        || DEFAULT_PROTECTED_DOMAINS
+            .iter()
+            .filter_map(|d| d.split('.').next())
+            .any(|sld| sld.len() >= 4 && skeleton == sld)
+}
+
 pub(super) fn has_mixed_confusable_scripts(label: &str) -> bool {
     let mut has_latin = false;
     let mut has_cyrillic = false;
     let mut has_greek = false;
+    let mut has_armenian = false;
+    let mut has_cherokee = false;
+    let mut has_lisu = false;
+    let mut has_math_alnum = false;
+    let mut has_fullwidth_latin = false;
     let mut has_confusable_latin = false;
     for ch in label.chars() {
         if ch.is_ascii_alphabetic() {
@@ -140,14 +152,30 @@ pub(super) fn has_mixed_confusable_scripts(label: &str) -> bool {
             has_cyrillic = true;
         } else if matches!(ch, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') {
             has_greek = true;
-        } else if matches!(ch, 'ı' | 'ɡ' | 'ⅼ') {
+        } else if matches!(ch, '\u{0530}'..='\u{058F}') {
+            has_armenian = true;
+        } else if matches!(ch, '\u{13A0}'..='\u{13FF}' | '\u{AB70}'..='\u{ABBF}') {
+            has_cherokee = true;
+        } else if matches!(ch, '\u{A4D0}'..='\u{A4FF}') {
+            has_lisu = true;
+        } else if matches!(ch, '\u{1D400}'..='\u{1D7FF}') {
+            has_math_alnum = true;
+        } else if matches!(ch, '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}') {
+            has_fullwidth_latin = true;
+        } else if matches!(ch, 'ı' | 'ɡ' | 'ⅼ' | 'ɑ' | 'ɩ') {
             has_confusable_latin = true;
         }
     }
-    (has_latin && has_cyrillic)
-        || (has_latin && has_greek)
-        || (has_cyrillic && has_greek)
-        || (has_confusable_latin && (has_latin || has_cyrillic || has_greek))
+    let script_count = u8::from(has_latin)
+        + u8::from(has_cyrillic)
+        + u8::from(has_greek)
+        + u8::from(has_armenian)
+        + u8::from(has_cherokee)
+        + u8::from(has_lisu);
+    script_count >= 2
+        || has_math_alnum
+        || has_fullwidth_latin
+        || (has_confusable_latin && script_count >= 1)
 }
 
 pub(super) fn confusable_skeleton(label: &str) -> String {
@@ -177,7 +205,71 @@ pub(super) fn confusable_skeleton(label: &str) -> String {
             'ѵ' | 'Ѵ' => 'v',
             'ԝ' | 'Ԝ' => 'w',
             // Latin Extended lookalikes -> ASCII Latin
-            'ı' => 'i',
+            'ı' | 'ɩ' => 'i',
+            'ɑ' => 'a',
+            // Armenian lookalikes -> ASCII Latin
+            'ա' => 'w',
+            'ո' | 'ռ' => 'n',
+            'հ' => 'h',
+            'ս' => 'u',
+            'ց' => 'g',
+            'ք' => 'p',
+            'օ' | 'Օ' => 'o',
+            'Ս' => 'u',
+            'Տ' => 's',
+            'Հ' => 'h',
+            'Ա' => 'u',
+            // Cherokee lookalikes -> ASCII Latin
+            'Ꭺ' => 'a',
+            'Ᏼ' => 'b',
+            'Ꮯ' => 'c',
+            'Ꭰ' => 'd',
+            'Ꭼ' => 'e',
+            'Ꮐ' => 'g',
+            'Ꮋ' => 'h',
+            'Ꭵ' => 'i',
+            'Ꭻ' => 'j',
+            'Ꮶ' => 'k',
+            'Ꮮ' => 'l',
+            'Ꮇ' => 'm',
+            'Ꮲ' => 'p',
+            'Ꭱ' => 'r',
+            'Ꮪ' => 's',
+            'Ꭲ' => 't',
+            'Ꮩ' => 'v',
+            'Ꮃ' => 'w',
+            'Ꮍ' => 'y',
+            'Ꮓ' => 'z',
+            // Lisu lookalikes -> ASCII Latin
+            'ꓐ' => 'b',
+            'ꓑ' => 'p',
+            'ꓒ' => 'd',
+            'ꓓ' => 'd',
+            'ꓔ' => 't',
+            'ꓕ' => 't',
+            'ꓖ' => 'g',
+            'ꓗ' => 'k',
+            'ꓘ' => 'k',
+            'ꓙ' => 'j',
+            'ꓚ' => 'c',
+            'ꓜ' => 'z',
+            'ꓝ' => 'f',
+            'ꓟ' => 'm',
+            'ꓠ' => 'n',
+            'ꓡ' => 'l',
+            'ꓢ' => 's',
+            'ꓣ' => 'r',
+            'ꓥ' => 'v',
+            'ꓦ' => 'v',
+            'ꓧ' => 'h',
+            'ꓪ' => 'w',
+            'ꓫ' => 'x',
+            'ꓬ' => 'y',
+            'ꓮ' => 'a',
+            'ꓰ' => 'e',
+            'ꓲ' => 'i',
+            'ꓳ' => 'o',
+            'ꓴ' => 'u',
             // Greek lookalikes -> ASCII Latin
             'α' | 'Α' => 'a',
             'Β' => 'b',
@@ -608,4 +700,25 @@ pub fn check_typosquatting(
     }
 
     None
+}
+
+#[cfg(test)]
+mod sec39_tests {
+    use super::*;
+
+    #[test]
+    fn detects_broadened_mixed_scripts_and_uts39_skeleton_brands() {
+        // Armenian / Cherokee / Lisu / Math alphanum / Fullwidth mixed-script detection
+        assert!(has_mixed_confusable_scripts("a\u{0585}ple")); // Latin + Armenian 'օ'
+        assert!(has_mixed_confusable_scripts("p\u{13AA}ypal")); // Latin + Cherokee
+        assert!(has_mixed_confusable_scripts("g\u{A4F3}ogle")); // Latin + Lisu
+        assert!(has_mixed_confusable_scripts("\u{1D41A}pple")); // Math bold '𝐚'
+        assert!(has_mixed_confusable_scripts("\u{FF41}pple")); // Fullwidth 'ａ'
+        assert!(!has_mixed_confusable_scripts("example"));
+
+        // Pure-non-ASCII UTS #39 skeleton (accented + Armenian 'օ') matches protected brand
+        assert!(detect_idn_homograph("example.com", "https://g\u{0585}\u{0585}gle.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://\u{FF50}\u{FF41}\u{FF59}\u{FF50}\u{FF41}\u{FF4C}.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://example.com/").is_none());
+    }
 }

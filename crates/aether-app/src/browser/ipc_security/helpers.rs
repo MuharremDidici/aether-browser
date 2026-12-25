@@ -253,6 +253,83 @@ pub(crate) fn toggle_forgetful_domain_in_list(
     }
 }
 
+/// Validates a site permission key and decision strictly against allowlists.
+/// Allowed decisions: `"allow"`, `"deny"`, `"ask"`.
+pub(super) fn validate_site_permission_entry(
+    permission: &str,
+    decision: &str,
+) -> Result<(String, &'static str), String> {
+    let perm = permission.trim();
+    let allowed_perm = matches!(
+        perm,
+        "camera"
+            | "microphone"
+            | "geolocation"
+            | "notifications"
+            | "clipboard-read"
+            | "clipboard"
+            | "sensors"
+            | "media"
+            | "autoplay"
+            | "local-fonts"
+            | "file-read-write"
+            | "midi"
+            | "multiple-downloads"
+            | "window-management"
+    ) || perm
+        .strip_prefix("openExternal:")
+        .is_some_and(|scheme| {
+            let bytes = scheme.as_bytes();
+            !bytes.is_empty()
+                && bytes[0].is_ascii_lowercase()
+                && bytes[1..]
+                    .iter()
+                    .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+                && webview2_hooks::permissions::is_launchable_external_protocol_uri(&format!(
+                    "{scheme}:a"
+                ))
+        });
+    if !allowed_perm {
+        return Err(format!("Unsupported site permission key '{perm}'"));
+    }
+    let normalized_decision = match decision.trim() {
+        "allow" => "allow",
+        "deny" => "deny",
+        "ask" => "ask",
+        other => {
+            return Err(format!(
+                "Invalid permission decision '{other}'; expected 'allow', 'deny', or 'ask'"
+            ));
+        }
+    };
+    Ok((perm.to_string(), normalized_decision))
+}
+
+/// Validates and persists a canonicalized site permission decision to both `StorageManager`
+/// and the live `PermissionsStore`, returning an error on invalid origin/permission/decision.
+pub(super) fn save_site_permission_in_stores_checked(
+    storage: &mut StorageManager,
+    permissions_map: &PermissionsStore,
+    origin: &str,
+    permission: &str,
+    decision: &str,
+) -> Result<(), String> {
+    let Some(canon_origin) = webview2_hooks::permissions::canonical_permission_origin(origin)
+    else {
+        return Err(format!("Invalid permission origin '{origin}'"));
+    };
+    let (norm_perm, norm_decision) = validate_site_permission_entry(permission, decision)?;
+    storage.set_permission(
+        canon_origin.clone(),
+        norm_perm.clone(),
+        norm_decision.to_string(),
+    );
+    if let Ok(mut map) = permissions_map.lock() {
+        map.insert((canon_origin, norm_perm), norm_decision.to_string());
+    }
+    Ok(())
+}
+
 /// Persists a canonicalized site permission decision to both `StorageManager` and the live `PermissionsStore`.
 pub(super) fn save_site_permission_in_stores(
     storage: &mut StorageManager,
@@ -261,21 +338,13 @@ pub(super) fn save_site_permission_in_stores(
     permission: &str,
     decision: &str,
 ) {
-    let Some(canon_origin) = webview2_hooks::permissions::canonical_permission_origin(origin)
-    else {
-        return;
-    };
-    if permission.is_empty() || decision.is_empty() {
-        return;
-    }
-    storage.set_permission(
-        canon_origin.clone(),
-        permission.to_string(),
-        decision.to_string(),
+    let _ = save_site_permission_in_stores_checked(
+        storage,
+        permissions_map,
+        origin,
+        permission,
+        decision,
     );
-    if let Ok(mut map) = permissions_map.lock() {
-        map.insert((canon_origin, permission.to_string()), decision.to_string());
-    }
 }
 
 /// Handles `security:respond-permission-prompt` persistence and deferral completion using the

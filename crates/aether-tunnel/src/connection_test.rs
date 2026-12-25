@@ -10,7 +10,7 @@ use crate::http_probe::{
 };
 use crate::proxy::ProxySharedState;
 use crate::runtime::TunnelRuntimeSlot;
-use crate::upstream::{connect_via_upstream, parse_upstream_proxy_url};
+use crate::upstream::{connect_via_upstream_ports, parse_upstream_proxy_url};
 
 pub(crate) fn test_connection_sync(
     slot: &TunnelRuntimeSlot,
@@ -360,9 +360,10 @@ async fn run_test_connection(
                 }
             };
             let started = Instant::now();
-            let local_port = state.local_proxy_port.load(Ordering::Acquire);
+            let local_ports = state.bound_proxy_ports_snapshot();
             if let Ok(stream) =
-                connect_via_upstream(&upstream_cfg, "ipwho.is", 443, &state.doh, local_port).await
+                connect_via_upstream_ports(&upstream_cfg, "ipwho.is", 443, &state.doh, &local_ports)
+                    .await
             {
                 if let Some(tls) = connect_tls_probe(stream, "ipwho.is").await {
                     if let Some((ip, cc, name)) = probe_geo_stream(tls, "ipwho.is", "/").await {
@@ -389,9 +390,14 @@ async fn run_test_connection(
                     }
                 }
             }
-            if let Ok(stream) =
-                connect_via_upstream(&upstream_cfg, "api.ipify.org", 443, &state.doh, local_port)
-                    .await
+            if let Ok(stream) = connect_via_upstream_ports(
+                &upstream_cfg,
+                "api.ipify.org",
+                443,
+                &state.doh,
+                &local_ports,
+            )
+            .await
             {
                 if let Some(tls) = connect_tls_probe(stream, "api.ipify.org").await {
                     if let Some(ip) = probe_ipify_stream(tls, "api.ipify.org").await {
@@ -413,8 +419,14 @@ async fn run_test_connection(
                     }
                 }
             }
-            match connect_via_upstream(&upstream_cfg, "example.com", 443, &state.doh, local_port)
-                .await
+            match connect_via_upstream_ports(
+                &upstream_cfg,
+                "example.com",
+                443,
+                &state.doh,
+                &local_ports,
+            )
+            .await
             {
                 Ok(_) => {
                     let ms = started.elapsed().as_millis() as u64;

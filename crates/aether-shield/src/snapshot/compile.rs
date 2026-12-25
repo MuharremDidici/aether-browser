@@ -115,10 +115,43 @@ fn extract_exception_rules(list_text: &str) -> String {
     out
 }
 
+fn has_badfilter_option(trimmed: &str) -> bool {
+    if trimmed.contains("##")
+        || trimmed.contains("#@#")
+        || trimmed.contains("#?#")
+        || trimmed.contains("#$#")
+        || trimmed.contains("#%#")
+        || trimmed.contains("#+#")
+        || trimmed.contains("#@?#")
+        || trimmed.contains("#@$#")
+        || trimmed.contains("#@+#")
+    {
+        return false;
+    }
+    let Some((_pattern, opts)) = trimmed.rsplit_once('$') else {
+        return false;
+    };
+    opts.split(',')
+        .any(|tok| tok.trim().eq_ignore_ascii_case("badfilter"))
+}
+
+fn is_untrusted_exception_or_badfilter(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('!') {
+        return false;
+    }
+    trimmed.starts_with("@@")
+        || trimmed.contains("#@#")
+        || trimmed.contains("#@$#")
+        || trimmed.contains("#@?#")
+        || trimmed.contains("#@+#")
+        || has_badfilter_option(trimmed)
+}
+
 fn strip_exception_rules(list_text: &str) -> String {
     let mut out = String::with_capacity(list_text.len());
     for line in list_text.lines() {
-        if !line.trim_start().starts_with("@@") {
+        if !is_untrusted_exception_or_badfilter(line) {
             out.push_str(line);
             out.push('\n');
         }
@@ -211,7 +244,14 @@ pub(crate) fn compile_categorized_engines_owned(
         total_rules += count_active_rules(&list.content);
         match list.category {
             FilterCategory::Malware => {
-                malware_set.add_filter_list(list.content, untrusted_opts);
+                let payload = if is_official_community {
+                    list.content
+                } else {
+                    strip_exception_rules(&list.content)
+                };
+                if !payload.is_empty() {
+                    malware_set.add_filter_list(payload, untrusted_opts);
+                }
             }
             FilterCategory::Ad => {
                 if include_ads {
@@ -280,7 +320,7 @@ pub(crate) fn compile_categorized_engines_owned(
                 continue;
             }
             total_rules += 1;
-            if trimmed.starts_with("@@") {
+            if is_untrusted_exception_or_badfilter(trimmed) {
                 continue;
             }
             if !trimmed.contains('/')

@@ -303,11 +303,19 @@ impl BrowserEngine {
             if seen_ws_origins.insert((tab.workspace_id.clone(), origin.clone())) {
                 entry.1.push(origin);
             }
+            for scheme in ["https", "http"] {
+                let host_origin = format!("{scheme}://{host}");
+                if seen_ws_origins.insert((tab.workspace_id.clone(), host_origin.clone())) {
+                    entry.1.push(host_origin);
+                }
+            }
             if let Some(ref root) = matched_root {
                 if host != *root {
-                    let root_origin = format!("https://{root}");
-                    if seen_ws_origins.insert((tab.workspace_id.clone(), root_origin.clone())) {
-                        entry.1.push(root_origin);
+                    for scheme in ["https", "http"] {
+                        let root_origin = format!("{scheme}://{root}");
+                        if seen_ws_origins.insert((tab.workspace_id.clone(), root_origin.clone())) {
+                            entry.1.push(root_origin);
+                        }
                     }
                 }
             }
@@ -424,9 +432,20 @@ impl BrowserEngine {
         let matched_root = matched_forgetful_domain(&old_host, &forgetful);
         let part = self.workspace_partition(&ws_id);
         let mut origins = vec![old_origin];
+        for scheme in ["https", "http"] {
+            let host_origin = format!("{scheme}://{old_host}");
+            if !origins.contains(&host_origin) {
+                origins.push(host_origin);
+            }
+        }
         if let Some(ref root) = matched_root {
             if old_host != *root {
-                origins.push(format!("https://{root}"));
+                for scheme in ["https", "http"] {
+                    let root_origin = format!("{scheme}://{root}");
+                    if !origins.contains(&root_origin) {
+                        origins.push(root_origin);
+                    }
+                }
             }
         }
 

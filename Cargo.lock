@@ -269,7 +269,6 @@ dependencies = [
  "adblock",
  "aether-core",
  "base64 0.22.1",
- "memmap2",
  "regex",
  "serde",
  "serde_json",

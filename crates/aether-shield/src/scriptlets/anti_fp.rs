@@ -14,6 +14,13 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
     build_anti_fingerprint_script_with_exclusions(session_seed, &[])
 }
 
+fn public_suffixes_json() -> &'static str {
+    static JSON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    JSON.get_or_init(|| {
+        serde_json::to_string(aether_core::net::PUBLIC_SUFFIXES).unwrap_or_else(|_| "[]".into())
+    })
+}
+
 pub fn build_anti_fingerprint_script_with_exclusions(
     session_seed: u64,
     excluded_hosts: &[String],
@@ -21,6 +28,7 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     let seed_lo = (session_seed & 0xffff_ffff) as u32;
     let seed_hi = ((session_seed >> 32) & 0xffff_ffff) as u32;
     let excluded_json = serde_json::to_string(excluded_hosts).unwrap_or_else(|_| "[]".to_string());
+    let suffixes_json = public_suffixes_json();
     format!(
         r#"(function(){{
   try {{
@@ -44,13 +52,6 @@ pub fn build_anti_fingerprint_script_with_exclusions(
       try {{
         if (location && location.ancestorOrigins && location.ancestorOrigins.length > 0) {{
           topHost = (new URL(location.ancestorOrigins[location.ancestorOrigins.length - 1]).hostname || '').toLowerCase();
-        }}
-      }} catch (_) {{}}
-    }}
-    if (!topHost) {{
-      try {{
-        if (document && document.referrer) {{
-          topHost = (new URL(document.referrer).hostname || '').toLowerCase();
         }}
       }} catch (_) {{}}
     }}
@@ -110,14 +111,27 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     }};
 
     // Derive deterministic per-session + per-eTLD+1 seed (works in top window AND iframes)
+    // Uses the shared multi-tenant public suffix list so unrelated tenants (e.g. github.io,
+    // vercel.app, s3.amazonaws.com) never share the same farbling seed.
+    var publicSuffixes = {suffixes_json};
     var getSiteKey = function() {{
       try {{
         if (window !== window.top && !topHost) {{
           return 'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
         }}
-        var host = topHost || curHost || 'opaque';
-        var parts = host.toLowerCase().split('.').filter(Boolean);
-        if (parts.length <= 2) return host.toLowerCase();
+        var host = (topHost || curHost || 'opaque').toLowerCase().replace(/\.$/, '');
+        var parts = host.split('.').filter(Boolean);
+        if (parts.length <= 2) return host;
+        for (var i = 0; i < publicSuffixes.length; i++) {{
+          var ps = publicSuffixes[i];
+          if (host === ps) return host;
+          if (host.length > ps.length + 1 && host.endsWith('.' + ps)) {{
+            var prefix = host.slice(0, host.length - ps.length - 1);
+            var dot = prefix.lastIndexOf('.');
+            var label = dot >= 0 ? prefix.slice(dot + 1) : prefix;
+            if (label) return label + '.' + ps;
+          }}
+        }}
         var sld = parts[parts.length - 2];
         var tld = parts[parts.length - 1];
         if (tld.length === 2 && (sld === 'co' || sld === 'com' || sld === 'org' || sld === 'net' || sld === 'gov' || sld === 'edu')) {{
@@ -464,4 +478,18 @@ pub fn build_anti_fingerprint_script_with_exclusions(
   }} catch (_) {{}}
 }})();"#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anti_fp_script_omits_referrer_fallback_and_embeds_public_suffixes() {
+        let js = build_anti_fingerprint_script(42);
+        assert!(!js.contains("document.referrer"));
+        assert!(js.contains("location.ancestorOrigins"));
+        assert!(js.contains("\"github.io\""));
+        assert!(js.contains("\"vercel.app\""));
+    }
 }
