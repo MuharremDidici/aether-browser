@@ -669,3 +669,62 @@ fn webdav_xml_entity_unescape_is_single_pass_and_put_uses_observed_etag() {
     assert!(puts[0].contains("if-match: \"ckpt-v1\""));
     assert!(!puts[0].contains("if-none-match:"));
 }
+
+#[test]
+fn s2_9_sync_byoc_roundtrip_applies_all_unseen_checkpoints() {
+    use super::protocol::{format_byoc_checkpoint_rel_path, seal_checkpoint_v2};
+
+    let tmp = std::env::temp_dir().join(format!("aether-byoc-ckpts-{}", uuid::Uuid::new_v4()));
+    let fs_tx = ByocFsTransport::new(&tmp).unwrap();
+    let key = [0x55u8; SYNC_KEY_LEN];
+
+    let mut state_a = SyncV2ReplicaState::new("ns-multi-ckpt", "dev-a").unwrap();
+    state_a.upsert_note(
+        SyncedNote {
+            id: "note-1".into(),
+            title: "From Ckpt 1".into(),
+            body_markdown: "one".into(),
+            workspace_id: None,
+            pinned: false,
+            tags: vec![],
+            created_at: 100,
+            updated_at: HlcTimestamp::new(100, 1, "dev-a"),
+            deleted: false,
+        },
+        100,
+    );
+    let ckpt1 = state_a.to_checkpoint();
+    let p1 = format_byoc_checkpoint_rel_path("dev-a", &ckpt1.hlc).unwrap();
+    fs_tx
+        .put_checkpoint_bytes(&p1, &seal_checkpoint_v2(&ckpt1, &key).unwrap())
+        .unwrap();
+
+    let mut state_b = SyncV2ReplicaState::new("ns-multi-ckpt", "dev-b").unwrap();
+    state_b.upsert_note(
+        SyncedNote {
+            id: "note-2".into(),
+            title: "From Ckpt 2".into(),
+            body_markdown: "two".into(),
+            workspace_id: None,
+            pinned: false,
+            tags: vec![],
+            created_at: 200,
+            updated_at: HlcTimestamp::new(200, 1, "dev-b"),
+            deleted: false,
+        },
+        200,
+    );
+    let ckpt2 = state_b.to_checkpoint();
+    let p2 = format_byoc_checkpoint_rel_path("dev-b", &ckpt2.hlc).unwrap();
+    fs_tx
+        .put_checkpoint_bytes(&p2, &seal_checkpoint_v2(&ckpt2, &key).unwrap())
+        .unwrap();
+
+    let mut reader = SyncV2ReplicaState::new("ns-multi-ckpt", "dev-c").unwrap();
+    let report = sync_byoc_roundtrip(&fs_tx, &mut reader, &key, 300).unwrap();
+    assert!(report.checkpoint_applied.is_some());
+    assert!(reader.notes.contains_key("note-1"));
+    assert!(reader.notes.contains_key("note-2"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

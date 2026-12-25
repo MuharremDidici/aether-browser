@@ -372,13 +372,18 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows::Win32::Security::{
         AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     };
-    use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING, READ_CONTROL,
+    };
 
     const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
 
@@ -390,19 +395,47 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // Open with `FILE_FLAG_OPEN_REPARSE_POINT` and inspect ACL on the handle via
+    // `GetSecurityInfo` so junctions/symlinks cannot redirect the ACL check (CWE-59).
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
+    let Ok(obj_handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(wide_path.as_ptr()),
+            READ_CONTROL.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let _obj_guard = WinHandleGuard(obj_handle);
+
+    let mut file_info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `obj_handle` is a valid open file/directory handle and `file_info` is writable.
+    if unsafe { GetFileInformationByHandle(obj_handle, &mut file_info) }.is_err() {
+        return false;
+    }
+    if (file_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        return false;
+    }
+    let is_dir = (file_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `wide_path` is NUL-terminated UTF-16; `sd` is allocated by Windows and freed by `SecurityDescriptorGuard`.
+    // SAFETY: `obj_handle` is a valid open handle; `sd` is allocated by Windows and freed by `SecurityDescriptorGuard`.
     let err = unsafe {
-        GetNamedSecurityInfoW(
-            PCWSTR(wide_path.as_ptr()),
+        GetSecurityInfo(
+            obj_handle,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             None,
             None,
             Some(&mut dacl),
             None,
-            &mut sd,
+            Some(&mut sd),
         )
     };
     if err != ERROR_SUCCESS || sd.0.is_null() {
@@ -438,7 +471,7 @@ pub(super) fn is_path_user_only_acl_hardened(path: &std::path::Path) -> bool {
         return false;
     }
 
-    let expected_ace_flags = if path.is_dir() {
+    let expected_ace_flags = if is_dir {
         SUB_CONTAINERS_AND_OBJECTS_INHERIT.0 as u8
     } else {
         0

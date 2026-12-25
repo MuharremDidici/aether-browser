@@ -177,7 +177,10 @@ impl TunnelManager {
             (Some(listener), port)
         };
 
-        let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
+        let doh = Arc::new(
+            DohResolver::try_new(&doh_provider_str, &doh_custom_str)
+                .map_err(|e| format!("invalid DoH configuration: {e}"))?,
+        );
         let tor = Arc::new(TorEngine::new(data_dir_buf));
         let proxy_config_err = validate_custom_proxy_url_error(&initial_config.custom_proxy_url);
         let raw_bridges = initial_config.tor_bridges.clone();

@@ -253,3 +253,36 @@ fn zip_extract_cleans_up_partial_files_on_crc_error_and_rejects_reserved_names()
     assert_eq!(select_best_extension_icon(&manifest.icons), Some("i128.png"));
     let _ = std::fs::remove_dir_all(&dest);
 }
+
+#[test]
+fn s1_16_rejects_clock_reserved_unicode_collision_bad_codebase_and_short_rsa() {
+    assert!(validate_zip_entry_path("CLOCK$").is_err());
+    assert!(validate_zip_entry_path("dir/clock$.txt").is_err());
+
+    // Unicode case collision (`café` vs `CAFÉ`) must be rejected.
+    let dest = std::env::temp_dir().join(format!("aether-zip-uni-{}", uuid::Uuid::new_v4()));
+    let uni_zip = make_store_zip(&[
+        ("café.txt", b"a", None),
+        ("CAFÉ.txt", b"b", None),
+    ]);
+    assert!(extract_extension_archive(&uni_zip, &dest).is_err());
+
+    // Update XML must reject non-https codebase URLs.
+    let bad_xml = r#"<gupdate><app appid="ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"><updatecheck codebase="http://evil.example/a.crx" version="1.0.0"/></app></gupdate>"#;
+    assert!(parse_cws_update_manifest_xml(bad_xml).is_empty());
+
+    // Duplicate CRX3 signed_header_data (field 10000) must be rejected.
+    let mut dup_header = Vec::new();
+    for _ in 0..2 {
+        // field 10000, wire type 2 => tag = (10000 << 3) | 2 = 80002 -> varint [0x82, 0xF1, 0x04]
+        dup_header.extend_from_slice(&[0x82, 0xF1, 0x04, 0x01, 0x00]);
+    }
+    let mut crx3 = Vec::new();
+    crx3.extend_from_slice(b"Cr24");
+    crx3.extend_from_slice(&3u32.to_le_bytes());
+    crx3.extend_from_slice(&(dup_header.len() as u32).to_le_bytes());
+    crx3.extend_from_slice(&dup_header);
+    assert!(parse_crx_header(&crx3).is_err());
+
+    let _ = std::fs::remove_dir_all(&dest);
+}

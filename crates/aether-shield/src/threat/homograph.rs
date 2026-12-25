@@ -53,7 +53,9 @@ pub(super) fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<St
                 }
                 decoded_labels.push(decoded);
             } else {
-                decoded_labels.push(label.to_string());
+                return Some(format!(
+                    "IDN homograph warning: malformed punycode label '{label}'"
+                ));
             }
         } else {
             decoded_labels.push(label.to_string());

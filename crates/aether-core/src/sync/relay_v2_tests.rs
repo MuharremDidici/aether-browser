@@ -9,6 +9,7 @@
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use crate::crypto_util::hex_encode as hex_encode_bytes;
     use crate::sync::crypto::{derive_sync_pairing_keys, derive_sync_subkeys};
     use crate::sync::SendTabPayload;
 

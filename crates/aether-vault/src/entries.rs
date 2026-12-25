@@ -8,7 +8,6 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 use aether_core::models::{now_millis, TotpCode, VaultEntry, VaultEntrySummary, VaultHealthReport};
-use aether_core::net::registrable_domain;
 
 use crate::crypto::{sha1_upper_hex, zeroize_entries_map, zeroize_entry};
 use crate::{origins_match, origins_match_exact, parse_origin_strict, totp, PasswordVault};
@@ -412,16 +411,15 @@ impl Drop for ZeroizingSecret {
 
 fn batch_dedupe_key(entry: &VaultEntry) -> (String, String, ZeroizingSecret) {
     let origin_key = if let Some(parsed) = parse_origin_strict(&entry.origin) {
-        if let Some(reg) = registrable_domain(&parsed.host) {
-            format!("reg:{}:{}:{reg}", parsed.scheme, parsed.port.unwrap_or(0))
-        } else {
-            format!(
-                "host:{}:{}:{}",
-                parsed.scheme,
-                parsed.port.unwrap_or(0),
-                parsed.host
-            )
-        }
+        // Key by exact host (not registrable domain) so distinct subdomains with different
+        // accounts (e.g. `app.example.com` vs `admin.example.com`) are never collapsed.
+        let default_port = if parsed.scheme == "https" { 443 } else { 80 };
+        format!(
+            "host:{}:{}:{}",
+            parsed.scheme,
+            parsed.port.unwrap_or(default_port),
+            parsed.host
+        )
     } else {
         format!("raw:{}", entry.origin)
     };

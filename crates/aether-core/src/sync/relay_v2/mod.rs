@@ -33,7 +33,7 @@ use super::byos::{validate_sync_endpoint_syntax, validate_sync_endpoint_url};
 use super::crypto::{
     derive_sync_subkeys, hkdf_sha256_expand, hkdf_sha256_extract, validate_sync_kdf_meta,
 };
-use super::persistence::hex_encode_bytes;
+use crate::crypto_util::hex_encode;
 use super::types::{SyncKdfMeta, ValidatedSyncEndpoint};
 use super::SYNC_KEY_LEN;
 
@@ -61,7 +61,10 @@ pub(super) const MAX_RELAY_SEND_TAB_BYTES: usize = 128 * 1024;
 pub(super) const PAIRING_BUNDLE_VERSION: u32 = 1;
 
 fn is_loopback_hostname(host: &str) -> bool {
-    let clean = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let clean = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if clean == "localhost" {
         return true;
     }
@@ -138,6 +141,7 @@ pub fn validate_relay_url(
         .host_str()
         .ok_or_else(|| "Relay URL missing host".to_string())?
         .trim_matches(['[', ']'])
+        .trim_end_matches('.')
         .to_string();
 
     if allow_loopback_http && is_loopback_hostname(&host) {
@@ -210,7 +214,7 @@ pub fn derive_relay_bearer_token(
     let prk = hkdf_sha256_extract(sync_salt, sync_root_key);
     let mut raw = Zeroizing::new([0u8; 32]);
     hkdf_sha256_expand(&prk, b"aether-sync:v2:relay-bearer-cap", &mut *raw)?;
-    Ok(Zeroizing::new(hex_encode_bytes(&*raw)))
+    Ok(Zeroizing::new(hex_encode(&*raw)))
 }
 
 /// Generates a cryptographically random 32-byte `sync_root_key` wrapped in `Zeroizing`.

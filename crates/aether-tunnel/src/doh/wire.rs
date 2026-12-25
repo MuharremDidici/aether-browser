@@ -386,6 +386,11 @@ fn parse_dns_answers(
 
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
     let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    if qdcount > 1 {
+        return Err(DohError::WireFormat(format!(
+            "DNS response has unsupported qdcount {qdcount} (> 1)"
+        )));
+    }
 
     let mut allowed_names: HashSet<String> = HashSet::new();
     let expected_norm = expected_host.map(normalize_dns_key);

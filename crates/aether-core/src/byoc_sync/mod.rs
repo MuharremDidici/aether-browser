@@ -28,4 +28,5 @@ pub use protocol::{
 pub use replica::{
     compact_byoc_checkpoint, sync_byoc_roundtrip, ByocSyncReport, SyncV2ReplicaState,
 };
+pub(crate) use webdav::redact_proxy_error;
 pub use webdav::{extract_webdav_hrefs, ByocWebDavAuth, ByocWebDavTransport};

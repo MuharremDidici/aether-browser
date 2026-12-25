@@ -22,11 +22,21 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 
-    // HybridRagIndex and BoundedScheduler JSON importers.
+    // HybridRagIndex and BoundedScheduler JSON importers must be atomic on error.
     let mut rag = HybridRagIndex::new();
-    let _ = rag.import_json(&input);
+    if rag.import_json(&input).is_err() {
+        assert!(
+            rag.is_empty(),
+            "HybridRagIndex::import_json must not partially mutate store on error"
+        );
+    }
     let mut scheduler = BoundedScheduler::new();
-    let _ = scheduler.import_json(&input);
+    if scheduler.import_json(&input).is_err() {
+        assert!(
+            scheduler.list().is_empty(),
+            "BoundedScheduler::import_json must not partially mutate store on error"
+        );
+    }
 
     // AX-Tree JSON deserialization and deterministic sanitization.
     if let Ok(roots) = serde_json::from_str::<Vec<RawAxNode>>(&input) {

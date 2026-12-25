@@ -223,10 +223,16 @@ fn wall_clock_auto_lock_save_batch_overwrite_and_touch_throttle_work() {
     vault.setup("MasterThrottle#2026").unwrap();
     vault.set_auto_lock_minutes(1);
 
-    // Save initial entry via save_batch, and verify within-batch dedupe + overwrite zeroization
+    // Save initial entry via save_batch, and verify exact-host dedupe (distinct subdomains kept) + overwrite zeroization
     let mut e1 = sample_entry("Site1", "https://site1.example", "alice", "SecretOne#1234");
     e1.id = "fixed-id".into();
     let e1_dup = sample_entry(
+        "Site1DupPort",
+        "https://site1.example:443",
+        "ALICE",
+        "SecretOne#1234",
+    );
+    let e1_sub = sample_entry(
         "Site1Sub",
         "https://app.site1.example",
         "ALICE",
@@ -239,7 +245,12 @@ fn wall_clock_auto_lock_save_batch_overwrite_and_touch_throttle_work() {
         "SecretTwo#1234",
     );
     e1_overwrite.id = "fixed-id".into();
-    assert_eq!(vault.save_batch(vec![e1, e1_dup, e1_overwrite]).unwrap(), 2);
+    assert_eq!(
+        vault
+            .save_batch(vec![e1, e1_dup, e1_sub, e1_overwrite])
+            .unwrap(),
+        3
+    );
     assert_eq!(vault.get("fixed-id").unwrap().password, "SecretTwo#1234");
 
     // First touch_last_used persists immediately; within 60s it skips disk re-encryption

@@ -527,13 +527,31 @@ fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
     assert_eq!(sanitized_bad.open_tabs.as_ref().unwrap().len(), 1);
     assert!(sanitized_bad.vault_envelope_json.is_none());
 
-    // Valid encrypted vault envelope is preserved
+    // Missing KDF parameters must fail closed
     payload.vault_envelope_json = Some(
         r#"{"version":2,"kdf":{"salt":"abc"},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
             .into(),
     );
+    assert!(sanitize_snapshot_on_import(&payload)
+        .vault_envelope_json
+        .is_none());
+
+    // Valid encrypted vault envelope with bounded scrypt KDF params is preserved
+    payload.vault_envelope_json = Some(
+        r#"{"version":2,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
+            .into(),
+    );
     let sanitized_ok = sanitize_snapshot_on_import(&payload);
     assert!(sanitized_ok.vault_envelope_json.is_some());
+
+    // Oversized KDF bounds (logN=19) must fail closed
+    payload.vault_envelope_json = Some(
+        r#"{"version":2,"kdf":{"salt":"abc","logN":19,"r":8,"p":1},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
+            .into(),
+    );
+    assert!(sanitize_snapshot_on_import(&payload)
+        .vault_envelope_json
+        .is_none());
 }
 
 #[test]
@@ -834,6 +852,337 @@ fn w6_sec35_protects_remaining_shield_flags_lists_and_css_tokens() {
     assert!(s.block_malware);
     assert_eq!(s.custom_whitelist, vec!["trusted.local".to_string()]);
     assert!(s.site_overrides["bank.example"].enabled);
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn s1_1_ws_private_never_syncs_export_or_import() {
+    use crate::models::{HistoryEntry, SavedTab, SessionData, Workspace};
+
+    let dir = std::env::temp_dir().join(format!("aether-sync-ws-priv-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut storage = StorageManager::new(dir.clone());
+    let mut workspaces = storage.workspaces();
+    workspaces.push(Workspace {
+        id: "ws-custom-priv".into(),
+        name: "Custom Private".into(),
+        icon: "eye-off".into(),
+        color: "#000".into(),
+        partition: "private:custom-1".into(),
+        is_private: true,
+        strict_isolation: true,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "off".into(),
+        routing_rules: Vec::new(),
+    });
+    storage.save_workspaces(workspaces).unwrap();
+    let _ = storage.import_history_batch(vec![
+        HistoryEntry {
+            id: "h-pub".into(),
+            url: "https://public.example".into(),
+            title: "Public".into(),
+            favicon: None,
+            last_visited_at: 100,
+            visit_count: 1,
+            workspace_id: Some("ws-default".into()),
+        },
+        HistoryEntry {
+            id: "h-ws-priv".into(),
+            url: "https://secret-ws.example".into(),
+            title: "Secret Built-in".into(),
+            favicon: None,
+            last_visited_at: 101,
+            visit_count: 1,
+            workspace_id: Some("ws-private".into()),
+        },
+        HistoryEntry {
+            id: "h-custom-priv".into(),
+            url: "https://secret-custom.example".into(),
+            title: "Secret Custom".into(),
+            favicon: None,
+            last_visited_at: 102,
+            visit_count: 1,
+            workspace_id: Some("ws-custom-priv".into()),
+        },
+    ]);
+    storage
+        .save_session(SessionData {
+            version: 1,
+            active_workspace_id: "ws-default".into(),
+            active_tab_id: Some("t-pub".into()),
+            saved_at: 200,
+            split_view: crate::models::SplitViewState::default(),
+            workspaces: Vec::new(),
+            tab_groups: Vec::new(),
+            tabs: vec![
+                SavedTab {
+                    id: "t-pub".into(),
+                    url: "https://public.example".into(),
+                    title: "Public".into(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: "ws-default".into(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
+                },
+                SavedTab {
+                    id: "t-ws-priv".into(),
+                    url: "https://secret-ws.example".into(),
+                    title: "Private".into(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: "ws-private".into(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
+                },
+                SavedTab {
+                    id: "t-custom-priv".into(),
+                    url: "https://secret-custom.example".into(),
+                    title: "Private Custom".into(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: "ws-custom-priv".into(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
+                },
+            ],
+            closed_tabs: Vec::new(),
+            unclean_shutdown: false,
+        })
+        .unwrap();
+
+    let (mut state, _, _) = make_test_sync_state("ws-private-export-test");
+    state.collections.history = true;
+    state.collections.open_tabs = true;
+    reconcile_local_storage(&mut state, &storage, 500);
+    assert!(!state.records.workspaces.contains_key("ws-private"));
+    assert!(!state.records.workspaces.contains_key("ws-custom-priv"));
+    let exported_hist = state.records.history.as_ref().unwrap();
+    assert_eq!(exported_hist.len(), 1);
+    assert_eq!(exported_hist[0].id, "h-pub");
+    let exported_tabs = state.records.open_tabs.as_ref().unwrap();
+    assert_eq!(exported_tabs.len(), 1);
+    assert_eq!(exported_tabs[0].id, "t-pub");
+
+    // Notes/tasks scoped to ws-private are also stripped.
+    let mut notes = vec![SyncedNote {
+        id: "n-priv".into(),
+        title: "Secret Note".into(),
+        body_markdown: "hidden".into(),
+        workspace_id: Some("ws-private".into()),
+        pinned: false,
+        tags: vec![],
+        created_at: 1,
+        updated_at: HlcTimestamp::default(),
+        deleted: false,
+    }];
+    let mut tasks = vec![SyncedTask {
+        id: "tsk-priv".into(),
+        title: "Secret Task".into(),
+        completed: false,
+        due_at: None,
+        workspace_id: Some("WS-PRIVATE".into()),
+        url: None,
+        priority: 0,
+        created_at: 1,
+        updated_at: HlcTimestamp::default(),
+        deleted: false,
+    }];
+    let mut exts = Vec::new();
+    sanitize_delta_v2_fields(&mut notes, &mut tasks, &mut exts);
+    assert!(notes.is_empty());
+    assert!(tasks.is_empty());
+
+    // Import side also strips ws-private across workspaces/history/open_tabs.
+    let mut incoming = SyncSnapshot::default();
+    incoming.workspaces.insert(
+        "ws-private".into(),
+        SyncRecord {
+            id: "ws-private".into(),
+            updated_at: 999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "peer".into(),
+            payload: Some(SyncedWorkspace {
+                id: "ws-private".into(),
+                name: "Spoofed".into(),
+                icon: "x".into(),
+                color: "red".into(),
+                partition: "persist:spoof".into(),
+                ..Default::default()
+            }),
+        },
+    );
+    incoming.history = Some(vec![HistoryEntry {
+        id: "h-in-priv".into(),
+        url: "https://peer-secret.example".into(),
+        title: "Peer Private".into(),
+        favicon: None,
+        last_visited_at: 999,
+        visit_count: 1,
+        workspace_id: Some("ws-private".into()),
+    }]);
+    incoming.open_tabs = Some(vec![SavedTab {
+        id: "t-in-priv".into(),
+        url: "https://peer-secret.example".into(),
+        title: "Peer Tab".into(),
+        favicon: String::new(),
+        is_pinned: false,
+        is_muted: false,
+        group_id: None,
+        workspace_id: "ws-private".into(),
+        zoom_factor: 1.0,
+        scroll_y: None,
+        island_id: None,
+        pin_tier: "none".into(),
+        essential_container_id: None,
+        folder_id: None,
+        last_touched_at: 0,
+    }]);
+    let sanitized_in = sanitize_snapshot_on_import(&incoming);
+    assert!(sanitized_in.workspaces.is_empty());
+    assert!(sanitized_in.history.as_ref().unwrap().is_empty());
+    assert!(sanitized_in.open_tabs.as_ref().unwrap().is_empty());
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn s1_14_tunnel_shield_floors_vault_backup_and_proxy_loopback_rejection() {
+    let dir = std::env::temp_dir().join(format!("aether-sync-s114-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut storage = StorageManager::new(dir.clone());
+    let mut settings = storage.settings();
+    settings.tunnel.mode = "tor".into();
+    settings.tunnel.tor_ephemeral_private = true;
+    settings.tunnel.block_lan_in_tor = true;
+    settings.tunnel.dpi_split_sni = true;
+    settings.shield.anti_fingerprint = true;
+    settings.shield.block_ads = true;
+    settings.shield.block_trackers = true;
+    settings.shield.block_cryptominers = true;
+    settings.shield.block_popups = true;
+    settings.shield.block_third_party_cookies = true;
+    settings.shield.strip_tracking_params = true;
+    settings.shield.strict_origin_isolation = true;
+    settings.shield.strict_tracking_prevention = true;
+    settings.shield.doh_provider = "quad9".into();
+    settings.shield.forgetful_domains = vec!["bank.local".into()];
+    storage.update_settings(settings);
+
+    let old_vault = r#"{"version":2,"updatedAt":10,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv1","ciphertext":"ct1"},"entries":[]}"#;
+    let new_vault = r#"{"version":2,"updatedAt":20,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv2","ciphertext":"ct2"},"entries":[]}"#;
+    fs::write(dir.join("vault.enc.json"), old_vault).unwrap();
+
+    let mut snap = SyncSnapshot::default();
+    snap.settings.insert(
+        "tunnel".into(),
+        SyncRecord {
+            id: "tunnel".into(),
+            updated_at: 9999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "peer".into(),
+            payload: Some(serde_json::json!({
+                "mode": "off",
+                "torEphemeralPrivate": false,
+                "blockLanInTor": false,
+                "dpiSplitSni": false
+            })),
+        },
+    );
+    snap.settings.insert(
+        "shield".into(),
+        SyncRecord {
+            id: "shield".into(),
+            updated_at: 9999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "peer".into(),
+            payload: Some(serde_json::json!({
+                "antiFingerprint": false,
+                "blockAds": false,
+                "blockTrackers": false,
+                "blockCryptominers": false,
+                "blockPopups": false,
+                "blockThirdPartyCookies": false,
+                "stripTrackingParams": false,
+                "strictOriginIsolation": false,
+                "strictTrackingPrevention": false,
+                "dohProvider": "cloudflare",
+                "forgetfulDomains": []
+            })),
+        },
+    );
+    snap.vault_envelope_json = Some(new_vault.into());
+
+    storage.apply_synced_snapshot(
+        &snap,
+        &SyncCollectionsConfig {
+            vault: true,
+            ..SyncCollectionsConfig::default()
+        },
+    );
+    let applied = storage.settings_ref();
+    assert_eq!(applied.tunnel.mode, "tor");
+    assert!(applied.tunnel.tor_ephemeral_private);
+    assert!(applied.tunnel.block_lan_in_tor);
+    assert!(applied.tunnel.dpi_split_sni);
+    assert!(applied.shield.anti_fingerprint);
+    assert!(applied.shield.block_ads);
+    assert!(applied.shield.block_trackers);
+    assert!(applied.shield.block_cryptominers);
+    assert!(applied.shield.block_popups);
+    assert!(applied.shield.block_third_party_cookies);
+    assert!(applied.shield.strip_tracking_params);
+    assert!(applied.shield.strict_origin_isolation);
+    assert!(applied.shield.strict_tracking_prevention);
+    assert_eq!(applied.shield.doh_provider, "quad9");
+    assert_eq!(applied.shield.forgetful_domains, vec!["bank.local"]);
+
+    assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json.bak")).unwrap(),
+        old_vault
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json")).unwrap(),
+        new_vault
+    );
+
+    // Reject allow_loopback_http=true when proxy_url is configured.
+    assert!(
+        SyncRelayV2Client::new("http://127.0.0.1:8787", true, Some("http://127.0.0.1:9999"))
+            .is_err()
+    );
 
     drop(storage);
     let _ = fs::remove_dir_all(&dir);

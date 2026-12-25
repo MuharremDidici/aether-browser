@@ -44,11 +44,10 @@ pub use crypto::{
 };
 
 #[cfg(test)]
-pub use delta_v2::byoc_delta_rel_path;
+pub use delta_v2::{byoc_delta_rel_path, generate_pairing_code};
 pub use delta_v2::{
-    bookmark_tree_has_cycle, generate_pairing_code, merge_bookmark_trees,
-    migrate_flat_bookmarks_to_tree, seal_delta_v2, unseal_delta_v2, validate_pairing_code,
-    would_bookmark_move_create_cycle, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
+    bookmark_tree_has_cycle, merge_bookmark_trees, migrate_flat_bookmarks_to_tree, seal_delta_v2,
+    unseal_delta_v2, validate_pairing_code, would_bookmark_move_create_cycle, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
     SyncDeltaV2, SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule,
     SyncedTask, SyncedVaultEntry, CROCKFORD_BASE32_ALPHABET, SYNC_DELTA_V2_MAGIC,
     SYNC_DELTA_V2_VERSION,

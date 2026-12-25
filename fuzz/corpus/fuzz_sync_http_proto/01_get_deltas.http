@@ -1,0 +1,4 @@
+GET /v2/ns/testns/deltas?since_seq=0&limit=50 HTTP/1.1
+Host: 127.0.0.1:8787
+Authorization: Bearer deadbeef
+

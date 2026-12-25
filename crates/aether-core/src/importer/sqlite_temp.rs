@@ -89,6 +89,17 @@ impl TempDbCopy {
                 source.display()
             )
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = fs::set_permissions(&temp_dir, fs::Permissions::from_mode(0o700)) {
+                let _ = fs::remove_dir_all(&temp_dir);
+                return Err(format!(
+                    "Could not restrict temp directory permissions for SQLite database {}: {e}",
+                    source.display()
+                ));
+            }
+        }
         let file_name = source
             .file_name()
             .and_then(|n| n.to_str())

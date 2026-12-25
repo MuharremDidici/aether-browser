@@ -1,5 +1,7 @@
-//! Vault v4 Developer Secrets: SSH Signing Keys (`VaultSshKey`, AAD `b"aether-vault:v4:ssh"`)
-//! and workspace-scoped API/environment secrets (`VaultApiSecret`, AAD `b"aether-vault:v4:api-secret"`).
+//! Vault v4 Developer Secrets: SSH Signing Keys (`VaultSshKey`, record-bound AAD
+//! `b"aether-vault:v4:ssh:{id}"` with legacy `b"aether-vault:v4:ssh"` only for `aad_version == 0`)
+//! and workspace-scoped API/environment secrets (`VaultApiSecret`, record-bound AAD
+//! `b"aether-vault:v4:api-secret:{id}"` with legacy `b"aether-vault:v4:api-secret"` only for `aad_version == 0`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -829,9 +831,13 @@ pub(crate) fn build_api_secret_entry(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
-            if !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            let starts_valid = s
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+            if !starts_valid || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                 return Err(
-                    "env_var_name must contain only ASCII alphanumeric characters or '_'"
+                    "env_var_name must start with ASCII letter or '_' and contain only ASCII alphanumeric characters or '_'"
                         .to_string(),
                 );
             }

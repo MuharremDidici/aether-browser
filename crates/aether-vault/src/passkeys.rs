@@ -1,5 +1,6 @@
 //! WebAuthn / FIDO2 Passkey (`ES256` P-256 & `EdDSA` Ed25519) keypair generation,
-//! encrypted storage (`AES-256-GCM`, AAD `b"aether-vault:v4:passkey"`), strict `rp_id`
+//! encrypted storage (`AES-256-GCM`, record-bound AAD `b"aether-vault:v4:passkey:{id}"` with legacy
+//! `b"aether-vault:v4:passkey"` only for `aad_version == 0`), strict `rp_id`
 //! validation, and monotonic `sign_count` assertion signing for `aether-vault` v4.
 
 use std::collections::HashMap;

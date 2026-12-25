@@ -374,16 +374,22 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
                 (4u64, CrxSignatureAlg::Ed25519),
             ] {
                 for proof in extract_pb_field_bytes_strict(header, field)? {
-                    let pk = extract_pb_field_bytes_strict(proof, 1)?
-                        .into_iter()
-                        .next()
-                        .unwrap_or(&[])
-                        .to_vec();
-                    let sig = extract_pb_field_bytes_strict(proof, 2)?
-                        .into_iter()
-                        .next()
-                        .unwrap_or(&[])
-                        .to_vec();
+                    let pk_fields = extract_pb_field_bytes_strict(proof, 1)?;
+                    if pk_fields.len() > 1 {
+                        return Err(
+                            "CRX3 AsymmetricKeyProof contains duplicate public_key fields"
+                                .to_string(),
+                        );
+                    }
+                    let sig_fields = extract_pb_field_bytes_strict(proof, 2)?;
+                    if sig_fields.len() > 1 {
+                        return Err(
+                            "CRX3 AsymmetricKeyProof contains duplicate signature fields"
+                                .to_string(),
+                        );
+                    }
+                    let pk = pk_fields.into_iter().next().unwrap_or(&[]).to_vec();
+                    let sig = sig_fields.into_iter().next().unwrap_or(&[]).to_vec();
                     if !pk.is_empty() || !sig.is_empty() {
                         let cid = chromium_id_from_public_key(&pk);
                         proofs.push(CrxKeyProof {
@@ -396,17 +402,23 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
                 }
             }
 
-            let signed_header_data = extract_pb_field_bytes_strict(header, 10000)?
-                .into_iter()
-                .next()
-                .map(|s| s.to_vec());
+            let signed_hdr_fields = extract_pb_field_bytes_strict(header, 10000)?;
+            if signed_hdr_fields.len() > 1 {
+                return Err(
+                    "CRX3 header contains duplicate signed_header_data fields".to_string(),
+                );
+            }
+            let signed_header_data = signed_hdr_fields.into_iter().next().map(|s| s.to_vec());
 
             let signed_crx_id = match signed_header_data.as_deref() {
                 Some(signed_hdr) => {
-                    match extract_pb_field_bytes_strict(signed_hdr, 1)?
-                        .into_iter()
-                        .next()
-                    {
+                    let crx_id_fields = extract_pb_field_bytes_strict(signed_hdr, 1)?;
+                    if crx_id_fields.len() > 1 {
+                        return Err(
+                            "CRX3 SignedData contains duplicate crx_id fields".to_string(),
+                        );
+                    }
+                    match crx_id_fields.into_iter().next() {
                         Some(raw) if raw.len() == 16 => chromium_id_from_raw_bytes(raw),
                         Some(raw) => {
                             return Err(format!(
@@ -467,9 +479,16 @@ fn verify_rsa_sha256(
     message: &[u8],
     signature_bytes: &[u8],
 ) -> Result<(), String> {
+    use rsa::traits::PublicKeyParts;
     let pub_key = RsaPublicKey::from_public_key_der(public_key_der)
         .or_else(|_| RsaPublicKey::from_pkcs1_der(public_key_der))
         .map_err(|e| format!("Invalid RSA public key in CRX proof: {e}"))?;
+    let modulus_bits = pub_key.n().bits();
+    if modulus_bits < 2048 {
+        return Err(format!(
+            "CRX RSA public key must be at least 2048 bits, got {modulus_bits}"
+        ));
+    }
     let digest = Sha256::digest(message);
     let scheme = Pkcs1v15Sign {
         hash_len: Some(32),

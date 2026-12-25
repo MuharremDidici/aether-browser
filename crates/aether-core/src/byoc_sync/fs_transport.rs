@@ -52,7 +52,11 @@ impl ByocFsTransport {
     }
 
     fn read_bounded_file(path: &Path) -> Result<Vec<u8>, String> {
-        let meta = fs::metadata(path).map_err(|e| format!("Failed to stat BYOC object: {e}"))?;
+        let meta =
+            fs::symlink_metadata(path).map_err(|e| format!("Failed to stat BYOC object: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err("BYOC object must be a regular file (symlinks rejected)".to_string());
+        }
         if meta.len() > MAX_SYNC_BUNDLE_BYTES as u64 {
             return Err("BYOC object exceeds maximum allowed bundle size".to_string());
         }
@@ -119,7 +123,7 @@ impl ByocSyncTransport for ByocFsTransport {
             return Err("Delta payload exceeds MAX_SYNC_BUNDLE_BYTES".to_string());
         }
         let target = self.resolve_validated(rel_path)?;
-        if target.exists() {
+        if fs::symlink_metadata(&target).is_ok() {
             return Err(format!("Append-only delta already exists: {rel_path}"));
         }
         write_bytes_atomic(&target, bytes)

@@ -370,10 +370,18 @@ pub fn parse_web_app_manifest(
         .max_by_key(|ic| parse_icon_max_dim(ic.sizes.as_deref()))
         .map(|ic| ic.src.clone());
 
-    let ws_id = if workspace_id.trim().is_empty() {
+    let trimmed_ws = workspace_id.trim();
+    let ws_id = if trimmed_ws.is_empty() {
         "ws-default".to_string()
+    } else if trimmed_ws.len() <= 128
+        && trimmed_ws
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !trimmed_ws.contains("..")
+    {
+        trimmed_ws.to_string()
     } else {
-        workspace_id.trim().to_string()
+        return Err("Invalid workspace_id for installed web app".to_string());
     };
 
     Ok(InstalledWebApp {

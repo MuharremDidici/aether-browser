@@ -295,7 +295,7 @@ pub fn parse_http_proxy_target(raw_uri: &str) -> Result<HttpProxyTarget, Securit
 /// Returns true if an IP address is loopback, private, link-local, unspecified,
 /// multicast, CGNAT, documentation, reserved, or IPv4-mapped to any of the above.
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
-    aether_core::net::is_blocked_ip(ip)
+    aether_core::net::is_ssrf_blocked_ip(ip)
 }
 
 /// Extracts an embedded IPv4 address from IPv4-mapped, IPv4-compatible, IPv4-translated,
@@ -723,9 +723,9 @@ mod tests {
             "2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap()
         ));
 
-        // Allowed public IPv6 & NAT64 to public IPv4
+        // Allowed public IPv6; NAT64 transition prefix is strictly blocked by `is_ssrf_blocked_ip`.
         assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
-        assert!(!is_blocked_ip("64:ff9b::1.1.1.1".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::1.1.1.1".parse().unwrap()));
 
         // Hostname classification
         assert!(is_lan_or_local_host("localhost"));

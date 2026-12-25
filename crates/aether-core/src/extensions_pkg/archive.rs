@@ -53,6 +53,7 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CLOCK$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -279,7 +280,7 @@ pub fn extract_zip_bounded(
         let normalized_key = rel_path
             .to_string_lossy()
             .replace('\\', "/")
-            .to_ascii_lowercase();
+            .to_lowercase();
         if !seen_entry_paths.insert(normalized_key) {
             return Err(format!(
                 "Duplicate ZIP Central Directory entry rejected: {raw_name}"
@@ -313,13 +314,45 @@ pub fn extract_zip_bounded(
         if read_u32_le(zip, local_offset)? != 0x0403_4b50 {
             return Err("Invalid ZIP Local File Header signature".to_string());
         }
+        let l_flags = read_u16_le(zip, local_offset + 6)?;
+        let l_method = read_u16_le(zip, local_offset + 8)?;
+        let l_crc = read_u32_le(zip, local_offset + 14)?;
+        let l_compressed = read_u32_le(zip, local_offset + 18)? as usize;
+        let l_uncompressed = read_u32_le(zip, local_offset + 22)? as usize;
         let l_name_len = read_u16_le(zip, local_offset + 26)? as usize;
         let l_extra_len = read_u16_le(zip, local_offset + 28)? as usize;
-        let data_start = local_offset
+        let l_name_start = local_offset
             .checked_add(30)
-            .and_then(|v| v.checked_add(l_name_len))
-            .and_then(|v| v.checked_add(l_extra_len))
             .ok_or_else(|| "ZIP Local File Header overflow".to_string())?;
+        let l_name_end = l_name_start
+            .checked_add(l_name_len)
+            .ok_or_else(|| "ZIP Local File Header filename overflow".to_string())?;
+        let data_start = l_name_end
+            .checked_add(l_extra_len)
+            .ok_or_else(|| "ZIP Local File Header overflow".to_string())?;
+        if l_name_end > cd_offset {
+            return Err("ZIP Local File Header filename overlaps Central Directory".to_string());
+        }
+        if zip[l_name_start..l_name_end] != zip[name_start..name_end] {
+            return Err(format!(
+                "ZIP Local File Header filename mismatch with Central Directory for {raw_name}"
+            ));
+        }
+        if l_method != method {
+            return Err(format!(
+                "ZIP Local File Header compression method mismatch for {raw_name}"
+            ));
+        }
+        // When bit 3 (data descriptor) is not set, LFH sizes and CRC must match CD exactly.
+        if (l_flags & 0x0008) == 0
+            && (l_compressed != compressed_size
+                || l_uncompressed != declared_uncompressed
+                || l_crc != expected_crc)
+        {
+            return Err(format!(
+                "ZIP Local File Header metadata mismatch with Central Directory for {raw_name}"
+            ));
+        }
         let data_end = data_start
             .checked_add(compressed_size)
             .ok_or_else(|| "ZIP compressed data overflow".to_string())?;

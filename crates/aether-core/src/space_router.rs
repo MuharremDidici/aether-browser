@@ -1,6 +1,9 @@
 //! Space Router Engine for deterministic URL-to-Workspace routing with OAuth/SSO loop protection.
 
-use regex::RegexBuilder;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -9,6 +12,7 @@ use crate::models::{SpaceRouteBehavior, SpaceRouteMatchType, SpaceRoutingRule};
 const MAX_REGEX_PATTERN_LEN: usize = 512;
 const MAX_REGEX_SIZE_BYTES: usize = 64 * 1024;
 const MAX_GLOB_PATTERN_LEN: usize = 512;
+const MAX_CACHED_REGEXES: usize = 256;
 
 /// Built-in OAuth/SSO identity-provider hosts that must not bounce mid-flow to another Space.
 const OAUTH_EXACT_HOSTS: &[&str] = &["accounts.google.com", "login.microsoftonline.com"];
@@ -179,19 +183,45 @@ fn detect_oauth_sso_reason(
     }
     if let Some(query) = parsed.query() {
         let q_lower = query.to_ascii_lowercase();
-        if has_query_param_prefix(&q_lower, "redirect_uri=") {
+        let host_is_known_sso = oauth_guard.extra_sso_hosts.iter().any(|c| {
+            let pat = c.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                return false;
+            }
+            if let Some(suffix) = pat.strip_prefix("*.") {
+                host_matches_subdomain_or_exact(host_lower, suffix, false)
+            } else {
+                host_lower == pat
+            }
+        }) || host_matches_subdomain_or_exact(host_lower, "okta.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "auth0.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "onelogin.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "duosecurity.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "pingidentity.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "login.microsoft.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "login.live.com", false)
+            || host_matches_subdomain_or_exact(host_lower, "appleid.apple.com", false)
+            || host_lower.starts_with("sso.")
+            || host_lower.starts_with("idp.")
+            || host_lower.starts_with("auth.")
+            || host_lower.starts_with("login.");
+        if host_is_known_sso && has_query_param_prefix(&q_lower, "redirect_uri=") {
             return Some("oauth-param:redirect_uri=".to_string());
         }
-        if has_query_param_prefix(&q_lower, "samlrequest=") {
+        if host_is_known_sso && has_query_param_prefix(&q_lower, "samlrequest=") {
             return Some("sso-param:SAMLRequest=".to_string());
         }
     }
     if let Some(fragment) = parsed.fragment() {
         let f_lower = fragment.to_ascii_lowercase();
-        if has_query_param_prefix(&f_lower, "redirect_uri=") {
+        let host_is_known_sso = host_lower.starts_with("sso.")
+            || host_lower.starts_with("idp.")
+            || host_lower.starts_with("auth.")
+            || host_lower.starts_with("login.");
+        if host_is_known_sso && has_query_param_prefix(&f_lower, "redirect_uri=") {
             return Some("oauth-fragment:redirect_uri=".to_string());
         }
-        if has_query_param_prefix(&f_lower, "samlrequest=") {
+        if host_is_known_sso && has_query_param_prefix(&f_lower, "samlrequest=") {
             return Some("sso-fragment:SAMLRequest=".to_string());
         }
     }
@@ -288,7 +318,13 @@ fn match_domain_pattern(host_lower: &str, pattern: &str) -> bool {
     if let Some((h, _)) = pat.split_once('/') {
         pat = h.to_string();
     }
-    if let Some((h, _)) = pat.split_once(':') {
+    if let Some(rest) = pat.strip_prefix('[') {
+        if let Some((ipv6_inner, _after)) = rest.split_once(']') {
+            pat = format!("[{ipv6_inner}]");
+        } else {
+            return false;
+        }
+    } else if let Some((h, _)) = pat.split_once(':') {
         pat = h.to_string();
     }
     let pat = pat.trim_end_matches('.');
@@ -298,7 +334,18 @@ fn match_domain_pattern(host_lower: &str, pattern: &str) -> bool {
     if let Some(suffix) = pat.strip_prefix("*.") {
         host_matches_subdomain_or_exact(host_lower, suffix, false)
     } else {
-        host_matches_subdomain_or_exact(host_lower, pat, true)
+        let norm_host = host_lower.trim_end_matches('.');
+        if pat.starts_with('[') && pat.ends_with(']') {
+            let norm_pat = pat;
+            let host_bracketed = if norm_host.starts_with('[') {
+                norm_host.to_string()
+            } else {
+                format!("[{norm_host}]")
+            };
+            host_bracketed == norm_pat
+        } else {
+            host_matches_subdomain_or_exact(norm_host, pat, true)
+        }
     }
 }
 
@@ -361,13 +408,25 @@ fn match_regex_url(full_url: &str, pattern: &str) -> bool {
     if pat.is_empty() || pat.len() > MAX_REGEX_PATTERN_LEN {
         return false;
     }
-    let Ok(re) = RegexBuilder::new(pat)
+    static REGEX_CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(pat) {
+            return cached.as_ref().is_some_and(|re| re.is_match(full_url));
+        }
+    }
+    let compiled = RegexBuilder::new(pat)
         .size_limit(MAX_REGEX_SIZE_BYTES)
         .build()
-    else {
-        return false;
-    };
-    re.is_match(full_url)
+        .ok();
+    let matched = compiled.as_ref().is_some_and(|re| re.is_match(full_url));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_REGEXES && !guard.contains_key(pat) {
+            guard.clear();
+        }
+        guard.insert(pat.to_string(), compiled);
+    }
+    matched
 }
 
 #[cfg(test)]
@@ -611,6 +670,57 @@ mod tests {
         assert_eq!(
             SpaceRouter::evaluate("https://internal.dev/", "ws-default", None, &rules, &guard),
             SpaceRouteDecision::NoMatch
+        );
+    }
+
+    #[test]
+    fn oauth_bypass_ignores_arbitrary_hosts_and_matches_bracketed_ipv6() {
+        let rules = vec![
+            rule(
+                "r-all",
+                "ws-work",
+                SpaceRouteMatchType::Glob,
+                "*",
+                SpaceRouteBehavior::SwitchAndOpen,
+                1,
+            ),
+            rule(
+                "r-v6",
+                "ws-lab",
+                SpaceRouteMatchType::Domain,
+                "[::1]:8443",
+                SpaceRouteBehavior::SwitchAndOpen,
+                50,
+            ),
+        ];
+        let guard = OAuthGuardConfig::default();
+
+        // Arbitrary host with `redirect_uri=` must NOT bypass Space routing.
+        let decision = SpaceRouter::evaluate(
+            "https://evil-shop.example/checkout?redirect_uri=https%3A%2F%2Ffoo.example",
+            "ws-personal",
+            Some("tab-1"),
+            &rules,
+            &guard,
+        );
+        assert!(matches!(decision, SpaceRouteDecision::Route { .. }));
+
+        // Bracketed IPv6 domain rule with port matches cleanly.
+        let v6_decision = SpaceRouter::evaluate(
+            "https://[::1]:8443/app",
+            "ws-personal",
+            None,
+            &rules,
+            &guard,
+        );
+        assert_eq!(
+            v6_decision,
+            SpaceRouteDecision::Route {
+                rule_id: "r-v6".into(),
+                target_workspace_id: "ws-lab".into(),
+                behavior: SpaceRouteBehavior::SwitchAndOpen,
+                match_type: SpaceRouteMatchType::Domain,
+            }
         );
     }
 }

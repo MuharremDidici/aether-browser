@@ -22,6 +22,10 @@ fuzz_target!(|data: &[u8]| {
             href.len() <= input.len(),
             "extracted WebDAV href cannot exceed XML input length"
         );
+        assert!(
+            !href.contains('\0') && !href.contains('\r') && !href.contains('\n'),
+            "extracted WebDAV href must not contain NUL or CRLF: {href:?}"
+        );
     }
 
     if let Ok(normalized) = ByocWebDavTransport::validate_url_syntax(trimmed) {

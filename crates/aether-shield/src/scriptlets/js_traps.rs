@@ -139,9 +139,10 @@ function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
     var origOpen = XMLHttpRequest.prototype.open;
     var origRespDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
     if (!origRespDesc || !origRespDesc.get) return;
+    var xhrUrls = new WeakMap();
 
     XMLHttpRequest.prototype.open = function(method, url) {
-      this.__aetherXhrUrl = String(url || '');
+      xhrUrls.set(this, String(url || ''));
       return origOpen.apply(this, arguments);
     };
 
@@ -163,7 +164,8 @@ function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
     Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
       get: function() {
         var raw = origRespDesc.get.call(this);
-        if (urlPattern && (!this.__aetherXhrUrl || this.__aetherXhrUrl.indexOf(urlPattern) === -1)) return raw;
+        var xhrUrl = xhrUrls.get(this) || '';
+        if (urlPattern && xhrUrl.indexOf(urlPattern) === -1) return raw;
         try {
           var obj = JSON.parse(raw);
           for (var n = 0; n < needlePaths.length; n++) {
@@ -224,14 +226,16 @@ function aetherReplaceXhrResponse(pattern, replacement, urlNeedle) {
     var origOpen = XMLHttpRequest.prototype.open;
     var desc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
     if (!desc || !desc.get) return;
+    var xhrUrls = new WeakMap();
     XMLHttpRequest.prototype.open = function(m, url) {
-      this.__aetherXhrUrl = String(url || '');
+      xhrUrls.set(this, String(url || ''));
       return origOpen.apply(this, arguments);
     };
     Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
       get: function() {
         var raw = desc.get.call(this);
-        if (urlFilter && (!this.__aetherXhrUrl || this.__aetherXhrUrl.indexOf(urlFilter) === -1)) return raw;
+        var xhrUrl = xhrUrls.get(this) || '';
+        if (urlFilter && xhrUrl.indexOf(urlFilter) === -1) return raw;
         return typeof raw === 'string' ? raw.split(needle).join(repl) : raw;
       },
       configurable: true

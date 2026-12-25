@@ -10,9 +10,34 @@ const MAX_SYNCED_CSS_VALUE_LEN: usize = 256;
 const MAX_SYNCED_NOTE_LEN: usize = 256 * 1024;
 const MAX_SYNCED_TITLE_LEN: usize = 1024;
 
-/// Returns `true` when `raw` names a private partition/workspace (case-insensitive).
+/// Returns `true` when `raw` names a private partition or the built-in/private workspace ID (case-insensitive).
 pub fn is_private_partition_or_workspace(raw: &str) -> bool {
-    raw.trim().to_ascii_lowercase().starts_with("private:")
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "ws-private" || lower.starts_with("private:")
+}
+
+fn collect_private_workspace_ids(snapshot: &SyncSnapshot) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    ids.insert("ws-private".to_string());
+    for (id, rec) in &snapshot.workspaces {
+        if is_private_partition_or_workspace(id) {
+            ids.insert(id.trim().to_ascii_lowercase());
+        }
+        if let Some(ref ws) = rec.payload {
+            if is_private_partition_or_workspace(&ws.id)
+                || is_private_partition_or_workspace(&ws.partition)
+            {
+                ids.insert(ws.id.trim().to_ascii_lowercase());
+                ids.insert(id.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    ids
+}
+
+fn is_excluded_workspace_id(ws_id: &str, private_ids: &std::collections::HashSet<String>) -> bool {
+    let lower = ws_id.trim().to_ascii_lowercase();
+    is_private_partition_or_workspace(&lower) || private_ids.contains(&lower)
 }
 
 /// Validates AI endpoint URLs if ever supplied: allows empty string, `https://` with non-empty
@@ -203,15 +228,7 @@ pub(super) fn sanitize_settings_value_for_key(
         return None;
     }
     match key {
-        "aiProvider" | "aiModel" => None,
-        "aiEndpoint" => {
-            let s = val.as_str()?;
-            if is_safe_ai_endpoint_url(s) {
-                Some(serde_json::json!(s.trim()))
-            } else {
-                None
-            }
-        }
+        "aiProvider" | "aiModel" | "aiEndpoint" => None,
         "homepageUrl" => {
             let s = val.as_str()?.trim();
             if s.is_empty() || is_safe_synced_url(s, true) {
@@ -299,6 +316,15 @@ pub(super) fn sanitize_settings_value_for_key(
                 "dohEnabled",
                 "httpsOnly",
                 "blockMalware",
+                "antiFingerprint",
+                "blockAds",
+                "blockTrackers",
+                "blockCryptominers",
+                "blockPopups",
+                "blockThirdPartyCookies",
+                "stripTrackingParams",
+                "strictOriginIsolation",
+                "strictTrackingPrevention",
             ] {
                 if obj.get(protected_flag).and_then(|v| v.as_bool()) == Some(false) {
                     obj.insert(protected_flag.to_string(), serde_json::json!(true));
@@ -306,10 +332,20 @@ pub(super) fn sanitize_settings_value_for_key(
             }
             obj.remove("customWhitelist");
             obj.remove("siteOverrides");
+            obj.remove("forgetfulDomains");
+            if let Some(provider) = obj.get("dohProvider").and_then(|v| v.as_str()) {
+                let norm = provider.trim().to_ascii_lowercase();
+                if !matches!(
+                    norm.as_str(),
+                    "cloudflare" | "quad9" | "google" | "mullvad" | "adguard" | "nextdns" | "custom"
+                ) {
+                    obj.remove("dohProvider");
+                }
+            }
             if let Some(doh_url) = obj.get("dohCustomUrl").and_then(|v| v.as_str()) {
                 let trimmed = doh_url.trim();
                 if !trimmed.is_empty()
-                    && !sanitize_sync_extension_update_url(Some(trimmed.to_string())).is_some()
+                    && sanitize_sync_extension_update_url(Some(trimmed.to_string())).is_none()
                 {
                     obj.insert("dohCustomUrl".to_string(), serde_json::json!(""));
                 }
@@ -356,8 +392,18 @@ pub(super) fn sanitize_settings_value_for_key(
         }
         "tunnel" => {
             let mut obj = val.as_object()?.clone();
-            // Never sync local proxy credentials / DPAPI blobs across devices.
+            // Never sync local proxy credentials / DPAPI blobs or security-downgrading tunnel policy.
             obj.insert("customProxyUrl".to_string(), serde_json::json!(""));
+            for local_only in [
+                "mode",
+                "torEphemeralPrivate",
+                "blockLanInTor",
+                "torExitCountry",
+                "torBridges",
+                "dpiSplitSni",
+            ] {
+                obj.remove(local_only);
+            }
             Some(serde_json::Value::Object(obj))
         }
         "ntpWidgets" => {
@@ -382,6 +428,7 @@ pub fn sanitize_snapshot_on_import(snapshot: &SyncSnapshot) -> SyncSnapshot {
 }
 
 fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
+    let private_ws_ids = collect_private_workspace_ids(snapshot);
     let mut out = SyncSnapshot::default();
     for (id, rec) in &snapshot.bookmarks {
         if rec.deleted {
@@ -453,6 +500,9 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
     }
 
     for (id, rec) in &snapshot.workspaces {
+        if is_excluded_workspace_id(id, &private_ws_ids) {
+            continue;
+        }
         if rec.deleted {
             out.workspaces.insert(
                 id.clone(),
@@ -468,7 +518,9 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
             continue;
         }
         if let Some(ref ws) = rec.payload {
-            if !is_private_partition_or_workspace(&ws.partition) {
+            if !is_excluded_workspace_id(&ws.id, &private_ws_ids)
+                && !is_private_partition_or_workspace(&ws.partition)
+            {
                 out.workspaces.insert(
                     id.clone(),
                     SyncRecord {
@@ -521,7 +573,14 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
     out.history = snapshot.history.as_ref().map(|items| {
         items
             .iter()
-            .filter(|h| !h.id.is_empty() && is_safe_synced_url(&h.url, false))
+            .filter(|h| {
+                !h.id.is_empty()
+                    && !h
+                        .workspace_id
+                        .as_deref()
+                        .is_some_and(|ws| is_excluded_workspace_id(ws, &private_ws_ids))
+                    && is_safe_synced_url(&h.url, false)
+            })
             .map(|h| {
                 let mut clean = h.clone();
                 clean.favicon = sanitize_synced_favicon(&h.favicon);
@@ -535,7 +594,7 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
         tabs.iter()
             .filter(|t| {
                 !t.id.is_empty()
-                    && !is_private_partition_or_workspace(&t.workspace_id)
+                    && !is_excluded_workspace_id(&t.workspace_id, &private_ws_ids)
                     && is_safe_synced_url(&t.url, true)
             })
             .take(500)
@@ -567,16 +626,42 @@ pub(super) fn is_valid_encrypted_vault_envelope_json(raw: &str) -> bool {
         .get("version")
         .and_then(|v| v.as_u64())
         .is_some_and(|v| v >= 1);
-    let has_kdf = obj
-        .get("kdf")
-        .and_then(|v| v.as_object())
-        .is_some_and(|k| k.get("salt").and_then(|s| s.as_str()).is_some());
+    let has_kdf = obj.get("kdf").and_then(|v| v.as_object()).is_some_and(|k| {
+        let salt_ok = k
+            .get("salt")
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        let log_n = k.get("logN").and_then(|v| v.as_u64());
+        let r = k.get("r").and_then(|v| v.as_u64());
+        let p = k.get("p").and_then(|v| v.as_u64());
+        let params_ok = match (log_n, r, p) {
+            (Some(ln), Some(rv), Some(pv)) => {
+                if !(12..=18).contains(&ln) || !(1..=8).contains(&rv) || !(1..=4).contains(&pv) {
+                    return false;
+                }
+                let n = 1u128 << ln;
+                let mem_bytes = 128u128
+                    .saturating_mul(rv as u128)
+                    .saturating_mul(n)
+                    .saturating_mul(pv as u128);
+                mem_bytes <= 256 * 1024 * 1024
+            }
+            (None, None, None) => false,
+            _ => false,
+        };
+        salt_ok && params_ok
+    });
     let has_verifier = obj
         .get("verifier")
         .and_then(|v| v.as_object())
         .is_some_and(|ver| {
-            ver.get("iv").and_then(|s| s.as_str()).is_some()
-                && ver.get("ciphertext").and_then(|s| s.as_str()).is_some()
+            ver.get("iv")
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+                && ver
+                    .get("ciphertext")
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
         });
     let Some(entries) = obj.get("entries").and_then(|v| v.as_array()) else {
         return false;

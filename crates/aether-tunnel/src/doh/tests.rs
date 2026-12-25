@@ -542,3 +542,17 @@ fn doh_wire_rejects_tc_truncation_excessive_ancount_and_forward_pointers() {
     let ids: Vec<u16> = (0..8).map(|_| resolver.next_random_tx_id()).collect();
     assert_ne!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+#[tokio::test]
+async fn s1_14_doh_fails_closed_on_unknown_provider_or_invalid_custom_url() {
+    assert!(DohEndpoint::from_config("nonexistent-provider", "").is_err());
+    assert!(DohResolver::try_new("nonexistent-provider", "").is_err());
+    assert!(DohResolver::try_new("custom", "http://insecure.example/dns-query").is_err());
+
+    let bad_provider = DohResolver::new("nonexistent-provider", "");
+    assert!(bad_provider.resolve_host("example.com").await.is_err());
+    assert!(bad_provider.health_check().await.is_err());
+
+    let bad_custom = DohResolver::new("custom", "http://insecure.example/dns-query");
+    assert!(bad_custom.resolve_host("example.com").await.is_err());
+}
