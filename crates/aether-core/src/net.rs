@@ -637,6 +637,19 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns `true` if `raw` is a syntactically valid `http://` or `https://` URL with a
+/// non-empty host and no control characters or internal whitespace.
+pub fn is_safe_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some_and(|h| !h.is_empty())
+}
+
 /// Strict SSRF IP check: rejects everything `is_blocked_ip` rejects plus ALL IPv6 transition/tunnel
 /// prefixes (`::/96` IPv4-compatible, `::ffff:0:0/96`, `64:ff9b::/96` NAT64, `2002::/16` 6to4,
 /// `2001::/32` Teredo) regardless of embedded IPv4.

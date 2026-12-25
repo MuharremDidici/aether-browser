@@ -1,13 +1,9 @@
 use super::common::MAX_BOOKMARK_TREE_DEPTH;
 use crate::models::ImportedCredential;
+use crate::secrets::zeroize_string_in_place;
 use serde_json::Value;
 
 pub(super) const MAX_CSV_BYTES: usize = 10 * 1024 * 1024;
-
-fn zeroize_string_in_place(s: &mut String) {
-    use zeroize::Zeroize;
-    s.zeroize();
-}
 
 fn is_safe_password_origin(origin: &str) -> bool {
     let trimmed = origin.trim();

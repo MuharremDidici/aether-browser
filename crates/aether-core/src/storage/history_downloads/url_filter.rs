@@ -40,7 +40,7 @@ fn split_host_path_query_fast(raw_url: &str) -> Option<(&str, &str, &str)> {
 
 /// Returns true for transient OAuth, SSO, cookie-sync, consent, and anti-bot bounce URLs
 /// that should not pollute browser history or omnibox autocomplete.
-pub fn is_transient_auth_or_redirect_url(raw_url: &str) -> bool {
+pub(crate) fn is_transient_auth_or_redirect_url(raw_url: &str) -> bool {
     let (host, path, query) = match split_host_path_query_fast(raw_url) {
         Some(parts) => parts,
         None => {
@@ -115,17 +115,7 @@ fn check_transient_parts(host: &str, path: &str, query: &str) -> bool {
 }
 
 pub(super) fn is_allowed_history_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    !trimmed.is_empty()
-        && !trimmed.chars().any(char::is_control)
-        && (trimmed
-            .get(..7)
-            .map(|p| p.eq_ignore_ascii_case("http://"))
-            .unwrap_or(false)
-            || trimmed
-                .get(..8)
-                .map(|p| p.eq_ignore_ascii_case("https://"))
-                .unwrap_or(false))
+    crate::net::is_safe_http_url(url)
 }
 
 pub(super) fn normalize_host(input: &str) -> String {

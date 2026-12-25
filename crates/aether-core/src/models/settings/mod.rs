@@ -11,8 +11,8 @@ pub use appearance::{
     SiteBoostConfig,
 };
 pub use locale::{
-    detect_os_language, is_rtl_locale, map_win32_lang_id_to_locale,
-    map_win32_lang_id_to_supported_locale, normalize_locale, SUPPORTED_LOCALES,
+    detect_os_language, is_rtl_locale, map_win32_lang_id_to_supported_locale, normalize_locale,
+    SUPPORTED_LOCALES,
 };
 pub use persona::{AiPosture, FeatureCapabilities, PersonaPreset, StudioPaletteConfig};
 pub use schedule::{effective_global_theme, parse_time_minutes, resolve_scheduled_theme_at};
@@ -49,7 +49,7 @@ fn default_ai_model() -> String {
 }
 
 fn default_accent_id() -> String {
-    "indigo".into()
+    "cobalt".into()
 }
 
 fn default_theme_schedule_light_start() -> String {

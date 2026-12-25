@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{read_json, StorageManager};
+use super::{read_json_inner, StorageManager};
 
 const MAX_SITE_PERMISSIONS: usize = 5000;
 
@@ -66,7 +66,9 @@ fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
             return saved_trimmed.to_string();
         }
         let raw_user = zeroize::Zeroizing::new(percent_decode_basic(saved_u.username()));
-        let _ = inc_u.set_username(&raw_user);
+        if inc_u.set_username(&raw_user).is_err() {
+            eprintln!("[aether-storage] warning: could not restore redacted proxy username");
+        }
     }
     if pass_redacted {
         if let Some(saved_pass) = saved_u.password() {
@@ -74,7 +76,9 @@ fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
                 return saved_trimmed.to_string();
             }
             let raw_pass = zeroize::Zeroizing::new(percent_decode_basic(saved_pass));
-            let _ = inc_u.set_password(Some(&raw_pass));
+            if inc_u.set_password(Some(&raw_pass)).is_err() {
+                eprintln!("[aether-storage] warning: could not restore redacted proxy password");
+            }
         }
     }
     inc_u.into()
@@ -102,36 +106,61 @@ impl StorageManager {
         self.settings_encrypted_proxy_url_raw = None;
     }
 
-    pub fn update_settings(&mut self, mut next: BrowserSettings) -> BrowserSettings {
+    pub fn try_update_settings(
+        &mut self,
+        mut next: BrowserSettings,
+    ) -> Result<BrowserSettings, String> {
+        let had_readable_proxy = !self.settings.tunnel.custom_proxy_url.is_empty();
+        let next_proxy_empty = next.tunnel.custom_proxy_url.trim().is_empty();
+        // Protect `ai_api_key` from redacted round-trip overwrites (`redacted_for_ipc()` sets
+        // `ai_api_key = ""` and `ai_api_key_configured = true`).
+        let preserve_redacted_ai_key = next.ai_api_key.is_empty()
+            && next.ai_api_key_configured
+            && (!self.settings.ai_api_key.is_empty()
+                || self.settings_encrypted_ai_key_raw.is_some());
+        if preserve_redacted_ai_key {
+            next.ai_api_key = self.settings.ai_api_key.clone();
+        }
         next.tunnel.custom_proxy_url = preserve_redacted_proxy_credentials(
             &self.settings.tunnel.custom_proxy_url,
             &next.tunnel.custom_proxy_url,
         );
+        let next_ai_raw = if !next.ai_api_key.is_empty() {
+            None
+        } else {
+            self.settings_encrypted_ai_key_raw.as_deref()
+        };
+        let next_proxy_raw = if !next.tunnel.custom_proxy_url.is_empty()
+            || (had_readable_proxy && next_proxy_empty)
+        {
+            None
+        } else {
+            self.settings_encrypted_proxy_url_raw.as_deref()
+        };
+        let disk_settings = encrypt_settings_for_disk(&next, next_ai_raw, next_proxy_raw)?;
         let mut old_settings = std::mem::replace(&mut self.settings, next);
         old_settings.zeroize_secrets();
         if !self.settings.ai_api_key.is_empty() {
             self.settings_encrypted_ai_key_raw = None;
         }
-        if !self.settings.tunnel.custom_proxy_url.is_empty() {
-            self.settings_encrypted_proxy_url_raw = None;
+        if !self.settings.tunnel.custom_proxy_url.is_empty()
+            || (had_readable_proxy && next_proxy_empty)
+        {
+            self.clear_unreadable_proxy_url();
         }
-        match encrypt_settings_for_disk(
-            &self.settings,
-            self.settings_encrypted_ai_key_raw.as_deref(),
-            self.settings_encrypted_proxy_url_raw.as_deref(),
-        ) {
-            Ok(disk_settings) => {
-                self.writer.schedule_owned(
-                    self.data_dir.join("settings.json"),
-                    disk_settings,
-                    true,
-                );
-            }
+        self.writer
+            .schedule_owned(self.data_dir.join("settings.json"), disk_settings, true);
+        Ok(self.settings.clone())
+    }
+
+    pub fn update_settings(&mut self, next: BrowserSettings) -> BrowserSettings {
+        match self.try_update_settings(next) {
+            Ok(saved) => saved,
             Err(err) => {
                 eprintln!("[aether-core] skipping settings.json write because secret encryption failed: {err}");
+                self.settings.clone()
             }
         }
-        self.settings.clone()
     }
 
     // --- Workspaces & Groups ---
@@ -353,8 +382,11 @@ fn parse_boost_value(host: &str, val: &Value) -> SiteBoostConfig {
     }
 }
 
-pub(crate) fn read_boosts_compat(path: &Path) -> HashMap<String, SiteBoostConfig> {
-    if let Some(raw) = read_json::<HashMap<String, Value>>(path) {
+pub(crate) fn read_boosts_compat_inner(
+    path: &Path,
+    allow_backup: bool,
+) -> HashMap<String, SiteBoostConfig> {
+    if let Some(raw) = read_json_inner::<HashMap<String, Value>>(path, allow_backup) {
         return raw
             .into_iter()
             .map(|(k, v)| {
@@ -471,7 +503,18 @@ mod tests {
         let reloaded = StorageManager::new(dir.clone());
         assert_eq!(reloaded.settings_ref().ai_api_key, secret);
         assert_eq!(reloaded.settings().ai_api_key, secret);
+
+        // Redacted round-trip patch must NOT wipe saved `ai_api_key`
+        let mut redacted = reloaded.settings().redacted_for_ipc();
+        assert!(redacted.ai_api_key.is_empty());
+        assert!(redacted.ai_api_key_configured);
+        redacted.theme = "paper".into();
         drop(reloaded);
+        let mut store_ro = StorageManager::new(dir.clone());
+        let saved_redacted = store_ro.update_settings(redacted);
+        assert_eq!(saved_redacted.ai_api_key, secret);
+        assert_eq!(saved_redacted.theme, "paper");
+        drop(store_ro);
 
         let legacy_dir =
             std::env::temp_dir().join(format!("aether-dpapi-legacy-{}", Uuid::new_v4()));

@@ -1,0 +1,173 @@
+use crate::secrets::{harden_path_user_only_acl, harden_path_user_only_acl_if_needed};
+use serde::{de::DeserializeOwned, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub(crate) fn backup_corrupt_file(path: &Path) {
+    let bak_path = PathBuf::from(format!("{}.corrupt.bak", path.to_string_lossy()));
+    let _ = fs::remove_file(&bak_path);
+    if fs::rename(path, &bak_path).is_err() {
+        let _ = fs::copy(path, &bak_path);
+    }
+}
+
+pub(crate) fn read_json_inner<T: DeserializeOwned>(path: &Path, allow_backup: bool) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&raw) {
+        Ok(val) => Some(val),
+        Err(_) => {
+            if allow_backup && !raw.trim().is_empty() {
+                backup_corrupt_file(path);
+            }
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn move_file_replace_atomic_win32(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    fn encode_wide(os: &OsStr) -> Vec<u16> {
+        os.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let tmp_w = encode_wide(tmp.as_os_str());
+    let dest_w = encode_wide(dest.as_os_str());
+    for attempt in 0..4 {
+        // SAFETY: Both buffers are NUL-terminated UTF-16 paths valid for this call.
+        let ok = unsafe {
+            MoveFileExW(
+                tmp_w.as_ptr(),
+                dest_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let code = err.raw_os_error().unwrap_or_default();
+        if attempt < 3 && (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        return Err(err);
+    }
+    Err(std::io::Error::other("MoveFileExW retries exhausted"))
+}
+
+pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("vault.enc.json")
+        || name.eq_ignore_ascii_case("vault.hello.json")
+        || name.eq_ignore_ascii_case("vault.lockout.json")
+        || name.eq_ignore_ascii_case("vault.lockout.key")
+        || name.eq_ignore_ascii_case("vault.devicekey.json")
+        || name.eq_ignore_ascii_case("sync.state.json")
+        || name.eq_ignore_ascii_case("sync_tier.json")
+        || name.eq_ignore_ascii_case("sync_v2_byoc.json")
+        || name.eq_ignore_ascii_case("settings.json")
+        || name.eq_ignore_ascii_case("profiles.json")
+        || name.eq_ignore_ascii_case("extensions.json")
+        || name.to_ascii_lowercase().ends_with(".aethersync")
+}
+
+/// Applies user-only ACL hardening (`harden_path_user_only_acl`) to a sensitive persisted file.
+pub fn harden_sensitive_file(path: &Path) -> Result<(), String> {
+    harden_path_user_only_acl(path)
+}
+
+/// Atomically writes `bytes` to `path` via a synced temp file (`create_new`, `0o600` on Unix)
+/// + OS atomic replace (`MoveFileExW` on Windows, `rename` + parent dir `fsync` on Unix),
+///   and hardens user-only ACLs on sensitive files if not already hardened.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!("{e}.{}.tmp", Uuid::new_v4()))
+        .unwrap_or_else(|| format!("{}.tmp", Uuid::new_v4()));
+    let tmp = path.with_extension(ext);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    #[cfg(windows)]
+    let replace_res = move_file_replace_atomic_win32(&tmp, path);
+    #[cfg(not(windows))]
+    let replace_res = fs::rename(&tmp, path);
+
+    if let Err(err) = replace_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    if is_sensitive_filename(path) {
+        if let Err(err) = harden_path_user_only_acl_if_needed(path) {
+            eprintln!(
+                "[aether-storage] warning: could not harden ACL on {}: {err}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_string_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
+    write_bytes_atomic(path, serialized.as_bytes())
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
+    let serialized = serde_json::to_string_pretty(data)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_string_atomic(path, &serialized)
+}

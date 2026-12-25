@@ -297,8 +297,12 @@ impl TelemetryCollector {
         force_rediscover: bool,
     ) -> SystemMetrics {
         self.tick_count = self.tick_count.wrapping_add(1);
+        const REDISCOVER_INTERVAL_TICKS: u64 = 60;
 
-        if force_rediscover || self.tracked_pids.is_empty() {
+        if force_rediscover
+            || self.tracked_pids.is_empty()
+            || self.tick_count.is_multiple_of(REDISCOVER_INTERVAL_TICKS)
+        {
             self.rediscover_descendants();
         } else {
             self.sys.refresh_processes_specifics(

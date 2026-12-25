@@ -155,6 +155,13 @@ fn sqlite_column_parser_strips_comments_and_temp_copy_enforces_size_limit() {
         ]
     );
 
+    // Bracket-quoted column names containing commas or parens must stay intact
+    let bracket_sql = "CREATE TABLE t([col,with,comma] TEXT, [other(1)] INTEGER, url TEXT)";
+    assert_eq!(
+        parse_create_table_columns(bracket_sql),
+        vec!["col,with,comma", "other(1)", "url"]
+    );
+
     // Crafted mozLz4 header claiming 64 MiB uncompressed with empty body errors cleanly without OOM
     let mut crafted_lz4 = Vec::new();
     crafted_lz4.extend_from_slice(MOZLZ4_MAGIC);

@@ -122,6 +122,10 @@ pub fn resolve_session_save_tabs(
             zoom_factor: t.zoom_factor,
             scroll_y: t.scroll_y,
             island_id: t.island_id.clone(),
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         })
         .collect();
 
@@ -156,6 +160,10 @@ pub fn resolve_session_save_tabs(
                     zoom_factor: 1.0,
                     scroll_y: None,
                     island_id: None,
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
                 });
             }
         }
@@ -655,6 +663,10 @@ pub(in crate::browser) fn build_session_data_from_parts(
                     zoom_factor: t.zoom_factor,
                     scroll_y: t.scroll_y,
                     island_id: t.island_id.clone(),
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
                 });
             }
         }

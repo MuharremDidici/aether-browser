@@ -124,29 +124,36 @@ mod imp {
                 return 0;
             }
 
-            let elem_count = (buf_size as usize)
-                .div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())
-                .max(1);
-            if self.scratch.len() < elem_count {
-                self.scratch
-                    .resize(elem_count, PDH_FMT_COUNTERVALUE_ITEM_W::default());
+            for attempt in 0..2 {
+                let elem_count = (buf_size as usize)
+                    .div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())
+                    .max(1);
+                if self.scratch.len() < elem_count {
+                    self.scratch
+                        .resize(elem_count, PDH_FMT_COUNTERVALUE_ITEM_W::default());
+                }
+                let mut actual_buf_size =
+                    (self.scratch.len() * size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
+                // SAFETY: `self.scratch` is properly aligned and sized for `actual_buf_size` bytes.
+                let read_status = unsafe {
+                    PdhGetFormattedCounterArrayW(
+                        hcounter,
+                        PDH_FMT_DOUBLE,
+                        &mut actual_buf_size,
+                        &mut item_count,
+                        Some(self.scratch.as_mut_ptr()),
+                    )
+                };
+                if read_status == PDH_MORE_DATA && attempt == 0 && actual_buf_size > 0 {
+                    buf_size = actual_buf_size;
+                    continue;
+                }
+                if read_status != 0 || item_count == 0 {
+                    return 0;
+                }
+                return (item_count as usize).min(self.scratch.len());
             }
-            let mut actual_buf_size =
-                (self.scratch.len() * size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
-            // SAFETY: `self.scratch` is properly aligned and sized for `actual_buf_size` bytes.
-            let read_status = unsafe {
-                PdhGetFormattedCounterArrayW(
-                    hcounter,
-                    PDH_FMT_DOUBLE,
-                    &mut actual_buf_size,
-                    &mut item_count,
-                    Some(self.scratch.as_mut_ptr()),
-                )
-            };
-            if read_status != 0 || item_count == 0 {
-                return 0;
-            }
-            (item_count as usize).min(self.scratch.len())
+            0
         }
 
         /// Samples `(gpu_usage_pct, dedicated_vram_mb)` for `tracked_pids` in a single PDH
@@ -167,12 +174,12 @@ mod imp {
             if !self.ensure_initialized() {
                 return (0.0, 0.0);
             }
-            self.last_sample_at = Some(std::time::Instant::now());
             let hquery = PDH_HQUERY(self.query as *mut c_void);
             // SAFETY: `hquery` is a valid open PDH query handle.
             if unsafe { PdhCollectQueryData(hquery) } != 0 {
                 return (0.0, 0.0);
             }
+            self.last_sample_at = Some(std::time::Instant::now());
 
             let had_baseline = self.has_baseline;
             self.has_baseline = true;

@@ -667,6 +667,10 @@ pub(crate) fn poll_sent_tabs_relay_core(
                     zoom_factor: 1.0,
                     scroll_y: None,
                     island_id: None,
+                    pin_tier: "none".into(),
+                    essential_container_id: None,
+                    folder_id: None,
+                    last_touched_at: 0,
                 });
             }
             decrypted.push(tab);

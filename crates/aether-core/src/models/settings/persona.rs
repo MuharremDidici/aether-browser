@@ -4,6 +4,18 @@ fn default_wcag_level() -> String {
     "AA".into()
 }
 
+fn default_grain_intensity() -> u8 {
+    35
+}
+
+fn deserialize_grain_intensity<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = u64::deserialize(deserializer)?;
+    Ok(raw.min(100) as u8)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PersonaPreset {
     #[default]
@@ -201,6 +213,11 @@ pub struct StudioPaletteConfig {
     pub chroma: f32,
     pub luminance: f32,
     pub micro_grain: bool,
+    #[serde(
+        default = "default_grain_intensity",
+        deserialize_with = "deserialize_grain_intensity"
+    )]
+    pub grain_intensity: u8,
     #[serde(default = "default_wcag_level")]
     pub wcag_level: String,
 }
@@ -213,6 +230,7 @@ impl Default for StudioPaletteConfig {
             chroma: 0.14,
             luminance: 0.58,
             micro_grain: false,
+            grain_intensity: default_grain_intensity(),
             wcag_level: default_wcag_level(),
         }
     }

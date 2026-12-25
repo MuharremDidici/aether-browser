@@ -491,6 +491,14 @@ pub struct SavedTab {
     pub scroll_y: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub island_id: Option<String>,
+    #[serde(default = "default_pin_tier")]
+    pub pin_tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub essential_container_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub last_touched_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -525,6 +533,8 @@ pub struct BrowserSnapshot {
     pub tabs: Vec<Tab>,
     pub active_tab_id: Option<String>,
     pub tab_groups: Vec<TabGroup>,
+    #[serde(default)]
+    pub tab_folders: Vec<TabFolder>,
     pub workspaces: Vec<Workspace>,
     pub active_workspace_id: String,
     pub split_view: SplitViewState,
@@ -655,5 +665,39 @@ mod tests {
         assert!(!ws.biometric_lock_on_blur);
         assert_eq!(ws.external_agent_policy, "read-only");
         assert!(ws.routing_rules.is_empty());
+    }
+
+    #[test]
+    fn saved_tab_and_browser_snapshot_default_v4_fields() {
+        let legacy_saved = r#"{
+            "id": "st-1",
+            "url": "https://example.com",
+            "title": "Ex",
+            "favicon": "",
+            "isPinned": false,
+            "isMuted": false,
+            "groupId": null,
+            "workspaceId": "ws-default",
+            "zoomFactor": 1.0
+        }"#;
+        let saved: SavedTab = serde_json::from_str(legacy_saved).unwrap();
+        assert_eq!(saved.pin_tier, "none");
+        assert_eq!(saved.essential_container_id, None);
+        assert_eq!(saved.folder_id, None);
+        assert_eq!(saved.last_touched_at, 0);
+
+        let snap_json = serde_json::json!({
+            "tabs": [],
+            "activeTabId": null,
+            "tabGroups": [],
+            "workspaces": [],
+            "activeWorkspaceId": "ws-default",
+            "splitView": SplitViewState::default(),
+            "settings": BrowserSettings::default(),
+            "windowState": WindowState::default(),
+            "shieldStats": ShieldStats::default(),
+        });
+        let snap: BrowserSnapshot = serde_json::from_value(snap_json).unwrap();
+        assert!(snap.tab_folders.is_empty());
     }
 }

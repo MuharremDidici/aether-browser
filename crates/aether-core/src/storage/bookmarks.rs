@@ -1,29 +1,21 @@
 use crate::models::{now_millis, Bookmark};
+use crate::net::is_safe_http_url;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
 use super::StorageManager;
 
-fn is_safe_import_http_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    !trimmed.is_empty()
-        && !trimmed.chars().any(char::is_control)
-        && (trimmed
-            .get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-            || trimmed
-                .get(..8)
-                .is_some_and(|p| p.eq_ignore_ascii_case("https://")))
-}
-
 fn is_valid_bookmark_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return false;
+    if is_safe_http_url(trimmed) {
+        return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("aether://")
+    !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_control)
+        && trimmed
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("aether://"))
 }
 
 fn find_whitespace_delimited_href<'a>(chunk: &'a str, chunk_lower: &str) -> Option<&'a str> {
@@ -57,23 +49,16 @@ impl StorageManager {
         self.bookmarks.iter().any(|b| b.url == url)
     }
 
-    pub fn add_bookmark(
+    pub fn try_add_bookmark(
         &mut self,
         title: String,
         url: String,
         folder: String,
         favicon: Option<String>,
-    ) -> Bookmark {
+    ) -> Result<Bookmark, String> {
         let clean_url = url.trim().to_string();
         if !is_valid_bookmark_url(&clean_url) {
-            return Bookmark {
-                id: String::new(),
-                title,
-                url: String::new(),
-                favicon: None,
-                folder,
-                created_at: 0,
-            };
+            return Err("Invalid bookmark URL: only http://, https://, and aether:// are allowed".into());
         }
         let bookmarks = Arc::make_mut(&mut self.bookmarks);
         if let Some(existing) = bookmarks.iter_mut().find(|b| b.url == clean_url) {
@@ -92,7 +77,7 @@ impl StorageManager {
                 Arc::clone(&self.bookmarks),
                 true,
             );
-            return clone;
+            return Ok(clone);
         }
         let bm = Bookmark {
             id: Uuid::new_v4().to_string(),
@@ -116,7 +101,25 @@ impl StorageManager {
             Arc::clone(&self.bookmarks),
             true,
         );
-        bm
+        Ok(bm)
+    }
+
+    pub fn add_bookmark(
+        &mut self,
+        title: String,
+        url: String,
+        folder: String,
+        favicon: Option<String>,
+    ) -> Bookmark {
+        self.try_add_bookmark(title.clone(), url, folder.clone(), favicon)
+            .unwrap_or(Bookmark {
+                id: String::new(),
+                title,
+                url: String::new(),
+                favicon: None,
+                folder,
+                created_at: 0,
+            })
     }
 
     /// Batch-inserts bookmarks in a single write, skipping duplicate URLs.
@@ -129,7 +132,7 @@ impl StorageManager {
 
         for mut bm in items {
             let clean_url = bm.url.trim().to_string();
-            if !is_safe_import_http_url(&clean_url) {
+            if !is_safe_http_url(&clean_url) {
                 continue;
             }
             bm.url = clean_url;
@@ -345,7 +348,7 @@ impl StorageManager {
     }
 }
 
-pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
+pub(crate) fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
     let mut out = Vec::new();
     let lower = html.to_ascii_lowercase();
     let mut dl_stack: Vec<Option<String>> = Vec::new();
@@ -394,16 +397,7 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
                         .find('>')
                         .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
                         .unwrap_or_else(|| url.clone());
-                    let is_safe_http = !url.chars().any(char::is_control)
-                        && (url
-                            .get(..7)
-                            .map(|p| p.eq_ignore_ascii_case("http://"))
-                            .unwrap_or(false)
-                            || url
-                                .get(..8)
-                                .map(|p| p.eq_ignore_ascii_case("https://"))
-                                .unwrap_or(false));
-                    if is_safe_http {
+                    if is_safe_http_url(&url) {
                         let folder = dl_stack
                             .iter()
                             .rev()
@@ -438,7 +432,7 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn decode_html_entities(s: &str) -> String {
+pub(crate) fn decode_html_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

@@ -390,16 +390,16 @@ fn upsert_download_throttles_progress_ticks_and_flushes_on_state_change() {
     };
 
     store.upsert_download(make_dl(10, "progressing"));
-    assert!(!store.downloads_dirty);
+    assert!(!store.downloads_dirty.load(Ordering::Acquire));
 
     // Rapid progress tick within <500ms updates in-memory state and marks dirty without rescheduling
     store.upsert_download(make_dl(200, "progressing"));
-    assert!(store.downloads_dirty);
+    assert!(store.downloads_dirty.load(Ordering::Acquire));
     assert_eq!(store.list_downloads()[0].received_bytes, 200);
 
     // State transition immediately schedules persistence
     store.upsert_download(make_dl(1000, "completed"));
-    assert!(!store.downloads_dirty);
+    assert!(!store.downloads_dirty.load(Ordering::Acquire));
     store.flush();
 
     let reloaded = StorageManager::new(dir.clone());
@@ -434,6 +434,15 @@ fn import_history_batch_accepts_case_insensitive_http_and_rejects_control_chars(
         },
         HistoryEntry {
             id: String::new(),
+            url: "https://example.org/2".into(),
+            title: "Work Copy".into(),
+            favicon: None,
+            visit_count: 1,
+            last_visited_at: 250,
+            workspace_id: Some("ws-work".into()),
+        },
+        HistoryEntry {
+            id: String::new(),
             url: "https://evil.example/\r\nX-Hdr: 1".into(),
             title: "Ctrl".into(),
             favicon: None,
@@ -442,8 +451,8 @@ fn import_history_batch_accepts_case_insensitive_http_and_rejects_control_chars(
             workspace_id: None,
         },
     ]);
-    assert_eq!(count, 2);
-    assert_eq!(store.all_history().len(), 2);
+    assert_eq!(count, 3);
+    assert_eq!(store.all_history().len(), 3);
     let _ = fs::remove_dir_all(&dir);
 }
 

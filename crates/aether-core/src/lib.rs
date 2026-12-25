@@ -1,4 +1,6 @@
 pub mod byoc_sync;
+#[cfg(feature = "extensions-pkg")]
+pub mod extensions_pkg;
 pub mod hibernation;
 pub mod importer;
 pub mod layout;

@@ -104,6 +104,31 @@ pub(super) fn find_best_firefox_profile_for_detect(
     best.map(|(path, count, _)| (path, count))
 }
 
+pub(super) fn find_best_firefox_profile_for_history(profiles_dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(profiles_dir).ok()?;
+    let mut best: Option<(PathBuf, u64)> = None;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let places = path.join("places.sqlite");
+        let Ok(meta) = fs::metadata(&places) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        best = match best {
+            Some((prev_path, prev_len)) if prev_len >= len => Some((prev_path, prev_len)),
+            _ => Some((path, len)),
+        };
+    }
+    best.map(|(path, _)| path)
+}
+
 pub(super) fn find_best_firefox_profile(profiles_dir: &Path) -> Option<(PathBuf, Vec<Bookmark>)> {
     let entries = fs::read_dir(profiles_dir).ok()?;
     let mut best: Option<(PathBuf, Vec<Bookmark>, bool)> = None;

@@ -7,7 +7,7 @@ pub struct SearchEngineDef {
     pub template: &'static str,
 }
 
-pub const SEARCH_ENGINES: &[SearchEngineDef] = &[
+pub(crate) const SEARCH_ENGINES: &[SearchEngineDef] = &[
     SearchEngineDef {
         id: "duckduckgo",
         name: "DuckDuckGo",
@@ -46,7 +46,7 @@ pub struct BangDef {
     pub template: &'static str,
 }
 
-pub const BANG_DEFINITIONS: &[BangDef] = &[
+pub(crate) const BANG_DEFINITIONS: &[BangDef] = &[
     BangDef {
         bang: "!g",
         name: "Google",
@@ -99,6 +99,8 @@ pub const BANG_DEFINITIONS: &[BangDef] = &[
     },
 ];
 
+pub(super) use crate::net::is_safe_http_url;
+
 pub(super) fn encode_query(q: &str) -> String {
     url::form_urlencoded::byte_serialize(q.as_bytes()).collect()
 }
@@ -106,17 +108,6 @@ pub(super) fn encode_query(q: &str) -> String {
 fn is_ipv4_host(host: &str) -> bool {
     let parts: Vec<&str> = host.split('.').collect();
     parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
-}
-
-pub(super) fn is_safe_http_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some_and(|h| !h.is_empty())
 }
 
 pub(super) fn is_local_or_ip_input(trimmed: &str) -> bool {

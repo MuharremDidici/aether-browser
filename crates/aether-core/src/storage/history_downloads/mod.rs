@@ -6,7 +6,7 @@ mod url_filter;
 mod tests;
 
 pub(crate) use history_lru::HistoryLru;
-pub use url_filter::is_transient_auth_or_redirect_url;
+pub(crate) use url_filter::is_transient_auth_or_redirect_url;
 
 use super::StorageManager;
 use crate::models::{now_millis, HistoryEntry, INTERNAL_PROTOCOL};
@@ -111,18 +111,24 @@ impl StorageManager {
         self.persist_history_throttled();
     }
 
-    /// Batch-inserts imported history entries in a single write, merging duplicates by URL
-    /// inside `ws-default` and enforcing `MAX_HISTORY_ENTRIES` sorted by recency.
+    /// Batch-inserts imported history entries in a single write, merging duplicates by
+    /// `(workspace_id, url)` and enforcing `MAX_HISTORY_ENTRIES` sorted by recency.
     pub fn import_history_batch(&mut self, items: Vec<HistoryEntry>) -> usize {
         if items.is_empty() {
             return 0;
         }
         let mut flat = self.history.to_ordered_vec();
-        let mut by_url: HashMap<String, usize> = HashMap::with_capacity(flat.len());
+        let mut by_ws_url: HashMap<(String, String), usize> = HashMap::with_capacity(flat.len());
         for (idx, existing) in flat.iter().enumerate() {
-            if matches_workspace(existing.workspace_id.as_deref(), "ws-default") {
-                by_url.entry(existing.url.clone()).or_insert(idx);
-            }
+            let ws_key = existing
+                .workspace_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ws-default")
+                .to_string();
+            by_ws_url
+                .entry((ws_key, existing.url.clone()))
+                .or_insert(idx);
         }
 
         let mut imported = 0usize;
@@ -135,7 +141,13 @@ impl StorageManager {
                 continue;
             }
             item.url = trimmed_url;
-            if let Some(&idx) = by_url.get(&item.url) {
+            let ws_key = item
+                .workspace_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ws-default")
+                .to_string();
+            if let Some(&idx) = by_ws_url.get(&(ws_key.clone(), item.url.clone())) {
                 let existing = &mut flat[idx];
                 existing.visit_count = existing.visit_count.saturating_add(item.visit_count.max(1));
                 if item.last_visited_at > existing.last_visited_at {
@@ -156,10 +168,10 @@ impl StorageManager {
             if item.visit_count == 0 {
                 item.visit_count = 1;
             }
-            if item.workspace_id.is_none() {
-                item.workspace_id = Some("ws-default".to_string());
+            if item.workspace_id.as_deref().is_none_or(str::is_empty) {
+                item.workspace_id = Some(ws_key.clone());
             }
-            by_url.insert(item.url.clone(), flat.len());
+            by_ws_url.insert((ws_key, item.url.clone()), flat.len());
             flat.push(item);
             imported += 1;
             changed = true;

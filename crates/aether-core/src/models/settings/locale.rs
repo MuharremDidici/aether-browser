@@ -55,18 +55,6 @@ pub fn normalize_locale(raw: &str) -> &'static str {
     }
 }
 
-/// Maps a Windows Win32 `LANGID` primary language identifier (`lang_id & 0x03FF`)
-/// to the legacy 5-locale set (`"tr"`, `"de"`, `"fr"`, `"es"`, or `"en"`).
-pub fn map_win32_lang_id_to_locale(lang_id: u16) -> &'static str {
-    match lang_id & 0x03FF {
-        0x1F => "tr",
-        0x07 => "de",
-        0x0C => "fr",
-        0x0A => "es",
-        _ => "en",
-    }
-}
-
 /// Maps a Windows Win32 `LANGID` (primary + sublanguage) to all 15 supported
 /// Aether Browser v4+ locales (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, `ja`,
 /// `zh-CN`, `zh-TW`, `ko`, `ru`, `uk`, `pl`).
@@ -102,7 +90,7 @@ pub fn detect_os_language() -> String {
     {
         // SAFETY: `GetUserDefaultUILanguage` takes no pointers and returns the user UI LANGID.
         let lang_id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-        map_win32_lang_id_to_locale(lang_id).to_string()
+        map_win32_lang_id_to_supported_locale(lang_id).to_string()
     }
     #[cfg(not(windows))]
     {
