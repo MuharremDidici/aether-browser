@@ -214,3 +214,73 @@ fn sync_v2_passkey_monotonic_counter_delta_seal_byoc_path_and_pairing_code() {
     assert!(validate_pairing_code("AB3D9O").is_err()); // 'O' excluded
     assert!(validate_pairing_code("AB3D9").is_err()); // too short
 }
+
+#[test]
+fn sec35_unseal_delta_v2_sanitizes_tasks_extensions_notes_and_private_workspaces() {
+    let hlc = HlcTimestamp::new(1_700_000_000_123, 1, "dev-1");
+    let delta = SyncDeltaV2 {
+        version: SYNC_DELTA_V2_VERSION,
+        namespace_id: "ns_sec35".into(),
+        device_id: "dev-1".into(),
+        seq: 1,
+        hlc: hlc.clone(),
+        notes: vec![
+            SyncedNote {
+                id: "n-ok".into(),
+                title: "Hello\x07World".into(),
+                body_markdown: "line1\n\tline2\x00".into(),
+                workspace_id: Some("ws-work".into()),
+                pinned: false,
+                tags: vec![],
+                created_at: 1,
+                updated_at: hlc.clone(),
+                deleted: false,
+            },
+            SyncedNote {
+                id: "n-priv".into(),
+                title: "Secret".into(),
+                body_markdown: "nope".into(),
+                workspace_id: Some("Private:hidden".into()),
+                pinned: false,
+                tags: vec![],
+                created_at: 1,
+                updated_at: hlc.clone(),
+                deleted: false,
+            },
+        ],
+        tasks: vec![SyncedTask {
+            id: "t1".into(),
+            title: "Task\x1b".into(),
+            completed: false,
+            due_at: None,
+            workspace_id: None,
+            url: Some("javascript:alert(1)".into()),
+            priority: 1,
+            created_at: 1,
+            updated_at: hlc.clone(),
+            deleted: false,
+        }],
+        extensions: vec![SyncedExtensionManifest {
+            id: "ext-1".into(),
+            chromium_id: None,
+            name: "Ext".into(),
+            version: "1.0".into(),
+            enabled: true,
+            pinned_to_toolbar: false,
+            update_url: Some("http://insecure.example/update.xml".into()),
+            updated_at: hlc,
+            deleted: false,
+        }],
+        ..Default::default()
+    };
+
+    let key = [0x55u8; SYNC_KEY_LEN];
+    let sealed = seal_delta_v2(&delta, &key).unwrap();
+    let opened = unseal_delta_v2(&sealed, &key).unwrap();
+    assert_eq!(opened.notes.len(), 1);
+    assert_eq!(opened.notes[0].title, "HelloWorld");
+    assert_eq!(opened.notes[0].body_markdown, "line1\n\tline2");
+    assert_eq!(opened.tasks[0].url, None);
+    assert_eq!(opened.tasks[0].title, "Task");
+    assert_eq!(opened.extensions[0].update_url, None);
+}

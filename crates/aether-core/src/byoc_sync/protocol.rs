@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::sync::{
-    constant_time_eq, BookmarkNode, HlcTimestamp, SendTabPayload, SyncedExtensionManifest,
-    SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule, SyncedTask, SyncedVaultEntry,
-    MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN,
+    constant_time_eq, derive_sync_format_key, is_safe_synced_url, sanitize_delta_v2_fields,
+    sanitize_snapshot_on_import, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
+    SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule, SyncedTask,
+    SyncedVaultEntry, MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN,
 };
 
 pub const BYOC_ROOT_DIR: &str = "AetherSyncV2";
@@ -167,6 +168,44 @@ fn build_checkpoint_v2_aad(ckpt: &SyncCheckpointV2) -> Vec<u8> {
     .into_bytes()
 }
 
+fn sanitize_checkpoint_v2(ckpt: &mut SyncCheckpointV2) {
+    ckpt.bookmark_nodes.retain(|id, node| {
+        if id.trim().is_empty() || node.id.trim().is_empty() {
+            return false;
+        }
+        if node.parent_id.as_deref() == Some(node.id.as_str()) {
+            node.parent_id = None;
+        }
+        if node.kind == BookmarkNodeKind::Bookmark {
+            let Some(ref u) = node.url else {
+                return false;
+            };
+            if !is_safe_synced_url(u, true) {
+                return false;
+            }
+            node.url = Some(u.trim().to_string());
+        } else {
+            node.url = None;
+        }
+        true
+    });
+    ckpt.send_tab_inbox
+        .retain(|id, st| !id.trim().is_empty() && !st.id.trim().is_empty() && is_safe_synced_url(&st.url, true));
+
+    let mut notes: Vec<SyncedNote> = std::mem::take(&mut ckpt.notes).into_values().collect();
+    let mut tasks: Vec<SyncedTask> = std::mem::take(&mut ckpt.tasks).into_values().collect();
+    let mut exts: Vec<SyncedExtensionManifest> =
+        std::mem::take(&mut ckpt.extensions).into_values().collect();
+    sanitize_delta_v2_fields(&mut notes, &mut tasks, &mut exts);
+    ckpt.notes = notes.into_iter().map(|n| (n.id.clone(), n)).collect();
+    ckpt.tasks = tasks.into_iter().map(|t| (t.id.clone(), t)).collect();
+    ckpt.extensions = exts.into_iter().map(|e| (e.id.clone(), e)).collect();
+
+    if let Some(ref snap) = ckpt.snapshot {
+        ckpt.snapshot = Some(sanitize_snapshot_on_import(snap));
+    }
+}
+
 /// Compresses (`zstd`) and AEAD-seals (`AES-256-GCM`) a [`SyncCheckpointV2`] into an `AEC2` frame.
 pub fn seal_checkpoint_v2(
     ckpt: &SyncCheckpointV2,
@@ -188,6 +227,7 @@ pub fn seal_checkpoint_v2(
             },
         ));
     }
+    sanitize_checkpoint_v2(&mut normalized);
     let json = Zeroizing::new(
         serde_json::to_vec(&normalized)
             .map_err(|e| format!("Failed to serialize SyncCheckpointV2: {e}"))?,
@@ -198,7 +238,8 @@ pub fn seal_checkpoint_v2(
     );
 
     let aad = build_checkpoint_v2_aad(&normalized);
-    let cipher = Aes256Gcm::new_from_slice(enc_key)
+    let ckpt_key = derive_sync_format_key(enc_key, b"aether-sync:v2:checkpoint-v2-key");
+    let cipher = Aes256Gcm::new_from_slice(&*ckpt_key)
         .map_err(|e| format!("Failed to init AES-256-GCM for checkpoint v2: {e}"))?;
     let mut nonce_bytes = [0u8; SYNC_NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
@@ -244,7 +285,8 @@ pub fn unseal_checkpoint_v2(
     let aad = &sealed[min_header..min_header + aad_len];
     let ciphertext = &sealed[min_header + aad_len..];
 
-    let cipher = Aes256Gcm::new_from_slice(enc_key)
+    let ckpt_key = derive_sync_format_key(enc_key, b"aether-sync:v2:checkpoint-v2-key");
+    let cipher = Aes256Gcm::new_from_slice(&*ckpt_key)
         .map_err(|e| format!("Failed to init AES-256-GCM for checkpoint v2: {e}"))?;
     let compressed = Zeroizing::new(
         cipher
@@ -269,7 +311,7 @@ pub fn unseal_checkpoint_v2(
         return Err("SyncCheckpointV2 decompressed payload exceeds maximum size".to_string());
     }
 
-    let ckpt: SyncCheckpointV2 = serde_json::from_slice(&decompressed)
+    let mut ckpt: SyncCheckpointV2 = serde_json::from_slice(&decompressed)
         .map_err(|e| format!("Failed to deserialize SyncCheckpointV2: {e}"))?;
     if ckpt.version != BYOC_CHECKPOINT_VERSION {
         return Err(format!(
@@ -281,6 +323,7 @@ pub fn unseal_checkpoint_v2(
     if !constant_time_eq(aad, &expected_aad) {
         return Err("SyncCheckpointV2 AAD metadata mismatch".to_string());
     }
+    sanitize_checkpoint_v2(&mut ckpt);
     Ok(ckpt)
 }
 

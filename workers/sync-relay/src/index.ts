@@ -29,6 +29,11 @@ export interface Env {
   PAIR_CREATE_PER_IP_LIMIT?: string;
   MAX_DELTA_BYTES?: string;
   MAX_CHECKPOINT_BYTES?: string;
+  MAX_PULL_RAW_BYTES?: string;
+  MAX_NS_DELTAS?: string;
+  MAX_NS_BYTES?: string;
+  NS_RATE_PER_IP_LIMIT?: string;
+  NS_RATE_WINDOW_SECS?: string;
   MAX_SEND_TAB_BYTES?: string;
   MAX_SEND_TAB_INBOX?: string;
   MAX_OPEN_NAMESPACES?: string;
@@ -41,10 +46,16 @@ const DEFAULT_PAIR_MAX_ATTEMPTS = 3;
 const DEFAULT_MAX_PAIR_MSG_BYTES = 16 * 1024;
 const DEFAULT_MAX_ACTIVE_PAIR_ROOMS = 1000;
 const DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS = 60;
+const DEFAULT_PAIR_CREATE_RATE_LIMIT = 120;
 const DEFAULT_PAIR_CREATE_PER_IP_LIMIT = 20;
 const MAX_PAIR_ROOM_MESSAGES = 16;
 const DEFAULT_MAX_DELTA_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_PULL_RAW_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_NS_DELTAS = 10_000;
+const DEFAULT_MAX_NS_BYTES = 64 * 1024 * 1024;
+const DEFAULT_NS_RATE_PER_IP_LIMIT = 300;
+const DEFAULT_NS_RATE_WINDOW_SECS = 60;
 const DEFAULT_MAX_SEND_TAB_BYTES = 64 * 1024;
 const DEFAULT_MAX_SEND_TAB_INBOX = 100;
 const BROADCAST_SEND_TAB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -55,6 +66,8 @@ const OPEN_NAMESPACE_EVICT_BATCH = 16;
 const R2_DELETE_BATCH_SIZE = 500;
 const MAX_DELTAS_PER_PULL = 500;
 const DEFAULT_DELTAS_PER_PULL = 100;
+const MISSING_R2_KEY_SENTINEL = "__MISSING__";
+const STALE_SEQ_GAP_GRACE_MS = 60_000;
 
 interface PairingRoomRow {
   room_id: string;
@@ -278,13 +291,21 @@ function extractBearerToken(request: Request): string | null {
   return token.length > 0 && token.length <= 512 ? token : null;
 }
 
-async function deleteR2KeysInBatches(bucket: R2Bucket, keys: string[]): Promise<void> {
-  for (let i = 0; i < keys.length; i += R2_DELETE_BATCH_SIZE) {
-    const batch = keys.slice(i, i + R2_DELETE_BATCH_SIZE);
+async function deleteR2KeysInBatches(bucket: R2Bucket, keys: string[]): Promise<string[]> {
+  const realKeys = keys.filter((k) => k && k !== MISSING_R2_KEY_SENTINEL);
+  const failed: string[] = [];
+  for (let i = 0; i < realKeys.length; i += R2_DELETE_BATCH_SIZE) {
+    const batch = realKeys.slice(i, i + R2_DELETE_BATCH_SIZE);
     if (batch.length > 0) {
-      await bucket.delete(batch);
+      try {
+        await bucket.delete(batch);
+      } catch (err) {
+        console.error("[sync-relay] failed to delete R2 batch", { count: batch.length, keys: batch, err });
+        failed.push(...batch);
+      }
     }
   }
+  return failed;
 }
 
 async function evictIdleOpenNamespaces(
@@ -338,7 +359,13 @@ async function evictIdleOpenNamespaces(
       r2Keys.push(`namespaces/${row.namespace_id}/checkpoint.bin`);
     }
     if (r2Keys.length > 0) {
-      await deleteR2KeysInBatches(env.SYNC_BUCKET, r2Keys).catch(() => undefined);
+      const failedKeys = await deleteR2KeysInBatches(env.SYNC_BUCKET, r2Keys);
+      if (failedKeys.length > 0) {
+        console.error("[sync-relay] orphan R2 objects left after namespace eviction", {
+          namespaceId: row.namespace_id,
+          failedCount: failedKeys.length,
+        });
+      }
     }
     if (deltaRows.length > 0) {
       await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ?")
@@ -354,29 +381,22 @@ async function evictIdleOpenNamespaces(
   return evicted;
 }
 
-async function checkPairCreateIpRateLimitD1(
-  request: Request,
+async function checkScopedRateLimitD1(
   env: Env,
   pepper: string,
+  bucketId: string,
+  windowSecs: number,
+  limit: number,
   nowMs: number,
 ): Promise<{ allowed: true } | { allowed: false; retryAfterSecs: number }> {
-  const windowSecs = parsePositiveInt(
-    env.PAIR_CREATE_RATE_WINDOW_SECS,
-    DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
-  );
   const windowMs = windowSecs * 1000;
   const cutoffMs = nowMs - windowMs;
-  const perIpLimit = parsePositiveInt(
-    env.PAIR_CREATE_PER_IP_LIMIT,
-    DEFAULT_PAIR_CREATE_PER_IP_LIMIT,
-  );
-  // Trust only Cloudflare edge-injected CF-Connecting-IP (never client-spoofable X-Forwarded-For),
-  // and store only an HMAC-SHA256 digest in D1 (never raw IP addresses).
-  const clientKey = request.headers.get("CF-Connecting-IP")?.trim() || "anonymous";
-  const ipHash = await hmacSha256Hex(pepper, `aether-sync:v2:pair-ip:${clientKey}`);
+  const keyHash = await hmacSha256Hex(pepper, bucketId);
 
+  // Only prune rows strictly older than the active window (using a 1h floor so longer windows survive).
+  const pruneCutoffMs = nowMs - Math.max(windowMs, 60 * 60 * 1000);
   await env.SYNC_DB.prepare("DELETE FROM pair_rate_limits WHERE window_start_ms <= ?")
-    .bind(cutoffMs)
+    .bind(pruneCutoffMs)
     .run()
     .catch(() => undefined);
 
@@ -388,13 +408,97 @@ async function checkPairCreateIpRateLimitD1(
        window_start_ms = CASE WHEN window_start_ms <= ? THEN ? ELSE window_start_ms END
      WHERE window_start_ms <= ? OR count < ?`,
   )
-    .bind(ipHash, nowMs, cutoffMs, cutoffMs, nowMs, cutoffMs, perIpLimit)
+    .bind(keyHash, nowMs, cutoffMs, cutoffMs, nowMs, cutoffMs, limit)
     .run();
 
   if (!upsert.meta || (upsert.meta.changes ?? 0) === 0) {
     return { allowed: false, retryAfterSecs: windowSecs };
   }
   return { allowed: true };
+}
+
+async function checkPairCreateIpRateLimitD1(
+  request: Request,
+  env: Env,
+  pepper: string,
+  nowMs: number,
+): Promise<{ allowed: true } | { allowed: false; retryAfterSecs: number }> {
+  const windowSecs = parsePositiveInt(
+    env.PAIR_CREATE_RATE_WINDOW_SECS,
+    DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
+  );
+  const globalLimit = parsePositiveInt(
+    env.PAIR_CREATE_RATE_LIMIT,
+    DEFAULT_PAIR_CREATE_RATE_LIMIT,
+  );
+  const perIpLimit = parsePositiveInt(
+    env.PAIR_CREATE_PER_IP_LIMIT,
+    DEFAULT_PAIR_CREATE_PER_IP_LIMIT,
+  );
+
+  // Enforce global PAIR_CREATE_RATE_LIMIT across all callers.
+  const globalCheck = await checkScopedRateLimitD1(
+    env,
+    pepper,
+    "aether-sync:v2:pair-global",
+    windowSecs,
+    globalLimit,
+    nowMs,
+  );
+  if (!globalCheck.allowed) {
+    return globalCheck;
+  }
+
+  // Trust only Cloudflare edge-injected CF-Connecting-IP (never client-spoofable X-Forwarded-For),
+  // and avoid collapsing non-CF proxy callers into a tiny 20-request "anonymous" bucket.
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim() ?? "";
+  if (cfIp.length > 0) {
+    return checkScopedRateLimitD1(
+      env,
+      pepper,
+      `aether-sync:v2:pair-ip:${cfIp}`,
+      windowSecs,
+      perIpLimit,
+      nowMs,
+    );
+  }
+  return checkScopedRateLimitD1(
+    env,
+    pepper,
+    "aether-sync:v2:pair-ip-missing",
+    windowSecs,
+    Math.max(perIpLimit, globalLimit),
+    nowMs,
+  );
+}
+
+async function checkNsIpRateLimitD1(
+  request: Request,
+  env: Env,
+  nowMs: number,
+): Promise<{ allowed: true } | { allowed: false; retryAfterSecs: number }> {
+  const pepper = requireHmacPepper(env);
+  const windowSecs = parsePositiveInt(env.NS_RATE_WINDOW_SECS, DEFAULT_NS_RATE_WINDOW_SECS);
+  const perIpLimit = parsePositiveInt(env.NS_RATE_PER_IP_LIMIT, DEFAULT_NS_RATE_PER_IP_LIMIT);
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim() ?? "";
+  if (cfIp.length > 0) {
+    return checkScopedRateLimitD1(
+      env,
+      pepper,
+      `aether-sync:v2:ns-ip:${cfIp}`,
+      windowSecs,
+      perIpLimit,
+      nowMs,
+    );
+  }
+  return checkScopedRateLimitD1(
+    env,
+    pepper,
+    "aether-sync:v2:ns-ip-missing",
+    windowSecs,
+    perIpLimit * 4,
+    nowMs,
+  );
 }
 
 async function deletePairingRoomExplicit(env: Env, roomId: string): Promise<void> {
@@ -408,21 +512,24 @@ async function deletePairingRoomExplicit(env: Env, roomId: string): Promise<void
     .catch(() => undefined);
 }
 
-async function authorizeNamespace(
+/**
+ * Read-only pre-authorization check executed BEFORE buffering bodies or performing D1 writes.
+ */
+async function preAuthorizeNamespace(
   env: Env,
   ns: string,
   token: string,
   allowCreate: boolean,
   nowMs: number,
-): Promise<{ ok: true; row: NamespaceRow } | { ok: false; response: Response }> {
+): Promise<
+  | { ok: true; row: NamespaceRow | null; presentedMac: string; hasCapSecret: boolean }
+  | { ok: false; response: Response }
+> {
   const pepper = requireHmacPepper(env);
   const capSecret = env.SYNC_CAPABILITY_SECRET?.trim() ?? "";
   const hasCapSecret = capSecret.length > 0;
   if (hasCapSecret) {
-    const expectedCap = await hmacSha256Hex(
-      capSecret,
-      `aether-sync:v2:cap:${ns}`,
-    );
+    const expectedCap = await hmacSha256Hex(capSecret, `aether-sync:v2:cap:${ns}`);
     if (!constantTimeEqualStrings(token, expectedCap)) {
       return {
         ok: false,
@@ -445,7 +552,6 @@ async function authorizeNamespace(
         response: jsonResponse(403, { error: "invalid bearer credential" }),
       };
     }
-    // Periodically refresh updated_at_ms for read-active namespaces so they are not evicted as idle.
     if (nowMs - existing.updated_at_ms >= NAMESPACE_TOUCH_INTERVAL_MS) {
       await env.SYNC_DB.prepare(
         "UPDATE namespaces SET updated_at_ms = ? WHERE namespace_id = ? AND updated_at_ms < ?",
@@ -454,7 +560,7 @@ async function authorizeNamespace(
         .run()
         .catch(() => undefined);
     }
-    return { ok: true, row: existing };
+    return { ok: true, row: existing, presentedMac, hasCapSecret };
   }
 
   if (!allowCreate) {
@@ -462,6 +568,23 @@ async function authorizeNamespace(
       ok: false,
       response: jsonResponse(404, { error: "namespace not found" }),
     };
+  }
+  return { ok: true, row: null, presentedMac, hasCapSecret };
+}
+
+/**
+ * Inserts a namespace row ONLY after request body/size/JSON/If-Match/rate-limit checks pass.
+ */
+async function ensureNamespaceRow(
+  env: Env,
+  ns: string,
+  presentedMac: string,
+  hasCapSecret: boolean,
+  existing: NamespaceRow | null,
+  nowMs: number,
+): Promise<{ ok: true; row: NamespaceRow } | { ok: false; response: Response }> {
+  if (existing) {
+    return { ok: true, row: existing };
   }
 
   if (hasCapSecret) {
@@ -475,8 +598,6 @@ async function authorizeNamespace(
       .bind(ns, presentedMac, nowMs, nowMs)
       .run();
   } else {
-    // Guard open self-hosted mode against unbounded namespace creation when SYNC_CAPABILITY_SECRET is unset,
-    // while allowing abandoned namespaces past OPEN_NAMESPACE_IDLE_TTL_SECS to be reclaimed.
     const maxOpenNamespaces = parsePositiveInt(
       env.MAX_OPEN_NAMESPACES,
       DEFAULT_MAX_OPEN_NAMESPACES,
@@ -626,7 +747,13 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
 
   const initPayload = body.payloadB64 ?? body.message;
   if (typeof initPayload === "string" && initPayload.length > 0) {
-    const role = (body.senderRole ?? body.role ?? "initiator").slice(0, 32);
+    const rawRole =
+      typeof body.senderRole === "string"
+        ? body.senderRole
+        : typeof body.role === "string"
+          ? body.role
+          : "initiator";
+    const role = rawRole.slice(0, 32);
     await env.SYNC_DB.prepare(
       `INSERT INTO pairing_messages (room_id, seq, sender_role, payload_b64, created_at_ms)
        VALUES (?, 1, ?, ?, ?)`,
@@ -779,7 +906,13 @@ async function handlePairPostMsg(
   if (typeof payload !== "string" || payload.length === 0) {
     return jsonResponse(400, { error: "missing opaque pairing payloadB64/message" });
   }
-  const role = (body.senderRole ?? body.role ?? "peer").slice(0, 32);
+  const rawRole =
+    typeof body.senderRole === "string"
+      ? body.senderRole
+      : typeof body.role === "string"
+        ? body.role
+        : "peer";
+  const role = rawRole.slice(0, 32);
 
   // Atomically gate on unlocked/unexpired room, enforce mailbox cap, and allocate next seq in one statement.
   const inserted = await env.SYNC_DB.prepare(
@@ -927,9 +1060,18 @@ async function handlePushDelta(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  // Authenticate Bearer credential BEFORE buffering up to 4 MiB request body.
-  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
-  if (!auth.ok) return auth.response;
+  // Read-only auth BEFORE buffering up to 4 MiB body (never creates namespace row on invalid input).
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
+
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   const maxDelta = parsePositiveInt(env.MAX_DELTA_BYTES, DEFAULT_MAX_DELTA_BYTES);
   const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
@@ -965,6 +1107,32 @@ async function handlePushDelta(
     }
   }
 
+  const auth = await ensureNamespaceRow(
+    env,
+    ns,
+    preAuth.presentedMac,
+    preAuth.hasCapSecret,
+    preAuth.row,
+    nowMs,
+  );
+  if (!auth.ok) return auth.response;
+
+  const maxNsDeltas = parsePositiveInt(env.MAX_NS_DELTAS, DEFAULT_MAX_NS_DELTAS);
+  const maxNsBytes = parsePositiveInt(env.MAX_NS_BYTES, DEFAULT_MAX_NS_BYTES);
+  const quotaRow = await env.SYNC_DB.prepare(
+    "SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_len), 0) AS total_bytes FROM sync_deltas WHERE namespace_id = ? AND r2_key != ?",
+  )
+    .bind(ns, MISSING_R2_KEY_SENTINEL)
+    .first<{ cnt: number; total_bytes: number }>();
+  const deltaCount = quotaRow?.cnt ?? 0;
+  const usedBytes = (quotaRow?.total_bytes ?? 0) + (auth.row.checkpoint_bytes ?? 0);
+  if (deltaCount >= maxNsDeltas) {
+    return jsonResponse(429, { error: "namespace delta count quota exceeded" });
+  }
+  if (usedBytes + deltaBytes.byteLength > maxNsBytes) {
+    return jsonResponse(429, { error: "namespace storage byte quota exceeded" });
+  }
+
   // Reserve a monotonic seq WITHOUT publishing head_seq visibility until R2 + sync_deltas commit.
   const reserved = await env.SYNC_DB.prepare(
     `UPDATE namespaces
@@ -982,13 +1150,32 @@ async function handlePushDelta(
   const r2Key = `namespaces/${ns}/deltas/${seq.toString().padStart(12, "0")}.aetherdelta`;
   const digestHex = await sha256Hex(deltaBytes);
 
-  await env.SYNC_BUCKET.put(r2Key, toArrayBuffer(deltaBytes), {
-    customMetadata: {
-      namespaceId: ns,
-      seq: String(seq),
-      sha256: digestHex,
-    },
-  });
+  try {
+    await env.SYNC_BUCKET.put(r2Key, toArrayBuffer(deltaBytes), {
+      customMetadata: {
+        namespaceId: ns,
+        seq: String(seq),
+        sha256: digestHex,
+      },
+    });
+  } catch (err) {
+    // Record an explicit gap tombstone row so subsequent pulls advance past this failed seq.
+    console.error("[sync-relay] R2 put failed; recording gap tombstone", { ns, seq, err });
+    await env.SYNC_DB.prepare(
+      `INSERT OR IGNORE INTO sync_deltas (namespace_id, seq, r2_key, sha256_hex, byte_len, created_at_ms)
+       VALUES (?, ?, ?, '', 0, ?)`,
+    )
+      .bind(ns, seq, MISSING_R2_KEY_SENTINEL, nowMs)
+      .run()
+      .catch(() => undefined);
+    await env.SYNC_DB.prepare(
+      "UPDATE namespaces SET head_seq = MAX(head_seq, ?), updated_at_ms = ? WHERE namespace_id = ?",
+    )
+      .bind(seq, nowMs, ns)
+      .run()
+      .catch(() => undefined);
+    return jsonResponse(502, { error: "failed to store delta payload" });
+  }
 
   try {
     await env.SYNC_DB.prepare(
@@ -1009,7 +1196,9 @@ async function handlePushDelta(
       .bind(ns, seq)
       .run()
       .catch(() => undefined);
-    await env.SYNC_BUCKET.delete(r2Key).catch(() => undefined);
+    await env.SYNC_BUCKET.delete(r2Key).catch((delErr) => {
+      console.error("[sync-relay] failed to roll back R2 delta blob", { r2Key, delErr });
+    });
     throw err;
   }
 
@@ -1033,8 +1222,19 @@ async function handlePullDeltas(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  const auth = await authorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok) return auth.response;
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
+  }
+
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   const sinceRaw = url.searchParams.get("since_seq") ?? url.searchParams.get("since") ?? "0";
   const sinceSeq = Math.max(0, Number.parseInt(sinceRaw, 10) || 0);
@@ -1043,6 +1243,7 @@ async function handlePullDeltas(
     MAX_DELTAS_PER_PULL,
     Math.max(1, Number.parseInt(limitRaw ?? String(DEFAULT_DELTAS_PER_PULL), 10) || DEFAULT_DELTAS_PER_PULL),
   );
+  const maxPullRawBytes = parsePositiveInt(env.MAX_PULL_RAW_BYTES, DEFAULT_MAX_PULL_RAW_BYTES);
 
   const { results } = await env.SYNC_DB.prepare(
     `SELECT seq, r2_key, sha256_hex, byte_len, created_at_ms
@@ -1051,7 +1252,7 @@ async function handlePullDeltas(
      ORDER BY seq ASC
      LIMIT ?`,
   )
-    .bind(ns, sinceSeq, limit)
+    .bind(ns, sinceSeq, limit + 1)
     .all<DeltaRow>();
 
   const deltas: Array<{
@@ -1061,11 +1262,50 @@ async function handlePullDeltas(
     createdAtMs: number;
     payloadB64: string;
   }> = [];
+  const missingSeqs: number[] = [];
+  let cumulativeBytes = 0;
+  let hasMore = false;
+  let nextSinceSeq = sinceSeq;
+  let expectedSeq = Math.max(sinceSeq + 1, auth.row.compacted_before_seq + 1);
 
   for (const row of results) {
+    if (deltas.length >= limit) {
+      hasMore = true;
+      break;
+    }
+    if (row.r2_key === MISSING_R2_KEY_SENTINEL) {
+      missingSeqs.push(row.seq);
+      nextSinceSeq = Math.max(nextSinceSeq, row.seq);
+      expectedSeq = Math.max(expectedSeq, row.seq + 1);
+      continue;
+    }
+    if (deltas.length > 0 && cumulativeBytes + row.byte_len > maxPullRawBytes) {
+      hasMore = true;
+      break;
+    }
     const obj = await env.SYNC_BUCKET.get(row.r2_key);
-    if (!obj) continue;
+    if (!obj) {
+      console.error("[sync-relay] missing R2 delta object during pull", { ns, seq: row.seq, r2Key: row.r2_key });
+      missingSeqs.push(row.seq);
+      nextSinceSeq = Math.max(nextSinceSeq, row.seq);
+      expectedSeq = Math.max(expectedSeq, row.seq + 1);
+      continue;
+    }
     const bytes = new Uint8Array(await obj.arrayBuffer());
+    if (deltas.length > 0 && cumulativeBytes + bytes.byteLength > maxPullRawBytes) {
+      hasMore = true;
+      break;
+    }
+    // Only report implicit numeric gaps as permanently absent once the subsequent row is past grace window
+    // so an in-flight concurrent push is never skipped prematurely.
+    if (row.seq > expectedSeq && nowMs - row.created_at_ms > STALE_SEQ_GAP_GRACE_MS) {
+      for (let g = expectedSeq; g < row.seq; g++) {
+        missingSeqs.push(g);
+      }
+    }
+    cumulativeBytes += bytes.byteLength;
+    nextSinceSeq = Math.max(nextSinceSeq, row.seq);
+    expectedSeq = Math.max(expectedSeq, row.seq + 1);
     deltas.push({
       seq: row.seq,
       bytes: row.byte_len,
@@ -1078,6 +1318,9 @@ async function handlePullDeltas(
   return jsonResponse(200, {
     namespaceId: ns,
     sinceSeq,
+    nextSinceSeq,
+    hasMore,
+    missingSeqs,
     headSeq: auth.row.head_seq,
     compactedBeforeSeq: auth.row.compacted_before_seq,
     deltas,
@@ -1094,8 +1337,19 @@ async function handleGetCheckpoint(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  const auth = await authorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok) return auth.response;
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
+  }
+
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   if (!auth.row.checkpoint_etag) {
     return jsonResponse(404, { error: "checkpoint not found" });
@@ -1130,12 +1384,21 @@ async function handlePutCheckpoint(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  // Authenticate Bearer credential and verify If-Match BEFORE buffering up to 32 MiB request body.
-  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
-  if (!auth.ok) return auth.response;
+  // Read-only auth + If-Match + body/header validation BEFORE inserting namespace row in D1.
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
+
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   const ifMatch = request.headers.get("If-Match")?.trim() ?? null;
-  const currentEtag = auth.row.checkpoint_etag;
+  const currentEtag = preAuth.row?.checkpoint_etag ?? null;
   if (currentEtag !== null) {
     if (!ifMatch || !constantTimeEqualStrings(ifMatch, currentEtag)) {
       return jsonResponse(
@@ -1148,6 +1411,21 @@ async function handlePutCheckpoint(
     return jsonResponse(412, { error: "checkpoint does not exist yet" });
   }
 
+  const rawThroughHeader = request.headers.get("X-Compacted-Through-Seq");
+  const rawThroughParam = rawThroughHeader ?? url.searchParams.get("through_seq");
+  let requestedThroughSeq: number | null = null;
+  if (rawThroughParam !== null) {
+    const trimmed = rawThroughParam.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return jsonResponse(400, { error: "invalid X-Compacted-Through-Seq value" });
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return jsonResponse(400, { error: "invalid X-Compacted-Through-Seq value" });
+    }
+    requestedThroughSeq = parsed;
+  }
+
   const maxCkpt = parsePositiveInt(env.MAX_CHECKPOINT_BYTES, DEFAULT_MAX_CHECKPOINT_BYTES);
   const body = await readBoundedBody(request, maxCkpt);
   if (body === null) {
@@ -1157,6 +1435,16 @@ async function handlePutCheckpoint(
     return jsonResponse(400, { error: "empty checkpoint payload" });
   }
 
+  const auth = await ensureNamespaceRow(
+    env,
+    ns,
+    preAuth.presentedMac,
+    preAuth.hasCapSecret,
+    preAuth.row,
+    nowMs,
+  );
+  if (!auth.ok) return auth.response;
+
   // Derive upper compaction bound from MAX(seq) actually committed in sync_deltas (never namespaces.head_seq).
   const maxDeltaRow = await env.SYNC_DB.prepare(
     "SELECT MAX(seq) AS max_seq FROM sync_deltas WHERE namespace_id = ?",
@@ -1165,20 +1453,25 @@ async function handlePutCheckpoint(
     .first<{ max_seq: number | null }>();
   const committedMaxSeq = Math.max(auth.row.compacted_before_seq, maxDeltaRow?.max_seq ?? 0);
 
-  const throughRaw =
-    request.headers.get("X-Compacted-Through-Seq") ??
-    url.searchParams.get("through_seq") ??
-    String(committedMaxSeq);
+  // Default to compacted_before_seq (never head_seq) when header is omitted so unmerged deltas survive.
   const throughSeq = Math.min(
     committedMaxSeq,
-    Math.max(auth.row.compacted_before_seq, Number.parseInt(throughRaw, 10) || 0),
+    Math.max(auth.row.compacted_before_seq, requestedThroughSeq ?? auth.row.compacted_before_seq),
   );
+
+  const maxNsBytes = parsePositiveInt(env.MAX_NS_BYTES, DEFAULT_MAX_NS_BYTES);
+  const remainingRow = await env.SYNC_DB.prepare(
+    "SELECT COALESCE(SUM(byte_len), 0) AS total_bytes FROM sync_deltas WHERE namespace_id = ? AND seq > ? AND r2_key != ?",
+  )
+    .bind(ns, throughSeq, MISSING_R2_KEY_SENTINEL)
+    .first<{ total_bytes: number }>();
+  if ((remainingRow?.total_bytes ?? 0) + body.byteLength > maxNsBytes) {
+    return jsonResponse(429, { error: "namespace storage byte quota exceeded" });
+  }
 
   const bodyHash = await sha256Hex(body);
   const versionUuid = crypto.randomUUID();
   const nextEtag = `"ckpt-${throughSeq}-${nowMs}-${bodyHash.slice(0, 16)}-${versionUuid.slice(0, 8)}"`;
-  // Unique per-version key guarantees previousKey can never be re-activated by a concurrent writer
-  // with identical checkpoint content (eliminating the ABA same-hash delete race).
   const ckptKey = `checkpoints/${ns}/${nowMs}-${versionUuid}.bin`;
   const previousKey =
     auth.row.checkpoint_r2_key ?? (currentEtag !== null ? `namespaces/${ns}/checkpoint.bin` : null);
@@ -1214,8 +1507,6 @@ async function handlePutCheckpoint(
             .bind(nextEtag, ckptKey, body.byteLength, nowMs, throughSeq, nowMs, ns)
             .run();
   } catch (err) {
-    // Only delete ckptKey if D1 explicitly confirms another key is active; if D1 is unreachable,
-    // leave ckptKey as an orphan for GC rather than risking deletion of a committed checkpoint.
     try {
       const latest = await env.SYNC_DB.prepare(
         "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
@@ -1223,7 +1514,9 @@ async function handlePutCheckpoint(
         .bind(ns)
         .first<{ checkpoint_r2_key: string | null }>();
       if (latest?.checkpoint_r2_key !== ckptKey) {
-        await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+        await env.SYNC_BUCKET.delete(ckptKey).catch((delErr) => {
+          console.error("[sync-relay] failed to delete losing checkpoint blob", { ckptKey, delErr });
+        });
       }
     } catch {
       // D1 unreachable: intentionally leave orphan for GC.
@@ -1239,7 +1532,9 @@ async function handlePutCheckpoint(
         .bind(ns)
         .first<{ checkpoint_r2_key: string | null }>();
       if (latest?.checkpoint_r2_key !== ckptKey) {
-        await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+        await env.SYNC_BUCKET.delete(ckptKey).catch((delErr) => {
+          console.error("[sync-relay] failed to delete CAS-conflict checkpoint blob", { ckptKey, delErr });
+        });
       }
     } catch {
       // D1 unreachable: intentionally leave orphan for GC.
@@ -1248,7 +1543,9 @@ async function handlePutCheckpoint(
   }
 
   if (previousKey && previousKey !== ckptKey) {
-    await env.SYNC_BUCKET.delete(previousKey).catch(() => undefined);
+    await env.SYNC_BUCKET.delete(previousKey).catch((delErr) => {
+      console.error("[sync-relay] failed to delete previous checkpoint blob", { previousKey, delErr });
+    });
   }
 
   // Prune compacted deltas from R2 and D1
@@ -1259,10 +1556,13 @@ async function handlePutCheckpoint(
     .all<{ seq: number; r2_key: string }>();
 
   if (toPrune.length > 0) {
-    await deleteR2KeysInBatches(
+    const failedKeys = await deleteR2KeysInBatches(
       env.SYNC_BUCKET,
       toPrune.map((d) => d.r2_key),
     );
+    if (failedKeys.length > 0) {
+      console.error("[sync-relay] failed R2 deletes during checkpoint compaction", { ns, failedKeys });
+    }
     await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ? AND seq <= ?")
       .bind(ns, throughSeq)
       .run();
@@ -1291,9 +1591,18 @@ async function handlePostSendTab(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  // Authenticate Bearer credential BEFORE buffering/parsing request body.
-  const auth = await authorizeNamespace(env, ns, token, true, nowMs);
-  if (!auth.ok) return auth.response;
+  // Read-only auth BEFORE buffering/parsing body or inserting namespace row in D1.
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
+
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   const maxBytes = parsePositiveInt(env.MAX_SEND_TAB_BYTES, DEFAULT_MAX_SEND_TAB_BYTES);
   const rawBody = await readBoundedBody(request, maxBytes);
@@ -1316,6 +1625,16 @@ async function handlePostSendTab(
   } catch {
     return jsonResponse(400, { error: "invalid JSON send-tab payload" });
   }
+
+  const auth = await ensureNamespaceRow(
+    env,
+    ns,
+    preAuth.presentedMac,
+    preAuth.hasCapSecret,
+    preAuth.row,
+    nowMs,
+  );
+  if (!auth.ok) return auth.response;
 
   const itemId =
     typeof parsed.id === "string" && parsed.id.trim().length > 0
@@ -1495,8 +1814,18 @@ async function handleGetSendTab(
   if (!token) {
     return jsonResponse(401, { error: "missing Bearer authorization" });
   }
-  const auth = await authorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok) return auth.response;
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
+  }
+  const rate = await checkNsIpRateLimitD1(request, env, nowMs);
+  if (!rate.allowed) {
+    return jsonResponse(
+      429,
+      { error: "namespace API rate limit exceeded" },
+      { "Retry-After": String(rate.retryAfterSecs) },
+    );
+  }
 
   const sinceSeq = Math.max(0, Number.parseInt(url.searchParams.get("since_seq") ?? "0", 10) || 0);
   const targetDevice = url.searchParams.get("target_device_id")?.trim() ?? null;

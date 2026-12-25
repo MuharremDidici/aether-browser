@@ -10,8 +10,8 @@ use rand::RngCore;
 use crate::net::is_ssrf_blocked_ip;
 
 use super::crypto::{
-    derive_sync_subkeys, open_envelope_with_root_key, parse_and_validate_envelope_bytes,
-    seal_snapshot_with_root_key, validate_sync_kdf_meta,
+    derive_sync_subkeys, is_kdf_downgrade, open_envelope_with_root_key,
+    parse_and_validate_envelope_bytes, seal_snapshot_with_root_key, validate_sync_kdf_meta,
 };
 use super::merge::{filter_snapshot_by_collections, merge_snapshots, prune_expired_tombstones};
 use super::types::{SyncEnvelope, SyncKdfMeta, SyncLocalState, ValidatedSyncEndpoint};
@@ -341,8 +341,14 @@ pub(crate) fn sync_with_byos_with_agent_opts(
             Some((remote_env, remote_etag)) => {
                 validate_remote_revision(remote_env.revision, state.last_remote_revision)?;
                 let remote_snap = open_envelope_with_root_key(&remote_env, sync_root_key)?;
-                // Adopt remote KDF metadata when pulling a legacy random-salt or re-tuned bundle.
+                // Adopt remote KDF metadata only when it does not weaken scrypt cost parameters.
                 if remote_env.kdf != effective_kdf {
+                    if is_kdf_downgrade(&effective_kdf, &remote_env.kdf) {
+                        return Err(
+                            "Rejected downward sync KDF parameter change from remote envelope"
+                                .to_string(),
+                        );
+                    }
                     effective_kdf = remote_env.kdf.clone();
                     state.kdf = Some(effective_kdf.clone());
                 }

@@ -1196,3 +1196,133 @@ async fn dos_hardening_broadcast_send_tab_separate_inbox_and_json_delta_cap() {
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn sec04_sec05_sec34_sec40_pull_cap_quotas_bad_header_missing_seq_and_strict_http() {
+    let dir = temp_server_dir("sec-hardening");
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    cfg.max_pull_raw_bytes = 150;
+    cfg.max_ns_deltas = 4;
+    cfg.max_ns_bytes = 300;
+    cfg.max_open_namespaces = 1;
+    cfg.max_conns_per_ip = 2;
+    let (handle, _state) = spawn_server_with_state(cfg).await.unwrap();
+    let addr = handle.local_addr();
+    let ns = "ns_sec_srv_01";
+    let auth = [("Authorization", "Bearer tok-sec-01")];
+
+    // Push 3 x 64-byte deltas (192 bytes total)
+    for i in 0..3u8 {
+        let r = http_call(addr, "POST", &format!("/v2/ns/{ns}/deltas"), &auth, &[i; 64]).await;
+        assert_eq!(r.status, 201);
+    }
+
+    // Open namespace cap (1): creating a second namespace is rejected with 429
+    let second_ns = http_call(
+        addr,
+        "POST",
+        "/v2/ns/ns_sec_srv_02/deltas",
+        &[("Authorization", "Bearer tok-sec-02")],
+        b"x",
+    )
+    .await;
+    assert_eq!(second_ns.status, 429);
+
+    // Per-ns byte quota (300): pushing another 120 bytes fails with 429 (192 + 120 > 300)
+    let over_quota = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &auth,
+        &[9u8; 120],
+    )
+    .await;
+    assert_eq!(over_quota.status, 429);
+
+    // SEC-04: pull caps cumulative raw bytes (150) -> 2 deltas + hasMore=true + nextSinceSeq=2
+    let p1 = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas?since_seq=0&limit=100"),
+        &auth,
+        b"",
+    )
+    .await;
+    assert_eq!(p1.status, 200);
+    let p1j = p1.json();
+    assert_eq!(p1j["deltas"].as_array().unwrap().len(), 2);
+    assert_eq!(p1j["hasMore"], true);
+    assert_eq!(p1j["nextSinceSeq"], 2);
+
+    // Delete delta 2 from disk to simulate gap -> pull reports missingSeqs=[2] and advances nextSinceSeq=3
+    let _ = std::fs::remove_file(
+        dir.join("namespaces")
+            .join(ns)
+            .join("deltas")
+            .join("000000000002.delta"),
+    );
+    let p_gap = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas?since_seq=1"),
+        &auth,
+        b"",
+    )
+    .await;
+    assert_eq!(p_gap.status, 200);
+    let p_gap_j = p_gap.json();
+    assert_eq!(p_gap_j["missingSeqs"], serde_json::json!([2]));
+    assert_eq!(p_gap_j["deltas"].as_array().unwrap().len(), 1);
+    assert_eq!(p_gap_j["nextSinceSeq"], 3);
+
+    // SEC-34: malformed X-Compacted-Through-Seq returns 400; omitted header defaults to compacted_before_seq (0)
+    let bad_hdr = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[
+            ("Authorization", "Bearer tok-sec-01"),
+            ("X-Compacted-Through-Seq", "not-a-num"),
+        ],
+        b"ckpt",
+    )
+    .await;
+    assert_eq!(bad_hdr.status, 400);
+
+    let omitted = http_call(addr, "PUT", &format!("/v2/ns/{ns}/checkpoint"), &auth, b"ckpt").await;
+    assert_eq!(omitted.status, 200);
+    assert_eq!(omitted.json()["compactedThroughSeq"], 0);
+    assert_eq!(omitted.json()["prunedDeltas"], 0);
+
+    // SEC-40: strict single-SP and CRLF HTTP request line
+    let mut s_lf = TcpStream::connect(addr).await.unwrap();
+    s_lf.write_all(b"GET /health HTTP/1.1\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf_lf = String::new();
+    BufReader::new(s_lf).read_line(&mut buf_lf).await.unwrap();
+    assert!(buf_lf.contains("400"), "bare LF must be rejected, got {buf_lf}");
+
+    let mut s_sp = TcpStream::connect(addr).await.unwrap();
+    s_sp.write_all(b"GET  /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf_sp = String::new();
+    BufReader::new(s_sp).read_line(&mut buf_sp).await.unwrap();
+    assert!(buf_sp.contains("400"), "double SP must be rejected, got {buf_sp}");
+
+    // SEC-34: per-IP connection cap (2) returns graceful HTTP 503
+    let c1 = TcpStream::connect(addr).await.unwrap();
+    let c2 = TcpStream::connect(addr).await.unwrap();
+    let mut c3 = TcpStream::connect(addr).await.unwrap();
+    let mut buf_503 = String::new();
+    BufReader::new(&mut c3).read_line(&mut buf_503).await.unwrap();
+    assert!(
+        buf_503.contains("503"),
+        "expected 503 on per-IP saturation, got {buf_503}"
+    );
+    drop((c1, c2, c3));
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

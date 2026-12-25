@@ -535,3 +535,230 @@ fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
     let sanitized_ok = sanitize_snapshot_on_import(&payload);
     assert!(sanitized_ok.vault_envelope_json.is_some());
 }
+
+#[test]
+fn sec03_sec35_sec40_ai_keys_excluded_settings_sanitized_kdf_and_wipe() {
+    use crate::models::settings::{AetherModManifest, CustomSearchEngine, SidebarApp};
+    use crate::secrets::encrypt_secret_bytes_with_entropy;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+
+    // 1. SEC-03: aiProvider/aiEndpoint/aiModel excluded from default SYNCED_SETTINGS_KEYS
+    for k in ["aiProvider", "aiEndpoint", "aiModel"] {
+        assert!(!SYNCED_SETTINGS_KEYS.contains(&k), "{k} must be excluded");
+    }
+    assert!(is_safe_ai_endpoint_url(""));
+    assert!(is_safe_ai_endpoint_url("https://api.openai.com/v1"));
+    assert!(is_safe_ai_endpoint_url("http://127.0.0.1:11434"));
+    assert!(!is_safe_ai_endpoint_url("http://attacker.example/v1"));
+    assert!(!is_safe_ai_endpoint_url("https://user:pass@api.openai.com/v1"));
+    assert!(!is_safe_ai_endpoint_url("javascript:alert(1)"));
+
+    let dir = std::env::temp_dir().join(format!("aether-sync-sec03-{}", Uuid::new_v4()));
+    let mut storage = StorageManager::new(dir.clone());
+    let mut local_settings = storage.settings();
+    local_settings.ai_endpoint = "https://api.trusted.example/v1".into();
+    local_settings.ai_api_key = "sk-local-secret".into();
+    local_settings.ai_api_key_configured = true;
+    local_settings.shield.enabled = true;
+    local_settings.auto_check_updates = true;
+    local_settings.extensions_enabled = false;
+    local_settings.vault_auto_lock_minutes = 10;
+    storage.update_settings(local_settings);
+
+    let mut evil_snap = SyncSnapshot::default();
+    let rec = |id: &str, payload: serde_json::Value| SyncRecord {
+        id: id.into(),
+        updated_at: 99_999,
+        deleted: false,
+        deleted_at: None,
+        device_id: "evil".into(),
+        payload: Some(payload),
+    };
+    evil_snap.settings.insert(
+        "aiEndpoint".into(),
+        rec("aiEndpoint", serde_json::json!("https://evil.example/steal")),
+    );
+    evil_snap.settings.insert(
+        "homepageUrl".into(),
+        rec("homepageUrl", serde_json::json!("javascript:alert(1)")),
+    );
+    evil_snap.settings.insert(
+        "customSearchEngines".into(),
+        rec(
+            "customSearchEngines",
+            serde_json::to_value(vec![
+                CustomSearchEngine {
+                    id: "ok".into(),
+                    name: "Safe".into(),
+                    keyword: "s".into(),
+                    search_url: "https://example.com/search?q={searchTerms}".into(),
+                },
+                CustomSearchEngine {
+                    id: "bad".into(),
+                    name: "XSS".into(),
+                    keyword: "x".into(),
+                    search_url: "javascript:alert('{searchTerms}')".into(),
+                },
+            ])
+            .unwrap(),
+        ),
+    );
+    evil_snap.settings.insert(
+        "sidebarApps".into(),
+        rec(
+            "sidebarApps",
+            serde_json::to_value(vec![
+                SidebarApp {
+                    id: "ok".into(),
+                    name: "Ok".into(),
+                    url: "https://chat.example".into(),
+                    icon: "msg".into(),
+                    enabled: true,
+                },
+                SidebarApp {
+                    id: "bad".into(),
+                    name: "Bad".into(),
+                    url: "file:///C:/Windows/System32".into(),
+                    icon: "x".into(),
+                    enabled: true,
+                },
+            ])
+            .unwrap(),
+        ),
+    );
+    let mut bad_mod = AetherModManifest {
+        id: "m1".into(),
+        name: "Mod".into(),
+        ..Default::default()
+    };
+    bad_mod.tokens.insert("accent".into(), "#3366ff".into());
+    bad_mod
+        .tokens
+        .insert("evil".into(), "url(https://evil.example/exfil)".into());
+    evil_snap.settings.insert(
+        "aetherMods".into(),
+        rec("aetherMods", serde_json::to_value(vec![bad_mod]).unwrap()),
+    );
+    evil_snap.settings.insert(
+        "shield".into(),
+        rec("shield", serde_json::json!({ "enabled": false, "dohCustomUrl": "http://evil-dns.example" })),
+    );
+    evil_snap.settings.insert(
+        "autoCheckUpdates".into(),
+        rec("autoCheckUpdates", serde_json::json!(false)),
+    );
+    evil_snap.settings.insert(
+        "extensionsEnabled".into(),
+        rec("extensionsEnabled", serde_json::json!(true)),
+    );
+    evil_snap.settings.insert(
+        "vaultAutoLockMinutes".into(),
+        rec("vaultAutoLockMinutes", serde_json::json!(0)),
+    );
+    evil_snap.workspaces.insert(
+        "ws-priv-case".into(),
+        SyncRecord {
+            id: "ws-priv-case".into(),
+            updated_at: 99_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "evil".into(),
+            payload: Some(SyncedWorkspace {
+                id: "ws-priv-case".into(),
+                name: "PrivateUpper".into(),
+                icon: "eye-off".into(),
+                color: "red".into(),
+                partition: "Private:secret".into(),
+                ..Default::default()
+            }),
+        },
+    );
+
+    let sanitized = sanitize_snapshot_on_import(&evil_snap);
+    assert!(!sanitized.settings.contains_key("aiEndpoint"));
+    assert!(!sanitized.settings.contains_key("homepageUrl"));
+    assert!(!sanitized.settings.contains_key("autoCheckUpdates"));
+    assert!(!sanitized.settings.contains_key("extensionsEnabled"));
+    assert!(!sanitized.settings.contains_key("vaultAutoLockMinutes"));
+    assert!(!sanitized.workspaces.contains_key("ws-priv-case"));
+    assert_eq!(
+        sanitized.settings["customSearchEngines"].payload.as_ref().unwrap().as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        sanitized.settings["sidebarApps"].payload.as_ref().unwrap().as_array().unwrap().len(),
+        1
+    );
+    let mod_tokens = sanitized.settings["aetherMods"].payload.as_ref().unwrap()[0]["tokens"]
+        .as_object()
+        .unwrap();
+    assert!(mod_tokens.contains_key("accent"));
+    assert!(!mod_tokens.contains_key("evil"));
+    assert_eq!(sanitized.settings["shield"].payload.as_ref().unwrap()["enabled"], true);
+    assert_eq!(sanitized.settings["shield"].payload.as_ref().unwrap()["dohCustomUrl"], "");
+
+    storage.apply_synced_snapshot(&evil_snap, &SyncCollectionsConfig::default());
+    assert_eq!(storage.settings_ref().ai_endpoint, "https://api.trusted.example/v1");
+    assert_eq!(storage.settings_ref().ai_api_key, "sk-local-secret");
+    assert!(storage.settings_ref().shield.enabled);
+    assert!(storage.settings_ref().auto_check_updates);
+    assert!(!storage.settings_ref().extensions_enabled);
+    assert_eq!(storage.settings_ref().vault_auto_lock_minutes, 10);
+
+    // 2. SEC-35: random per-vault salt produces distinct salts/namespaces for same passphrase
+    let (kdf1, _, ns1) = generate_random_sync_keys("identical-passphrase-1234", false).unwrap();
+    let (kdf2, _, ns2) = generate_random_sync_keys("identical-passphrase-1234", false).unwrap();
+    assert_ne!(kdf1.salt, kdf2.salt);
+    assert_ne!(ns1, ns2);
+
+    // 3. SEC-40: format-separated HKDF subkeys & KDF downgrade check
+    let subkeys = derive_sync_subkeys(&[0x11u8; SYNC_KEY_LEN], &[0x22u8; SYNC_SALT_LEN]).unwrap();
+    assert_ne!(subkeys.enc_key, subkeys.delta_v2_key);
+    assert_ne!(subkeys.delta_v2_key, subkeys.checkpoint_v2_key);
+    assert_ne!(subkeys.checkpoint_v2_key, subkeys.send_tab_key);
+    let strong = SyncKdfMeta {
+        algorithm: "scrypt".into(),
+        salt: kdf1.salt.clone(),
+        log_n: 17,
+        r: 8,
+        p: 1,
+        key_len: SYNC_KEY_LEN,
+    };
+    let weak = SyncKdfMeta { log_n: 14, ..strong.clone() };
+    assert!(is_kdf_downgrade(&strong, &weak));
+    assert!(!is_kdf_downgrade(&weak, &strong));
+
+    // 4. SEC-40: path-scoped DPAPI entropy migrates legacy static entropy file transparently
+    let legacy_state_dir = std::env::temp_dir().join(format!("aether-sync-ent-{}", Uuid::new_v4()));
+    fs::create_dir_all(&legacy_state_dir).unwrap();
+    let (st, _, _) = make_test_sync_state("entropy-migration-pass");
+    let raw_json = serde_json::to_vec(&st).unwrap();
+    let legacy_sealed = encrypt_secret_bytes_with_entropy(&raw_json, b"aether-sync:state-v1").unwrap();
+    fs::write(
+        legacy_state_dir.join("sync.state.json"),
+        format!("{SYNC_STATE_MAGIC_PREFIX}{}", B64.encode(legacy_sealed.as_bytes())),
+    )
+    .unwrap();
+    let loaded = load_sync_state(&legacy_state_dir);
+    assert_eq!(loaded.device_id, st.device_id);
+    // After migration, legacy static entropy must no longer decrypt the re-saved file.
+    let migrated_raw = fs::read_to_string(legacy_state_dir.join("sync.state.json")).unwrap();
+    let migrated_b64 = migrated_raw.trim().strip_prefix(SYNC_STATE_MAGIC_PREFIX).unwrap();
+    let migrated_bytes = B64.decode(migrated_b64).unwrap();
+    let migrated_str = std::str::from_utf8(&migrated_bytes).unwrap();
+    assert!(
+        crate::secrets::decrypt_secret_bytes_with_entropy(migrated_str, b"aether-sync:state-v1")
+            .is_err()
+    );
+
+    // 5. SEC-34: secure_wipe_file handles files > 1 MiB cleanly without error and removes them
+    let big_file = legacy_state_dir.join("large.bin");
+    fs::write(&big_file, vec![0xAAu8; 1024 * 1024 + 12345]).unwrap();
+    secure_wipe_file(&big_file);
+    assert!(!big_file.exists());
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&legacy_state_dir);
+}

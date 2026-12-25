@@ -4,8 +4,12 @@ use super::super::BrowserEngine;
 use super::byos::{merge_synced_open_tabs_into_tabs, spawn_byos_sync_task, ByosSyncJob};
 use aether_core::models::{SavedTab, Workspace};
 use aether_core::storage::StorageManager;
-use aether_core::sync::{load_sync_state, wipe_sync_state_file, SyncLocalState};
+use aether_core::sync::{
+    is_private_partition_or_workspace, load_sync_state, secure_wipe_file, wipe_sync_state_file,
+    SyncLocalState,
+};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -23,6 +27,29 @@ const AUTO_SYNC_CACHE_ENABLED: u8 = 2;
 pub(super) static SYNC_STATE_IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 pub(super) static SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 pub(super) static SYNC_ENGINE_DIRTY: AtomicBool = AtomicBool::new(false);
+static BURN_GENERATIONS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn burn_gen_key(data_dir: &Path) -> String {
+    data_dir.to_string_lossy().to_ascii_lowercase()
+}
+
+pub(super) fn current_burn_generation(data_dir: &Path) -> u64 {
+    let key = burn_gen_key(data_dir);
+    BURN_GENERATIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn bump_burn_generation(data_dir: &Path) {
+    let key = burn_gen_key(data_dir);
+    let mut map = BURN_GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map.entry(key).or_insert(0);
+    *entry = entry.wrapping_add(1);
+}
 static AUTO_SYNC_CONFIGURED_CACHE: AtomicU8 = AtomicU8::new(AUTO_SYNC_CACHE_UNKNOWN);
 pub(super) static AUTO_SYNC_OPTIONAL_MASK: AtomicU8 = AtomicU8::new(0);
 pub(super) static SYNCED_OPEN_TABS_PENDING: LazyLock<Mutex<Option<Vec<SavedTab>>>> =
@@ -236,7 +263,7 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
 
     let workspaces = storage.workspaces();
     for ws in &workspaces {
-        if ws.is_private || ws.partition.trim().starts_with("private:") {
+        if ws.is_private || is_private_partition_or_workspace(&ws.partition) {
             continue;
         }
         ws.id.hash(&mut hasher);
@@ -266,7 +293,7 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
         if let Some(sess) = storage.session() {
             sess.tabs.len().hash(&mut hasher);
             for t in &sess.tabs {
-                if !t.workspace_id.trim().starts_with("private:") {
+                if !is_private_partition_or_workspace(&t.workspace_id) {
                     t.id.hash(&mut hasher);
                     t.url.hash(&mut hasher);
                     t.workspace_id.hash(&mut hasher);
@@ -278,21 +305,12 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
     hasher.finish()
 }
 
-pub(super) fn secure_wipe_file(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let len = (meta.len() as usize).min(1024 * 1024);
-        if len > 0 {
-            let zeros = vec![0u8; len];
-            let _ = std::fs::write(path, zeros);
-        }
-    }
-    let _ = std::fs::remove_file(path);
-}
-
 /// Overwrites and deletes `sync.state.json`, `sync_tier.json`, and `sync_v2_byoc.json`
 /// during `security:panic-burn` or explicit reset.
 pub(in crate::browser) fn wipe_sync_state(data_dir: &Path) {
     let _guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    bump_burn_generation(data_dir);
+    super::handlers_deferred::cancel_active_pairing_watcher();
     wipe_sync_state_file(data_dir);
     secure_wipe_file(&data_dir.join("sync_tier.json"));
     secure_wipe_file(&data_dir.join("sync_v2_byoc.json"));

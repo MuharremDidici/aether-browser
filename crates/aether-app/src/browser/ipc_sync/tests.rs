@@ -1500,3 +1500,31 @@ fn qa02_live_sync_server_e2e_pairing_pagination_race_compaction_auth_and_broadca
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn sec34_sec40_byoc_path_guard_burn_generation_and_watcher_ttl_clamp() {
+    use super::byoc::{is_unc_or_device_path, validate_byoc_folder_path, validate_safe_local_path};
+    use super::handlers_deferred::MAX_PAIRING_WATCHER_TTL_MS;
+    use super::scheduler::{current_burn_generation, wipe_sync_state};
+
+    // UNC, device, and parent traversal paths rejected before any filesystem syscall
+    assert!(is_unc_or_device_path(r"\\server\share\folder"));
+    assert!(is_unc_or_device_path(r"\\?\GLOBALROOT\Device\Harddisk0"));
+    assert!(is_unc_or_device_path(r"\\.\pipe\something"));
+    assert!(is_unc_or_device_path("//server/share"));
+    assert!(validate_safe_local_path(r"C:\tmp\..\secret").is_err());
+    assert!(validate_byoc_folder_path(r"C:\nonexistent\..\escape").is_err());
+    assert!(validate_byoc_folder_path(r"\\192.0.2.1\share\sync").is_err());
+
+    // Monotonic per-profile burn generation advances on wipe_sync_state without affecting other dirs
+    let dir = std::env::temp_dir().join(format!("aether-burn-gen-{}", Uuid::new_v4()));
+    let other_dir = std::env::temp_dir().join(format!("aether-burn-other-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = current_burn_generation(&dir);
+    let other_before = current_burn_generation(&other_dir);
+    wipe_sync_state(&dir);
+    assert!(current_burn_generation(&dir) > before);
+    assert_eq!(current_burn_generation(&other_dir), other_before);
+    assert_eq!(MAX_PAIRING_WATCHER_TTL_MS, 600_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}

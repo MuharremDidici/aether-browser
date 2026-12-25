@@ -1,7 +1,7 @@
 //! Atomic `.aethersync` bundle I/O and DPAPI-encrypted `sync.state.json` persistence.
 
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -18,7 +18,13 @@ use super::crypto::parse_and_validate_envelope_bytes;
 use super::types::{SyncEnvelope, SyncLocalState};
 use super::{MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_STATE_MAGIC_PREFIX};
 
-const SYNC_STATE_DPAPI_ENTROPY: &[u8] = b"aether-sync:state-v1";
+const LEGACY_SYNC_STATE_DPAPI_ENTROPY: &[u8] = b"aether-sync:state-v1";
+const WIPE_CHUNK_BYTES: usize = 64 * 1024;
+
+fn sync_state_dpapi_entropy(data_dir: &Path) -> Vec<u8> {
+    let dir_norm = data_dir.to_string_lossy().to_ascii_lowercase();
+    format!("aether-sync:state-v2:{dir_norm}").into_bytes()
+}
 
 /// Atomically writes a `SyncEnvelope` `.aethersync` file to disk.
 pub fn write_sync_bundle_atomic(path: &Path, env: &SyncEnvelope) -> Result<(), String> {
@@ -65,13 +71,23 @@ pub fn load_sync_state(data_dir: &Path) -> SyncLocalState {
         let Ok(sealed_str) = std::str::from_utf8(&sealed_bytes) else {
             return SyncLocalState::default();
         };
-        let Ok(plain_bytes) =
-            decrypt_secret_bytes_with_entropy(sealed_str, SYNC_STATE_DPAPI_ENTROPY)
+        let scoped_entropy = sync_state_dpapi_entropy(data_dir);
+        if let Ok(plain_bytes) =
+            decrypt_secret_bytes_with_entropy(sealed_str, &scoped_entropy).map(Zeroizing::new)
+        {
+            return serde_json::from_slice(&plain_bytes).unwrap_or_default();
+        }
+        // Transparent migration from legacy static DPAPI entropy to path-scoped entropy.
+        if let Ok(plain_bytes) =
+            decrypt_secret_bytes_with_entropy(sealed_str, LEGACY_SYNC_STATE_DPAPI_ENTROPY)
                 .map(Zeroizing::new)
-        else {
-            return SyncLocalState::default();
-        };
-        return serde_json::from_slice(&plain_bytes).unwrap_or_default();
+        {
+            if let Ok(state) = serde_json::from_slice::<SyncLocalState>(&plain_bytes) {
+                let _ = save_sync_state(data_dir, &state);
+                return state;
+            }
+        }
+        return SyncLocalState::default();
     }
     if trimmed.starts_with('{') {
         if let Ok(state) = serde_json::from_str::<SyncLocalState>(trimmed) {
@@ -89,10 +105,8 @@ pub fn save_sync_state(data_dir: &Path, state: &SyncLocalState) -> Result<(), St
         serde_json::to_vec_pretty(state)
             .map_err(|e| format!("Failed to serialize sync state: {e}"))?,
     );
-    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(
-        &json_bytes,
-        SYNC_STATE_DPAPI_ENTROPY,
-    )?);
+    let entropy = sync_state_dpapi_entropy(data_dir);
+    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(&json_bytes, &entropy)?);
     let payload = Zeroizing::new(format!(
         "{SYNC_STATE_MAGIC_PREFIX}{}",
         B64.encode(sealed.as_bytes())
@@ -101,17 +115,33 @@ pub fn save_sync_state(data_dir: &Path, state: &SyncLocalState) -> Result<(), St
         .map_err(|e| format!("Failed to persist sync state: {e}"))
 }
 
-/// Overwrites and deletes `sync.state.json` from `data_dir`.
-pub fn wipe_sync_state_file(data_dir: &Path) {
-    let path = data_dir.join("sync.state.json");
-    if let Ok(meta) = fs::metadata(&path) {
-        let len = (meta.len() as usize).min(1024 * 1024);
-        if len > 0 {
-            let zeros = vec![0u8; len];
-            let _ = fs::write(&path, zeros);
+/// Overwrites the full length of `path` with zeros in fixed chunks, flushes, and unlinks it.
+/// Note: SSD wear-leveling and prior atomic-temp renames limit physical erasure guarantees.
+pub fn secure_wipe_file(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut remaining = meta.len();
+        if remaining > 0 {
+            if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
+                let _ = file.seek(SeekFrom::Start(0));
+                let zeros = vec![0u8; WIPE_CHUNK_BYTES];
+                while remaining > 0 {
+                    let chunk = (remaining.min(WIPE_CHUNK_BYTES as u64)) as usize;
+                    if file.write_all(&zeros[..chunk]).is_err() {
+                        break;
+                    }
+                    remaining -= chunk as u64;
+                }
+                let _ = file.sync_all();
+            }
         }
     }
     let _ = fs::remove_file(path);
+}
+
+/// Overwrites and deletes `sync.state.json` from `data_dir`.
+pub fn wipe_sync_state_file(data_dir: &Path) {
+    let path = data_dir.join("sync.state.json");
+    secure_wipe_file(&path);
 }
 
 /// Seals a 32-byte `sync_root_key` with Windows DPAPI (`dpapi:v1:`) for local `sync.state.json`.

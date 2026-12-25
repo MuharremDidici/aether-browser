@@ -598,9 +598,9 @@ test("P2: POST /v2/pair/create enforces active room cap and rate limiting", asyn
   );
   assert.equal(otherIpResp.status, 201);
 
-  // Verify raw IP addresses are NEVER stored in D1 pair_rate_limits
+  // Verify raw IP addresses are NEVER stored in D1 pair_rate_limits (2 per-IP + 1 global bucket)
   const rateRows = envIpRate.SYNC_DB.db.prepare("SELECT ip_hash FROM pair_rate_limits").all();
-  assert.equal(rateRows.length, 2);
+  assert.equal(rateRows.length, 3);
   for (const row of rateRows) {
     assert.ok(!String(row.ip_hash).includes("192.0.2.77"));
     assert.ok(!String(row.ip_hash).includes("198.51.100.88"));
@@ -948,4 +948,271 @@ test("SYNC-09: broadcast send-tab rows older than 7 days are pruned while fresh 
     (await r2.json()).items.map((i) => i.id),
     ["fresh-bcast"],
   );
+});
+
+test("SEC-04: GET /deltas enforces cumulative raw byte cap with hasMore + nextSinceSeq pagination", async () => {
+  const env = makeEnv({ MAX_PULL_RAW_BYTES: "150", MAX_DELTA_BYTES: "1024" });
+  const ns = "ns_pull_byte_cap_01";
+  const headers = { Authorization: "Bearer tok-cap" };
+
+  for (let i = 0; i < 4; i++) {
+    const body = new Uint8Array(64).fill(i + 1);
+    const r = await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+        method: "POST",
+        headers,
+        body,
+      }),
+      env,
+    );
+    assert.equal(r.status, 201);
+  }
+
+  // Page 1: 64 + 64 = 128 <= 150; 3rd delta would push to 192 > 150
+  const p1Res = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas?since_seq=0&limit=500`, {
+      method: "GET",
+      headers,
+    }),
+    env,
+  );
+  assert.equal(p1Res.status, 200);
+  const p1 = await p1Res.json();
+  assert.equal(p1.deltas.length, 2);
+  assert.equal(p1.hasMore, true);
+  assert.equal(p1.nextSinceSeq, 2);
+
+  // Page 2: remaining 2 deltas
+  const p2Res = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas?since_seq=${p1.nextSinceSeq}&limit=500`, {
+      method: "GET",
+      headers,
+    }),
+    env,
+  );
+  assert.equal(p2Res.status, 200);
+  const p2 = await p2Res.json();
+  assert.deepEqual(
+    p2.deltas.map((d) => d.seq),
+    [3, 4],
+  );
+  assert.equal(p2.hasMore, false);
+  assert.equal(p2.nextSinceSeq, 4);
+});
+
+test("SEC-05: invalid push/checkpoint/send-tab requests never insert D1 namespace rows, and quotas/rate limits apply", async () => {
+  const env = makeEnv({
+    MAX_NS_DELTAS: "2",
+    MAX_NS_BYTES: "150",
+    NS_RATE_PER_IP_LIMIT: "10",
+  });
+  const ns = "ns_no_insert_01";
+  const headers = { Authorization: "Bearer tok-valid" };
+
+  // Empty delta -> 400, zero namespace row created
+  const emptyDelta = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, { method: "POST", headers, body: new Uint8Array(0) }),
+    env,
+  );
+  assert.equal(emptyDelta.status, 400);
+
+  // Bad JSON delta -> 400, zero namespace row created
+  const badJsonDelta = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: "{bad",
+    }),
+    env,
+  );
+  assert.equal(badJsonDelta.status, 400);
+
+  // Bad If-Match on checkpoint -> 412, zero namespace row created
+  const badIfMatch = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": "\"nope\"" },
+      body: new TextEncoder().encode("ckpt"),
+    }),
+    env,
+  );
+  assert.equal(badIfMatch.status, 412);
+
+  // Bad JSON send-tab -> 400, zero namespace row created
+  const badSendTab = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: "[]",
+    }),
+    env,
+  );
+  assert.equal(badSendTab.status, 400);
+
+  const countBefore = env.SYNC_DB.db
+    .prepare("SELECT COUNT(*) AS cnt FROM namespaces WHERE namespace_id = ?")
+    .get(ns).cnt;
+  assert.equal(countBefore, 0);
+
+  // Valid deltas hit MAX_NS_DELTAS / MAX_NS_BYTES
+  assert.equal(
+    (await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array(64).fill(1),
+      }),
+      env,
+    )).status,
+    201,
+  );
+  assert.equal(
+    (await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array(64).fill(2),
+      }),
+      env,
+    )).status,
+    201,
+  );
+  const quotaExceeded = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(64).fill(3),
+    }),
+    env,
+  );
+  assert.equal(quotaExceeded.status, 429);
+
+  // Per-IP /v2/ns/* rate limiting
+  const envRate = makeEnv({ NS_RATE_PER_IP_LIMIT: "2" });
+  const ipH = { Authorization: "Bearer tok-rate", "CF-Connecting-IP": "198.51.100.10" };
+  assert.equal(
+    (await worker.fetch(new Request(`https://sync.example/v2/ns/ns_rate_ip_01/deltas`, { method: "POST", headers: ipH, body: new Uint8Array(4) }), envRate)).status,
+    201,
+  );
+  assert.equal(
+    (await worker.fetch(new Request(`https://sync.example/v2/ns/ns_rate_ip_01/deltas`, { method: "POST", headers: ipH, body: new Uint8Array(4) }), envRate)).status,
+    201,
+  );
+  assert.equal(
+    (await worker.fetch(new Request(`https://sync.example/v2/ns/ns_rate_ip_01/deltas`, { method: "POST", headers: ipH, body: new Uint8Array(4) }), envRate)).status,
+    429,
+  );
+});
+
+test("SEC-34: checkpoint rejects malformed X-Compacted-Through-Seq, defaults safely, and pull reports missingSeqs", async () => {
+  const env = makeEnv();
+  const ns = "ns_gap_ckpt_01";
+  const headers = { Authorization: "Bearer tok-gap" };
+
+  // Push delta 1
+  const d1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, { method: "POST", headers, body: new Uint8Array([1, 2, 3]) }),
+    env,
+  );
+  assert.equal(d1.status, 201);
+
+  // Inject R2 failure on delta 2 -> returns 502 and records __MISSING__ gap tombstone
+  const origPut = env.SYNC_BUCKET.put.bind(env.SYNC_BUCKET);
+  env.SYNC_BUCKET.put = async () => { throw new Error("R2 transient failure"); };
+  const d2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, { method: "POST", headers, body: new Uint8Array([4, 5, 6]) }),
+    env,
+  );
+  assert.equal(d2.status, 502);
+  env.SYNC_BUCKET.put = origPut;
+
+  // Push delta 3
+  const d3 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, { method: "POST", headers, body: new Uint8Array([7, 8, 9]) }),
+    env,
+  );
+  assert.equal(d3.status, 201);
+  assert.equal((await d3.json()).seq, 3);
+
+  // Pull reports deltas [1, 3] and missingSeqs [2], advancing nextSinceSeq to 3
+  const pulled = await (
+    await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/deltas?since_seq=0`, { method: "GET", headers }),
+      env,
+    )
+  ).json();
+  assert.deepEqual(pulled.deltas.map((d) => d.seq), [1, 3]);
+  assert.deepEqual(pulled.missingSeqs, [2]);
+  assert.equal(pulled.nextSinceSeq, 3);
+
+  // Malformed X-Compacted-Through-Seq -> 400
+  const badHdr = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers: { ...headers, "X-Compacted-Through-Seq": "abc" },
+      body: new TextEncoder().encode("ckpt-v1"),
+    }),
+    env,
+  );
+  assert.equal(badHdr.status, 400);
+
+  // Omitted header defaults to compacted_before_seq (0), never head_seq (3)
+  const omittedHdr = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers,
+      body: new TextEncoder().encode("ckpt-v1"),
+    }),
+    env,
+  );
+  assert.equal(omittedHdr.status, 200);
+  const ckBody = await omittedHdr.json();
+  assert.equal(ckBody.compactedThroughSeq, 0);
+  assert.equal(ckBody.prunedDeltas, 0);
+});
+
+test("SEC-40: non-string role never throws 500 and global PAIR_CREATE_RATE_LIMIT is enforced", async () => {
+  const env = makeEnv({ PAIR_CREATE_RATE_LIMIT: "2", PAIR_CREATE_PER_IP_LIMIT: "10" });
+
+  // Non-string senderRole/role handled cleanly without HTTP 500
+  const created = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.1" },
+      body: JSON.stringify({ senderRole: 12345, payloadB64: "AAAA" }),
+    }),
+    env,
+  );
+  assert.equal(created.status, 201);
+  const { roomId, roomToken } = await created.json();
+
+  const posted = await worker.fetch(
+    new Request(`https://sync.example/v2/pair/${roomId}/msg`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Pairing-Token": roomToken },
+      body: JSON.stringify({ role: { nested: true }, payloadB64: "BBBB" }),
+    }),
+    env,
+  );
+  assert.equal(posted.status, 201);
+
+  // Distinct IP allowed up to global limit (2)
+  const second = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "192.0.2.2" },
+    }),
+    env,
+  );
+  assert.equal(second.status, 201);
+
+  // 3rd request from yet another IP hits global PAIR_CREATE_RATE_LIMIT (429)
+  const third = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "192.0.2.3" },
+    }),
+    env,
+  );
+  assert.equal(third.status, 429);
 });

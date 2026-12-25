@@ -97,26 +97,9 @@ pub(super) async fn handle_pair_create(
 
     let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
         let _hold = guard;
-        let pair_dir = st.config.data_dir.join("pairing");
-        let mut active_rooms = 0usize;
-        if let Ok(entries) = fs::read_dir(&pair_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
-                if let Ok(raw) = fs::read(&p) {
-                    if let Ok(room) = serde_json::from_slice::<PairingRoomRecord>(&raw) {
-                        if now > room.expires_at_ms {
-                            let _ = fs::remove_file(&p);
-                        } else {
-                            active_rooms += 1;
-                        }
-                    } else {
-                        let _ = fs::remove_file(&p);
-                    }
-                }
-            }
+        let (active_rooms, expired_ids) = st.sweep_expired_pair_rooms(now);
+        for eid in expired_ids {
+            let _ = fs::remove_file(st.pairing_path(&eid));
         }
         if active_rooms >= max_active {
             let mut resp = json_error(
@@ -134,7 +117,9 @@ pub(super) async fn handle_pair_create(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("failed to persist pairing room: {err}"),
             )
-        })
+        })?;
+        st.track_pair_room_created(room_id_bg, expires_at_ms);
+        Ok(())
     })
     .await;
 
@@ -187,6 +172,7 @@ fn verify_pair_room_and_token_blocking(
 
     if now > room.expires_at_ms {
         let _ = fs::remove_file(&path);
+        state.track_pair_room_removed(room_id);
         return Err(json_error(StatusCode::GONE, "pairing room expired"));
     }
     if room.locked || room.failed_attempts >= room.max_attempts {
@@ -413,6 +399,7 @@ pub(super) async fn handle_pair_delete(
             now,
         )?;
         let _ = fs::remove_file(st.pairing_path(&room_id_bg));
+        st.track_pair_room_removed(&room_id_bg);
         Ok(())
     })
     .await;

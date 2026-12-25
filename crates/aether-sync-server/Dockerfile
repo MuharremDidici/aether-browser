@@ -63,10 +63,11 @@ opt-level = 3
 opt-level = 3
 EOF
 
-# Build only the self-hosted sync server binary in release mode.
-# Root Cargo.lock pins all resolved third-party crate versions, while `--locked` is
-# omitted because the pruned 2-member workspace excludes the other 12 workspace crates.
-RUN cargo build --release -p aether-sync-server --bin aether-sync-server
+# Build only the self-hosted sync server binary in release mode with `--locked`.
+# NOTE: Cargo.lock at repo root contains all 14 workspace crates; if Docker builds fail because
+# the pruned 2-member workspace differs from the full workspace Cargo.lock, supply the full
+# workspace Cargo.toml or regenerate a dedicated sync-server lockfile in CI.
+RUN cargo build --release --locked -p aether-sync-server --bin aether-sync-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
@@ -80,9 +81,17 @@ USER 10001:10001
 WORKDIR /data
 VOLUME ["/data"]
 
+# SECURITY DEPLOYMENT REQUIREMENTS:
+# 1. Terminate TLS in front of this container (e.g. Caddy, nginx, Cloudflare Tunnel, or Traefik).
+#    Do NOT expose plaintext HTTP port 8787 directly to untrusted networks.
+# 2. Set AETHER_SYNC_CAPABILITY_SECRET for closed/private deployments to require server-signed
+#    per-namespace bearer capability tokens on all /v2/ns/* routes.
 ENV AETHER_SYNC_ADDR=0.0.0.0:8787 \
     AETHER_SYNC_DATA_DIR=/data
 
 EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["/usr/local/bin/aether-sync-server", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/aether-sync-server"]

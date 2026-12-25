@@ -1,7 +1,155 @@
 //! URL, favicon, settings, snapshot, and encrypted vault-envelope sanitization.
 
+use super::delta_v2::{SyncedExtensionManifest, SyncedNote, SyncedTask};
 use super::types::{SyncRecord, SyncSnapshot};
 use super::SYNCED_SETTINGS_KEYS;
+
+const MAX_SYNCED_LIST_ITEMS: usize = 64;
+const MAX_SYNCED_MOD_TOKENS: usize = 128;
+const MAX_SYNCED_CSS_VALUE_LEN: usize = 256;
+const MAX_SYNCED_NOTE_LEN: usize = 256 * 1024;
+const MAX_SYNCED_TITLE_LEN: usize = 1024;
+
+/// Returns `true` when `raw` names a private partition/workspace (case-insensitive).
+pub fn is_private_partition_or_workspace(raw: &str) -> bool {
+    raw.trim().to_ascii_lowercase().starts_with("private:")
+}
+
+/// Validates AI endpoint URLs if ever supplied: allows empty string, `https://` with non-empty
+/// host and no credentials, or `http://` strictly for loopback hosts.
+pub fn is_safe_ai_endpoint_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    match parsed.scheme().to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => {
+            let clean = host.trim_matches(['[', ']']).to_ascii_lowercase();
+            clean == "localhost"
+                || clean
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+        _ => false,
+    }
+}
+
+/// Validates a synced task URL (allows `http://` and `https://` only).
+pub fn sanitize_sync_task_url(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?;
+    let t = trimmed.trim();
+    if t.is_empty() || !is_safe_synced_url(t, false) {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+/// Validates a synced extension `update_url` (`https://` only, no credentials/controls).
+pub fn sanitize_sync_extension_update_url(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?;
+    let t = trimmed.trim();
+    if t.is_empty() || t.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let parsed = url::Url::parse(t).ok()?;
+    if parsed.scheme().eq_ignore_ascii_case("https")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+    {
+        Some(t.to_string())
+    } else {
+        None
+    }
+}
+
+/// Strips unsafe control characters (preserving `\n`, `\r`, `\t`) and clamps length for synced notes.
+pub fn sanitize_sync_note_text(raw: &str, max_len: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || matches!(*c, '\n' | '\r' | '\t'))
+        .take(max_len)
+        .collect()
+}
+
+/// Sanitizes non-bookmark Sync v2 fields (`tasks.url`, `extensions.update_url`, `notes`,
+/// and `private:` workspace references) on both export and import.
+pub fn sanitize_delta_v2_fields(
+    notes: &mut Vec<SyncedNote>,
+    tasks: &mut Vec<SyncedTask>,
+    extensions: &mut Vec<SyncedExtensionManifest>,
+) {
+    notes.retain(|n| {
+        !n.id.trim().is_empty()
+            && n.workspace_id
+                .as_deref()
+                .is_none_or(|ws| !is_private_partition_or_workspace(ws))
+    });
+    for note in notes.iter_mut() {
+        note.title = sanitize_sync_note_text(&note.title, MAX_SYNCED_TITLE_LEN);
+        note.body_markdown = sanitize_sync_note_text(&note.body_markdown, MAX_SYNCED_NOTE_LEN);
+    }
+
+    tasks.retain(|t| {
+        !t.id.trim().is_empty()
+            && t.workspace_id
+                .as_deref()
+                .is_none_or(|ws| !is_private_partition_or_workspace(ws))
+    });
+    for task in tasks.iter_mut() {
+        task.title = sanitize_sync_note_text(&task.title, MAX_SYNCED_TITLE_LEN);
+        task.url = sanitize_sync_task_url(task.url.take());
+    }
+
+    extensions.retain(|e| !e.id.trim().is_empty());
+    for ext in extensions.iter_mut() {
+        ext.update_url = sanitize_sync_extension_update_url(ext.update_url.take());
+    }
+}
+
+fn is_safe_css_token_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_safe_css_token_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_SYNCED_CSS_VALUE_LEN
+        || trimmed.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !(lower.contains(';')
+        || lower.contains('{')
+        || lower.contains('}')
+        || lower.contains('<')
+        || lower.contains('>')
+        || lower.contains('\\')
+        || lower.contains("url(")
+        || lower.contains("expression(")
+        || lower.contains("@import")
+        || lower.contains("javascript:")
+        || lower.contains("data:"))
+}
 
 /// Validates safe URLs for synced bookmarks/reading-list items (never `javascript:`, `file:`,
 /// `vbscript:`, `data:text/html`, etc.).
@@ -50,6 +198,145 @@ pub(super) fn sanitize_settings_value_for_key(
         return None;
     }
     match key {
+        "aiProvider" | "aiModel" => None,
+        "aiEndpoint" => {
+            let s = val.as_str()?;
+            if is_safe_ai_endpoint_url(s) {
+                Some(serde_json::json!(s.trim()))
+            } else {
+                None
+            }
+        }
+        "homepageUrl" => {
+            let s = val.as_str()?.trim();
+            if s.is_empty() || is_safe_synced_url(s, true) {
+                Some(serde_json::json!(s))
+            } else {
+                None
+            }
+        }
+        "customSearchEngines" => {
+            let arr = val.as_array()?;
+            let clean: Vec<serde_json::Value> = arr
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let search_url = obj.get("searchUrl")?.as_str()?.trim();
+                    let probe = search_url
+                        .replace("{searchTerms}", "q")
+                        .replace("%s", "q");
+                    if !is_safe_synced_url(&probe, false) {
+                        return None;
+                    }
+                    let id = obj.get("id")?.as_str()?.trim();
+                    let name = obj.get("name")?.as_str()?.trim();
+                    let kw = obj.get("keyword")?.as_str()?.trim();
+                    if id.is_empty() || name.is_empty() || kw.is_empty() {
+                        return None;
+                    }
+                    Some(item.clone())
+                })
+                .take(MAX_SYNCED_LIST_ITEMS)
+                .collect();
+            Some(serde_json::Value::Array(clean))
+        }
+        "sidebarApps" => {
+            let arr = val.as_array()?;
+            let clean: Vec<serde_json::Value> = arr
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let url = obj.get("url")?.as_str()?.trim();
+                    if !is_safe_synced_url(url, false) {
+                        return None;
+                    }
+                    Some(item.clone())
+                })
+                .take(MAX_SYNCED_LIST_ITEMS)
+                .collect();
+            Some(serde_json::Value::Array(clean))
+        }
+        "aetherMods" => {
+            let arr = val.as_array()?;
+            let clean: Vec<serde_json::Value> = arr
+                .iter()
+                .filter_map(|item| {
+                    let mut obj = item.as_object()?.clone();
+                    if let Some(tokens_val) = obj.get_mut("tokens") {
+                        let t_obj = tokens_val.as_object()?;
+                        let mut clean_tokens = serde_json::Map::new();
+                        for (tk, tv) in t_obj.iter().take(MAX_SYNCED_MOD_TOKENS) {
+                            if let Some(tv_str) = tv.as_str() {
+                                if is_safe_css_token_key(tk) && is_safe_css_token_value(tv_str) {
+                                    clean_tokens.insert(
+                                        tk.trim().to_string(),
+                                        serde_json::json!(tv_str.trim()),
+                                    );
+                                }
+                            }
+                        }
+                        *tokens_val = serde_json::Value::Object(clean_tokens);
+                    }
+                    Some(serde_json::Value::Object(obj))
+                })
+                .take(MAX_SYNCED_LIST_ITEMS)
+                .collect();
+            Some(serde_json::Value::Array(clean))
+        }
+        "shield" => {
+            let mut obj = val.as_object()?.clone();
+            // Do not allow a synced peer to silently disable Shield or hijack DoH endpoints.
+            if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                obj.insert("enabled".to_string(), serde_json::json!(true));
+            }
+            if let Some(doh_url) = obj.get("dohCustomUrl").and_then(|v| v.as_str()) {
+                let trimmed = doh_url.trim();
+                if !trimmed.is_empty()
+                    && !sanitize_sync_extension_update_url(Some(trimmed.to_string())).is_some()
+                {
+                    obj.insert("dohCustomUrl".to_string(), serde_json::json!(""));
+                }
+            }
+            if let Some(urls) = obj.get("customFilterUrls").and_then(|v| v.as_array()) {
+                let safe_urls: Vec<serde_json::Value> = urls
+                    .iter()
+                    .filter_map(|u| {
+                        let s = u.as_str()?;
+                        sanitize_sync_extension_update_url(Some(s.to_string()))
+                            .map(|clean| serde_json::json!(clean))
+                    })
+                    .take(MAX_SYNCED_LIST_ITEMS)
+                    .collect();
+                obj.insert(
+                    "customFilterUrls".to_string(),
+                    serde_json::Value::Array(safe_urls),
+                );
+            }
+            Some(serde_json::Value::Object(obj))
+        }
+        "vaultAutoLockMinutes" => {
+            let n = val.as_u64()?;
+            if n == 0 {
+                None
+            } else {
+                Some(serde_json::json!(n.clamp(1, 240)))
+            }
+        }
+        "autoCheckUpdates" => {
+            if val.as_bool()? {
+                Some(serde_json::json!(true))
+            } else {
+                None
+            }
+        }
+        "extensionsEnabled" => {
+            // Local security policy: never allow a peer to silently enable extensions.
+            if val.as_bool()? {
+                None
+            } else {
+                Some(serde_json::json!(false))
+            }
+        }
         "tunnel" => {
             let mut obj = val.as_object()?.clone();
             // Never sync local proxy credentials / DPAPI blobs across devices.
@@ -73,7 +360,7 @@ pub(super) fn sanitize_snapshot_for_export(snapshot: &SyncSnapshot) -> SyncSnaps
     sanitize_snapshot_inner(snapshot)
 }
 
-pub(super) fn sanitize_snapshot_on_import(snapshot: &SyncSnapshot) -> SyncSnapshot {
+pub fn sanitize_snapshot_on_import(snapshot: &SyncSnapshot) -> SyncSnapshot {
     sanitize_snapshot_inner(snapshot)
 }
 
@@ -164,7 +451,7 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
             continue;
         }
         if let Some(ref ws) = rec.payload {
-            if !ws.partition.trim().starts_with("private:") {
+            if !is_private_partition_or_workspace(&ws.partition) {
                 out.workspaces.insert(
                     id.clone(),
                     SyncRecord {
@@ -231,7 +518,7 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
         tabs.iter()
             .filter(|t| {
                 !t.id.is_empty()
-                    && !t.workspace_id.trim().starts_with("private:")
+                    && !is_private_partition_or_workspace(&t.workspace_id)
                     && is_safe_synced_url(&t.url, true)
             })
             .take(500)
