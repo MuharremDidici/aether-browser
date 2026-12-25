@@ -15,6 +15,9 @@ mod page_events;
 mod tests;
 
 pub use oauth_popups::{cancel_pending_oauth_popups_for_tab, complete_oauth_popup};
+pub(crate) use policy::is_file_scheme_uri;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) use policy::LocalProxyAuthRetryState;
 pub use policy::{build_aether_error_url, is_chrome_scheme_uri};
 #[cfg(test)]
 pub(crate) use policy::{
@@ -24,9 +27,6 @@ pub(crate) use policy::{
     SiteDeltaTracker, LOCAL_PROXY_AUTH_SUPPRESS_WINDOW, MAX_SUPPRESSED_PROXY_AUTH_COMPLETIONS,
     WEB_ERROR_STATUS_PROXY_AUTH_REQUIRED,
 };
-pub(crate) use policy::is_file_scheme_uri;
-#[cfg(any(target_os = "windows", test))]
-pub(crate) use policy::LocalProxyAuthRetryState;
 #[cfg(test)]
 pub use state::get_or_create_local_file_slot;
 pub use state::{

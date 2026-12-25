@@ -293,10 +293,7 @@ impl McpCommandRouter {
 /// solely to loopback addresses).
 pub fn is_loopback_http_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_control)
-        || trimmed.contains('\\')
-    {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) || trimmed.contains('\\') {
         return false;
     }
     let Ok(parsed) = Url::parse(trimmed) else {

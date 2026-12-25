@@ -306,16 +306,10 @@ impl BrowserEngine {
                     }
                 };
                 let pw_ref = master_password.as_ref().map(|z| z.as_str());
-                let resolution =
-                    resolve_workspace_unlock_outcome(outcome, pw_ref, |pw| {
-                        let mut live_vault =
-                            vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        verify_vault_master_password_without_unlocking(
-                            &vault_path,
-                            &mut live_vault,
-                            pw,
-                        )
-                    });
+                let resolution = resolve_workspace_unlock_outcome(outcome, pw_ref, |pw| {
+                    let mut live_vault = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    verify_vault_master_password_without_unlocking(&vault_path, &mut live_vault, pw)
+                });
                 drop(master_password);
                 let _ = proxy.send_event(crate::events::UserEvent::WorkspaceUnlockCompleted {
                     ipc_id,

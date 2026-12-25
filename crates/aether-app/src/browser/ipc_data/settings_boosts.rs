@@ -742,7 +742,8 @@ mod tests {
 
         // Unrelated patch or same-origin path change preserves saved API key.
         let (kept, _) =
-            apply_browser_settings_patch(&prev, Some(&json!({ "aiModel": "gpt-4o-mini" }))).unwrap();
+            apply_browser_settings_patch(&prev, Some(&json!({ "aiModel": "gpt-4o-mini" })))
+                .unwrap();
         assert_eq!(kept.ai_api_key, "sk-saved-secret");
 
         // Changing endpoint origin without explicit aiApiKey clears saved key (SEC-03).
@@ -780,9 +781,10 @@ mod tests {
             apply_browser_settings_patch(&prev, Some(&json!({ "tunnel": { "mode": "bogus" } })))
                 .unwrap_err();
         assert!(!err.is_empty());
-        assert!(
-            apply_browser_settings_patch(&prev, Some(&json!({ "tunnel": { "mode": "proxy" } })))
-                .is_ok()
-        );
+        assert!(apply_browser_settings_patch(
+            &prev,
+            Some(&json!({ "tunnel": { "mode": "proxy" } }))
+        )
+        .is_ok());
     }
 }

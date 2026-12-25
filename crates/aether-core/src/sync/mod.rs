@@ -43,15 +43,15 @@ pub use crypto::{
     validate_sync_kdf_meta,
 };
 
-#[cfg(test)]
-pub use delta_v2::{byoc_delta_rel_path, generate_pairing_code};
 pub use delta_v2::{
     bookmark_tree_has_cycle, merge_bookmark_trees, migrate_flat_bookmarks_to_tree, seal_delta_v2,
-    unseal_delta_v2, validate_pairing_code, would_bookmark_move_create_cycle, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
-    SyncDeltaV2, SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule,
-    SyncedTask, SyncedVaultEntry, CROCKFORD_BASE32_ALPHABET, SYNC_DELTA_V2_MAGIC,
-    SYNC_DELTA_V2_VERSION,
+    unseal_delta_v2, validate_pairing_code, would_bookmark_move_create_cycle, BookmarkNode,
+    BookmarkNodeKind, HlcTimestamp, SendTabPayload, SyncDeltaV2, SyncedExtensionManifest,
+    SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule, SyncedTask, SyncedVaultEntry,
+    CROCKFORD_BASE32_ALPHABET, SYNC_DELTA_V2_MAGIC, SYNC_DELTA_V2_VERSION,
 };
+#[cfg(test)]
+pub use delta_v2::{byoc_delta_rel_path, generate_pairing_code};
 
 pub use merge::{
     effective_record_ts, filter_snapshot_by_collections, merge_record, merge_snapshots,
@@ -66,20 +66,20 @@ pub use persistence::{
 
 pub use reconcile::reconcile_local_storage;
 
-#[cfg(test)]
-pub use relay_v2::{open_pairing_bundle, seal_pairing_bundle};
 pub use relay_v2::{
     build_joiner_hello, complete_initiator_bundle, decode_pairing_bundle_root_key,
     derive_pairing_auth_key, derive_relay_bearer_token, generate_pairing_secret,
-    open_initiator_bundle, open_send_tab_payload, random_sync_root_key,
-    seal_send_tab_payload, validate_pairing_secret, validate_relay_url,
-    validate_relay_url_syntax, verify_joiner_hello, InitiatorBundleMessage, JoinerHelloMessage,
-    PairCreateResponse, PairDeleteResponse, PairGetMsgResponse, PairPostMsgResponse,
-    PairingKeyBundle, PollSentTabsResponse, PullDeltasResponse, PushDeltaResponse,
-    PutCheckpointOutcome, PutCheckpointResponse, RelayCheckpoint, RelayDeltaRecord,
-    RelayHealthResponse, RelayPairingMessage, RelaySendTabItem, RelaySendTabUpload,
-    SendTabUploadResponse, SyncRelayV2Client, X25519KeypairBytes, PAIRING_SECRET_CHARS,
+    open_initiator_bundle, open_send_tab_payload, random_sync_root_key, seal_send_tab_payload,
+    validate_pairing_secret, validate_relay_url, validate_relay_url_syntax, verify_joiner_hello,
+    InitiatorBundleMessage, JoinerHelloMessage, PairCreateResponse, PairDeleteResponse,
+    PairGetMsgResponse, PairPostMsgResponse, PairingKeyBundle, PollSentTabsResponse,
+    PullDeltasResponse, PushDeltaResponse, PutCheckpointOutcome, PutCheckpointResponse,
+    RelayCheckpoint, RelayDeltaRecord, RelayHealthResponse, RelayPairingMessage, RelaySendTabItem,
+    RelaySendTabUpload, SendTabUploadResponse, SyncRelayV2Client, X25519KeypairBytes,
+    PAIRING_SECRET_CHARS,
 };
+#[cfg(test)]
+pub use relay_v2::{open_pairing_bundle, seal_pairing_bundle};
 
 pub(crate) use sanitize::collect_private_workspace_ids;
 pub use sanitize::{

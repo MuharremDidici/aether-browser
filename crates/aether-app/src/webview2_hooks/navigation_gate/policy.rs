@@ -78,9 +78,9 @@ impl LocalProxyAuthRetryState {
     }
 
     fn record_answered_scoped_at(&mut self, nav_id: Option<u64>, now: Instant) {
-        let window_expired = self
-            .window_started_at
-            .is_none_or(|start| now.saturating_duration_since(start) > LOCAL_PROXY_AUTH_SUPPRESS_WINDOW);
+        let window_expired = self.window_started_at.is_none_or(|start| {
+            now.saturating_duration_since(start) > LOCAL_PROXY_AUTH_SUPPRESS_WINDOW
+        });
         if window_expired {
             self.window_started_at = Some(now);
             self.suppressed_in_window = 0;

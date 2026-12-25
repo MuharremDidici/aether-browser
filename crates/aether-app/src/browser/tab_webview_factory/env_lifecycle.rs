@@ -608,8 +608,8 @@ impl BrowserEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::cancel_pending_ai_jobs_in_registry;
     use super::super::super::PendingAiJob;
+    use super::cancel_pending_ai_jobs_in_registry;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

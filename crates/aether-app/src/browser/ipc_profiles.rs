@@ -47,11 +47,13 @@ impl BrowserEngine {
                     Ok(created) => {
                         let payload = json!(self.runtime.get_profiles());
                         self.emit("event:profiles-updated", payload.clone());
-                        let _ = self.proxy.send_event(crate::events::UserEvent::BroadcastEvent {
-                            source_window_id: self.window_id,
-                            channel: "event:profiles-updated".to_string(),
-                            payload,
-                        });
+                        let _ = self
+                            .proxy
+                            .send_event(crate::events::UserEvent::BroadcastEvent {
+                                source_window_id: self.window_id,
+                                channel: "event:profiles-updated".to_string(),
+                                payload,
+                            });
                         Ok(json!(created))
                     }
                     Err(err) => Err(err),
@@ -80,11 +82,13 @@ impl BrowserEngine {
                     Ok(updated) => {
                         let payload = json!(self.runtime.get_profiles());
                         self.emit("event:profiles-updated", payload.clone());
-                        let _ = self.proxy.send_event(crate::events::UserEvent::BroadcastEvent {
-                            source_window_id: self.window_id,
-                            channel: "event:profiles-updated".to_string(),
-                            payload,
-                        });
+                        let _ = self
+                            .proxy
+                            .send_event(crate::events::UserEvent::BroadcastEvent {
+                                source_window_id: self.window_id,
+                                channel: "event:profiles-updated".to_string(),
+                                payload,
+                            });
                         Ok(json!(updated))
                     }
                     Err(err) => Err(err),
@@ -103,11 +107,13 @@ impl BrowserEngine {
                     Ok(manifest) => {
                         let payload = json!(manifest);
                         self.emit("event:profiles-updated", payload.clone());
-                        let _ = self.proxy.send_event(crate::events::UserEvent::BroadcastEvent {
-                            source_window_id: self.window_id,
-                            channel: "event:profiles-updated".to_string(),
-                            payload,
-                        });
+                        let _ = self
+                            .proxy
+                            .send_event(crate::events::UserEvent::BroadcastEvent {
+                                source_window_id: self.window_id,
+                                channel: "event:profiles-updated".to_string(),
+                                payload,
+                            });
                         Ok(json!(manifest))
                     }
                     Err(err) => Err(err),

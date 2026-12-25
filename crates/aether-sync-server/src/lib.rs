@@ -562,7 +562,10 @@ impl SyncServerState {
 
         // Hold `ns_create_lock` only for the fast check/insert, never across full dir scans.
         let needs_evict = {
-            let _create_guard = self.ns_create_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _create_guard = self
+                .ns_create_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(meta) = self.load_ns_meta(ns) {
                 if !ct_eq_bytes(presented_mac.as_bytes(), meta.auth_hmac.as_bytes()) {
                     return Err(json_error(
@@ -585,7 +588,10 @@ impl SyncServerState {
             let _ = self.evict_idle_open_namespaces(now, OPEN_NAMESPACE_EVICT_BATCH);
         }
 
-        let _create_guard = self.ns_create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _create_guard = self
+            .ns_create_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(meta) = self.load_ns_meta(ns) {
             if !ct_eq_bytes(presented_mac.as_bytes(), meta.auth_hmac.as_bytes()) {
                 return Err(json_error(

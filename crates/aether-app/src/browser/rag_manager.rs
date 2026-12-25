@@ -312,7 +312,11 @@ impl BrowserEngine {
                 || private_ws.contains(ws)
                 || strict_ws.contains(ws)
             {
-                let indexed_count = self.pilot_lock().runtime().map(|rt| rt.rag.len()).unwrap_or(0);
+                let indexed_count = self
+                    .pilot_lock()
+                    .runtime()
+                    .map(|rt| rt.rag.len())
+                    .unwrap_or(0);
                 return json!({
                     "ok": true,
                     "query": query,
@@ -323,7 +327,10 @@ impl BrowserEngine {
         }
 
         let data_dir = self.runtime.data_dir.clone();
-        let needs_load = self.pilot_lock().runtime().is_some_and(|rt| rt.rag.is_empty());
+        let needs_load = self
+            .pilot_lock()
+            .runtime()
+            .is_some_and(|rt| rt.rag.is_empty());
         if needs_load {
             let forgetful_domains = self
                 .storage_lock()
@@ -356,11 +363,12 @@ impl BrowserEngine {
             }
         }
 
-        let Some((results, indexed_count)) = self
-            .pilot_lock()
-            .runtime()
-            .map(|rt| (rt.rag.search(&query, limit, workspace_filter.as_deref()), rt.rag.len()))
-        else {
+        let Some((results, indexed_count)) = self.pilot_lock().runtime().map(|rt| {
+            (
+                rt.rag.search(&query, limit, workspace_filter.as_deref()),
+                rt.rag.len(),
+            )
+        }) else {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
         };
         let results_json: Vec<Value> = results.iter().map(rag_result_to_ipc_json).collect();
@@ -496,7 +504,9 @@ mod tests {
                 None,
                 Some("ws-default".to_string()),
             );
-            storage.save_notes("Alpha architecture memo\n\nSecond note paragraph".into()).unwrap();
+            storage
+                .save_notes("Alpha architecture memo\n\nSecond note paragraph".into())
+                .unwrap();
         }
 
         let reindex = engine.handle_rag_reindex();

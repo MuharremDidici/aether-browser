@@ -2,9 +2,8 @@ use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::hello_workers::{
     rotate_master_password_off_lock, run_vault_export_passwords_worker,
     run_vault_hello_enable_worker, run_vault_setup_mode_worker, run_vault_switch_mode_worker,
-    HelloEnablePolicy,
-    run_vault_unlock_device_worker, run_vault_unlock_hello_worker, VaultSetupModeRequest,
-    VaultSwitchModeRequest, VAULT_PW_CHANGE_BUSY_ERR,
+    run_vault_unlock_device_worker, run_vault_unlock_hello_worker, HelloEnablePolicy,
+    VaultSetupModeRequest, VaultSwitchModeRequest, VAULT_PW_CHANGE_BUSY_ERR,
 };
 use super::helpers::{
     enrich_hello_status_json, enriched_vault_status, should_apply_staged_unlock, vault_profile_dir,
@@ -525,11 +524,7 @@ impl BrowserEngine {
             .filter(|s| !s.is_empty())
             .map(String::from)
         else {
-            return IpcReply::Immediate(
-                msg.id.clone(),
-                false,
-                json!("SSH key id is required"),
-            );
+            return IpcReply::Immediate(msg.id.clone(), false, json!("SSH key id is required"));
         };
         let payload_bytes = if let Some(b64) = obj.get("dataB64").and_then(|v| v.as_str()) {
             match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
@@ -586,11 +581,7 @@ impl BrowserEngine {
             .filter(|s| !s.is_empty())
             .map(String::from)
         else {
-            return IpcReply::Immediate(
-                msg.id.clone(),
-                false,
-                json!("API secret id is required"),
-            );
+            return IpcReply::Immediate(msg.id.clone(), false, json!("API secret id is required"));
         };
         let Some(workspace_id) = obj
             .get("workspaceId")

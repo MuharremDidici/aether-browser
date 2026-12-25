@@ -506,7 +506,10 @@ fn sec35_sec40_webdav_xml_hardening_checkpoint_sanitize_and_conditional_put() {
         </D:multistatus>
     "#;
     let hrefs = extract_webdav_hrefs(xml);
-    assert_eq!(hrefs, vec!["/dav/AetherSyncV2/deltas/dev%2Da/a&b.delta.enc"]);
+    assert_eq!(
+        hrefs,
+        vec!["/dav/AetherSyncV2/deltas/dev%2Da/a&b.delta.enc"]
+    );
 
     let hlc = HlcTimestamp::new(1000, 1, "dev-a");
     let mut state = SyncV2ReplicaState::new("ns-ckpt", "dev-a").unwrap();
@@ -594,12 +597,17 @@ fn sec35_sec40_webdav_xml_hardening_checkpoint_sanitize_and_conditional_put() {
             if req_line.starts_with("PUT ") {
                 seen_bg.lock().unwrap().push(hdr_dump.to_ascii_lowercase());
             }
-            let _ = s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = s.write_all(
+                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         }
     });
     let dav = ByocWebDavTransport::new_for_test(format!("http://{addr}/dav"), ByocWebDavAuth::None);
-    dav.put_checkpoint_bytes("AetherSyncV2/checkpoints/0000000001000_000001-dev.ckpt.enc", b"c1")
-        .unwrap();
+    dav.put_checkpoint_bytes(
+        "AetherSyncV2/checkpoints/0000000001000_000001-dev.ckpt.enc",
+        b"c1",
+    )
+    .unwrap();
     srv.join().unwrap();
     let puts = seen_headers.lock().unwrap();
     assert_eq!(puts.len(), 1);

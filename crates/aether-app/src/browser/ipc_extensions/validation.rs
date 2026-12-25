@@ -95,7 +95,10 @@ pub(crate) fn validate_extension_source_path(
     }
     if is_archive {
         if !canon.is_file() {
-            return Err(format!("Extension archive is not a file: {}", canon.display()));
+            return Err(format!(
+                "Extension archive is not a file: {}",
+                canon.display()
+            ));
         }
         let ext = canon
             .extension()

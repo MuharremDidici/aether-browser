@@ -870,17 +870,21 @@ fn bootstrap_discovery_archive_json_sha256_and_thin_installer_orchestration() {
     // Invalid SHA-256 and non-HTTPS download URL are rejected before planning.
     let mut bad_sha_artifact = artifact.clone();
     bad_sha_artifact.expected_sha256 = String::new();
-    assert!(
-        RuntimeBootstrapOrchestrator::plan(Some(&cef_env_dir), Some(&local_app), &bad_sha_artifact)
-            .is_err()
-    );
+    assert!(RuntimeBootstrapOrchestrator::plan(
+        Some(&cef_env_dir),
+        Some(&local_app),
+        &bad_sha_artifact
+    )
+    .is_err());
     let mut http_artifact = artifact.clone();
     http_artifact.download_url =
         "http://releases.aetherbrowser.org/cef/158.0.7/windows64.zip".to_string();
-    assert!(
-        RuntimeBootstrapOrchestrator::plan(Some(&cef_env_dir), Some(&local_app), &http_artifact)
-            .is_err()
-    );
+    assert!(RuntimeBootstrapOrchestrator::plan(
+        Some(&cef_env_dir),
+        Some(&local_app),
+        &http_artifact
+    )
+    .is_err());
 
     // Initially missing -> Thin Installer plans InstallRequired
     let initial_plan =

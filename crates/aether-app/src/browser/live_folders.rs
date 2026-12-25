@@ -265,7 +265,9 @@ fn decode_html_entities(input: &str) -> String {
                     .ok()
                     .and_then(char::from_u32)
             }
-            _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
             _ => None,
         };
         if let Some(ch) = decoded {
@@ -558,7 +560,10 @@ pub(super) fn extract_manifest_url_from_html(html: &str, base_url: &Url) -> Opti
         let rel_attr = extract_attr_value(tag, "rel")
             .map(|v| v.to_ascii_lowercase())
             .unwrap_or_default();
-        if rel_attr.split_ascii_whitespace().any(|tok| tok == "manifest") {
+        if rel_attr
+            .split_ascii_whitespace()
+            .any(|tok| tok == "manifest")
+        {
             if let Some(href) = extract_attr_value(tag, "href") {
                 let decoded = decode_html_entities(&href);
                 if let Ok(resolved) = base_url.join(decoded.trim()) {
@@ -605,12 +610,18 @@ pub(super) fn poll_live_folders(
                         polled_at_by_folder.insert(folder.id.clone(), polled_at);
                     }
                     Err(err) => {
-                        eprintln!("[aether-live-folders] rejected feed for '{}': {err}", folder.id);
+                        eprintln!(
+                            "[aether-live-folders] rejected feed for '{}': {err}",
+                            folder.id
+                        );
                     }
                 }
             }
             Err(err) => {
-                eprintln!("[aether-live-folders] poll failed for '{}': {err}", folder.id);
+                eprintln!(
+                    "[aether-live-folders] poll failed for '{}': {err}",
+                    folder.id
+                );
             }
         }
     }
@@ -676,6 +687,9 @@ mod tests {
         let base = Url::parse("https://app.example.com/docs/index.html").unwrap();
         let html = r#"<!doctype html><html><head><link rel="manifest" href="/app.webmanifest"></head></html>"#;
         let manifest_url = extract_manifest_url_from_html(html, &base).unwrap();
-        assert_eq!(manifest_url.as_str(), "https://app.example.com/app.webmanifest");
+        assert_eq!(
+            manifest_url.as_str(),
+            "https://app.example.com/app.webmanifest"
+        );
     }
 }

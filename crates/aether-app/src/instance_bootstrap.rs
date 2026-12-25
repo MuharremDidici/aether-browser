@@ -29,8 +29,8 @@ pub fn single_instance_pipe_name() -> String {
 
 pub fn single_instance_pipe_name_for_data_dir(custom_data_dir: Option<&Path>) -> String {
     #[cfg(target_os = "windows")]
-    let raw_identity = crate::mcp_bridge::current_user_sid_string()
-        .unwrap_or_else(|| "unknown-sid".to_string());
+    let raw_identity =
+        crate::mcp_bridge::current_user_sid_string().unwrap_or_else(|| "unknown-sid".to_string());
     #[cfg(not(target_os = "windows"))]
     let raw_identity = std::env::var("UID")
         .or_else(|_| std::env::var("USER"))

@@ -15,13 +15,13 @@ use zeroize::Zeroizing;
 use crate::models::Bookmark;
 
 use super::crypto::{constant_time_eq, derive_sync_format_key};
-use crate::crypto_util::hex_encode;
 use super::sanitize::{
     collect_private_workspace_ids, is_safe_synced_url,
     sanitize_delta_v2_fields_with_private_workspaces, sanitize_synced_favicon,
 };
 use super::types::default_true;
 use super::{MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN};
+use crate::crypto_util::hex_encode;
 
 pub const SYNC_DELTA_V2_VERSION: u32 = 2;
 pub const SYNC_DELTA_V2_MAGIC: &[u8; 4] = b"AED2";

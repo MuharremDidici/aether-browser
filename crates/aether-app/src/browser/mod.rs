@@ -72,11 +72,10 @@ use state::{
     WindowChromeState,
 };
 
-use focus_cutouts::FocusOwner;
-pub(crate) use engine_types::MAX_CLOSED_TABS;
 pub use engine_types::DraftAiConfig;
+pub(crate) use engine_types::MAX_CLOSED_TABS;
 use engine_types::{PendingAiJob, PendingPasswordPrompt, WebViewVisualState};
-pub(crate) use nav_stack::{check_chrome_theme_transition, TabNavStack};
+use focus_cutouts::FocusOwner;
 pub use forgetful::{
     consume_partition_wipe, partition_profile_dir, queue_partition_wipe, PendingPartitionWipe,
 };
@@ -102,6 +101,7 @@ pub use ipc_vault::extract_origin_strict;
 #[cfg(test)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
 pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
+pub(crate) use nav_stack::{check_chrome_theme_transition, TabNavStack};
 use proxy_record::{clear_active_proxy_file_if_owned, TabMediaState};
 pub use proxy_record::{
     remove_dir_with_retry, write_active_proxy_record, DetachedLiveTab, DetachedWindowPayload,

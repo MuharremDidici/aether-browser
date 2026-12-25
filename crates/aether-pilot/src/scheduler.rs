@@ -868,17 +868,18 @@ mod tests {
     fn cron_calendar_matching_honors_utc_fields_and_does_not_fire_on_creation() {
         // 2024-02-29 09:30:00 UTC (leap day Thursday: dow = 4)
         let thu_leap_0930: u64 = 1_709_199_000;
-        assert_eq!(
-            unix_to_utc_fields(thu_leap_0930),
-            (2024, 2, 29, 9, 30, 4)
-        );
+        assert_eq!(unix_to_utc_fields(thu_leap_0930), (2024, 2, 29, 9, 30, 4));
         // 2024-03-03 09:30:00 UTC (Sunday: dow = 0, also cron 7)
         let sun_0930: u64 = thu_leap_0930 + 3 * 86_400;
         assert_eq!(unix_to_utc_fields(sun_0930), (2024, 3, 3, 9, 30, 0));
 
         let mut sched = BoundedScheduler::new();
-        sched.upsert(sample_task("leap-job", "30 9 29 2 *")).unwrap();
-        sched.upsert(sample_task("weekday-job", "30 9 * * 1-5")).unwrap();
+        sched
+            .upsert(sample_task("leap-job", "30 9 29 2 *"))
+            .unwrap();
+        sched
+            .upsert(sample_task("weekday-job", "30 9 * * 1-5"))
+            .unwrap();
         sched.upsert(sample_task("sunday-7", "30 9 * * 7")).unwrap();
         sched.upsert(sample_task("or-rule", "30 9 15 * 4")).unwrap();
 
@@ -897,7 +898,11 @@ mod tests {
         // Recording run at thu_leap_0930 prevents duplicate fire within the same minute.
         sched.begin_run("weekday-job", thu_leap_0930).unwrap();
         sched
-            .finish_run("weekday-job", ScheduledTaskStatus::Completed, thu_leap_0930 + 10)
+            .finish_run(
+                "weekday-job",
+                ScheduledTaskStatus::Completed,
+                thu_leap_0930 + 10,
+            )
             .unwrap();
         assert!(sched
             .evaluate_due_tasks(thu_leap_0930 + 30, PilotPosture::Pilot)

@@ -92,14 +92,10 @@ fn verify_live_node_detects_toctou_name_and_hit_swaps() {
             "isInteractive": true
         }
     });
-    assert!(verify_live_node_against_binding(
-        &tree,
-        "e1",
-        binding,
-        "0",
-        &good_probe.to_string()
-    )
-    .is_ok());
+    assert!(
+        verify_live_node_against_binding(&tree, "e1", binding, "0", &good_probe.to_string())
+            .is_ok()
+    );
 
     let swapped_name_probe = json!({
         "ok": true,
@@ -206,9 +202,7 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
         }
     });
     let double_encoded = serde_json::to_string(&valid_probe.to_string()).unwrap();
-    assert!(
-        verify_live_node_against_binding(&tree, "e1", binding, "0", &double_encoded).is_ok()
-    );
+    assert!(verify_live_node_against_binding(&tree, "e1", binding, "0", &double_encoded).is_ok());
 
     // Detached node is rejected.
     let detached = json!({
@@ -217,9 +211,8 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
         "hitMatches": false,
         "reason": "stale-node"
     });
-    let err =
-        verify_live_node_against_binding(&tree, "e1", binding, "0", &detached.to_string())
-            .expect_err("detached node must fail");
+    let err = verify_live_node_against_binding(&tree, "e1", binding, "0", &detached.to_string())
+        .expect_err("detached node must fail");
     assert!(err.contains("no longer connected"));
     assert!(err.contains("stale-node"));
 
@@ -236,9 +229,8 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
             "isInteractive": true
         }
     });
-    let err =
-        verify_live_node_against_binding(&tree, "e1", binding, "0", &occluded.to_string())
-            .expect_err("hit mismatch must fail");
+    let err = verify_live_node_against_binding(&tree, "e1", binding, "0", &occluded.to_string())
+        .expect_err("hit mismatch must fail");
     assert!(err.contains("elementFromPoint"));
 
     // Changed accessible name fails dom_node_hash verification.
@@ -335,14 +327,9 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
             }
         }),
     ] {
-        let err = verify_live_node_against_binding(
-            &tree,
-            "e1",
-            binding,
-            "0",
-            &hidden_probe.to_string(),
-        )
-        .expect_err("hidden live node must fail TOCTOU");
+        let err =
+            verify_live_node_against_binding(&tree, "e1", binding, "0", &hidden_probe.to_string())
+                .expect_err("hidden live node must fail TOCTOU");
         assert!(err.contains("no longer visible"));
     }
 

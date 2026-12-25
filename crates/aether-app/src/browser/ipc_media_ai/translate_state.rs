@@ -1,9 +1,7 @@
 //! Progressive full-page translation job registry, viewport-first streaming, cancellation,
 //! bilingual mode toggle, restore, and debounced SPA re-scan orchestration.
 
-use crate::translator::{
-    langs_match, TranslateError, TranslatePageStatus, TranslateRenderMode,
-};
+use crate::translator::{langs_match, TranslateError, TranslatePageStatus, TranslateRenderMode};
 use crate::webview2_hooks::PageTranslateSegment;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -313,4 +311,3 @@ pub(super) fn build_page_error_result(
     }
     obj
 }
-

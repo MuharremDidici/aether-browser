@@ -1,12 +1,11 @@
 //! Vault protection-mode setup and switching workers with policy downgrade guards.
 
+use super::super::helpers::{
+    enriched_vault_status, vault_profile_dir, wipe_vault_device_key_state, wipe_vault_hello_state,
+};
 use super::{
     mode_err, mode_outcome_with_provenance, ModeActionOutcome, PwChangeInFlightGuard,
     VaultSetupModeRequest, VaultSwitchModeRequest,
-};
-use super::super::helpers::{
-    enriched_vault_status, vault_profile_dir,
-    wipe_vault_device_key_state, wipe_vault_hello_state,
 };
 use crate::events::UserEvent;
 use std::path::Path;
@@ -276,7 +275,11 @@ pub(crate) fn switch_mode_off_lock(
     if !valid_target {
         aether_vault::zeroize_string(&mut req.current_password);
         aether_vault::zeroize_string(&mut req.new_password);
-        return mode_err(&profile_dir, cur_status, "Unsupported target protection mode.");
+        return mode_err(
+            &profile_dir,
+            cur_status,
+            "Unsupported target protection mode.",
+        );
     }
 
     // Fast path: update requireVerifyOnReveal and/or requireHardwareHello while staying in
@@ -288,7 +291,11 @@ pub(crate) fn switch_mode_off_lock(
         let Some(salt) = existing_salt.as_deref() else {
             aether_vault::zeroize_string(&mut req.current_password);
             aether_vault::zeroize_string(&mut req.new_password);
-            return mode_err(&profile_dir, cur_status, "Vault key identity is unavailable.");
+            return mode_err(
+                &profile_dir,
+                cur_status,
+                "Vault key identity is unavailable.",
+            );
         };
         let cur_policy = match crate::vault_hello::read_device_key_policy(&profile_dir, salt) {
             Ok(p) => p,
@@ -357,7 +364,11 @@ pub(crate) fn switch_mode_off_lock(
                     enriched_vault_status(&profile_dir, &guard)
                 };
                 aether_vault::zeroize_string(&mut req.new_password);
-                return mode_err(&profile_dir, status, "Current master password is incorrect.");
+                return mode_err(
+                    &profile_dir,
+                    status,
+                    "Current master password is incorrect.",
+                );
             }
             Err(err) => {
                 let status = {
@@ -580,7 +591,6 @@ pub(crate) fn switch_mode_off_lock(
     mode_outcome_with_provenance(&profile_dir, true, status, recovery_key, None)
 }
 
-
 pub(crate) fn resolve_switch_mode_policy(
     existing_require_verify: bool,
     existing_require_hw: bool,
@@ -612,4 +622,3 @@ pub(crate) fn requires_verify_before_leaving_device_seamless(
         && target_mode == crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD
         && crate::vault_hello::require_verify_on_reveal_for_vault(profile_dir, existing_salt)
 }
-

@@ -404,9 +404,7 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
 
             let signed_hdr_fields = extract_pb_field_bytes_strict(header, 10000)?;
             if signed_hdr_fields.len() > 1 {
-                return Err(
-                    "CRX3 header contains duplicate signed_header_data fields".to_string(),
-                );
+                return Err("CRX3 header contains duplicate signed_header_data fields".to_string());
             }
             let signed_header_data = signed_hdr_fields.into_iter().next().map(|s| s.to_vec());
 
@@ -414,9 +412,7 @@ pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
                 Some(signed_hdr) => {
                     let crx_id_fields = extract_pb_field_bytes_strict(signed_hdr, 1)?;
                     if crx_id_fields.len() > 1 {
-                        return Err(
-                            "CRX3 SignedData contains duplicate crx_id fields".to_string(),
-                        );
+                        return Err("CRX3 SignedData contains duplicate crx_id fields".to_string());
                     }
                     match crx_id_fields.into_iter().next() {
                         Some(raw) if raw.len() == 16 => chromium_id_from_raw_bytes(raw),

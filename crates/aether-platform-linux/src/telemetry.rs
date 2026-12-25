@@ -390,8 +390,7 @@ impl PlatformTelemetry for LinuxTelemetry {
             let smaps = std::fs::read_to_string(&smaps_path)
                 .map_err(|e| PlatformError::Internal(format!("read {smaps_path}: {e}")))?;
             let parsed = parse_smaps_rollup(&smaps)?;
-            let (process_rss_mb, process_private_mb) =
-                (parsed.rss_kb / 1024, parsed.pss_kb / 1024);
+            let (process_rss_mb, process_private_mb) = (parsed.rss_kb / 1024, parsed.pss_kb / 1024);
             Ok(SystemMemoryStats {
                 total_ram_mb,
                 available_ram_mb,

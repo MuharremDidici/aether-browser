@@ -761,7 +761,9 @@ mod tests {
             "https://aether-chrome.localhost/index.html"
         ));
         assert!(!is_allowed_chrome_uri("aether://localhost/index.html"));
-        assert!(!is_allowed_chrome_uri("https://aether.localhost/index.html"));
+        assert!(!is_allowed_chrome_uri(
+            "https://aether.localhost/index.html"
+        ));
         assert!(!is_allowed_chrome_uri("http://aether.localhost/index.html"));
         assert!(!is_allowed_chrome_uri(
             "http://aether-chrome.localhost/settings"

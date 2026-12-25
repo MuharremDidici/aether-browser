@@ -562,4 +562,3 @@ pub(super) fn enqueue_cname_lookup(
         CNAME_CACHE.clear_in_flight(host);
     }
 }
-

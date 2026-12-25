@@ -14,14 +14,14 @@ mod model_download;
 #[cfg(test)]
 mod tests;
 
-use model_download::{
-    download_pinned_model_to_path_cancellable, optional_pinned_whisper_binary_sha256,
-    pinned_model_sha256, verify_regular_file_sha256,
-};
 #[cfg(test)]
 use model_download::{
     build_model_download_agent_with_proxy, is_allowed_model_download_url,
     stream_and_verify_model_to_path, verify_model_sha256,
+};
+use model_download::{
+    download_pinned_model_to_path_cancellable, optional_pinned_whisper_binary_sha256,
+    pinned_model_sha256, verify_regular_file_sha256,
 };
 
 use aether_core::storage::harden_sensitive_file;
@@ -56,7 +56,8 @@ const MAX_TRANSCRIPT_CHARS: usize = 16_000;
 const WHISPER_TIMEOUT: Duration = Duration::from_secs(120);
 const WHISPER_POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(super) const MAX_DOWNLOAD_REDIRECTS: usize = 5;
-pub(super) const PINNED_MODEL_URL_PREFIX: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+pub(super) const PINNED_MODEL_URL_PREFIX: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 const MISSING_VOICE_ASSETS_ERROR: &str =
     "Local Whisper model or binary not installed yet. Download a local model in AI Settings (strictly offline; zero cloud audio upload).";
 const NO_WAV_AUDIO_ERROR: &str =
@@ -418,7 +419,10 @@ pub(super) fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn extract_model_id_arg(args: &[Value], fallback: &'static str) -> Result<&'static str, String> {
+pub(super) fn extract_model_id_arg(
+    args: &[Value],
+    fallback: &'static str,
+) -> Result<&'static str, String> {
     let raw = args
         .first()
         .and_then(|v| v.get("modelId"))
@@ -582,7 +586,6 @@ pub(super) fn run_local_whisper(
     compiler_fence(Ordering::SeqCst);
     Ok(cleaned)
 }
-
 
 fn finalize_voice_success(
     ctrl: &mut VoiceController,
@@ -1003,4 +1006,3 @@ mod ok_ownership_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
-

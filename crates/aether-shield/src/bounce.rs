@@ -100,8 +100,13 @@ impl BounceTracker {
                 self.pending_purge.remove(&oldest_origin);
             }
         }
-        self.pending_purge
-            .insert(origin, PendingPurgeEntry { flagged_ms: now_ms, seq });
+        self.pending_purge.insert(
+            origin,
+            PendingPurgeEntry {
+                flagged_ms: now_ms,
+                seq,
+            },
+        );
     }
 
     /// Clears all tracked per-tab redirect chains and pending purge origins (e.g. panic burn).
@@ -487,7 +492,9 @@ mod tests {
         let mut bt = BounceTracker::new();
 
         // Bare hostnames (missing http(s)://) must be rejected so purgeable origins are always canonical.
-        assert!(bt.record_navigation("tab-bare", "tracker.example", 1_000, false).is_none());
+        assert!(bt
+            .record_navigation("tab-bare", "tracker.example", 1_000, false)
+            .is_none());
         assert!(!bt.record_redirect_chain(
             "tab-bare",
             "news.example",

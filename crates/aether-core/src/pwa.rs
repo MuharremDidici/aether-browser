@@ -477,12 +477,9 @@ mod tests {
             "ws-default"
         )
         .is_err());
-        assert!(parse_web_app_manifest(
-            valid_json,
-            "https://localhost./m.json",
-            "ws-default"
-        )
-        .is_err());
+        assert!(
+            parse_web_app_manifest(valid_json, "https://localhost./m.json", "ws-default").is_err()
+        );
         assert!(parse_web_app_manifest(
             valid_json,
             "https://user:pass@app.example.com/m.json",

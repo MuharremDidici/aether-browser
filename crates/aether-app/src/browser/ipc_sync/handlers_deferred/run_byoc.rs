@@ -294,12 +294,7 @@ impl BrowserEngine {
                 proxy_url.as_deref(),
             ) {
                 Ok(outcome) => {
-                    emit_sync_status_event_enriched(
-                        &proxy,
-                        window_id,
-                        &data_dir,
-                        &outcome.status,
-                    );
+                    emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &outcome.status);
                     json!({
                         "ok": true,
                         "canceled": false,

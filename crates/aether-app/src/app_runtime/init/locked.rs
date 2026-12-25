@@ -117,7 +117,9 @@ pub(super) fn build_initial_pilot_slot(
     slot
 }
 
-pub(super) fn mark_stale_downloads_interrupted(storage_mgr: &mut StorageManager) -> Vec<DownloadItem> {
+pub(super) fn mark_stale_downloads_interrupted(
+    storage_mgr: &mut StorageManager,
+) -> Vec<DownloadItem> {
     let mut loaded_downloads = storage_mgr.list_downloads();
     let mut cleaned_stale = false;
     for dl in &mut loaded_downloads {

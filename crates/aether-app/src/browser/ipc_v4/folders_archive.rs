@@ -93,8 +93,11 @@ impl BrowserEngine {
             .args
             .first()
             .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.get("folderId").or_else(|| v.get("id")).and_then(Value::as_str))
+                v.as_str().or_else(|| {
+                    v.get("folderId")
+                        .or_else(|| v.get("id"))
+                        .and_then(Value::as_str)
+                })
             })
             .map(str::trim)
             .filter(|s| !s.is_empty())

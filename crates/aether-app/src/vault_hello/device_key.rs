@@ -313,7 +313,9 @@ pub fn unseal_device_key_with_policy(
             policy.require_verify_on_reveal,
             policy.require_hardware_hello,
         ) {
-            eprintln!("[aether-vault] warning: failed to migrate/re-seal device key record to v2: {err}");
+            eprintln!(
+                "[aether-vault] warning: failed to migrate/re-seal device key record to v2: {err}"
+            );
         }
     }
 

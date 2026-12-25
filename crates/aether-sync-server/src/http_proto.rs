@@ -178,7 +178,12 @@ async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>, HttpResponse> {
-    read_bounded_line_until(reader, max_bytes, tokio::time::Instant::now() + HEAD_TIMEOUT).await
+    read_bounded_line_until(
+        reader,
+        max_bytes,
+        tokio::time::Instant::now() + HEAD_TIMEOUT,
+    )
+    .await
 }
 
 fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
@@ -375,8 +380,8 @@ pub fn parse_http_head_for_fuzz(raw: &[u8]) -> Result<Option<(String, String, us
             break;
         }
     }
-    let head = finalize_parsed_head(method, &target, is_http10, headers)
-        .map_err(|e| e.status.as_u16())?;
+    let head =
+        finalize_parsed_head(method, &target, is_http10, headers).map_err(|e| e.status.as_u16())?;
     let _ = extract_bearer_token(&head.headers);
     if let Some(rest) = head.path.strip_prefix("/v2/pair/") {
         let room = rest.strip_suffix("/msg").unwrap_or(rest);
@@ -715,10 +720,7 @@ mod tests {
         .into_bytes();
         raw.extend_from_slice(&payload);
         let mut reader = BufReader::new(Cursor::new(raw));
-        let parsed = read_http_request(&mut reader, &cfg)
-            .await
-            .unwrap()
-            .unwrap();
+        let parsed = read_http_request(&mut reader, &cfg).await.unwrap().unwrap();
         assert_eq!(parsed.body, payload);
 
         // Declared 32 MiB body with only 5 bytes returns 400 Bad Request cleanly.

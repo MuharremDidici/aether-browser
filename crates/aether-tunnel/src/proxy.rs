@@ -376,55 +376,60 @@ async fn connect_upstream_for_mode(
     // always fails closed instead of falling onto `custom_proxy_url`.
     let ws_policy = workspace_id.and_then(|id| state.lane_router.get_policy_for_isolation_id(id));
     let mut cfg = state.current_config();
-    let (mode, effective_strict_no_lan, effective_first_party, workspace_key, exit_country_override) =
-        if let Some(ref pol) = ws_policy {
-            if pol.mode == crate::lanes::WorkspaceRouteMode::WireGuard {
+    let (
+        mode,
+        effective_strict_no_lan,
+        effective_first_party,
+        workspace_key,
+        exit_country_override,
+    ) = if let Some(ref pol) = ws_policy {
+        if pol.mode == crate::lanes::WorkspaceRouteMode::WireGuard {
+            state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+            write_http_error(
+                client,
+                501,
+                "Not Implemented",
+                crate::lanes::WIREGUARD_UNIMPLEMENTED_ERR,
+            )
+            .await?;
+            return Ok(None);
+        }
+        if pol.mode != crate::lanes::WorkspaceRouteMode::Direct {
+            if let Err(sec_err) = pol.validate_target(host, port) {
                 state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                write_http_error(
-                    client,
-                    501,
-                    "Not Implemented",
-                    crate::lanes::WIREGUARD_UNIMPLEMENTED_ERR,
-                )
-                .await?;
+                write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
                 return Ok(None);
             }
-            if pol.mode != crate::lanes::WorkspaceRouteMode::Direct {
-                if let Err(sec_err) = pol.validate_target(host, port) {
-                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                    write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
-                    return Ok(None);
-                }
-                if let Some(ref custom_proxy) = pol.custom_proxy_url {
-                    cfg.custom_proxy_url = custom_proxy.clone();
-                } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
-                    cfg.custom_proxy_url.clear();
-                }
-                (
-                    pol.mode.to_tunnel_mode(),
-                    strict_no_lan || pol.block_lan_ssrf,
-                    first_party.map(str::to_string),
-                    Some(pol.isolation_key.clone()),
-                    pol.tor_exit_country.clone(),
-                )
-            } else {
-                (
-                    state.current_mode(),
-                    strict_no_lan || pol.block_lan_ssrf,
-                    first_party.map(str::to_string),
-                    Some(pol.isolation_key.clone()),
-                    None,
-                )
+            if let Some(ref custom_proxy) = pol.custom_proxy_url {
+                cfg.custom_proxy_url = custom_proxy.clone();
+            } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
+                cfg.custom_proxy_url.clear();
             }
+            (
+                pol.mode.to_tunnel_mode(),
+                strict_no_lan || pol.block_lan_ssrf,
+                first_party.map(str::to_string),
+                Some(pol.isolation_key.clone()),
+                pol.tor_exit_country.clone(),
+            )
         } else {
             (
                 state.current_mode(),
-                strict_no_lan,
+                strict_no_lan || pol.block_lan_ssrf,
                 first_party.map(str::to_string),
-                workspace_id.map(|id| state.lane_router.isolation_key_for(id)),
+                Some(pol.isolation_key.clone()),
                 None,
             )
-        };
+        }
+    } else {
+        (
+            state.current_mode(),
+            strict_no_lan,
+            first_party.map(str::to_string),
+            workspace_id.map(|id| state.lane_router.isolation_key_for(id)),
+            None,
+        )
+    };
     let effective_fp_ref = effective_first_party.as_deref();
     let workspace_key_ref = workspace_key.as_deref();
     let exit_country_override_ref = exit_country_override.as_deref();
@@ -1002,7 +1007,8 @@ mod v3_lane_and_hardening_tests {
             let mut cfg_guard = state.config.write().unwrap();
             cfg_guard.custom_proxy_url = "http://proxy.example.net:8080".into();
         }
-        let wg_pol = WorkspaceRoutePolicy::new("ws-wg-legacy", WorkspaceRouteMode::WireGuard).unwrap();
+        let wg_pol =
+            WorkspaceRoutePolicy::new("ws-wg-legacy", WorkspaceRouteMode::WireGuard).unwrap();
         assert!(state.lane_router.bind_workspace(wg_pol).is_err());
 
         let _ = shutdown_tx.send(true);

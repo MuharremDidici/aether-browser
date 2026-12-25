@@ -611,15 +611,14 @@ impl StorageManager {
                     next_settings.extensions_enabled = false;
                 }
                 if local_prev.vault_auto_lock_minutes > 0 {
-                    next_settings.vault_auto_lock_minutes = if next_settings.vault_auto_lock_minutes
-                        == 0
-                    {
-                        local_prev.vault_auto_lock_minutes
-                    } else {
-                        next_settings
-                            .vault_auto_lock_minutes
-                            .min(local_prev.vault_auto_lock_minutes)
-                    };
+                    next_settings.vault_auto_lock_minutes =
+                        if next_settings.vault_auto_lock_minutes == 0 {
+                            local_prev.vault_auto_lock_minutes
+                        } else {
+                            next_settings
+                                .vault_auto_lock_minutes
+                                .min(local_prev.vault_auto_lock_minutes)
+                        };
                 }
                 next_settings.resource_limiter = next_settings.resource_limiter.clamped();
                 next_settings.tunnel = next_settings.tunnel.sanitized();
@@ -647,7 +646,9 @@ impl StorageManager {
             if let Some(ref tabs) = snapshot.open_tabs {
                 counts.open_tabs = tabs
                     .iter()
-                    .filter(|t| !is_excluded_ws(&t.workspace_id) && is_safe_synced_url(&t.url, true))
+                    .filter(|t| {
+                        !is_excluded_ws(&t.workspace_id) && is_safe_synced_url(&t.url, true)
+                    })
                     .count();
             }
         }
@@ -682,7 +683,8 @@ impl StorageManager {
                         } else {
                             true
                         };
-                        if backup_ok && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
+                        if backup_ok
+                            && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
                         {
                             counts.vault = 1;
                         }

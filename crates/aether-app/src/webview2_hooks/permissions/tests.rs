@@ -162,12 +162,7 @@ fn external_uri_action_never_silently_allows_unknown_or_unprompted_requests() {
         ExternalUriAction::Allow
     );
     assert_eq!(
-        resolve_external_uri_action(
-            &store,
-            false,
-            "https://app.example.com",
-            "slack://open"
-        ),
+        resolve_external_uri_action(&store, false, "https://app.example.com", "slack://open"),
         ExternalUriAction::Prompt("https://app.example.com".to_string())
     );
     assert_eq!(
@@ -578,8 +573,13 @@ fn external_uri_requires_user_gesture_and_sensitive_pregrant_checks_top_frame() 
         Some("deny")
     );
     assert_eq!(
-        apply_top_frame_origin_guard(Some("allow".to_string()), true, "https://cam.example.com", "")
-            .as_deref(),
+        apply_top_frame_origin_guard(
+            Some("allow".to_string()),
+            true,
+            "https://cam.example.com",
+            ""
+        )
+        .as_deref(),
         Some("deny")
     );
     // Non-sensitive permissions (e.g. autoplay media) keep their pre-grant decision.

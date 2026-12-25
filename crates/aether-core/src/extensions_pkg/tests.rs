@@ -185,11 +185,14 @@ fn strict_rfc5480_p256_spki_and_base64_manifest_key_id() {
     pb_bytes(&mut hdr, 10000, &signed_hdr);
     let crx = make_crx3(&hdr, zip);
 
-    assert!(verify_crx_publisher_signature(&crx, &PublisherKeyPin::EcdsaP256(spki.clone())).is_ok());
     assert!(
-        verify_crx_publisher_signature(&crx, &PublisherKeyPin::EcdsaP256(pk_point.as_bytes().to_vec()))
-            .is_ok()
+        verify_crx_publisher_signature(&crx, &PublisherKeyPin::EcdsaP256(spki.clone())).is_ok()
     );
+    assert!(verify_crx_publisher_signature(
+        &crx,
+        &PublisherKeyPin::EcdsaP256(pk_point.as_bytes().to_vec())
+    )
+    .is_ok());
 
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&spki);
@@ -211,7 +214,10 @@ fn xml_update_manifest_enforces_attr_boundaries_and_unescapes_entities() {
     let parsed = parse_cws_update_manifest_xml(xml);
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].app_id, "abcdefghijklmnopabcdefghijklmnop");
-    assert_eq!(parsed[0].codebase, "https://updates.example/ext.crx?a=1&b=2");
+    assert_eq!(
+        parsed[0].codebase,
+        "https://updates.example/ext.crx?a=1&b=2"
+    );
     assert_eq!(parsed[0].version, "1.2.3&4");
 }
 
@@ -250,7 +256,10 @@ fn zip_extract_cleans_up_partial_files_on_crc_error_and_rejects_reserved_names()
     assert_eq!(count, 1);
     let raw = std::fs::read_to_string(dest.join("manifest.json")).unwrap();
     let manifest = parse_manifest_json(&raw).unwrap();
-    assert_eq!(select_best_extension_icon(&manifest.icons), Some("i128.png"));
+    assert_eq!(
+        select_best_extension_icon(&manifest.icons),
+        Some("i128.png")
+    );
     let _ = std::fs::remove_dir_all(&dest);
 }
 
@@ -261,10 +270,7 @@ fn s1_16_rejects_clock_reserved_unicode_collision_bad_codebase_and_short_rsa() {
 
     // Unicode case collision (`café` vs `CAFÉ`) must be rejected.
     let dest = std::env::temp_dir().join(format!("aether-zip-uni-{}", uuid::Uuid::new_v4()));
-    let uni_zip = make_store_zip(&[
-        ("café.txt", b"a", None),
-        ("CAFÉ.txt", b"b", None),
-    ]);
+    let uni_zip = make_store_zip(&[("café.txt", b"a", None), ("CAFÉ.txt", b"b", None)]);
     assert!(extract_extension_archive(&uni_zip, &dest).is_err());
 
     // Update XML must reject non-https codebase URLs.

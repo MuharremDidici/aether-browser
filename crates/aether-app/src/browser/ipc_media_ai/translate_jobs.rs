@@ -3,17 +3,15 @@
 use super::super::{forgetful, BrowserEngine, IpcMessage, IpcReply};
 use super::translate_state::{
     base_url_eq, build_page_error_result, build_translate_state_event, is_http_or_https,
-    is_same_language_majority, majority_lang, pack_segment_chunks, SegmentChunk,
-    TranslateJobState, MAX_PARALLEL_CHUNK_WORKERS, POST_SETTLE_DELAY, SCROLL_RESCAN_DEBOUNCE,
+    is_same_language_majority, majority_lang, pack_segment_chunks, SegmentChunk, TranslateJobState,
+    MAX_PARALLEL_CHUNK_WORKERS, POST_SETTLE_DELAY, SCROLL_RESCAN_DEBOUNCE,
 };
 use crate::events::UserEvent;
 use crate::translator::{
     self, normalize_lang_code, TranslateError, TranslateErrorCode, TranslatePageStatus,
     TranslateRenderMode,
 };
-use crate::webview2_hooks::{
-    self, PageTranslateApplyItem, PageTranslateExtractPayload,
-};
+use crate::webview2_hooks::{self, PageTranslateApplyItem, PageTranslateExtractPayload};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

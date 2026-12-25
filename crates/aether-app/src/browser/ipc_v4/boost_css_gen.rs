@@ -99,7 +99,6 @@ pub(super) fn boost_domain_url_for_forgetful(clean_domain: &str) -> String {
     }
 }
 
-
 impl BrowserEngine {
     pub(super) fn handle_pilot_generate_boost_deferred(&self, msg: &IpcMessage) -> IpcReply {
         if self.pilot_is_dormant() {
@@ -229,8 +228,7 @@ impl BrowserEngine {
         let endpoint_kind = BrowserEngine::ai_llm_endpoint_kind(&provider, &endpoint);
 
         if provider_configured && enforce_llm_policy(&boost_privacy, endpoint_kind).is_ok() {
-            let Ok(concurrency_guard) =
-                crate::browser::ipc_media_ai::try_acquire_ai_request_slot()
+            let Ok(concurrency_guard) = crate::browser::ipc_media_ai::try_acquire_ai_request_slot()
             else {
                 return IpcReply::Immediate(
                     msg.id.clone(),
@@ -318,7 +316,6 @@ impl BrowserEngine {
             ),
         }
     }
-
 }
 
 #[cfg(test)]
@@ -335,10 +332,9 @@ mod tests {
         .expect_err("remote image()/src() must be rejected fail-closed");
         assert!(format!("{err:?}").contains("evil.example"));
 
-        let safe = sanitize_boost_css_dual(
-            "body { /* ğüşöçıİ */ background: none; color: #ececf0; }",
-        )
-        .expect("safe UTF-8 CSS should pass dual sanitizer");
+        let safe =
+            sanitize_boost_css_dual("body { /* ğüşöçıİ */ background: none; color: #ececf0; }")
+                .expect("safe UTF-8 CSS should pass dual sanitizer");
         assert!(safe.contains("color: #ececf0"));
     }
 }

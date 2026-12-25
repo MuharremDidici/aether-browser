@@ -234,7 +234,9 @@ pub fn extract_zip_bounded(
     while pos < cd_end {
         seen_entries += 1;
         if seen_entries > max_files {
-            return Err(format!("Extension exceeds maximum file count ({max_files})"));
+            return Err(format!(
+                "Extension exceeds maximum file count ({max_files})"
+            ));
         }
         if pos + 46 > cd_end {
             return Err("Truncated ZIP Central Directory entry".to_string());
@@ -277,10 +279,7 @@ pub fn extract_zip_bounded(
         let raw_name = std::str::from_utf8(&zip[name_start..name_end])
             .map_err(|_| "Non-UTF-8 filename in extension archive".to_string())?;
         let (rel_path, is_dir) = validate_zip_entry_path(raw_name)?;
-        let normalized_key = rel_path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_lowercase();
+        let normalized_key = rel_path.to_string_lossy().replace('\\', "/").to_lowercase();
         if !seen_entry_paths.insert(normalized_key) {
             return Err(format!(
                 "Duplicate ZIP Central Directory entry rejected: {raw_name}"

@@ -3,23 +3,23 @@
 mod mode_workers;
 mod unlock_export;
 
-pub(in crate::browser::ipc_vault) use mode_workers::{
-    run_vault_setup_mode_worker, run_vault_switch_mode_worker,
-};
 #[cfg(test)]
 pub(crate) use mode_workers::{
     requires_verify_before_leaving_device_seamless, requires_verify_for_policy_downgrade,
     resolve_switch_mode_policy, setup_mode_off_lock, switch_mode_off_lock,
 };
-pub(in crate::browser::ipc_vault) use unlock_export::{
-    run_vault_export_passwords_worker, run_vault_unlock_device_worker,
+pub(in crate::browser::ipc_vault) use mode_workers::{
+    run_vault_setup_mode_worker, run_vault_switch_mode_worker,
 };
 #[cfg(test)]
 pub(crate) use unlock_export::{export_passwords_with, unlock_device_off_lock};
+pub(in crate::browser::ipc_vault) use unlock_export::{
+    run_vault_export_passwords_worker, run_vault_unlock_device_worker,
+};
 
 use super::helpers::{
-    enrich_hello_status_json, enriched_vault_status, should_apply_staged_unlock,
-    vault_profile_dir, wipe_vault_hello_state,
+    enrich_hello_status_json, enriched_vault_status, should_apply_staged_unlock, vault_profile_dir,
+    wipe_vault_hello_state,
 };
 use crate::events::UserEvent;
 use aether_core::models::now_millis;
@@ -551,7 +551,6 @@ pub(super) fn mode_err(
 ) -> ModeActionOutcome {
     mode_outcome_with_provenance(profile_dir, false, status, None, Some(msg.into()))
 }
-
 
 #[cfg(test)]
 mod tests;

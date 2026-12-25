@@ -9,27 +9,29 @@ pub(crate) use cname_doh::{bind_cname_doh_lane_router, set_workspace_private_lan
 #[cfg(any(target_os = "windows", test))]
 use cname_doh::{build_blocked_204_headers, should_skip_cname_lookup};
 #[cfg(target_os = "windows")]
-use cname_doh::{enqueue_cname_lookup, extract_uri_host, CNAME_CACHE, CNAME_CACHE_TTL, CLOAKED_COOKIE_HOSTS};
+use cname_doh::{
+    enqueue_cname_lookup, extract_uri_host, CLOAKED_COOKIE_HOSTS, CNAME_CACHE, CNAME_CACHE_TTL,
+};
 #[cfg(test)]
 use cname_doh::{
     parse_dns_wire_cname_chain, parse_doh_json_cname_chain, random_dns_tx_id,
-    resolve_cname_chain_via_doh, should_skip_cname_doh_for_proxy, CnameCache, CloakedCookieHostSet,
+    resolve_cname_chain_via_doh, should_skip_cname_doh_for_proxy, CloakedCookieHostSet, CnameCache,
 };
 pub use filters::set_shield_enabled_hint;
 #[cfg(test)]
 pub use filters::shield_enabled_hint;
-#[cfg(target_os = "windows")]
-pub(crate) use filters::{current_shield_cosmetic_generation, emit_shield_stats_changed_coalesced};
-pub(crate) use filters::{
-    classify_document_is_main_frame, is_heavy_media_request, HttpsUpgradeLoopGuard,
-    PendingMainFrameNav, WEB_RESOURCE_FILTER_PATTERNS,
-};
+#[cfg(test)]
+use filters::ShieldStatsCoalescer;
 #[cfg(test)]
 pub(crate) use filters::SHIELD_STATS_COALESCE_WINDOW;
 #[cfg(target_os = "windows")]
 use filters::{bump_shield_cosmetic_generation, is_fast_bypass_uri, GLOBAL_SHIELD_ENABLED};
-#[cfg(test)]
-use filters::ShieldStatsCoalescer;
+pub(crate) use filters::{
+    classify_document_is_main_frame, is_heavy_media_request, HttpsUpgradeLoopGuard,
+    PendingMainFrameNav, WEB_RESOURCE_FILTER_PATTERNS,
+};
+#[cfg(target_os = "windows")]
+pub(crate) use filters::{current_shield_cosmetic_generation, emit_shield_stats_changed_coalesced};
 
 use super::AsWebViewRef;
 use crate::app_runtime::SharedShield;
@@ -48,12 +50,11 @@ mod imp {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
         ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
-        ICoreWebView2_2, ICoreWebView2_22,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
         COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
@@ -206,7 +207,8 @@ mod imp {
         args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
     ) {
         let headers_h = HSTRING::from(build_blocked_204_headers());
-        if let Ok(resp) = env_ref.CreateWebResourceResponse(None, 204, w!("No Content"), &headers_h) {
+        if let Ok(resp) = env_ref.CreateWebResourceResponse(None, 204, w!("No Content"), &headers_h)
+        {
             let _ = args_ref.SetResponse(&resp);
         }
     }
@@ -440,7 +442,8 @@ mod imp {
                     match cached_cname_chain {
                         Some(chain) if !chain.is_empty() => {
                             let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
-                            let cname_dec = s.evaluate_cname_chain(uri, source_url, res_type, &refs);
+                            let cname_dec =
+                                s.evaluate_cname_chain(uri, source_url, res_type, &refs);
                             if cname_dec.should_strip_set_cookie {
                                 strip_cookie_hdr = true;
                                 CLOAKED_COOKIE_HOSTS.mark_at(host, CNAME_CACHE_TTL, now_instant);
@@ -500,9 +503,12 @@ mod imp {
                     }
                     let headers_h =
                         HSTRING::from(format!("Location: {upgraded}\r\nCache-Control: no-store"));
-                    if let Ok(resp) =
-                        env.CreateWebResourceResponse(None, 307, w!("Temporary Redirect"), &headers_h)
-                    {
+                    if let Ok(resp) = env.CreateWebResourceResponse(
+                        None,
+                        307,
+                        w!("Temporary Redirect"),
+                        &headers_h,
+                    ) {
                         let _ = args.SetResponse(&resp);
                         emit_shield_stats_changed_coalesced(proxy_req);
                     }
@@ -601,128 +607,129 @@ mod imp {
         );
 
         let tab_id_req = tab_id.to_string();
-        let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let Ok(request) = args.Request() else {
-                return Ok(());
-            };
-            let mut uri_raw = PWSTR::null();
-            if request.Uri(&mut uri_raw).is_err() {
-                return Ok(());
-            }
-            let uri = take_pwstr(uri_raw);
-            if super::super::navigation_gate::is_chrome_scheme_uri(&uri) {
-                if let Some(ref env) = env {
-                    if let Ok(resp) = env.CreateWebResourceResponse(
-                        None,
-                        403,
-                        w!("Forbidden"),
-                        w!("Content-Type: text/plain\r\nCache-Control: no-store"),
-                    ) {
-                        let _ = args.SetResponse(&resp);
-                    }
+        let req_handler =
+            WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let Ok(request) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if request.Uri(&mut uri_raw).is_err() {
+                    return Ok(());
                 }
-                return Ok(());
-            }
-
-            let shield_enabled = GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire);
-            let heavy_media_enabled = block_heavy_media.load(Ordering::Relaxed);
-            if !shield_enabled && !heavy_media_enabled {
-                return Ok(());
-            }
-            let is_http = uri.starts_with("http://");
-            if !is_http && !uri.starts_with("https://") {
-                return Ok(());
-            }
-            if is_fast_bypass_uri(&uri) {
-                return Ok(());
-            }
-
-            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-            let _ = args.ResourceContext(&mut ctx);
-            let res_type = resource_context_to_str(ctx);
-            if !shield_enabled {
-                if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {
+                let uri = take_pwstr(uri_raw);
+                if super::super::navigation_gate::is_chrome_scheme_uri(&uri) {
                     if let Some(ref env) = env {
-                        send_204_blocked(env, &args);
+                        if let Ok(resp) = env.CreateWebResourceResponse(
+                            None,
+                            403,
+                            w!("Forbidden"),
+                            w!("Content-Type: text/plain\r\nCache-Control: no-store"),
+                        ) {
+                            let _ = args.SetResponse(&resp);
+                        }
+                    }
+                    return Ok(());
+                }
+
+                let shield_enabled = GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire);
+                let heavy_media_enabled = block_heavy_media.load(Ordering::Relaxed);
+                if !shield_enabled && !heavy_media_enabled {
+                    return Ok(());
+                }
+                let is_http = uri.starts_with("http://");
+                if !is_http && !uri.starts_with("https://") {
+                    return Ok(());
+                }
+                if is_fast_bypass_uri(&uri) {
+                    return Ok(());
+                }
+
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                let _ = args.ResourceContext(&mut ctx);
+                let res_type = resource_context_to_str(ctx);
+                if !shield_enabled {
+                    if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {
+                        if let Some(ref env) = env {
+                            send_204_blocked(env, &args);
+                        }
+                    }
+                    return Ok(());
+                }
+
+                let nav_top = current_top_url
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                let mut req_headers_cache: Option<Option<ICoreWebView2HttpRequestHeaders>> = None;
+                let (is_main_frame, source_url) = resolve_frame_and_source(
+                    &sender,
+                    &request,
+                    &mut req_headers_cache,
+                    &pending_main_nav,
+                    res_type,
+                    &uri,
+                    nav_top,
+                );
+                let is_heavy_media =
+                    heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
+                let req_host = extract_uri_host(&uri);
+                let now_instant = Instant::now();
+                let cached_cname_chain = req_host
+                    .as_deref()
+                    .filter(|h| !should_skip_cname_lookup(h))
+                    .and_then(|h| CNAME_CACHE.lookup_at(h, now_instant));
+                let initial_strip_cookie = req_host
+                    .as_deref()
+                    .is_some_and(|h| CLOAKED_COOKIE_HOSTS.is_marked_at(h, now_instant));
+
+                let (send_gpc, strip_cookie_hdr, cname_miss_doh, action) = evaluate_shield_request(
+                    &shield,
+                    &https_loop_guard,
+                    &tab_id_req,
+                    &uri,
+                    is_http,
+                    is_main_frame,
+                    res_type,
+                    &source_url,
+                    is_heavy_media,
+                    req_host.as_deref(),
+                    cached_cname_chain.as_deref(),
+                    initial_strip_cookie,
+                    now_instant,
+                );
+                if let Some((host, provider, custom_url)) = cname_miss_doh {
+                    enqueue_cname_lookup(&host, true, provider, custom_url);
+                }
+                if send_gpc || strip_cookie_hdr {
+                    if let Some(hdrs) = req_headers_cache
+                        .get_or_insert_with(|| request.Headers().ok())
+                        .as_ref()
+                    {
+                        if send_gpc {
+                            let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
+                        }
+                        if strip_cookie_hdr {
+                            let _ = hdrs.RemoveHeader(w!("Cookie"));
+                        }
                     }
                 }
-                return Ok(());
-            }
-
-            let nav_top = current_top_url
-                .lock()
-                .map(|s| s.clone())
-                .unwrap_or_default();
-            let mut req_headers_cache: Option<Option<ICoreWebView2HttpRequestHeaders>> = None;
-            let (is_main_frame, source_url) = resolve_frame_and_source(
-                &sender,
-                &request,
-                &mut req_headers_cache,
-                &pending_main_nav,
-                res_type,
-                &uri,
-                nav_top,
-            );
-            let is_heavy_media =
-                heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
-            let req_host = extract_uri_host(&uri);
-            let now_instant = Instant::now();
-            let cached_cname_chain = req_host
-                .as_deref()
-                .filter(|h| !should_skip_cname_lookup(h))
-                .and_then(|h| CNAME_CACHE.lookup_at(h, now_instant));
-            let initial_strip_cookie = req_host
-                .as_deref()
-                .is_some_and(|h| CLOAKED_COOKIE_HOSTS.is_marked_at(h, now_instant));
-
-            let (send_gpc, strip_cookie_hdr, cname_miss_doh, action) = evaluate_shield_request(
-                &shield,
-                &https_loop_guard,
-                &tab_id_req,
-                &uri,
-                is_http,
-                is_main_frame,
-                res_type,
-                &source_url,
-                is_heavy_media,
-                req_host.as_deref(),
-                cached_cname_chain.as_deref(),
-                initial_strip_cookie,
-                now_instant,
-            );
-            if let Some((host, provider, custom_url)) = cname_miss_doh {
-                enqueue_cname_lookup(&host, true, provider, custom_url);
-            }
-            if send_gpc || strip_cookie_hdr {
-                if let Some(hdrs) = req_headers_cache
-                    .get_or_insert_with(|| request.Headers().ok())
-                    .as_ref()
-                {
-                    if send_gpc {
-                        let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
-                    }
-                    if strip_cookie_hdr {
-                        let _ = hdrs.RemoveHeader(w!("Cookie"));
-                    }
-                }
-            }
-            apply_request_action(
-                action,
-                env.as_ref(),
-                &args,
-                &pending_main_nav,
-                &main_nav_active,
-                &proxy,
-                &tab_id_req,
-                uri,
-                res_type,
-                is_main_frame,
-            );
-            Ok(())
-        }));
+                apply_request_action(
+                    action,
+                    env.as_ref(),
+                    &args,
+                    &pending_main_nav,
+                    &main_nav_active,
+                    &proxy,
+                    &tab_id_req,
+                    uri,
+                    res_type,
+                    is_main_frame,
+                );
+                Ok(())
+            }));
         let mut token = 0i64;
         let _ = core.add_WebResourceRequested(&req_handler, &mut token);
     }
@@ -742,4 +749,3 @@ mod imp {
 pub use imp::refresh_tab_shield_script_with_js;
 #[cfg(target_os = "windows")]
 pub(crate) use imp::{attach_resource_filter, cleanup_tab_generic_script};
-

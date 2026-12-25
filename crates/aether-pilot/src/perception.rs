@@ -509,7 +509,11 @@ mod tests {
         assert!(tree.nodes.is_empty());
 
         // Channel value 10 => 10/255 = 0.0392157 <= 0.04045 (exact linear branch).
-        let c = ColorRgb { r: 10, g: 10, b: 10 };
+        let c = ColorRgb {
+            r: 10,
+            g: 10,
+            b: 10,
+        };
         let expected = ((10.0_f64 / 255.0) / 12.92) as f32;
         assert!((c.relative_luminance() - expected).abs() < 1e-6);
     }

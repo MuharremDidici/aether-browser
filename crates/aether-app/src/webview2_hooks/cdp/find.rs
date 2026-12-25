@@ -17,8 +17,8 @@ fn fresh_find_store_key() -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn tab_find_keys(
-) -> &'static std::sync::Mutex<std::collections::HashMap<usize, (String, String)>> {
+fn tab_find_keys() -> &'static std::sync::Mutex<std::collections::HashMap<usize, (String, String)>>
+{
     use std::sync::{LazyLock, Mutex};
     static TAB_FIND_KEYS: LazyLock<Mutex<std::collections::HashMap<usize, (String, String)>>> =
         LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
@@ -303,7 +303,13 @@ pub(crate) fn build_find_in_page_script(
     match_case: bool,
     find_next: bool,
 ) -> String {
-    build_find_in_page_script_with_key(&fresh_find_store_key(), query, forward, match_case, find_next)
+    build_find_in_page_script_with_key(
+        &fresh_find_store_key(),
+        query,
+        forward,
+        match_case,
+        find_next,
+    )
 }
 
 #[cfg(target_os = "windows")]

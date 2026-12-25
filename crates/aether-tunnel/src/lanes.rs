@@ -15,10 +15,10 @@ use crate::security::{
     is_cloud_metadata_target, is_lan_or_local_host, is_valid_hostname, validate_non_tor_target,
     validate_tor_target, SecurityError,
 };
-use aether_core::net::is_ssrf_blocked_ip;
 use crate::tor::parse_exit_country;
 use crate::upstream::{parse_upstream_proxy_url, sanitize_upstream_proxy_url};
 use crate::TunnelMode;
+use aether_core::net::is_ssrf_blocked_ip;
 
 /// Canonical error message returned whenever a caller attempts to enable the unimplemented
 /// WireGuard workspace route mode.
@@ -27,7 +27,9 @@ pub const WIREGUARD_UNIMPLEMENTED_ERR: &str =
 
 /// Rejects unsupported workspace route modes (currently `WireGuard`) so all entry points
 /// fail closed with the same canonical error.
-pub fn validate_supported_route_mode(mode: WorkspaceRouteMode) -> Result<WorkspaceRouteMode, String> {
+pub fn validate_supported_route_mode(
+    mode: WorkspaceRouteMode,
+) -> Result<WorkspaceRouteMode, String> {
     if mode == WorkspaceRouteMode::WireGuard {
         return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
     }
@@ -730,10 +732,7 @@ mod tests {
         assert_eq!(wg_pol.isolation_key, "ws-ws-work");
         assert_eq!(wg_pol.webrtc_policy(), WebRtcIpPolicy::DisableNonProxiedUdp);
         assert!(!wg_pol.allows_direct_fallback());
-        assert_eq!(
-            wg_pol.sanitized().unwrap_err(),
-            WIREGUARD_UNIMPLEMENTED_ERR
-        );
+        assert_eq!(wg_pol.sanitized().unwrap_err(), WIREGUARD_UNIMPLEMENTED_ERR);
         assert_eq!(
             validate_supported_route_mode(WorkspaceRouteMode::WireGuard).unwrap_err(),
             WIREGUARD_UNIMPLEMENTED_ERR

@@ -184,7 +184,10 @@ impl BrowserEngine {
             self.synced_extension_profiles.clear();
             if self.runtime.has_tab_env_manager() {
                 let mgr_arc = self.runtime.get_or_init_tab_env_manager(0, None);
-                let stale_spare = mgr_arc.lock().ok().and_then(|mut mgr| mgr.take_spare_webview());
+                let stale_spare = mgr_arc
+                    .lock()
+                    .ok()
+                    .and_then(|mut mgr| mgr.take_spare_webview());
                 drop(stale_spare);
             }
         } else {
@@ -300,7 +303,11 @@ impl BrowserEngine {
         prune_warmed_extension_id(&ext.id);
     }
 
-    pub(super) fn spawn_extension_install_worker(&self, msg: &IpcMessage, is_archive: bool) -> IpcReply {
+    pub(super) fn spawn_extension_install_worker(
+        &self,
+        msg: &IpcMessage,
+        is_archive: bool,
+    ) -> IpcReply {
         let explicit_path = msg
             .args
             .first()

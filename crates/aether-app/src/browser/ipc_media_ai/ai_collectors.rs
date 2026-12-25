@@ -130,11 +130,10 @@ pub(super) fn is_internal_screenshot_url(url: &str) -> bool {
         || trimmed.starts_with("edge:")
 }
 
-
 #[cfg(test)]
 mod collector_tests {
-    use super::*;
     use super::super::ai_core::{store_ai_attachments, take_ai_attachments};
+    use super::*;
     use crate::translator::AiImageAttachment;
 
     fn sample_attachment() -> AiImageAttachment {

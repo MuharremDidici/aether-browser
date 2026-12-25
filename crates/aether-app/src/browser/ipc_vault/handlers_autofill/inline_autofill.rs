@@ -82,17 +82,16 @@ impl BrowserEngine {
         kind: &str,
         page_rect: Option<crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect>,
     ) -> Option<Value> {
-        let anchor_rect =
-            page_rect.map(
-                |pr| match super::super::super::layout_chrome::get_tab_logical_bounds(tab_id) {
-                    Some(tab_rect) => {
-                        super::super::super::layout_chrome::translate_inline_anchor_to_chrome(
-                            pr, tab_rect,
-                        )
-                    }
-                    None => pr,
-                },
-            );
+        let anchor_rect = page_rect.map(|pr| {
+            match super::super::super::layout_chrome::get_tab_logical_bounds(tab_id) {
+                Some(tab_rect) => {
+                    super::super::super::layout_chrome::translate_inline_anchor_to_chrome(
+                        pr, tab_rect,
+                    )
+                }
+                None => pr,
+            }
+        });
         let profile_dir = self.runtime.data_dir.clone();
         let mut vault = self.vault_lock();
         let initialized = vault.status().initialized;
@@ -399,7 +398,10 @@ impl BrowserEngine {
         json!({ "ok": true, "kind": "card" })
     }
 
-    pub(in crate::browser::ipc_vault) fn handle_autofill_inline(&mut self, args: &[Value]) -> Value {
+    pub(in crate::browser::ipc_vault) fn handle_autofill_inline(
+        &mut self,
+        args: &[Value],
+    ) -> Value {
         self.check_vault_auto_lock();
         let first = args.first();
         let raw_tab_id = first

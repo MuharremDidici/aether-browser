@@ -53,10 +53,7 @@ pub(super) fn encrypt_bytes_with_entropy(
 }
 
 #[cfg(test)]
-pub(super) fn decrypt_bytes_with_entropy(
-    stored: &str,
-    entropy: &[u8],
-) -> Result<Vec<u8>, String> {
+pub(super) fn decrypt_bytes_with_entropy(stored: &str, entropy: &[u8]) -> Result<Vec<u8>, String> {
     let rest = stored
         .strip_prefix(NON_WIN_ENTROPY_PREFIX)
         .ok_or_else(|| "DPAPI secrets can only be decrypted on Windows".to_string())?;
@@ -142,9 +139,8 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = std::fs::symlink_metadata(path).map_err(|e| {
-            format!("Failed to inspect metadata on {}: {e}", path.display())
-        })?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| format!("Failed to inspect metadata on {}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
             return Err(format!(
                 "Refusing to modify permissions on symlink {}",
@@ -156,10 +152,16 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         opts.read(true);
         apply_no_follow_flag(&mut opts);
         let file = opts.open(path).map_err(|e| {
-            format!("Failed to open {} without following symlinks: {e}", path.display())
+            format!(
+                "Failed to open {} without following symlinks: {e}",
+                path.display()
+            )
         })?;
         let opened = file.metadata().map_err(|e| {
-            format!("Failed to inspect open handle metadata on {}: {e}", path.display())
+            format!(
+                "Failed to inspect open handle metadata on {}: {e}",
+                path.display()
+            )
         })?;
         if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
             return Err(format!(
@@ -167,12 +169,13 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
                 path.display()
             ));
         }
-        file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| {
-            format!(
-                "Failed to set {mode:o} permissions on {}: {e}",
-                path.display()
-            )
-        })
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(|e| {
+                format!(
+                    "Failed to set {mode:o} permissions on {}: {e}",
+                    path.display()
+                )
+            })
     }
     #[cfg(not(unix))]
     {

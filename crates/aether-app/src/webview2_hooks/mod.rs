@@ -246,19 +246,19 @@ pub use env_manager::{
     set_webview_transparent_background, AetherWebView, ChromeWebViewSpec, CustomSchemeConfig,
     SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
 };
+#[cfg(test)]
+pub use extensions::extract_crx_chromium_id;
 pub use extensions::{
     add_browser_extension, chromium_id_from_manifest_key, parse_manifest_json,
     remove_browser_extension_matching, select_best_extension_icon,
     set_browser_extension_enabled_matching,
 };
-#[cfg(test)]
-pub use extensions::extract_crx_chromium_id;
 pub use ipc_bridge::{
     fill_credentials_in_tab_for_origin, fill_generated_password_in_tab_for_origin,
-    format_ipc_response_json,
-    post_chrome_event, post_chrome_json, send_selection_translation_result,
-    send_selection_translation_start, start_element_zapper, stop_element_zapper,
-    update_selection_toolbar_locale, update_selection_toolbar_theme, write_text_to_clipboard,
+    format_ipc_response_json, post_chrome_event, post_chrome_json,
+    send_selection_translation_result, send_selection_translation_start, start_element_zapper,
+    stop_element_zapper, update_selection_toolbar_locale, update_selection_toolbar_theme,
+    write_text_to_clipboard,
 };
 pub use navigation_gate::{
     build_aether_error_url, complete_oauth_popup, register_tab_workspace_id,
@@ -520,7 +520,9 @@ mod nav_controls {
         unsafe {
             if core.OpenDevToolsWindow().is_ok() {
                 if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
-                    guard.retain(|_, e| e.is_open && e.opened_at.elapsed() < Duration::from_secs(3600 * 12));
+                    guard.retain(|_, e| {
+                        e.is_open && e.opened_at.elapsed() < Duration::from_secs(3600 * 12)
+                    });
                     guard.insert(
                         core_key,
                         DevToolsWindowEntry {

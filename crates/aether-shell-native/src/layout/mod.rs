@@ -518,9 +518,13 @@ impl ShellLayout {
         if self.is_rtl {
             let avail = self.compute_single_bounds();
             let mirror = |r: Rect| Rect {
-                x: avail
-                    .x
-                    .saturating_add(avail.width.saturating_sub(r.x.saturating_sub(avail.x)).saturating_sub(r.width).max(0)),
+                x: avail.x.saturating_add(
+                    avail
+                        .width
+                        .saturating_sub(r.x.saturating_sub(avail.x))
+                        .saturating_sub(r.width)
+                        .max(0),
+                ),
                 y: r.y,
                 width: r.width,
                 height: r.height,
@@ -571,13 +575,12 @@ mod tests {
         assert!(b_rtl.left.x > b_rtl.right.x);
 
         let mut modified = base.clone();
-        modified.content_insets.sidebar_stage_rect =
-            Some(aether_core::models::SidebarStageRect {
-                x: 10,
-                y: 10,
-                width: 100,
-                height: 200,
-            });
+        modified.content_insets.sidebar_stage_rect = Some(aether_core::models::SidebarStageRect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 200,
+        });
         assert_ne!(base, modified);
 
         let mut glance_modified = base.clone();

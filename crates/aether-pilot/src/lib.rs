@@ -346,7 +346,9 @@ mod tests {
             rt.expeditions.start_expedition("Compare specs", 5).unwrap();
         }
         assert_eq!(slot.active_subprocess_count(), 1);
-        let thread_guard = slot.enter_active_thread().expect("active slot tracks threads");
+        let thread_guard = slot
+            .enter_active_thread()
+            .expect("active slot tracks threads");
         assert_eq!(slot.active_thread_count(), 1);
         drop(thread_guard);
         assert_eq!(slot.active_thread_count(), 0);

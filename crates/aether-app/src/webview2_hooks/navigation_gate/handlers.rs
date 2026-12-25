@@ -65,7 +65,12 @@ pub(in crate::webview2_hooks) unsafe fn attach_navigation_handlers(
             fallback_gen: fallback_gen.clone(),
         },
     );
-    attach_frame_navigation_starting_handler(core, tab_id.to_string(), shield.clone(), proxy.clone());
+    attach_frame_navigation_starting_handler(
+        core,
+        tab_id.to_string(),
+        shield.clone(),
+        proxy.clone(),
+    );
     attach_navigation_completed_handler(
         core,
         NavigationCompletedCtx {

@@ -1,7 +1,7 @@
 //! AI prompt construction, memory injection, stream preflight, and provider/key-origin config.
 
-use super::{is_http_or_https_url, llm_endpoint_kind, SYSTEM_UNTRUSTED_PAGE_CONTEXT_GUARD};
 use super::super::super::DraftAiConfig;
+use super::{is_http_or_https_url, llm_endpoint_kind, SYSTEM_UNTRUSTED_PAGE_CONTEXT_GUARD};
 use crate::browser::forgetful;
 use crate::translator;
 use aether_core::models::BrowserSettings;

@@ -237,7 +237,10 @@ mod tests {
         }]"#;
         assert_eq!(store.import_json(legacy_json).unwrap(), 1);
         let imported = store.get("legacy-1").unwrap();
-        assert_eq!(imported.source_origin.as_deref(), Some("https://aether.example"));
+        assert_eq!(
+            imported.source_origin.as_deref(),
+            Some("https://aether.example")
+        );
         assert!(imported.user_verified);
         assert_eq!(imported.created_at_unix, 50);
         assert_eq!(imported.updated_at_unix, 60);

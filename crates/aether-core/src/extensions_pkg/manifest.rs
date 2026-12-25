@@ -239,7 +239,10 @@ pub fn build_update_check_url(
         && matches!(
             parsed
                 .host_str()
-                .map(|h| h.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase())
+                .map(|h| h
+                    .trim_matches(['[', ']'])
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase())
                 .as_deref(),
             Some("127.0.0.1" | "localhost" | "::1")
         );

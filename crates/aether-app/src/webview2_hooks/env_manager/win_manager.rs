@@ -948,7 +948,9 @@ pub fn create_chrome_webview_unlocked(
                 let _ = controller.Close();
                 let _ = DestroyWindow(hwnd);
             }
-            return Err("Chrome WebView2 environment invalidated during controller setup".to_string());
+            return Err(
+                "Chrome WebView2 environment invalidated during controller setup".to_string(),
+            );
         }
         if let Some(ref managed) = mgr.chrome_env {
             managed.note_controller_created(&webview);

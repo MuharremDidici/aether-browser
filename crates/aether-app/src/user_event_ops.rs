@@ -474,23 +474,20 @@ fn handle_tick_metrics_and_runtime_event(
                 })
                 .map(|(&wid, _)| wid)
                 .or_else(|| {
-                    state
-                        .focused_window_id
-                        .filter(|wid| {
-                            state
-                                .windows
-                                .get(wid)
-                                .is_some_and(|bw| !bw.engine.is_private_window_context())
-                        })
+                    state.focused_window_id.filter(|wid| {
+                        state
+                            .windows
+                            .get(wid)
+                            .is_some_and(|bw| !bw.engine.is_private_window_context())
+                    })
                 });
             let all_tab_webviews: Vec<&crate::browser::TabWebView> = state
                 .windows
                 .values()
                 .flat_map(|bw| bw.engine.tab_webviews_iter())
                 .collect();
-            let _ = crate::webview2_hooks::security_cert::sweep_expired_cert_bypasses(
-                all_tab_webviews,
-            );
+            let _ =
+                crate::webview2_hooks::security_cert::sweep_expired_cert_bypasses(all_tab_webviews);
             for (&wid, bw) in &mut state.windows {
                 bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.sweep_idle_tabs(&bw.window);

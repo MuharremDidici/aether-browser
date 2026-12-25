@@ -276,19 +276,17 @@ pub(super) fn validate_site_permission_entry(
             | "midi"
             | "multiple-downloads"
             | "window-management"
-    ) || perm
-        .strip_prefix("openExternal:")
-        .is_some_and(|scheme| {
-            let bytes = scheme.as_bytes();
-            !bytes.is_empty()
-                && bytes[0].is_ascii_lowercase()
-                && bytes[1..]
-                    .iter()
-                    .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
-                && webview2_hooks::permissions::is_launchable_external_protocol_uri(&format!(
-                    "{scheme}:a"
-                ))
-        });
+    ) || perm.strip_prefix("openExternal:").is_some_and(|scheme| {
+        let bytes = scheme.as_bytes();
+        !bytes.is_empty()
+            && bytes[0].is_ascii_lowercase()
+            && bytes[1..].iter().all(|&b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+            })
+            && webview2_hooks::permissions::is_launchable_external_protocol_uri(&format!(
+                "{scheme}:a"
+            ))
+    });
     if !allowed_perm {
         return Err(format!("Unsupported site permission key '{perm}'"));
     }

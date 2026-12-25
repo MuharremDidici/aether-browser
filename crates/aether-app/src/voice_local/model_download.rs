@@ -258,7 +258,6 @@ pub(super) fn stream_and_verify_model_to_path<R: Read>(
     )
 }
 
-
 pub(super) fn is_allowed_model_download_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw.trim()) else {
         return false;
@@ -279,7 +278,9 @@ pub(super) fn is_allowed_model_download_url(raw: &str) -> bool {
     host == "huggingface.co" || host.ends_with(".huggingface.co") || host.ends_with(".hf.co")
 }
 
-pub(super) fn build_model_download_agent_with_proxy(proxy_url: Option<&str>) -> Result<ureq::Agent, String> {
+pub(super) fn build_model_download_agent_with_proxy(
+    proxy_url: Option<&str>,
+) -> Result<ureq::Agent, String> {
     let mut builder = ureq::AgentBuilder::new()
         .redirects(0)
         .max_idle_connections(0)
@@ -390,4 +391,3 @@ pub(super) fn download_pinned_model_to_path_cancellable<F: Fn() -> bool>(
         is_cancelled,
     )
 }
-

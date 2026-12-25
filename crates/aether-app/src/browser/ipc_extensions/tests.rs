@@ -243,10 +243,8 @@ fn extension_manifest_icons_crx_id_and_canonical_icon_serving_work() {
     )
     .is_none());
     assert_eq!(
-        crate::assets::handle_aether_protocol(
-            "aether-chrome://localhost/ext-icon/evil-traversal"
-        )
-        .status(),
+        crate::assets::handle_aether_protocol("aether-chrome://localhost/ext-icon/evil-traversal")
+            .status(),
         http::StatusCode::NOT_FOUND
     );
 
@@ -447,9 +445,11 @@ fn install_archive_blocks_legacy_unsigned_overwrite_and_rolls_back_on_provenance
     std::fs::write(&zip_path, &unsigned_zip).unwrap();
     let err = install_archive_into_root(&zip_path, &root).unwrap_err();
     assert!(err.contains("legacy Chromium-ID"));
-    assert!(std::fs::read_to_string(real_legacy_dir.join("manifest.json"))
-        .unwrap()
-        .contains("1.0.0"));
+    assert!(
+        std::fs::read_to_string(real_legacy_dir.join("manifest.json"))
+            .unwrap()
+            .contains("1.0.0")
+    );
 
     let rollback_root = base.join("rollback-extensions");
     std::fs::create_dir_all(rollback_root.join(PROVENANCE_FILE_NAME)).unwrap();

@@ -263,7 +263,9 @@ pub fn open_send_tab_payload(
         || parsed.target_device_id != upload.target_device_id
         || !is_safe_synced_url(&parsed.url, true)
     {
-        return Err("Decrypted Send-Tab failed ID, target_device_id, or URL safety check".to_string());
+        return Err(
+            "Decrypted Send-Tab failed ID, target_device_id, or URL safety check".to_string(),
+        );
     }
     Ok(parsed)
 }
@@ -506,8 +508,7 @@ impl SyncRelayV2Client {
         match req.call() {
             Ok(resp) => {
                 let bytes = read_bounded_bytes(resp, 16 * 1024, "pair DELETE")?;
-                serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("Invalid pair DELETE JSON: {e}"))
+                serde_json::from_slice(&bytes).map_err(|e| format!("Invalid pair DELETE JSON: {e}"))
             }
             Err(ureq::Error::Status(code_http, resp)) => {
                 Err(extract_error_message(resp, code_http, "pair DELETE"))

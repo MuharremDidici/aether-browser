@@ -167,7 +167,9 @@ impl BrowserEngine {
             .unwrap_or(0);
         self.tab_state.pending_env_migration_tabs.remove(tab_id);
         self.tab_state.last_thumbnail_capture.remove(tab_id);
-        self.tab_state.tab_activation_history.retain(|id| id != tab_id);
+        self.tab_state
+            .tab_activation_history
+            .retain(|id| id != tab_id);
         crate::assets::remove_tab_thumbnail(tab_id);
         super::layout_chrome::remove_tab_logical_bounds(tab_id);
         if let Some(stack) = self.tab_state.tab_nav_history.remove(tab_id) {
@@ -561,11 +563,21 @@ mod tests {
 
     #[test]
     fn detached_webview_matches_env_checks_source_proxy_port() {
-        assert!(super::detached_webview_matches_env(true, false, 18080, true, 18080, false));
-        assert!(!super::detached_webview_matches_env(true, false, 18080, true, 19090, false));
-        assert!(!super::detached_webview_matches_env(true, false, 18080, false, 0, false));
-        assert!(!super::detached_webview_matches_env(false, true, 0, false, 0, false));
-        assert!(super::detached_webview_matches_env(false, false, 0, false, 0, false));
+        assert!(super::detached_webview_matches_env(
+            true, false, 18080, true, 18080, false
+        ));
+        assert!(!super::detached_webview_matches_env(
+            true, false, 18080, true, 19090, false
+        ));
+        assert!(!super::detached_webview_matches_env(
+            true, false, 18080, false, 0, false
+        ));
+        assert!(!super::detached_webview_matches_env(
+            false, true, 0, false, 0, false
+        ));
+        assert!(super::detached_webview_matches_env(
+            false, false, 0, false, 0, false
+        ));
     }
 
     #[test]

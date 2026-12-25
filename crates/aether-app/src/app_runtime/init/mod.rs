@@ -79,10 +79,12 @@ impl AppRuntime {
 
         let settings: BrowserSettings = storage_mgr.settings();
         let hibernation = Arc::new(Mutex::new(HibernationEngine::new(settings.eco.clone())));
-        let tunnel_boot = start_tunnel_and_hydrate_lanes(&data_dir, &storage_mgr, &settings, &proxy);
+        let tunnel_boot =
+            start_tunnel_and_hydrate_lanes(&data_dir, &storage_mgr, &settings, &proxy);
 
         #[cfg(test)]
-        let tab_args = build_test_tab_args(&settings, tunnel_boot.proxy_port, external_webview2_args);
+        let tab_args =
+            build_test_tab_args(&settings, tunnel_boot.proxy_port, external_webview2_args);
         #[cfg(not(test))]
         let _ = external_webview2_args;
 
@@ -207,7 +209,13 @@ impl AppRuntime {
         });
         runtime.sync_translator_proxy();
 
-        spawn_startup_filter_loader(&runtime, &settings, filters_dir, sync_snapshot_rules, &proxy);
+        spawn_startup_filter_loader(
+            &runtime,
+            &settings,
+            filters_dir,
+            sync_snapshot_rules,
+            &proxy,
+        );
         if settings.auto_check_updates {
             spawn_startup_update_check(&runtime, proxy);
         }
@@ -221,8 +229,11 @@ fn load_and_touch_profiles_manifest(
 ) -> aether_core::models::ProfilesManifest {
     let mut profiles_manifest = load_profiles_manifest(base_data_dir);
     let profiles_file_exists = base_data_dir.join("profiles.json").exists();
-    if should_persist_profiles_on_startup(profiles_file_exists, &profiles_manifest, clean_profile_id)
-    {
+    if should_persist_profiles_on_startup(
+        profiles_file_exists,
+        &profiles_manifest,
+        clean_profile_id,
+    ) {
         let now = now_millis();
         if let Some(p) = profiles_manifest
             .profiles
@@ -252,10 +263,7 @@ fn build_test_tab_args(
     {
         if external_webview2_args {
             let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
-            webview2_hooks::theme_eco::merge_mandatory_webview2_args(
-                &base_tab_args,
-                ext.as_deref(),
-            )
+            webview2_hooks::theme_eco::merge_mandatory_webview2_args(&base_tab_args, ext.as_deref())
         } else {
             base_tab_args
         }

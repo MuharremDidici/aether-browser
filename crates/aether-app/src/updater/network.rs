@@ -115,7 +115,10 @@ impl ureq::Resolver for FailClosedUpdaterProxyResolver {
     fn resolve(&self, _netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("Updater proxy configuration failed (fail-closed): {}", self.0),
+            format!(
+                "Updater proxy configuration failed (fail-closed): {}",
+                self.0
+            ),
         ))
     }
 }
@@ -537,7 +540,12 @@ fn check_for_updates_via_web_redirect(
         .set("Connection", "close")
         .set("Accept-Encoding", "identity")
         .call()
-        .map_err(|e| format!("Web release fallback failed: {}", redact_url_userinfo(&e.to_string())))?;
+        .map_err(|e| {
+            format!(
+                "Web release fallback failed: {}",
+                redact_url_userinfo(&e.to_string())
+            )
+        })?;
 
     let location = resp.header("Location").ok_or_else(|| {
         format!(

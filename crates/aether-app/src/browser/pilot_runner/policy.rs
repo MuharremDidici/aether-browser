@@ -5,7 +5,10 @@ use super::super::forgetful;
 use super::super::ipc_media_ai::resolve_effective_ai_config;
 use super::super::ipc_v4::parse_mcp_external_policy;
 use super::super::BrowserEngine;
-use super::{emit_run_state, truncate_chars, update_run_state, ERR_NOT_FOUND, ERR_POLICY_DENIED, MAX_TOOL_OUTPUT_CHARS};
+use super::{
+    emit_run_state, truncate_chars, update_run_state, ERR_NOT_FOUND, ERR_POLICY_DENIED,
+    MAX_TOOL_OUTPUT_CHARS,
+};
 use aether_pilot::agent_loop::{
     canonical_pilot_tools, PilotRunStatus, PilotToolSpec, DEFAULT_PILOT_MAX_STEPS,
     HARD_PILOT_MAX_STEPS,
@@ -253,7 +256,9 @@ Rules:\n\
 }
 
 impl BrowserEngine {
-    pub(super) fn active_llm_endpoint_kind(&self) -> (String, String, String, String, LlmEndpointKind) {
+    pub(super) fn active_llm_endpoint_kind(
+        &self,
+    ) -> (String, String, String, String, LlmEndpointKind) {
         let settings = self.storage_lock().settings();
         let (provider, endpoint, model, api_key) = resolve_effective_ai_config(&settings, None);
         let endpoint_kind = Self::ai_llm_endpoint_kind(&provider, &endpoint);

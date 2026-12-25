@@ -417,7 +417,10 @@ mod win_gov {
         Ok(())
     }
 
-    pub fn update_job_memory_limit(job: &SendJobHandle, limit_mb: u64) -> Result<(), PlatformError> {
+    pub fn update_job_memory_limit(
+        job: &SendJobHandle,
+        limit_mb: u64,
+    ) -> Result<(), PlatformError> {
         let limit_bytes_u64 = limit_mb.saturating_mul(1024 * 1024);
         let limit_bytes = usize::try_from(limit_bytes_u64).map_err(|_| {
             PlatformError::InvalidInput("memory limit exceeds platform pointer size".to_string())

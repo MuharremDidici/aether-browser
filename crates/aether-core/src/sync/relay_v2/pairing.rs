@@ -272,8 +272,8 @@ pub fn derive_pairing_auth_key(
 }
 
 fn compute_joiner_pk_mac(scrypt_key: &[u8; SYNC_KEY_LEN], pk_b: &[u8; 32]) -> [u8; 32] {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(scrypt_key)
-        .expect("HMAC-SHA256 accepts 32-byte key");
+    let mut mac =
+        <HmacSha256 as Mac>::new_from_slice(scrypt_key).expect("HMAC-SHA256 accepts 32-byte key");
     mac.update(b"joiner-pk:");
     mac.update(pk_b);
     let bytes = mac.finalize().into_bytes();
@@ -361,8 +361,8 @@ pub fn build_joiner_hello(
         pk_b: B64.encode(kp_b.public),
         mac_b: B64.encode(mac_b),
     };
-    let json = serde_json::to_vec(&msg)
-        .map_err(|e| format!("Failed to serialize joiner_hello: {e}"))?;
+    let json =
+        serde_json::to_vec(&msg).map_err(|e| format!("Failed to serialize joiner_hello: {e}"))?;
     Ok((kp_b, B64.encode(json)))
 }
 
@@ -419,8 +419,13 @@ pub fn complete_initiator_bundle(
     if !shared.was_contributory() {
         return Err("Rejected non-contributory X25519 peer public key".to_string());
     }
-    let wrap_key =
-        derive_x25519_wrap_key(shared.as_bytes(), &scrypt_key, &room, &pk_a_bytes, &pk_b_bytes)?;
+    let wrap_key = derive_x25519_wrap_key(
+        shared.as_bytes(),
+        &scrypt_key,
+        &room,
+        &pk_a_bytes,
+        &pk_b_bytes,
+    )?;
 
     let mut normalized = bundle.clone();
     normalized.version = PAIRING_BUNDLE_VERSION;
@@ -492,8 +497,13 @@ pub fn open_initiator_bundle(
     if !shared.was_contributory() {
         return Err("Rejected non-contributory X25519 initiator public key".to_string());
     }
-    let wrap_key =
-        derive_x25519_wrap_key(shared.as_bytes(), &scrypt_key, &room, &pk_a_bytes, &pk_b_bytes)?;
+    let wrap_key = derive_x25519_wrap_key(
+        shared.as_bytes(),
+        &scrypt_key,
+        &room,
+        &pk_a_bytes,
+        &pk_b_bytes,
+    )?;
 
     let cipher = Aes256Gcm::new_from_slice(&*wrap_key)
         .map_err(|e| format!("Failed to initialize pairing AES-256-GCM: {e}"))?;

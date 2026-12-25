@@ -258,7 +258,8 @@ pub(crate) fn install_archive_into_root(
         },
         None => None,
     };
-    if let (Some(ref verified_cid), Some(ref manifest_cid)) = (&crx_chromium_id, &manifest_key_cid) {
+    if let (Some(ref verified_cid), Some(ref manifest_cid)) = (&crx_chromium_id, &manifest_key_cid)
+    {
         if manifest_cid != verified_cid {
             let _ = remove_dir_all_with_retry(&staging, "staging CRX ID mismatch");
             return Err(format!(

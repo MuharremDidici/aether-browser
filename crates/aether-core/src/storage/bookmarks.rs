@@ -58,7 +58,9 @@ impl StorageManager {
     ) -> Result<Bookmark, String> {
         let clean_url = url.trim().to_string();
         if !is_valid_bookmark_url(&clean_url) {
-            return Err("Invalid bookmark URL: only http://, https://, and aether:// are allowed".into());
+            return Err(
+                "Invalid bookmark URL: only http://, https://, and aether:// are allowed".into(),
+            );
         }
         let clean_favicon = crate::sync::sanitize_synced_favicon(&favicon);
         let bookmarks = Arc::make_mut(&mut self.bookmarks);

@@ -312,7 +312,9 @@ fn check_windows_pt_dir_acl(pt_dir: &Path) -> Result<(), String> {
                     if ((*ace).Mask & WRITE_MASK) == 0 {
                         continue;
                     }
-                    let ace_sid = std::ptr::addr_of!((*ace).SidStart).cast_mut().cast::<c_void>();
+                    let ace_sid = std::ptr::addr_of!((*ace).SidStart)
+                        .cast_mut()
+                        .cast::<c_void>();
                     let is_trusted = EqualSid(ace_sid, user_sid) != 0
                         || EqualSid(ace_sid, system_sid) != 0
                         || EqualSid(ace_sid, admins_sid) != 0
@@ -385,7 +387,8 @@ fn open_regular_pt_binary(path: &Path) -> Result<(std::fs::File, u64), String> {
                     path.display()
                 ));
             }
-            if (file_info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+            if (file_info.dwFileAttributes
+                & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
                 != 0
             {
                 CloseHandle(handle);

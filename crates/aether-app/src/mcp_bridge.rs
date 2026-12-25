@@ -118,13 +118,17 @@ pub fn bridge_pipe_path_for_data_dir(data_dir: &Path) -> String {
     );
     #[cfg(target_os = "windows")]
     {
-        let user_scope = current_user_sid_string().unwrap_or_else(|| {
-            std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string())
-        });
+        let user_scope = current_user_sid_string()
+            .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string()));
         let sid_digest = Sha256::digest(format!("aether-mcp-sid:{user_scope}").as_bytes());
         let sid_hex = format!(
             "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            sid_digest[0], sid_digest[1], sid_digest[2], sid_digest[3], sid_digest[4], sid_digest[5]
+            sid_digest[0],
+            sid_digest[1],
+            sid_digest[2],
+            sid_digest[3],
+            sid_digest[4],
+            sid_digest[5]
         );
         format!(r"\\.\pipe\aether-mcp-{sid_hex}-{hash_hex}")
     }
@@ -326,7 +330,9 @@ fn format_sid_bytes(bytes: &[u8]) -> Option<String> {
 #[cfg(target_os = "windows")]
 pub(crate) fn current_user_sid_string() -> Option<String> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     // SAFETY: Queries the current process token SID and formats its validated byte representation.
@@ -554,52 +560,53 @@ where
                 let spawn_res = std::thread::Builder::new()
                     .name("aether-mcp-client".into())
                     .spawn(move || {
-                    struct PipeDisconnectGuard {
-                        handle: isize,
-                        read_file: Option<File>,
-                        write_file: Option<File>,
-                    }
-                    impl Drop for PipeDisconnectGuard {
-                        fn drop(&mut self) {
-                            // Disconnect BEFORE dropping `File` handles so the raw Win32 handle
-                            // stays valid for `DisconnectNamedPipe` (zero use-after-close).
-                            // SAFETY: `self.read_file` still owns the live pipe handle until taken below.
-                            unsafe {
-                                let _ = DisconnectNamedPipe(windows::Win32::Foundation::HANDLE(
-                                    self.handle as *mut core::ffi::c_void,
-                                ));
-                            }
-                            let _ = self.write_file.take();
-                            let _ = self.read_file.take();
+                        struct PipeDisconnectGuard {
+                            handle: isize,
+                            read_file: Option<File>,
+                            write_file: Option<File>,
                         }
-                    }
-                    let handle_ptr = raw_handle as *mut core::ffi::c_void;
-                    // SAFETY: `handle_ptr` is a uniquely owned connected Win32 pipe handle.
-                    let file = unsafe { File::from_raw_handle(handle_ptr) };
-                    let Ok(write_file) = file.try_clone() else {
-                        let _guard = PipeDisconnectGuard {
+                        impl Drop for PipeDisconnectGuard {
+                            fn drop(&mut self) {
+                                // Disconnect BEFORE dropping `File` handles so the raw Win32 handle
+                                // stays valid for `DisconnectNamedPipe` (zero use-after-close).
+                                // SAFETY: `self.read_file` still owns the live pipe handle until taken below.
+                                unsafe {
+                                    let _ =
+                                        DisconnectNamedPipe(windows::Win32::Foundation::HANDLE(
+                                            self.handle as *mut core::ffi::c_void,
+                                        ));
+                                }
+                                let _ = self.write_file.take();
+                                let _ = self.read_file.take();
+                            }
+                        }
+                        let handle_ptr = raw_handle as *mut core::ffi::c_void;
+                        // SAFETY: `handle_ptr` is a uniquely owned connected Win32 pipe handle.
+                        let file = unsafe { File::from_raw_handle(handle_ptr) };
+                        let Ok(write_file) = file.try_clone() else {
+                            let _guard = PipeDisconnectGuard {
+                                handle: raw_handle,
+                                read_file: Some(file),
+                                write_file: None,
+                            };
+                            return;
+                        };
+                        let guard = PipeDisconnectGuard {
                             handle: raw_handle,
                             read_file: Some(file),
-                            write_file: None,
+                            write_file: Some(write_file),
                         };
-                        return;
-                    };
-                    let guard = PipeDisconnectGuard {
-                        handle: raw_handle,
-                        read_file: Some(file),
-                        write_file: Some(write_file),
-                    };
-                    if let (Some(reader_ref), Some(writer_ref)) =
-                        (guard.read_file.as_ref(), guard.write_file.as_ref())
-                    {
-                        let timed_reader = WinPipeTimedReader {
-                            file: reader_ref,
-                            handle: raw_handle,
-                            timeout: CLIENT_READ_TIMEOUT,
-                        };
-                        serve_stream(timed_reader, writer_ref, &expected_tok, &*disp);
-                    }
-                });
+                        if let (Some(reader_ref), Some(writer_ref)) =
+                            (guard.read_file.as_ref(), guard.write_file.as_ref())
+                        {
+                            let timed_reader = WinPipeTimedReader {
+                                file: reader_ref,
+                                handle: raw_handle,
+                                timeout: CLIENT_READ_TIMEOUT,
+                            };
+                            serve_stream(timed_reader, writer_ref, &expected_tok, &*disp);
+                        }
+                    });
                 if let Err(err) = spawn_res {
                     eprintln!("[aether-mcp-bridge] failed to spawn client thread: {err}");
                     // SAFETY: closes the owned pipe handle on thread spawn failure.
@@ -710,13 +717,20 @@ where
                     .mode(0o700)
                     .create(parent)
                 {
-                    let msg = format!("Failed to create 0700 MCP socket dir {}: {e}", parent.display());
+                    let msg = format!(
+                        "Failed to create 0700 MCP socket dir {}: {e}",
+                        parent.display()
+                    );
                     let _ = ready_tx.send(Err(msg.clone()));
                     return Err(msg);
                 }
             }
-            if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)) {
-                let msg = format!("Failed to enforce 0700 on MCP socket dir {}: {e}", parent.display());
+            if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            {
+                let msg = format!(
+                    "Failed to enforce 0700 on MCP socket dir {}: {e}",
+                    parent.display()
+                );
                 let _ = ready_tx.send(Err(msg.clone()));
                 return Err(msg);
             }

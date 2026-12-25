@@ -528,7 +528,9 @@ fn subframe_scheme_blocker_rejects_local_chrome_and_wrapped_schemes() {
     assert!(super::policy::is_blocked_subframe_scheme(
         "file:///C:/Windows/win.ini"
     ));
-    assert!(super::policy::is_blocked_subframe_scheme("aether://settings"));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "aether://settings"
+    ));
     assert!(super::policy::is_blocked_subframe_scheme(
         "aether-chrome://localhost/index.html"
     ));

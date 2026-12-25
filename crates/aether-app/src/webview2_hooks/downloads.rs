@@ -468,8 +468,8 @@ mod imp {
         proxy: EventLoopProxy<UserEvent>,
     ) {
         if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
-            let dl_handler =
-                DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+            let dl_handler = DownloadStartingEventHandler::create(Box::new(
+                move |_sender, args| {
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -618,7 +618,8 @@ mod imp {
                     );
 
                     Ok(())
-                }));
+                },
+            ));
             let mut token = 0i64;
             if let Err(err) = core4.add_DownloadStarting(&dl_handler, &mut token) {
                 eprintln!("[aether-webview2] add_DownloadStarting failed: {err}");
@@ -884,8 +885,7 @@ mod imp {
 pub(super) use imp::attach_download_handler;
 pub use imp::{
     cancel_all_downloads, cancel_download, cancel_pending_save_as_for_tab,
-    complete_save_as_download, pause_download,
-    pick_folder_dialog_with_owner, resume_download,
+    complete_save_as_download, pause_download, pick_folder_dialog_with_owner, resume_download,
 };
 
 #[cfg(test)]

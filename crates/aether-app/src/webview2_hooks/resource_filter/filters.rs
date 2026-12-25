@@ -260,4 +260,3 @@ pub(crate) fn classify_document_is_main_frame(
     }
     false
 }
-

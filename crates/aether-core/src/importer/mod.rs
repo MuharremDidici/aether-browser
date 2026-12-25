@@ -29,7 +29,9 @@ use chromium::{
     import_chromium_bookmarks_from_profile, join_rel_segments, resolve_chromium_profile_dir,
     CHROMIUM_BROWSERS,
 };
-use common::{read_bounded_file_string, MAX_DETECT_EXACT_BYTES, MAX_IMPORT_HISTORY, MAX_IMPORT_TEXT_BYTES};
+use common::{
+    read_bounded_file_string, MAX_DETECT_EXACT_BYTES, MAX_IMPORT_HISTORY, MAX_IMPORT_TEXT_BYTES,
+};
 use firefox::{
     find_best_firefox_profile, find_best_firefox_profile_for_detect,
     find_best_firefox_profile_for_history,
@@ -203,11 +205,12 @@ pub fn detect_browsers_in_roots(
     }
 
     if let Some(sidebar_path) = find_arc_sidebar_path(local_app_data) {
-        let bookmark_count_estimate = read_bounded_file_string(&sidebar_path, MAX_DETECT_EXACT_BYTES)
-            .ok()
-            .and_then(|raw| parse_arc_storable_sidebar_json(&raw).ok())
-            .map(|b| b.bookmarks.len())
-            .unwrap_or(0);
+        let bookmark_count_estimate =
+            read_bounded_file_string(&sidebar_path, MAX_DETECT_EXACT_BYTES)
+                .ok()
+                .and_then(|raw| parse_arc_storable_sidebar_json(&raw).ok())
+                .map(|b| b.bookmarks.len())
+                .unwrap_or(0);
         let profile_dir = sidebar_path.parent().unwrap_or(sidebar_path.as_path());
         let history_file = profile_dir.join("History");
         let has_history = history_file.is_file();
@@ -361,8 +364,7 @@ pub fn import_from_browser_in_roots(
                 .ok_or_else(|| "AppData directory not found".to_string())
                 .and_then(|roaming| {
                     let profiles_dir = join_rel_segments(roaming, rel_profiles);
-                    find_best_firefox_profile(&profiles_dir)
-                        .ok_or_else(|| missing_msg.to_string())
+                    find_best_firefox_profile(&profiles_dir).ok_or_else(|| missing_msg.to_string())
                 }) {
                 Ok((profile_dir, bookmarks)) => {
                     out.bookmarks = if browser_id == "zen" {

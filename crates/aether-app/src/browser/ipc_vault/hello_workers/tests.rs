@@ -3,7 +3,10 @@ use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn switch_mode_policy_preserves_none_and_requires_verify_on_any_downgrade() {
-    assert_eq!(resolve_switch_mode_policy(true, true, None, None), (true, true));
+    assert_eq!(
+        resolve_switch_mode_policy(true, true, None, None),
+        (true, true)
+    );
     assert_eq!(
         resolve_switch_mode_policy(true, false, None, Some(true)),
         (true, true)
@@ -21,12 +24,24 @@ fn switch_mode_policy_preserves_none_and_requires_verify_on_any_downgrade() {
         (true, false)
     );
 
-    assert!(!requires_verify_for_policy_downgrade(true, true, true, true));
-    assert!(!requires_verify_for_policy_downgrade(false, true, false, true));
-    assert!(!requires_verify_for_policy_downgrade(false, false, false, false));
-    assert!(requires_verify_for_policy_downgrade(true, false, false, false));
-    assert!(requires_verify_for_policy_downgrade(false, false, true, false));
-    assert!(requires_verify_for_policy_downgrade(true, false, true, false));
+    assert!(!requires_verify_for_policy_downgrade(
+        true, true, true, true
+    ));
+    assert!(!requires_verify_for_policy_downgrade(
+        false, true, false, true
+    ));
+    assert!(!requires_verify_for_policy_downgrade(
+        false, false, false, false
+    ));
+    assert!(requires_verify_for_policy_downgrade(
+        true, false, false, false
+    ));
+    assert!(requires_verify_for_policy_downgrade(
+        false, false, true, false
+    ));
+    assert!(requires_verify_for_policy_downgrade(
+        true, false, true, false
+    ));
 }
 
 #[test]

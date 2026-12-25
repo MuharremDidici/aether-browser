@@ -574,10 +574,25 @@ mod tests {
 
     #[test]
     fn address_autofill_blocks_non_loopback_plaintext_http() {
-        assert!(is_autofill_origin_allowed("https://shop.example/checkout", "address"));
-        assert!(is_autofill_origin_allowed("http://localhost:3000/checkout", "address"));
-        assert!(is_autofill_origin_allowed("http://127.0.0.1:8080/checkout", "address"));
-        assert!(is_autofill_origin_allowed("http://[::1]:8080/checkout", "address"));
-        assert!(!is_autofill_origin_allowed("http://shop.example/checkout", "address"));
+        assert!(is_autofill_origin_allowed(
+            "https://shop.example/checkout",
+            "address"
+        ));
+        assert!(is_autofill_origin_allowed(
+            "http://localhost:3000/checkout",
+            "address"
+        ));
+        assert!(is_autofill_origin_allowed(
+            "http://127.0.0.1:8080/checkout",
+            "address"
+        ));
+        assert!(is_autofill_origin_allowed(
+            "http://[::1]:8080/checkout",
+            "address"
+        ));
+        assert!(!is_autofill_origin_allowed(
+            "http://shop.example/checkout",
+            "address"
+        ));
     }
 }

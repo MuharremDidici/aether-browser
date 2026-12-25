@@ -103,7 +103,11 @@ impl BrowserEngine {
                     {
                         let default_zoom = {
                             let z = self.storage_lock().settings_ref().default_zoom_factor;
-                            if z.is_finite() { z.clamp(0.25, 3.0) } else { 1.0 }
+                            if z.is_finite() {
+                                z.clamp(0.25, 3.0)
+                            } else {
+                                1.0
+                            }
                         };
                         let next = match shortcut_id {
                             "view.zoomIn" => (current_zoom + 0.1).min(3.0),
@@ -237,7 +241,9 @@ mod tests {
         assert!(super::can_view_source_url("HTTP://example.com"));
         assert!(!super::can_view_source_url("file:///C:/secret.txt"));
         assert!(!super::can_view_source_url("aether://settings"));
-        assert!(!super::can_view_source_url("view-source:https://example.com"));
+        assert!(!super::can_view_source_url(
+            "view-source:https://example.com"
+        ));
         assert!(!super::can_view_source_url("data:text/html,hi"));
         assert!(!super::can_view_source_url("about:blank"));
 

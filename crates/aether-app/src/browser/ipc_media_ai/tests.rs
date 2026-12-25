@@ -1759,9 +1759,12 @@ fn translation_privacy_guard_blocks_workspace_private_strict_and_empty_private_w
     };
     engine.tab_state.workspaces.push(strict_ws);
     engine.tab_state.active_workspace_id = "ws-strict".into();
-    engine
-        .tabs
-        .push(make_ai_test_tab("t-strict", "ws-strict", "https://example.com", false));
+    engine.tabs.push(make_ai_test_tab(
+        "t-strict",
+        "ws-strict",
+        "https://example.com",
+        false,
+    ));
     assert_eq!(
         engine.translation_privacy_block(Some("t-strict"), None),
         Some(TranslateErrorCode::BlockedPrivate)
@@ -1774,9 +1777,12 @@ fn translation_privacy_guard_blocks_workspace_private_strict_and_empty_private_w
         s.shield.forgetful_domains.push("secret.example".into());
         engine.storage_lock().update_settings(s);
     }
-    engine
-        .tabs
-        .push(make_ai_test_tab("t-fg", "ws-default", "https://secret.example/page", false));
+    engine.tabs.push(make_ai_test_tab(
+        "t-fg",
+        "ws-default",
+        "https://secret.example/page",
+        false,
+    ));
     assert_eq!(
         engine.translation_privacy_block(Some("t-fg"), None),
         Some(TranslateErrorCode::BlockedForgetful)

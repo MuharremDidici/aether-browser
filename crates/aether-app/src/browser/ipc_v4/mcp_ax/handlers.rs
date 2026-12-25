@@ -1,12 +1,12 @@
 //! Individual MCP bridge RPC handlers (`tabs_list`, `open_url`, `tidy_tabs`, AX, screenshot, actions).
 
-use super::{AuthorizeOutcome, McpAuthorizeInput, McpRpcError};
 use super::super::mcp_classify::{
     cache_ax_snapshot, compute_mcp_target_hash, derive_mcp_click_action_kind,
     derive_mcp_navigate_action_kind, get_cached_ax_snapshot, is_password_ax_binding,
-    parse_mcp_external_policy, resolve_binding_tree_path,
-    DeferredMcpAction, DeferredMcpCommand, McpBridgeResponder,
+    parse_mcp_external_policy, resolve_binding_tree_path, DeferredMcpAction, DeferredMcpCommand,
+    McpBridgeResponder,
 };
+use super::{AuthorizeOutcome, McpAuthorizeInput, McpRpcError};
 use crate::browser::BrowserEngine;
 use crate::mcp_bridge::{
     BRIDGE_ERR_INTERNAL as ERR_INTERNAL, BRIDGE_ERR_INVALID_PARAMS as ERR_INVALID_PARAMS,

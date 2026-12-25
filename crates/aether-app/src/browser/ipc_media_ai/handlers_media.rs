@@ -1,8 +1,8 @@
 use super::super::{
     arg_str, BrowserEngine, IpcMessage, IpcReply, TabMediaState, AI_EXTRACT_PREFIX,
 };
-use super::ai_core::{ai_error_payload, take_streaming_ipc_id};
 use super::ai_collectors::MT_REQ_PREFIX;
+use super::ai_core::{ai_error_payload, take_streaming_ipc_id};
 use super::media_helpers::{
     build_google_translate_url, parse_media_control_args, parse_tab_and_lang_args, plan_redock_pip,
     should_update_media_paused,
@@ -626,7 +626,10 @@ impl BrowserEngine {
             &default_lang,
         );
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
-            if self.translation_privacy_block(Some(&tab.id), Some(&tab.url)).is_some() {
+            if self
+                .translation_privacy_block(Some(&tab.id), Some(&tab.url))
+                .is_some()
+            {
                 return Err(
                     "External translation is disabled on Private, Strict-isolation, and Forgetful contexts."
                         .to_string(),

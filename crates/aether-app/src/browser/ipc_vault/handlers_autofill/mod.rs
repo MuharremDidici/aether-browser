@@ -5,8 +5,8 @@ mod password_prompts;
 
 use super::super::BrowserEngine;
 use super::helpers::{
-    extract_origin_strict, is_vault_device_seamless, vault_protection_mode,
-    wipe_vault_hello_state, zeroize_pending_prompt, enriched_vault_status,
+    enriched_vault_status, extract_origin_strict, is_vault_device_seamless, vault_protection_mode,
+    wipe_vault_hello_state, zeroize_pending_prompt,
 };
 use aether_core::models::now_millis;
 use serde_json::{json, Value};
@@ -187,15 +187,24 @@ mod tests {
     #[test]
     fn sec15_password_form_origin_requires_exact_match_and_stores_tab_origin() {
         assert_eq!(
-            verify_exact_tab_origin("https://login.example.com/signin?next=/", "https://login.example.com"),
+            verify_exact_tab_origin(
+                "https://login.example.com/signin?next=/",
+                "https://login.example.com"
+            ),
             Some("https://login.example.com".to_string())
         );
         assert_eq!(
-            verify_exact_tab_origin("https://login.example.com/signin", "https://login.example.com:443"),
+            verify_exact_tab_origin(
+                "https://login.example.com/signin",
+                "https://login.example.com:443"
+            ),
             Some("https://login.example.com".to_string())
         );
         assert_eq!(
-            verify_exact_tab_origin("https://evil.example.com/phish", "https://login.example.com"),
+            verify_exact_tab_origin(
+                "https://evil.example.com/phish",
+                "https://login.example.com"
+            ),
             None
         );
         assert_eq!(

@@ -100,7 +100,8 @@ pub(crate) fn load_settings_single_parse(path: &Path, allow_backup: bool) -> Bro
 pub fn read_settings_readonly(data_dir: &Path) -> BrowserSettings {
     let settings_path = data_dir.join("settings.json");
     let mut settings = load_settings_single_parse(&settings_path, false);
-    if !settings.ai_api_key.is_empty() && crate::secrets::is_encrypted_secret(&settings.ai_api_key) {
+    if !settings.ai_api_key.is_empty() && crate::secrets::is_encrypted_secret(&settings.ai_api_key)
+    {
         match crate::secrets::decrypt_secret(&settings.ai_api_key) {
             Ok(plain) => settings.ai_api_key = plain,
             Err(_) => settings.ai_api_key.clear(),

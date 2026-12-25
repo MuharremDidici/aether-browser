@@ -201,7 +201,9 @@ fn verify_authenticode_impl(path: &Path, h_file: *mut std::ffi::c_void) -> Resul
             &mut hash_len,
         );
         if ok == 0 || hash_len != 32 {
-            return Err("Failed extracting SHA-256 thumbprint from Authenticode signer cert".into());
+            return Err(
+                "Failed extracting SHA-256 thumbprint from Authenticode signer cert".into(),
+            );
         }
         Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
     }

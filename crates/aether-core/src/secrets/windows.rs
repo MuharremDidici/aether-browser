@@ -208,7 +208,10 @@ pub(super) fn decrypt_non_empty(stored: &str) -> Result<String, String> {
     }
 }
 
-pub(super) fn encrypt_bytes_with_entropy(plaintext: &[u8], entropy: &[u8]) -> Result<String, String> {
+pub(super) fn encrypt_bytes_with_entropy(
+    plaintext: &[u8],
+    entropy: &[u8],
+) -> Result<String, String> {
     protect_bytes(plaintext, Some(entropy))
 }
 

@@ -316,11 +316,12 @@ impl BrowserEngine {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let candidate_tabs =
-            match self.resolve_work_candidate_tabs(requested_tab_ids.as_deref(), workspace_filter) {
-                Ok(tabs) => tabs,
-                Err(err) => return json!({ "ok": false, "error": err }),
-            };
+        let candidate_tabs = match self
+            .resolve_work_candidate_tabs(requested_tab_ids.as_deref(), workspace_filter)
+        {
+            Ok(tabs) => tabs,
+            Err(err) => return json!({ "ok": false, "error": err }),
+        };
         if candidate_tabs.is_empty() {
             return json!({ "ok": false, "error": "No eligible web tabs available for expedition" });
         }
@@ -753,7 +754,9 @@ impl BrowserEngine {
                     }
                     rt.expeditions.get(id).cloned()
                 }
-                None => return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" }),
+                None => {
+                    return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" })
+                }
             }
         };
         let canvas_id = self.work_state.canvases.contains_key(id).then_some(id);

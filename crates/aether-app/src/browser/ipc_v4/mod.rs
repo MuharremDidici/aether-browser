@@ -16,7 +16,6 @@ mod tests;
 
 pub use mcp_classify::{DeferredMcpAction, DeferredMcpCommand};
 
-pub(crate) use pwa_ipc::load_installed_pwas;
 pub(crate) use folders_archive::load_tab_folders;
 pub(crate) use mcp_classify::clear_ax_snapshot;
 pub(super) use mcp_classify::{
@@ -24,6 +23,7 @@ pub(super) use mcp_classify::{
     is_password_ax_binding, parse_mcp_external_policy, resolve_binding_tree_path,
 };
 pub(crate) use pilot_core::ai_posture_to_pilot;
+pub(crate) use pwa_ipc::load_installed_pwas;
 
 use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use aether_core::models::now_millis;

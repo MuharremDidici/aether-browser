@@ -523,16 +523,23 @@ fn origin_scoped_autofill_scripts_validate_origin_and_reject_invalid_schemes() {
     )
     .expect("valid origin must build credentials script");
     assert!(cred_js.contains("if (window !== window.top) return false;"));
-    assert!(cred_js.contains("if (window.location.origin !== \"https://example.com\") return false;"));
+    assert!(
+        cred_js.contains("if (window.location.origin !== \"https://example.com\") return false;")
+    );
 
-    let gen_js = build_generated_password_fill_script(
-        "NewPass#2026",
-        Some("http://127.0.0.1:8080/signup"),
-    )
-    .expect("valid origin must build generated password script");
-    assert!(gen_js.contains("if (window.location.origin !== \"http://127.0.0.1:8080\") return false;"));
+    let gen_js =
+        build_generated_password_fill_script("NewPass#2026", Some("http://127.0.0.1:8080/signup"))
+            .expect("valid origin must build generated password script");
+    assert!(
+        gen_js.contains("if (window.location.origin !== \"http://127.0.0.1:8080\") return false;")
+    );
 
-    for bad_origin in ["", "javascript:alert(1)", "file:///C:/a.html", "data:text/html,hi"] {
+    for bad_origin in [
+        "",
+        "javascript:alert(1)",
+        "file:///C:/a.html",
+        "data:text/html,hi",
+    ] {
         assert!(build_credentials_fill_script("u", "p", Some(bad_origin), false).is_err());
         assert!(build_generated_password_fill_script("p", Some(bad_origin)).is_err());
     }

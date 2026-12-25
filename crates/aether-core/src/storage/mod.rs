@@ -246,7 +246,8 @@ impl StorageManager {
                 read_json_inner(&dir.join("workspaces.json"), has_lock).unwrap_or_default();
             let tg = read_json_inner(&dir.join("groups.json"), has_lock).unwrap_or_default();
             let sess: Option<SessionData> = read_json_inner(&dir.join("session.json"), has_lock);
-            let b = settings_workspaces::read_boosts_compat_inner(&dir.join("boosts.json"), has_lock);
+            let b =
+                settings_workspaces::read_boosts_compat_inner(&dir.join("boosts.json"), has_lock);
             let perms =
                 read_json_inner(&dir.join("permissions.json"), has_lock).unwrap_or_default();
             let profs: ProfilesManifest = load_profiles_manifest_inner(dir, has_lock);

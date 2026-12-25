@@ -116,8 +116,14 @@ impl BrowserEngine {
                         .to_string(),
                 );
             }
-            rt.checkpoint_authority
-                .issue_grant_for_origin(tab_id, origin, action_kind, dom_hash, now_secs, ttl_secs)
+            rt.checkpoint_authority.issue_grant_for_origin(
+                tab_id,
+                origin,
+                action_kind,
+                dom_hash,
+                now_secs,
+                ttl_secs,
+            )
         };
         let grant_id = grant.grant_id.clone();
         let canonical_origin = grant.origin.clone();
@@ -141,7 +147,14 @@ impl BrowserEngine {
     }
 
     pub(super) fn pilot_status_json(&self) -> Value {
-        let (posture_enum, dormant, active_subprocs, active_threads, memory_count, active_expeditions) = {
+        let (
+            posture_enum,
+            dormant,
+            active_subprocs,
+            active_threads,
+            memory_count,
+            active_expeditions,
+        ) = {
             let slot = self.pilot_lock();
             let (mc, ae) = slot
                 .runtime()
@@ -227,11 +240,13 @@ impl BrowserEngine {
         let status = self.pilot_status_json();
         self.emit("event:pilot-status-updated", status.clone());
         if broadcast_to_siblings {
-            let _ = self.proxy.send_event(crate::events::UserEvent::BroadcastEvent {
-                source_window_id: self.window_id,
-                channel: "event:pilot-status-updated".to_string(),
-                payload: status.clone(),
-            });
+            let _ = self
+                .proxy
+                .send_event(crate::events::UserEvent::BroadcastEvent {
+                    source_window_id: self.window_id,
+                    channel: "event:pilot-status-updated".to_string(),
+                    payload: status.clone(),
+                });
         }
         status
     }

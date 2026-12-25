@@ -3,8 +3,8 @@
 mod handlers;
 
 use super::mcp_classify::{
-    compute_mcp_target_is_forgetful, parse_mcp_external_policy,
-    DeferredMcpAction, DeferredMcpCommand, McpBridgeResponder,
+    compute_mcp_target_is_forgetful, parse_mcp_external_policy, DeferredMcpAction,
+    DeferredMcpCommand, McpBridgeResponder,
 };
 use super::ERR_CHECKPOINT_REQUIRED;
 use crate::browser::BrowserEngine;
@@ -15,8 +15,8 @@ use crate::mcp_bridge::{
 use aether_core::models::now_millis;
 use aether_pilot::{
     ActionKind, AetherCliCommand, AgentActor, CheckpointGrant, ExternalAgentPolicy, PilotPosture,
-    TabPrivacyContext, UnifiedActionPolicy, UnifiedActionRequest,
-    UnifiedPolicyDecision, WorkspacePolicyContext,
+    TabPrivacyContext, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
+    WorkspacePolicyContext,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -452,5 +452,4 @@ impl BrowserEngine {
             }
         }
     }
-
 }

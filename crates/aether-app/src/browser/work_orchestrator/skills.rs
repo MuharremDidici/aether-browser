@@ -201,7 +201,8 @@ impl BrowserEngine {
         }
         let skill = {
             let slot = self.pilot_lock();
-            slot.runtime().and_then(|rt| rt.skills.get(skill_id).cloned())
+            slot.runtime()
+                .and_then(|rt| rt.skills.get(skill_id).cloned())
         };
         let Some(skill) = skill else {
             return json!({ "ok": false, "error": format!("Skill not found: {skill_id}") });

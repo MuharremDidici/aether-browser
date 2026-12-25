@@ -128,11 +128,9 @@ pub fn update_selection_toolbar_theme<W: AsWebViewRef + ?Sized>(
 }
 
 fn canonical_expected_origin(raw: &str) -> Result<String, String> {
-    let parsed = url::Url::parse(raw.trim())
-        .map_err(|_| "Invalid expected autofill origin".to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none_or(str::is_empty)
-    {
+    let parsed =
+        url::Url::parse(raw.trim()).map_err(|_| "Invalid expected autofill origin".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
         return Err("Expected autofill origin must be an http:// or https:// URL".to_string());
     }
     let origin = parsed.origin().ascii_serialization();

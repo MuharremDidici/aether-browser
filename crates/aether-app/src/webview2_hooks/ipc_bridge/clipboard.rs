@@ -153,10 +153,8 @@ pub fn clear_clipboard_if_matches(expected: &str) -> bool {
         }
         let cleared = match read_open_clipboard_text() {
             Some(mut current) => {
-                let matches = aether_core::sync::constant_time_eq(
-                    current.as_bytes(),
-                    expected.as_bytes(),
-                );
+                let matches =
+                    aether_core::sync::constant_time_eq(current.as_bytes(), expected.as_bytes());
                 aether_vault::zeroize_string(&mut current);
                 matches && EmptyClipboard().is_ok()
             }

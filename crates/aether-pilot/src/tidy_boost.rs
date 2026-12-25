@@ -243,7 +243,10 @@ fn validate_css_url_target(raw_arg: &str) -> Result<(), CssSanitizeError> {
     Ok(())
 }
 
-fn scan_css_function_args<'a>(css: &'a str, fn_names: &[&'static str]) -> Vec<(&'static str, &'a str)> {
+fn scan_css_function_args<'a>(
+    css: &'a str,
+    fn_names: &[&'static str],
+) -> Vec<(&'static str, &'a str)> {
     let mut found = Vec::new();
     let bytes = css.as_bytes();
     let mut i = 0;
@@ -509,11 +512,15 @@ mod tests {
             Err(CssSanitizeError::ForbiddenUrl(_))
         ));
         assert!(matches!(
-            sanitize_boost_css(r#"div { background-image: image-set("https://evil.example/a.png" 1x); }"#),
+            sanitize_boost_css(
+                r#"div { background-image: image-set("https://evil.example/a.png" 1x); }"#
+            ),
             Err(CssSanitizeError::ForbiddenUrl(_))
         ));
         assert!(matches!(
-            sanitize_boost_css(r#"div { background-image: -webkit-image-set(url("//evil.example/b.png") 2x); }"#),
+            sanitize_boost_css(
+                r#"div { background-image: -webkit-image-set(url("//evil.example/b.png") 2x); }"#
+            ),
             Err(CssSanitizeError::ForbiddenUrl(_))
         ));
         assert!(matches!(
@@ -524,7 +531,10 @@ mod tests {
             sanitize_boost_css(r#"div { background-image: src("https://evil.example/d.png"); }"#),
             Err(CssSanitizeError::ForbiddenUrl(_))
         ));
-        assert!(sanitize_boost_css(r#"div { background-image: src("data:image/webp;base64,AA=="); }"#).is_ok());
+        assert!(sanitize_boost_css(
+            r#"div { background-image: src("data:image/webp;base64,AA=="); }"#
+        )
+        .is_ok());
     }
 
     #[test]
@@ -538,14 +548,18 @@ mod tests {
             r#"div { background-image: image-set(//evil.example/a.png 1x); }"#,
         ] {
             assert!(
-                matches!(sanitize_boost_css(bad), Err(CssSanitizeError::ForbiddenUrl(_))),
+                matches!(
+                    sanitize_boost_css(bad),
+                    Err(CssSanitizeError::ForbiddenUrl(_))
+                ),
                 "expected ForbiddenUrl for `{bad}`, got {:?}",
                 sanitize_boost_css(bad)
             );
         }
         // Unclosed block comment is stripped cleanly instead of leaking tail payload.
-        let cleaned = sanitize_boost_css("body { color: #fff; } /* @import url(https://evil.example/x.css);")
-            .expect("unclosed comment should be stripped");
+        let cleaned =
+            sanitize_boost_css("body { color: #fff; } /* @import url(https://evil.example/x.css);")
+                .expect("unclosed comment should be stripped");
         assert_eq!(cleaned, "body { color: #fff; }");
         assert!(sanitize_boost_css("div { background: url(data:image/png,AA==); }").is_ok());
         assert!(sanitize_boost_css("div { background: url(data:image/png;base64,AA==); }").is_ok());

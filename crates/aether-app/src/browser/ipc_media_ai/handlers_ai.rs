@@ -10,12 +10,12 @@ use super::ai_core::{
     apply_visual_attachment_policy_and_guard, attach_memory_to_messages,
     build_rewrite_messages_with_firewall, check_ai_page_context_allowed_strict,
     check_visual_attachment_policy, clear_ai_attachments, is_external_ai_provider,
-    llm_endpoint_kind, mark_strict_isolation_ipc_id, parse_ai_attachments,
-    parse_ai_messages, parse_ai_request_id, parse_captured_viewport_png,
-    parse_draft_ai_config, reset_session_firewall, resolve_effective_ai_config,
-    take_streaming_ipc_id, take_strict_isolation_ipc_id, try_acquire_ai_request_slot,
-    validate_ai_stream_preflight, validate_ollama_list_models_endpoint,
-    with_session_firewall, AiStreamPreflightRequest, CAPTURE_PRIVACY_CLOUD_ERROR,
+    llm_endpoint_kind, mark_strict_isolation_ipc_id, parse_ai_attachments, parse_ai_messages,
+    parse_ai_request_id, parse_captured_viewport_png, parse_draft_ai_config,
+    reset_session_firewall, resolve_effective_ai_config, take_streaming_ipc_id,
+    take_strict_isolation_ipc_id, try_acquire_ai_request_slot, validate_ai_stream_preflight,
+    validate_ollama_list_models_endpoint, with_session_firewall, AiStreamPreflightRequest,
+    CAPTURE_PRIVACY_CLOUD_ERROR,
 };
 use super::ai_workers::{
     cancel_active_ai_requests, spawn_ai_stream_worker, spawn_ai_sync_worker, AiWorkerContext,
@@ -24,7 +24,9 @@ use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
 use aether_core::models::AiPosture;
-use aether_pilot::{enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext};
+use aether_pilot::{
+    enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext,
+};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -68,7 +70,6 @@ impl BrowserEngine {
                 .find(|w| &w.id == ws_id)
                 .is_some_and(|w| w.is_private)
     }
-
 
     pub(super) fn handle_ai_chat_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
         let obj = msg.args.first().cloned().unwrap_or(json!({}));
@@ -891,4 +892,3 @@ impl BrowserEngine {
         IpcReply::Immediate(msg.id.clone(), true, json!(any_cancelled))
     }
 }
-

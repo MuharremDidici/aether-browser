@@ -291,7 +291,8 @@ pub enum UserEvent {
         kind: String,
     },
     LiveFoldersUpdated {
-        items_by_folder: std::collections::HashMap<String, Vec<aether_core::models::LiveFolderItem>>,
+        items_by_folder:
+            std::collections::HashMap<String, Vec<aether_core::models::LiveFolderItem>>,
         polled_at_by_folder: std::collections::HashMap<String, u64>,
         ipc_id: Option<String>,
     },

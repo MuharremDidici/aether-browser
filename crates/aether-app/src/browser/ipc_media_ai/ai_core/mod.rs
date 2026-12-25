@@ -2,10 +2,7 @@
 
 mod prompts_config;
 
-pub(in crate::browser) use prompts_config::{
-    effective_ai_origin, format_memory_preferences_block, record_saved_ai_key_origin,
-    resolve_effective_ai_config,
-};
+pub(crate) use prompts_config::validate_ollama_list_models_endpoint;
 pub(super) use prompts_config::{
     attach_memory_to_messages, build_ai_messages_with_firewall,
     build_ai_messages_with_multi_tab_firewall, build_rewrite_messages_with_firewall,
@@ -19,10 +16,15 @@ pub(super) use prompts_config::{
     build_ai_messages_with_context, check_ai_page_context_allowed, MAX_MEMORY_BLOCK_CHARS,
     MAX_MEMORY_FACTS,
 };
-pub(crate) use prompts_config::validate_ollama_list_models_endpoint;
+pub(in crate::browser) use prompts_config::{
+    effective_ai_origin, format_memory_preferences_block, record_saved_ai_key_origin,
+    resolve_effective_ai_config,
+};
 
 use crate::translator::{self, AiImageAttachment};
-use aether_pilot::{enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext};
+use aether_pilot::{
+    enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -405,4 +407,3 @@ pub(super) fn parse_ai_messages(obj: &Value) -> Vec<(String, String)> {
         })
         .unwrap_or_default()
 }
-

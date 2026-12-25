@@ -1,11 +1,10 @@
 use super::super::BrowserEngine;
 use super::canvas::{build_work_canvas_from_llm_reply, sanitize_citation_url};
-use super::worker::build_work_messages;
 use super::skills::{is_expedition_skill, render_skill_prompt};
+use super::worker::build_work_messages;
 use super::{
     canvas_to_json, expedition_to_json, parse_work_extract_token, pilot_skills_file_path,
-    WorkOrchestratorState, WorkSourceMeta, WorkTabSlot, MAX_RETAINED_CANVASES,
-    WORK_EXTRACT_PREFIX,
+    WorkOrchestratorState, WorkSourceMeta, WorkTabSlot, MAX_RETAINED_CANVASES, WORK_EXTRACT_PREFIX,
 };
 use crate::webview2_hooks::WorkExtractedLink;
 use aether_pilot::{
@@ -265,7 +264,8 @@ fn recovers_complete_rows_from_truncated_akakce_style_json() {
 
 #[test]
 fn unrecoverable_json_fallback_never_dumps_raw_json_into_cells() {
-    let broken = r#"{"title":"2K Monitör","columns":["A"],"rows":[{"entity":"X","cells":[{"value":"trunc"#;
+    let broken =
+        r#"{"title":"2K Monitör","columns":["A"],"rows":[{"entity":"X","cells":[{"value":"trunc"#;
     let sources = vec![WorkSourceMeta {
         tab_id: "t1".to_string(),
         title: "Akakçe".to_string(),

@@ -1150,9 +1150,17 @@ async fn dos_hardening_broadcast_send_tab_separate_inbox_and_json_delta_cap() {
     .await;
     assert_eq!(bcast.status, 201);
 
-    let meta_json = std::fs::read_to_string(dir.join("namespaces").join(ns).join("meta.json")).unwrap();
-    assert!(!meta_json.contains("sendTabInbox"), "send_tab_inbox must not bloat meta.json");
-    assert!(dir.join("namespaces").join(ns).join("send_tab_inbox.json").is_file());
+    let meta_json =
+        std::fs::read_to_string(dir.join("namespaces").join(ns).join("meta.json")).unwrap();
+    assert!(
+        !meta_json.contains("sendTabInbox"),
+        "send_tab_inbox must not bloat meta.json"
+    );
+    assert!(dir
+        .join("namespaces")
+        .join(ns)
+        .join("send_tab_inbox.json")
+        .is_file());
 
     let dev_a = http_call(
         addr,
@@ -1175,15 +1183,21 @@ async fn dos_hardening_broadcast_send_tab_separate_inbox_and_json_delta_cap() {
 
     // 4. Pairing room cap (2) enforced
     assert_eq!(
-        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
+            .await
+            .status,
         201
     );
     assert_eq!(
-        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
+            .await
+            .status,
         201
     );
     assert_eq!(
-        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
+            .await
+            .status,
         429
     );
 
@@ -1213,7 +1227,14 @@ async fn sec04_sec05_sec34_sec40_pull_cap_quotas_bad_header_missing_seq_and_stri
 
     // Push 3 x 64-byte deltas (192 bytes total)
     for i in 0..3u8 {
-        let r = http_call(addr, "POST", &format!("/v2/ns/{ns}/deltas"), &auth, &[i; 64]).await;
+        let r = http_call(
+            addr,
+            "POST",
+            &format!("/v2/ns/{ns}/deltas"),
+            &auth,
+            &[i; 64],
+        )
+        .await;
         assert_eq!(r.status, 201);
     }
 
@@ -1289,7 +1310,14 @@ async fn sec04_sec05_sec34_sec40_pull_cap_quotas_bad_header_missing_seq_and_stri
     .await;
     assert_eq!(bad_hdr.status, 400);
 
-    let omitted = http_call(addr, "PUT", &format!("/v2/ns/{ns}/checkpoint"), &auth, b"ckpt").await;
+    let omitted = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &auth,
+        b"ckpt",
+    )
+    .await;
     assert_eq!(omitted.status, 200);
     assert_eq!(omitted.json()["compactedThroughSeq"], 0);
     assert_eq!(omitted.json()["prunedDeltas"], 0);
@@ -1301,7 +1329,10 @@ async fn sec04_sec05_sec34_sec40_pull_cap_quotas_bad_header_missing_seq_and_stri
         .unwrap();
     let mut buf_lf = String::new();
     BufReader::new(s_lf).read_line(&mut buf_lf).await.unwrap();
-    assert!(buf_lf.contains("400"), "bare LF must be rejected, got {buf_lf}");
+    assert!(
+        buf_lf.contains("400"),
+        "bare LF must be rejected, got {buf_lf}"
+    );
 
     let mut s_sp = TcpStream::connect(addr).await.unwrap();
     s_sp.write_all(b"GET  /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -1309,14 +1340,20 @@ async fn sec04_sec05_sec34_sec40_pull_cap_quotas_bad_header_missing_seq_and_stri
         .unwrap();
     let mut buf_sp = String::new();
     BufReader::new(s_sp).read_line(&mut buf_sp).await.unwrap();
-    assert!(buf_sp.contains("400"), "double SP must be rejected, got {buf_sp}");
+    assert!(
+        buf_sp.contains("400"),
+        "double SP must be rejected, got {buf_sp}"
+    );
 
     // SEC-34: per-IP connection cap (2) returns graceful HTTP 503
     let c1 = TcpStream::connect(addr).await.unwrap();
     let c2 = TcpStream::connect(addr).await.unwrap();
     let mut c3 = TcpStream::connect(addr).await.unwrap();
     let mut buf_503 = String::new();
-    BufReader::new(&mut c3).read_line(&mut buf_503).await.unwrap();
+    BufReader::new(&mut c3)
+        .read_line(&mut buf_503)
+        .await
+        .unwrap();
     assert!(
         buf_503.contains("503"),
         "expected 503 on per-IP saturation, got {buf_503}"

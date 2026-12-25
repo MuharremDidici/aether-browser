@@ -23,7 +23,7 @@ use crate::webview2_hooks::{
 };
 use aether_core::hibernation::HibernationEngine;
 use aether_core::models::{
-    DownloadItem, ExtensionsManifest, ProfilesManifest, SavedTab, TabFolder, LiveFolderItem,
+    DownloadItem, ExtensionsManifest, LiveFolderItem, ProfilesManifest, SavedTab, TabFolder,
 };
 use aether_core::pwa::InstalledWebApp;
 use aether_core::storage::StorageManager;

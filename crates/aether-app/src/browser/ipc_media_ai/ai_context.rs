@@ -9,11 +9,11 @@ use super::ai_collectors::{
 use super::ai_core::{
     ai_error_payload, apply_visual_attachment_policy_and_guard, build_ai_messages_with_firewall,
     build_ai_messages_with_multi_tab_firewall, check_visual_attachment_policy,
-    clear_ai_attachments, format_memory_preferences_block, is_http_or_https_url,
-    llm_endpoint_kind, mark_streaming_ipc_id, resolve_effective_ai_config, store_ai_attachments,
-    take_ai_attachments, take_streaming_ipc_id, take_strict_isolation_ipc_id,
-    try_acquire_ai_request_slot, with_session_firewall, TabContextInput,
-    MAX_CONTEXT_TABS, MULTI_TAB_CONTEXT_CHAR_LIMIT, SINGLE_TAB_CONTEXT_CHAR_LIMIT,
+    clear_ai_attachments, format_memory_preferences_block, is_http_or_https_url, llm_endpoint_kind,
+    mark_streaming_ipc_id, resolve_effective_ai_config, store_ai_attachments, take_ai_attachments,
+    take_streaming_ipc_id, take_strict_isolation_ipc_id, try_acquire_ai_request_slot,
+    with_session_firewall, TabContextInput, MAX_CONTEXT_TABS, MULTI_TAB_CONTEXT_CHAR_LIMIT,
+    SINGLE_TAB_CONTEXT_CHAR_LIMIT,
 };
 use super::ai_workers::{
     spawn_ai_stream_worker, spawn_ai_sync_worker, AiPageContextRequest, AiWorkerContext,
@@ -739,5 +739,4 @@ impl BrowserEngine {
         }
         Ok((tab_id, String::new(), String::new(), false, false))
     }
-
 }

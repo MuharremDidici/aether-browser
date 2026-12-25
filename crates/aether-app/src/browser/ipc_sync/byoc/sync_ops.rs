@@ -443,9 +443,12 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
         // Periodically compact BYOC checkpoint every 20 deltas.
         if rep.delta_pushed.is_some()
             && replica.local_seq > 0
-            && replica.local_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
+            && replica
+                .local_seq
+                .is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
         {
-            let _ = compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+            let _ =
+                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
         }
         (normalized_url, rep)
     } else {
@@ -492,9 +495,12 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
         // Periodically compact BYOC checkpoint every 20 deltas.
         if rep.delta_pushed.is_some()
             && replica.local_seq > 0
-            && replica.local_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
+            && replica
+                .local_seq
+                .is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
         {
-            let _ = compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+            let _ =
+                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
         }
         (canonical_folder, rep)
     };
@@ -783,7 +789,8 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
 
         // Periodically compact checkpoint passing ONLY highest locally merged contiguous_seq (never head_seq).
         if contiguous_seq > 0
-            && (current_etag.is_none() || contiguous_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL))
+            && (current_etag.is_none()
+                || contiguous_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL))
         {
             let ckpt_bytes = seal_checkpoint_v2(&replica.to_checkpoint(), &subkeys.enc_key)
                 .map_err(|e| sync_err(state.to_status(false), e))?;

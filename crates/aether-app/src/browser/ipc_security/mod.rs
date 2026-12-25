@@ -33,9 +33,7 @@ impl BrowserEngine {
             "shield:remove-custom-filter-url" => {
                 Some(self.handle_shield_remove_custom_url_deferred(msg))
             }
-            "privacy:clear-browsing-data" => {
-                Some(self.handle_clear_browsing_data_deferred(msg))
-            }
+            "privacy:clear-browsing-data" => Some(self.handle_clear_browsing_data_deferred(msg)),
             _ => None,
         }
     }

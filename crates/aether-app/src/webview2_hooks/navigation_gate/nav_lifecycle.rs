@@ -575,9 +575,14 @@ pub(super) unsafe fn attach_navigation_completed_handler(
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             if !is_success.as_bool() {
                 let _ = args.WebErrorStatus(&mut status);
-                if ctx.local_proxy_auth_retry.lock().ok().is_some_and(|mut st| {
-                    st.should_suppress_nav_failure_for_nav(status.0, completed_nav_id)
-                }) {
+                if ctx
+                    .local_proxy_auth_retry
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut st| {
+                        st.should_suppress_nav_failure_for_nav(status.0, completed_nav_id)
+                    })
+                {
                     // Edge WebView2 can emit VALID_PROXY_AUTHENTICATION_REQUIRED (18) right after
                     // BasicAuthenticationRequested answers a 407 challenge, before its automatic
                     // authenticated retry finishes; keep pending state alive briefly with a bounded

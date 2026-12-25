@@ -94,8 +94,11 @@ fn spawn_pairing_watcher(
                 {
                     break;
                 }
-                match complete_pairing_initiator_core(&data_dir, Some(&room_id), proxy_url.as_deref())
-                {
+                match complete_pairing_initiator_core(
+                    &data_dir,
+                    Some(&room_id),
+                    proxy_url.as_deref(),
+                ) {
                     Ok(true) => break,
                     Ok(false) => {
                         let cur = load_sync_tier_config(&data_dir);
@@ -149,7 +152,9 @@ pub(crate) fn create_pairing_core(
             state.kdf.as_ref(),
             state.namespace_id.as_deref(),
         ) {
-            (Some(enc), Some(kdf), Some(ns)) => Some((enc.to_string(), kdf.clone(), ns.to_string())),
+            (Some(enc), Some(kdf), Some(ns)) => {
+                Some((enc.to_string(), kdf.clone(), ns.to_string()))
+            }
             _ => None,
         };
         (relay, loopback, existing_meta, state.has_key_configured())
@@ -588,9 +593,8 @@ fn join_pairing_core_inner(
     // an explicit per-vault saltB64 or explicit legacyDeterministic=true import opt-in.
     let is_rec = looks_like_recovery_secret(raw_secret);
     let normalized = normalize_sync_secret(raw_secret, is_rec)?;
-    let (kdf, salt_vec) = if let Some(s_b64) = salt_b64_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let (kdf, salt_vec) = if let Some(s_b64) =
+        salt_b64_override.map(str::trim).filter(|s| !s.is_empty())
     {
         let salt = B64
             .decode(s_b64)
@@ -710,8 +714,8 @@ impl BrowserEngine {
                 }
                 Err(err) => {
                     watcher_room = None;
-                    let status =
-                        load_sync_state(&data_dir).to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                    let status = load_sync_state(&data_dir)
+                        .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
                     json!({
                         "ok": false,
                         "error": err,
@@ -815,8 +819,8 @@ impl BrowserEngine {
                     val
                 }
                 Err(err) => {
-                    let status =
-                        load_sync_state(&data_dir).to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                    let status = load_sync_state(&data_dir)
+                        .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
                     let mut err_val = json!(error_operation_result(status.clone(), err));
                     if let Some(obj) = err_val.as_object_mut() {
                         obj.insert(

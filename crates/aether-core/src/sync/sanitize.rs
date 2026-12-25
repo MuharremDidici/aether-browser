@@ -257,9 +257,7 @@ pub(super) fn sanitize_settings_value_for_key(
                 .filter_map(|item| {
                     let obj = item.as_object()?;
                     let search_url = obj.get("searchUrl")?.as_str()?.trim();
-                    let probe = search_url
-                        .replace("{searchTerms}", "q")
-                        .replace("%s", "q");
+                    let probe = search_url.replace("{searchTerms}", "q").replace("%s", "q");
                     if !is_safe_synced_url(&probe, false) {
                         return None;
                     }
@@ -350,7 +348,13 @@ pub(super) fn sanitize_settings_value_for_key(
                 let norm = provider.trim().to_ascii_lowercase();
                 if !matches!(
                     norm.as_str(),
-                    "cloudflare" | "quad9" | "google" | "mullvad" | "adguard" | "nextdns" | "custom"
+                    "cloudflare"
+                        | "quad9"
+                        | "google"
+                        | "mullvad"
+                        | "adguard"
+                        | "nextdns"
+                        | "custom"
                 ) {
                     obj.remove("dohProvider");
                 }

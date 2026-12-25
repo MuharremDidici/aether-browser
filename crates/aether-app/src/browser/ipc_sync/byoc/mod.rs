@@ -18,9 +18,7 @@ use tao::window::WindowId;
 
 #[cfg(test)]
 pub(crate) use sync_ops::{run_byoc_folder_sync_core, run_byoc_sync_core, run_relay_v2_sync_core};
-pub(crate) use sync_ops::{
-    run_byoc_sync_core_with_ctx, run_relay_v2_sync_core_with_ctx,
-};
+pub(crate) use sync_ops::{run_byoc_sync_core_with_ctx, run_relay_v2_sync_core_with_ctx};
 
 const SYNC_BYOC_MAGIC_PREFIX: &str = "AETHERSYNCBYOC1:";
 const SYNC_BYOC_DPAPI_ENTROPY: &[u8] = b"aether-sync:byoc-replica-v2";

@@ -508,9 +508,8 @@ fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_graceful
     assert_eq!(parsed.warnings[1].index, 5);
 
     // SEC-13: missing PT binary must fail cleanly instead of passing unqualified "obfs4proxy".
-    let missing_err =
-        aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
-            .expect_err("build_tor_client_config must reject missing obfs4proxy binary");
+    let missing_err = aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
+        .expect_err("build_tor_client_config must reject missing obfs4proxy binary");
     assert!(
         missing_err.contains("not found"),
         "unexpected missing PT error: {missing_err}"

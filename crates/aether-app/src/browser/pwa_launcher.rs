@@ -433,7 +433,16 @@ pub fn remove_pwa_shortcut(app: &InstalledWebApp) -> Result<(), String> {
         .map(PathBuf::from)
         .filter(|p| p.parent() == Some(expected_dir.as_path()))
         .unwrap_or_else(|| {
-            resolve_pwa_shortcut_path(app).unwrap_or_else(|_| expected_dir.join(pwa_shortcut_filename(app, if cfg!(target_os = "windows") { "lnk" } else { "desktop" })))
+            resolve_pwa_shortcut_path(app).unwrap_or_else(|_| {
+                expected_dir.join(pwa_shortcut_filename(
+                    app,
+                    if cfg!(target_os = "windows") {
+                        "lnk"
+                    } else {
+                        "desktop"
+                    },
+                ))
+            })
         });
     remove_pwa_shortcut_at(&expected_dir, &shortcut_path)
 }

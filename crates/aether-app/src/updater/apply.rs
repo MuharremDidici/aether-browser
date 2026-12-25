@@ -6,20 +6,20 @@ use super::authenticode::verify_authenticode_handle_matching_signer;
 #[cfg(any(target_os = "windows", test))]
 use super::authenticode::verify_authenticode_signature;
 #[cfg(any(target_os = "windows", test))]
+use super::should_require_authenticode;
+#[cfg(any(target_os = "windows", test))]
 use super::{
     active_release_signing_public_key, has_configured_release_signing_key,
-    is_release_signing_required, read_bounded_file, verify_signed_sums_sidecar,
-    MAX_SHA_FILE_BYTES, MAX_SIG_FILE_BYTES,
+    is_release_signing_required, read_bounded_file, verify_signed_sums_sidecar, MAX_SHA_FILE_BYTES,
+    MAX_SIG_FILE_BYTES,
 };
-#[cfg(target_os = "windows")]
-use super::{format_win32_cmdline_arg, is_current_exe_authenticode_signed};
 use super::{
     build_apply_update_cli_args, compute_binary_sha256_hex, parse_semver, sanitize_update_version,
     sums_sidecar_paths, updates_dir, verify_open_staged_binary, verify_staged_binary,
     ApplyUpdateArgs,
 };
-#[cfg(any(target_os = "windows", test))]
-use super::should_require_authenticode;
+#[cfg(target_os = "windows")]
+use super::{format_win32_cmdline_arg, is_current_exe_authenticode_signed};
 use aether_core::storage::StorageManager;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom};
@@ -64,9 +64,7 @@ pub fn validate_staged_path_in_dir(
 #[cfg(target_os = "windows")]
 fn program_files_known_folder_path() -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{
-        SHGetKnownFolderPath, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT,
-    };
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
     // SAFETY: `SHGetKnownFolderPath` returns a COM-allocated UTF-16 `PWSTR` freed with `CoTaskMemFree`.
     unsafe {
@@ -523,7 +521,10 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn resolve_apply_update_data_dir(elevated: bool, arg_data_dir: Option<&Path>) -> PathBuf {
+pub(crate) fn resolve_apply_update_data_dir(
+    elevated: bool,
+    arg_data_dir: Option<&Path>,
+) -> PathBuf {
     // Ignore untrusted --data-dir when running elevated so an unprivileged caller cannot
     // redirect updates_root to an attacker-controlled directory.
     if elevated {
@@ -707,8 +708,8 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
         // NEVER instantiate StorageManager or read user-writable settings.json when elevated!
         let strict_sig = true;
         let mut authenticode_verified = false;
-        let has_pinned_thumbprint = option_env!("AETHER_RELEASE_CERT_THUMBPRINT")
-            .is_some_and(|v| !v.trim().is_empty());
+        let has_pinned_thumbprint =
+            option_env!("AETHER_RELEASE_CERT_THUMBPRINT").is_some_and(|v| !v.trim().is_empty());
         if has_pinned_thumbprint
             || should_require_authenticode(strict_sig, is_current_exe_authenticode_signed())
         {

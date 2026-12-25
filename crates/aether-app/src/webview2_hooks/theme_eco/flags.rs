@@ -337,7 +337,10 @@ mod sec04_tests {
             "proxy-server"
         );
         assert_eq!(browser_arg_key("--\"no-sandbox\""), "no-sandbox");
-        assert_eq!(browser_arg_key("\"--\"\"js-flags\"=--expose-gc"), "js-flags");
+        assert_eq!(
+            browser_arg_key("\"--\"\"js-flags\"=--expose-gc"),
+            "js-flags"
+        );
     }
 
     #[test]

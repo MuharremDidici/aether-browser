@@ -93,8 +93,11 @@ mod tests {
         );
         let x11_handle = NativeWindowHandle::X11Window(0x42);
         assert_eq!(
-            x11.plan_backdrop(BackdropMaterial::WaylandExtBackground, AppearanceMode::Light)
-                .unwrap(),
+            x11.plan_backdrop(
+                BackdropMaterial::WaylandExtBackground,
+                AppearanceMode::Light
+            )
+            .unwrap(),
             LinuxBackdropPlan::TonalFallback {
                 appearance: AppearanceMode::Light,
             }
@@ -117,7 +120,8 @@ mod tests {
     fn posix_permission_planner_and_secret_service_adapter_contract() {
         let dir = std::env::temp_dir().join(format!("aether-linux-store-{}", uuid::Uuid::new_v4()));
         let backend = Arc::new(InMemorySecretServiceBackend::new());
-        let store = LinuxSecureStore::new(Arc::clone(&backend) as Arc<dyn SecretServiceBackend>, &dir);
+        let store =
+            LinuxSecureStore::new(Arc::clone(&backend) as Arc<dyn SecretServiceBackend>, &dir);
         assert_eq!(store.backend_name(), "in-memory-oo7-secret-service");
 
         let [dir_plan, file_plan] = store.plan_entry_permissions("aether-vault", "main");
@@ -260,10 +264,14 @@ full avg10=6.75 avg60=3.10 avg300=1.25 total=2222222
         let huge_args = gov
             .planned_systemd_scope_args(9999, vec!["aether-renderer".into()])
             .unwrap();
-        assert!(huge_args.iter().any(|a| a == &format!("MemoryHigh={}M", u64::MAX / 2)));
         assert!(huge_args
             .iter()
-            .any(|a| a == &format!("MemoryMax={}M", (u64::MAX / 2).saturating_add((u64::MAX / 2) / 4))));
+            .any(|a| a == &format!("MemoryHigh={}M", u64::MAX / 2)));
+        assert!(huge_args.iter().any(|a| a
+            == &format!(
+                "MemoryMax={}M",
+                (u64::MAX / 2).saturating_add((u64::MAX / 2) / 4)
+            )));
     }
 
     #[test]

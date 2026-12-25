@@ -602,7 +602,10 @@ fn untrusted_custom_lists_strip_badfilter_and_cosmetic_exceptions() {
     )
     .unwrap();
     assert!(
-        compiled.content_engine.check_network_request(&req).should_block(),
+        compiled
+            .content_engine
+            .check_network_request(&req)
+            .should_block(),
         "untrusted $badfilter / @@ must not disable bundled EasyList rules"
     );
     let custom_req = adblock::request::Request::new(

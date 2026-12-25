@@ -274,21 +274,15 @@ fn workspace_isolation_keeps_distinct_tokens_and_handles_full_url_first_party() 
         None,
         Some("ws-research"),
     );
-    let tok_global = engine.isolation_token_for_request_in_workspace(
-        "https://example.com",
-        None,
-        None,
-    );
+    let tok_global =
+        engine.isolation_token_for_request_in_workspace("https://example.com", None, None);
     assert_ne!(tok_work, tok_research);
     assert_ne!(tok_work, tok_global);
     assert_ne!(tok_research, tok_global);
 
     // Same workspace + same registrable site shares the same circuit token (case-insensitive)
-    let tok_work_sub = engine.isolation_token_for_request_in_workspace(
-        "api.example.com",
-        None,
-        Some("WS-WORK"),
-    );
+    let tok_work_sub =
+        engine.isolation_token_for_request_in_workspace("api.example.com", None, Some("WS-WORK"));
     assert_eq!(tok_work, tok_work_sub);
 
     // (b) Full URL X-Aether-First-Party stays isolated per workspace instead of failing Url::parse
@@ -427,9 +421,7 @@ fn pt_binary_resolver_enforces_containment_and_rejects_missing_traversal_and_sym
     );
     let expected_exe_sha = super::bridges::sha256_file_hex(&valid_exe_bin).unwrap();
     assert!(super::bridges::verify_pt_binary_file(&valid_exe_bin, Some(&expected_exe_sha)).is_ok());
-    assert!(
-        super::bridges::verify_pt_binary_file(&valid_exe_bin, Some(&"0".repeat(64))).is_err()
-    );
+    assert!(super::bridges::verify_pt_binary_file(&valid_exe_bin, Some(&"0".repeat(64))).is_err());
     assert!(super::bridges::resolve_pt_binary_path_with_verifier(
         &data_dir,
         Some(&exe_dir),

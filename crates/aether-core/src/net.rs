@@ -800,7 +800,10 @@ mod tests {
             Some("myblog.blogspot.co.uk".to_string())
         );
         assert_eq!(registrable_domain("s3.eu-central-1.amazonaws.com."), None);
-        assert_eq!(registrable_domain("localhost."), Some("localhost".to_string()));
+        assert_eq!(
+            registrable_domain("localhost."),
+            Some("localhost".to_string())
+        );
 
         assert!(is_http_or_https_url("http://example.com"));
         assert!(is_http_or_https_url("  HTTPS://example.com/path "));

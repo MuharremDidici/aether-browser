@@ -543,9 +543,9 @@ mod imp {
     }
 }
 
+pub use imp::capture_tab_preview_png;
 #[cfg(target_os = "windows")]
 pub(in crate::webview2_hooks) use imp::read_bounded_istream_bytes;
-pub use imp::capture_tab_preview_png;
 
 #[cfg(test)]
 mod tests {

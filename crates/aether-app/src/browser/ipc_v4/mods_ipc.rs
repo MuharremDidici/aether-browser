@@ -72,7 +72,8 @@ impl BrowserEngine {
                 "Aether Mod exceeds maximum token count ({MAX_MOD_TOKENS})"
             ));
         }
-        let mut sanitized_tokens = std::collections::HashMap::with_capacity(mod_manifest.tokens.len());
+        let mut sanitized_tokens =
+            std::collections::HashMap::with_capacity(mod_manifest.tokens.len());
         for (raw_key, raw_val) in mod_manifest.tokens {
             let key = raw_key.trim().to_string();
             let val = raw_val.trim().to_string();
@@ -105,7 +106,9 @@ impl BrowserEngine {
                 .map(str::trim)
                 .and_then(|s| s.strip_prefix(':'))
                 .map(|s| s.trim().to_string())
-                .ok_or_else(|| format!("Aether Mod token '{key}' failed sanitizer normalization"))?;
+                .ok_or_else(|| {
+                    format!("Aether Mod token '{key}' failed sanitizer normalization")
+                })?;
             if sanitized_val.is_empty() && !val.is_empty() {
                 return Err(format!(
                     "Aether Mod token '{key}' stripped to empty by CSS sanitizer"
@@ -115,7 +118,9 @@ impl BrowserEngine {
                 || sanitized_val.chars().any(char::is_control)
                 || sanitized_val.contains([';', '{', '}', '<', '>'])
             {
-                return Err(format!("Invalid sanitized Aether Mod token value for '{key}'"));
+                return Err(format!(
+                    "Invalid sanitized Aether Mod token value for '{key}'"
+                ));
             }
             sanitized_tokens.insert(key, sanitized_val);
         }

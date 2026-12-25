@@ -29,7 +29,11 @@ pub fn is_process_alive(pid: u32) -> bool {
 
         #[link(name = "kernel32")]
         extern "system" {
-            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+            fn OpenProcess(
+                desired_access: u32,
+                inherit_handle: i32,
+                process_id: u32,
+            ) -> *mut c_void;
             fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
             fn CloseHandle(object: *mut c_void) -> i32;
         }
@@ -309,7 +313,8 @@ fn send_line_over_local_ipc(pipe_path: &str, req_line: &str) -> Result<String, C
             while !join_handle.is_finished() {
                 // SAFETY: `pipe` stays alive via `Arc` on this thread until `join_handle.join()` completes.
                 unsafe {
-                    let _ = CancelIoEx(pipe.as_raw_handle().cast::<c_void>(), core::ptr::null_mut());
+                    let _ =
+                        CancelIoEx(pipe.as_raw_handle().cast::<c_void>(), core::ptr::null_mut());
                 }
                 if rx.recv_timeout(Duration::from_millis(25)).is_ok() {
                     break;

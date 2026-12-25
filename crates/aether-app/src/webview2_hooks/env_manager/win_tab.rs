@@ -224,7 +224,9 @@ unsafe fn prepare_custom_request(
         let cap = exact_stat_len.unwrap_or(16 * 1024 * 1024);
         if let Ok(hg) = GetHGlobalFromStream(&stream) {
             let alloc_len = GlobalSize(hg);
-            let len = exact_stat_len.map_or(alloc_len, |n| n.min(alloc_len)).min(cap);
+            let len = exact_stat_len
+                .map_or(alloc_len, |n| n.min(alloc_len))
+                .min(cap);
             let ptr = GlobalLock(hg) as *const u8;
             if !ptr.is_null() {
                 if len > 0 {

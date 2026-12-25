@@ -279,7 +279,9 @@ mod tests {
 
         // Caps session snapshots
         for i in 0..(MAX_SESSION_SNAPSHOTS + 10) {
-            store.save_session_snapshot(format!("Snap {i}"), vec![]).unwrap();
+            store
+                .save_session_snapshot(format!("Snap {i}"), vec![])
+                .unwrap();
         }
         assert_eq!(store.list_session_snapshots().len(), MAX_SESSION_SNAPSHOTS);
 

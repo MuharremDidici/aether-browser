@@ -666,12 +666,11 @@ impl BrowserEngine {
                     .unwrap_or(false),
             )
         };
-        let found = self
-            .runtime
-            .shared_downloads
-            .lock()
-            .ok()
-            .and_then(|dls| dls.iter().find(|d| d.id == id).map(|d| (d.is_dangerous, d.save_path.clone())));
+        let found = self.runtime.shared_downloads.lock().ok().and_then(|dls| {
+            dls.iter()
+                .find(|d| d.id == id)
+                .map(|d| (d.is_dangerous, d.save_path.clone()))
+        });
         if let Some((is_dangerous, save_path)) = found {
             if is_dangerous && !confirm_dangerous {
                 return Err(

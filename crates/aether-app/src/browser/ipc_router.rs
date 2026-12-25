@@ -286,7 +286,6 @@ impl BrowserEngine {
     }
 
     fn dispatch_ipc_message(&mut self, msg: &IpcMessage, window: &Window) -> Option<IpcReply> {
-
         if let Some((domain, _)) = msg.channel.split_once(':') {
             let deferred = match domain {
                 "tab" | "screenshot" => self
@@ -336,9 +335,7 @@ impl BrowserEngine {
             "workspace" => self.handle_ipc_workspaces(channel, args, window),
             "tab" => match action {
                 "set-group" => self.handle_ipc_tab_groups(channel, args),
-                "move-to-workspace" => {
-                    self.handle_ipc_workspaces(channel, args, window)
-                }
+                "move-to-workspace" => self.handle_ipc_workspaces(channel, args, window),
                 "apply-boost" | "copy-clean-url" => self.handle_ipc_data(channel, args, window),
                 "translate" | "translate-restore" => {
                     self.handle_ipc_media_ai(channel, args, window)

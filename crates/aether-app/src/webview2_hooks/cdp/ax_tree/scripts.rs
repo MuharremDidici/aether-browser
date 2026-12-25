@@ -1,8 +1,8 @@
 //! JavaScript extract, verify, click, and type scripts for AX handle actions.
 
+use super::ax_store_key_json_for;
 #[cfg(test)]
 use super::fresh_ephemeral_ax_nonce;
-use super::ax_store_key_json_for;
 use aether_pilot::perception::NodeBinding;
 
 const ACCESSIBLE_NAME_JS: &str = r#"function accessibleName(el) {
@@ -636,4 +636,3 @@ pub fn build_type_handle_script_with_key(
         accessible_name_js = ACCESSIBLE_NAME_JS
     )
 }
-

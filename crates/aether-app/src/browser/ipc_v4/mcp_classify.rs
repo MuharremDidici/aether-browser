@@ -78,7 +78,8 @@ impl BoundedAxSnapshotCache {
 
     fn insert(&mut self, tab_id: &str, tree: SanitizedAxTree) {
         if self.map.contains_key(tab_id) {
-            self.map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+            self.map
+                .insert(tab_id.to_string(), CachedAxSnapshot { tree });
             self.touch(tab_id);
             return;
         }
@@ -89,7 +90,8 @@ impl BoundedAxSnapshotCache {
             self.map.remove(&oldest);
             crate::webview2_hooks::cdp::ax_tree::clear_tab_ax_nonce(&oldest);
         }
-        self.map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+        self.map
+            .insert(tab_id.to_string(), CachedAxSnapshot { tree });
         self.lru_order.push_back(tab_id.to_string());
     }
 
@@ -707,9 +709,7 @@ impl BrowserEngine {
         let Some(tree) = get_cached_ax_snapshot(&tab.id) else {
             let _ = responder.send(Err((
                 ERR_NOT_FOUND,
-                format!(
-                    "Unknown AX snapshot for tab '{tab_id}'; call aether_read_ax_tree first"
-                ),
+                format!("Unknown AX snapshot for tab '{tab_id}'; call aether_read_ax_tree first"),
                 None,
             )));
             return;
@@ -765,11 +765,7 @@ impl BrowserEngine {
             Some(input_text) => (
                 "type",
                 crate::webview2_hooks::cdp::ax_tree::build_type_handle_script_with_key(
-                    &binding,
-                    &hash_hex,
-                    &tree_path,
-                    input_text,
-                    &store_key,
+                    &binding, &hash_hex, &tree_path, input_text, &store_key,
                 ),
             ),
         };

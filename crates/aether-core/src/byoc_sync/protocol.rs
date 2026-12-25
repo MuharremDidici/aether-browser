@@ -233,8 +233,9 @@ fn sanitize_checkpoint_v2(ckpt: &mut SyncCheckpointV2) {
         node.favicon = sanitize_synced_favicon(&node.favicon);
         true
     });
-    ckpt.send_tab_inbox
-        .retain(|id, st| !id.trim().is_empty() && !st.id.trim().is_empty() && is_safe_synced_url(&st.url, true));
+    ckpt.send_tab_inbox.retain(|id, st| {
+        !id.trim().is_empty() && !st.id.trim().is_empty() && is_safe_synced_url(&st.url, true)
+    });
 
     // Collect custom private workspace IDs BEFORE sanitize_snapshot_on_import strips them.
     let private_ws_ids = ckpt

@@ -589,7 +589,18 @@ mod tests {
     fn think_filter_handles_turkish_cjk_and_emoji_without_panicking() {
         let mut filter = StreamingThinkFilter::new();
         let mut visible = String::new();
-        for chunk in ["<", "İ", "ğüşöç", "<t", "日本語", "<th", "🚀", "<think>gizliüşö", "</think>", "Merhaba 🚀 日本語"] {
+        for chunk in [
+            "<",
+            "İ",
+            "ğüşöç",
+            "<t",
+            "日本語",
+            "<th",
+            "🚀",
+            "<think>gizliüşö",
+            "</think>",
+            "Merhaba 🚀 日本語",
+        ] {
             visible.push_str(&filter.push(chunk));
         }
         let (trailing, cleaned) = filter.finish().expect("finish should succeed");

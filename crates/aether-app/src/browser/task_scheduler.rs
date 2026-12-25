@@ -546,10 +546,7 @@ impl BrowserEngine {
             if self.pilot_is_dormant() {
                 break;
             }
-            let goal = format!(
-                "Scheduled run for task '{}' ({})",
-                task.name, skill.name
-            );
+            let goal = format!("Scheduled run for task '{}' ({})", task.name, skill.name);
             let run_res = self.handle_pilot_skills_run(
                 &[json!({
                     "id": skill.id,

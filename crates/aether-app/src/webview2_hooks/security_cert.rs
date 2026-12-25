@@ -186,8 +186,7 @@ pub(crate) fn should_clear_cached_cert_actions(
     global_clear_epoch: u64,
     now: Instant,
 ) -> bool {
-    local_clear_epoch != global_clear_epoch
-        || earliest_allowed_expiry.is_some_and(|exp| now >= exp)
+    local_clear_epoch != global_clear_epoch || earliest_allowed_expiry.is_some_and(|exp| now >= exp)
 }
 
 pub(crate) fn temp_cert_bypass_expiry_scoped_at(
@@ -972,7 +971,8 @@ mod tests {
             t0 + TEMP_CERT_BYPASS_TTL
         ));
         // Pruning past TTL must advance clear_epoch so WebViews without stored expiry also clear.
-        let post_ttl_epoch = prune_expired_and_epoch_at(t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
+        let post_ttl_epoch =
+            prune_expired_and_epoch_at(t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1));
         assert_ne!(post_ttl_epoch, base_epoch);
         assert!(should_clear_cached_cert_actions(
             None,
@@ -1018,10 +1018,9 @@ mod tests {
         assert!(sweep_expired_cert_bypass_epoch_at(t0 + Duration::from_secs(10)).is_none());
 
         // Live expiry bumps sweep epoch exactly once.
-        let swept_epoch = sweep_expired_cert_bypass_epoch_at(
-            t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1),
-        )
-        .expect("live sweep must report bumped epoch when entry expires");
+        let swept_epoch =
+            sweep_expired_cert_bypass_epoch_at(t0 + TEMP_CERT_BYPASS_TTL + Duration::from_secs(1))
+                .expect("live sweep must report bumped epoch when entry expires");
         assert!(swept_epoch > 0);
         assert!(should_clear_on_attach(swept_epoch));
         assert!(sweep_expired_cert_bypass_epoch_at(
@@ -1056,8 +1055,12 @@ mod tests {
         assert!(should_clear_on_attach(attach_epoch));
 
         // Public sweep helper returns true once when an epoch change is pending and false after.
-        assert!(sweep_expired_cert_bypasses::<crate::webview2_hooks::AetherWebView>(&[]));
-        assert!(!sweep_expired_cert_bypasses::<crate::webview2_hooks::AetherWebView>(&[]));
+        assert!(sweep_expired_cert_bypasses::<
+            crate::webview2_hooks::AetherWebView,
+        >(&[]));
+        assert!(!sweep_expired_cert_bypasses::<
+            crate::webview2_hooks::AetherWebView,
+        >(&[]));
 
         clear_all_temp_cert_bypasses();
     }

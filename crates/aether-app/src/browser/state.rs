@@ -9,8 +9,8 @@ use super::telemetry_worker::TelemetryJob;
 use super::{PendingAiJob, PendingPasswordPrompt, TabNavStack, WebViewVisualState};
 use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore};
 use aether_core::models::{
-    AppUpdateState, CertificateSummary, ClosedTabEntry, EcoMode, SavedTab,
-    SplitViewState, SystemMetrics, TabGroup, WindowState, Workspace, APP_VERSION,
+    AppUpdateState, CertificateSummary, ClosedTabEntry, EcoMode, SavedTab, SplitViewState,
+    SystemMetrics, TabGroup, WindowState, Workspace, APP_VERSION,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

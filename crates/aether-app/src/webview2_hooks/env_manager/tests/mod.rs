@@ -68,7 +68,7 @@ mod live_harness {
     use std::sync::Arc;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-    use windows::core::{PCWSTR, w};
+    use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -244,7 +244,9 @@ fn live_shared_tab_env_persists_cookies_across_restart_and_tunnel_switch() {
         AetherWebView, SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
         DEFAULT_ENV_SHUTDOWN_TIMEOUT,
     };
-    use live_harness::{pump_until, EnvShutdownGuard, ServerJoinGuard, TempDirGuard, TestHostWindow};
+    use live_harness::{
+        pump_until, EnvShutdownGuard, ServerJoinGuard, TempDirGuard, TestHostWindow,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;

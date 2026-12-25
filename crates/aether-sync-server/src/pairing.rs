@@ -14,7 +14,9 @@ use uuid::Uuid;
 use aether_core::sync::random_sync_root_key;
 
 use crate::http_proto::{json_error, json_resp, HttpResponse, ParsedRequest};
-use crate::storage::{ct_eq_bytes, hex_encode, write_json_atomic, PairingMessage, PairingRoomRecord};
+use crate::storage::{
+    ct_eq_bytes, hex_encode, write_json_atomic, PairingMessage, PairingRoomRecord,
+};
 use crate::{PairRoomLookup, SyncServerState};
 
 const MAX_PAIR_ROOM_MESSAGES: usize = 16;
@@ -93,20 +95,21 @@ pub(super) async fn handle_pair_create(
     let st = Arc::clone(state);
     let max_active = state.config.max_active_pair_rooms;
     let max_attempts = state.config.pair_max_attempts;
-    let expired_ids = match state.try_reserve_pair_room(room_id.clone(), expires_at_ms, max_active, now) {
-        Ok(ids) => ids,
-        Err(()) => {
-            let mut resp = json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "pairing room capacity reached",
-            );
-            resp.headers.push((
-                "Retry-After".to_string(),
-                st.config.pair_create_rate_window_secs.to_string(),
-            ));
-            return resp;
-        }
-    };
+    let expired_ids =
+        match state.try_reserve_pair_room(room_id.clone(), expires_at_ms, max_active, now) {
+            Ok(ids) => ids,
+            Err(()) => {
+                let mut resp = json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "pairing room capacity reached",
+                );
+                resp.headers.push((
+                    "Retry-After".to_string(),
+                    st.config.pair_create_rate_window_secs.to_string(),
+                ));
+                return resp;
+            }
+        };
     let room_id_bg = room_id.clone();
 
     let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
@@ -136,7 +139,10 @@ pub(super) async fn handle_pair_create(
             }),
         ),
         Ok(Err(resp)) => resp,
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing storage task failed",
+        ),
     }
 }
 
@@ -327,7 +333,10 @@ pub(super) async fn handle_pair_post_msg(
             }),
         ),
         Ok(Err(resp)) => resp,
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing storage task failed",
+        ),
     }
 }
 
@@ -372,8 +381,8 @@ pub(super) async fn handle_pair_get_msg(
     let guard = room_lock.lock_owned().await;
     let room_id_bg = room_id.to_string();
 
-    let disk_res =
-        tokio::task::spawn_blocking(move || -> Result<(u64, Vec<PairingMessage>), HttpResponse> {
+    let disk_res = tokio::task::spawn_blocking(
+        move || -> Result<(u64, Vec<PairingMessage>), HttpResponse> {
             let _hold = guard;
             let room = verify_pair_room_and_token_blocking(
                 &st,
@@ -388,8 +397,9 @@ pub(super) async fn handle_pair_get_msg(
                 .filter(|m| m.seq > since_seq)
                 .collect();
             Ok((room.expires_at_ms, filtered))
-        })
-        .await;
+        },
+    )
+    .await;
 
     match disk_res {
         Ok(Ok((expires_at_ms, messages))) => json_resp(
@@ -401,7 +411,10 @@ pub(super) async fn handle_pair_get_msg(
             }),
         ),
         Ok(Err(resp)) => resp,
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing storage task failed",
+        ),
     }
 }
 
@@ -465,6 +478,9 @@ pub(super) async fn handle_pair_delete(
             }),
         ),
         Ok(Err(resp)) => resp,
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing storage task failed",
+        ),
     }
 }

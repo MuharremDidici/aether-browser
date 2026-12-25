@@ -33,9 +33,9 @@ use super::byos::{validate_sync_endpoint_syntax, validate_sync_endpoint_url};
 use super::crypto::{
     derive_sync_subkeys, hkdf_sha256_expand, hkdf_sha256_extract, validate_sync_kdf_meta,
 };
-use crate::crypto_util::hex_encode;
 use super::types::{SyncKdfMeta, ValidatedSyncEndpoint};
 use super::SYNC_KEY_LEN;
+use crate::crypto_util::hex_encode;
 
 pub use client::{
     open_send_tab_payload, seal_send_tab_payload, PairCreateResponse, PairDeleteResponse,
@@ -44,13 +44,13 @@ pub use client::{
     RelayDeltaRecord, RelayHealthResponse, RelayPairingMessage, RelaySendTabItem,
     RelaySendTabUpload, SendTabUploadResponse, SyncRelayV2Client,
 };
-#[cfg(test)]
-pub use pairing::{open_pairing_bundle, seal_pairing_bundle};
 pub use pairing::{
     build_joiner_hello, complete_initiator_bundle, derive_pairing_auth_key,
     generate_pairing_secret, open_initiator_bundle, validate_pairing_secret, verify_joiner_hello,
     InitiatorBundleMessage, JoinerHelloMessage, X25519KeypairBytes,
 };
+#[cfg(test)]
+pub use pairing::{open_pairing_bundle, seal_pairing_bundle};
 
 pub const PAIRING_SECRET_CHARS: usize = 16;
 

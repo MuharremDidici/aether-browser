@@ -94,7 +94,8 @@ fn read_settings_readonly_and_locked_new_perform_zero_side_effects() {
     assert!(first.is_profile_locked());
     assert!(first.writer.is_enabled());
 
-    let unlocked_dir = std::env::temp_dir().join(format!("aether-locked-no-acl-{}", Uuid::new_v4()));
+    let unlocked_dir =
+        std::env::temp_dir().join(format!("aether-locked-no-acl-{}", Uuid::new_v4()));
     fs::create_dir_all(&unlocked_dir).unwrap();
     fs::write(unlocked_dir.join("settings.json"), r#"{"theme":"nord"}"#).unwrap();
     let lock_file = OpenOptions::new()
@@ -117,7 +118,9 @@ fn read_settings_readonly_and_locked_new_perform_zero_side_effects() {
     assert!(second.save_workspaces(Vec::new()).is_err());
     assert!(second.save_tab_groups(Vec::new()).is_err());
     assert!(second.save_downloads(Vec::new()).is_err());
-    assert!(second.save_session_snapshot("s".into(), Vec::new()).is_err());
+    assert!(second
+        .save_session_snapshot("s".into(), Vec::new())
+        .is_err());
     assert!(second.try_update_settings(second.settings()).is_err());
     second.flush();
     assert!(!unlocked_dir.join("notes.json").exists());
@@ -139,7 +142,10 @@ fn sensitive_filenames_include_devicekey_and_sync_v2_files() {
         "vault.enc.json",
         "settings.json",
     ] {
-        assert!(is_sensitive_filename(Path::new(name)), "expected {name} sensitive");
+        assert!(
+            is_sensitive_filename(Path::new(name)),
+            "expected {name} sensitive"
+        );
     }
     assert!(!is_sensitive_filename(Path::new("history.json")));
 }

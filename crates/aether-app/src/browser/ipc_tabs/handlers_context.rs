@@ -153,7 +153,8 @@ impl BrowserEngine {
         let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
         let tab_url = tab.url.clone();
         let block = self.translation_privacy_block(Some(tab_id), Some(&tab_url));
-        let is_private = matches!(block, Some(TranslateErrorCode::BlockedPrivate)) || tab.is_private;
+        let is_private =
+            matches!(block, Some(TranslateErrorCode::BlockedPrivate)) || tab.is_private;
         let is_forgetful = matches!(block, Some(TranslateErrorCode::BlockedForgetful)) || {
             let storage = self.storage_lock();
             forgetful::is_url_forgetful(&tab_url, &storage.settings_ref().shield.forgetful_domains)

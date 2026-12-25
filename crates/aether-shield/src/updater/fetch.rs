@@ -574,14 +574,8 @@ fn update_owned_specs_inner(
                 }
                 let spec = &specs[idx];
                 let prev = saved_meta.iter().find(|m| m.id == spec.id);
-                let res = fetch_single_spec(
-                    &agent,
-                    cache_dir,
-                    spec,
-                    prev,
-                    check_proxied_dns,
-                    proxy_url,
-                );
+                let res =
+                    fetch_single_spec(&agent, cache_dir, spec, prev, check_proxied_dns, proxy_url);
                 if let Ok(mut guard) = results_mutex.lock() {
                     guard.push((idx, res));
                 }

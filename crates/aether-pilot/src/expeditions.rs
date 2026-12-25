@@ -597,8 +597,14 @@ mod tests {
             Err(ExpeditionError::InvalidState(ExpeditionStatus::Completed))
         );
         let e2 = mgr.start_expedition("Exhaust me", 1).unwrap();
-        mgr.record_step(&e2.id, ActionKind::ReadDom, "https://example.com", "step", 1)
-            .unwrap();
+        mgr.record_step(
+            &e2.id,
+            ActionKind::ReadDom,
+            "https://example.com",
+            "step",
+            1,
+        )
+        .unwrap();
         assert_eq!(
             mgr.cancel(&e2.id),
             Err(ExpeditionError::InvalidState(

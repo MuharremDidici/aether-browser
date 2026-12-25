@@ -222,22 +222,8 @@ mod tests {
     #[test]
     fn validate_path_segment_rejects_windows_reserved_and_special_chars() {
         for bad in [
-            "ab",
-            "CON",
-            "prn",
-            "AUX",
-            "NUL",
-            "COM1",
-            "com9",
-            "LPT0",
-            "lpt4",
-            "CLOCK$",
-            "ns..1",
-            "ns/1",
-            "ns\\1",
-            "ns 1",
-            "ns:1",
-            "ns.1",
+            "ab", "CON", "prn", "AUX", "NUL", "COM1", "com9", "LPT0", "lpt4", "CLOCK$", "ns..1",
+            "ns/1", "ns\\1", "ns 1", "ns:1", "ns.1",
         ] {
             assert!(!validate_path_segment(bad), "should reject {bad:?}");
         }

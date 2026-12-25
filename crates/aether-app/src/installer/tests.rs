@@ -4,8 +4,8 @@ use super::paths::{
 use super::{
     command_points_to_exe, copy_sibling_webview2_loader_if_present, install_location_matches,
     is_staged_temp_cleanup_helper, parse_cli_args, resolve_startup_arg_to_url, CliAction,
-    CliLaunchOverrides, APP_PATHS_REG_SUBKEY, CAPABILITIES_REG_SUBKEY, PROG_ID_NAME, PROG_ID_PDF_NAME,
-    PROG_ID_WEBP_NAME, START_MENU_INTERNET_SUBKEY, UNINSTALL_REG_SUBKEY,
+    CliLaunchOverrides, APP_PATHS_REG_SUBKEY, CAPABILITIES_REG_SUBKEY, PROG_ID_NAME,
+    PROG_ID_PDF_NAME, PROG_ID_WEBP_NAME, START_MENU_INTERNET_SUBKEY, UNINSTALL_REG_SUBKEY,
 };
 use std::path::{Path, PathBuf};
 

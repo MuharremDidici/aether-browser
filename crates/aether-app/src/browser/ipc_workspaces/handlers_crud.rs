@@ -253,7 +253,9 @@ impl BrowserEngine {
                         .storage_lock()
                         .save_workspaces(self.tab_state.workspaces.clone())
                         .map_err(|err| {
-                            eprintln!("[aether-workspaces] warning: failed to persist workspaces: {err}");
+                            eprintln!(
+                                "[aether-workspaces] warning: failed to persist workspaces: {err}"
+                            );
                         });
                     let effective = self.effective_theme_for_workspace(&id);
                     for tab in &self.tabs {

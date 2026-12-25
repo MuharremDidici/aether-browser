@@ -868,6 +868,9 @@ mod tests {
             },
             &taint,
         );
-        assert!(matches!(assist_denied, UnifiedPolicyDecision::Denied { .. }));
+        assert!(matches!(
+            assist_denied,
+            UnifiedPolicyDecision::Denied { .. }
+        ));
     }
 }

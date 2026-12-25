@@ -31,10 +31,7 @@ pub fn validate_extension_surface_path(raw: &str) -> Result<String, CwsError> {
         }
     }
     let normalized = trimmed.trim_start_matches('/');
-    let path_only = normalized
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(normalized);
+    let path_only = normalized.split(['?', '#']).next().unwrap_or(normalized);
     if path_only.is_empty() {
         return Err(CwsError::InvalidUrl(format!(
             "extension surface path missing file component: '{raw}'"

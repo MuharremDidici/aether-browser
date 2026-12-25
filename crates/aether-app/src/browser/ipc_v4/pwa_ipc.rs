@@ -26,7 +26,6 @@ pub(super) fn save_installed_pwas(data_dir: &Path, apps: &[InstalledWebApp]) -> 
         .map_err(|e| format!("Failed to save installed web apps: {e}"))
 }
 
-
 impl BrowserEngine {
     fn emit_and_broadcast_pwas_updated(&self, apps: &[InstalledWebApp]) {
         let payload = json!(apps);
@@ -253,7 +252,6 @@ impl BrowserEngine {
         self.emit_and_broadcast_pwas_updated(&apps_snapshot);
         Ok(json!({ "ok": true, "removed": removed, "apps": apps_snapshot }))
     }
-
 }
 
 fn inspect_remote_pwa_manifest(raw_url: &str, workspace_id: &str) -> Option<InstalledWebApp> {
@@ -270,12 +268,13 @@ fn inspect_remote_pwa_manifest(raw_url: &str, workspace_id: &str) -> Option<Inst
     if looks_html {
         let manifest_url =
             crate::browser::live_folders::extract_manifest_url_from_html(&text, &fetched_url)?;
-        let (final_url, _ct2, manifest_bytes) = crate::browser::live_folders::fetch_https_ssrf_safe(
-            manifest_url.as_str(),
-            max_bytes,
-            "application/manifest+json, application/json;q=0.9",
-        )
-        .ok()?;
+        let (final_url, _ct2, manifest_bytes) =
+            crate::browser::live_folders::fetch_https_ssrf_safe(
+                manifest_url.as_str(),
+                max_bytes,
+                "application/manifest+json, application/json;q=0.9",
+            )
+            .ok()?;
         let manifest_text = String::from_utf8(manifest_bytes).ok()?;
         return parse_web_app_manifest(&manifest_text, final_url.as_str(), workspace_id).ok();
     }

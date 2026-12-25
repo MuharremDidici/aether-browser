@@ -190,10 +190,7 @@ fn hello_record_v1_v2_parsing_hardware_backed_check_and_sid_helpers() {
     fs::write(hello_file_path(&dir), v2_tpm_json.as_bytes()).unwrap();
     assert!(is_hello_hardware_backed(&dir));
     assert!(!is_hello_dpapi_fallback(&dir));
-    assert_eq!(
-        hello_protection_kind(&dir),
-        Some(HELLO_PROTECTION_TPM_CNG)
-    );
+    assert_eq!(hello_protection_kind(&dir), Some(HELLO_PROTECTION_TPM_CNG));
     // Corrupted tpm-cng ciphertext MUST fail closed without falling back to DPAPI
     assert!(unseal_hello_key(&dir, &salt).is_err());
 

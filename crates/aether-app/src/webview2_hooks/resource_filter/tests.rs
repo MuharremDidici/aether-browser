@@ -125,11 +125,10 @@ fn web_resource_filters_exclude_data_blob_about_and_coalescer_throttles_bursts()
     assert!(!coalescer.should_emit_at(t0 + Duration::from_millis(200)));
     // After window expires, emits immediately again
     assert!(coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW));
+    assert!(coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(10)));
     assert!(
-        coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(10))
+        !coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(20))
     );
-    assert!(!coalescer
-        .should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(20)));
 
     let mut pending = PendingMainFrameNav::default();
     pending.start_navigation("https://example.com/start", false, t0);
@@ -174,9 +173,7 @@ fn cname_cache_respects_ttl_bounds_and_skips_local_hosts() {
     let cookie_hosts = CloakedCookieHostSet::default();
     cookie_hosts.mark_at("metrics.publisher.example", Duration::from_secs(30), t0);
     assert!(cookie_hosts.is_marked_at("metrics.publisher.example", t0 + Duration::from_secs(1)));
-    assert!(
-        !cookie_hosts.is_marked_at("metrics.publisher.example", t0 + Duration::from_secs(31))
-    );
+    assert!(!cookie_hosts.is_marked_at("metrics.publisher.example", t0 + Duration::from_secs(31)));
 }
 
 #[test]
@@ -242,7 +239,9 @@ static CNAME_DOH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn cname_doh_skips_when_proxy_or_tor_active_uses_random_tx_id_and_safe_204_headers() {
-    let _serial = CNAME_DOH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = CNAME_DOH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     struct ProxyReset;
     impl Drop for ProxyReset {
         fn drop(&mut self) {
@@ -277,7 +276,9 @@ fn cname_doh_skips_when_proxy_or_tor_active_uses_random_tx_id_and_safe_204_heade
 fn cname_doh_skips_when_any_workspace_has_active_tor_or_custom_proxy_lane() {
     use aether_tunnel::{WorkspaceLaneRouter, WorkspaceRouteMode, WorkspaceRoutePolicy};
 
-    let _serial = CNAME_DOH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = CNAME_DOH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     struct ResetGuard;
     impl Drop for ResetGuard {
@@ -313,8 +314,7 @@ fn cname_doh_skips_when_any_workspace_has_active_tor_or_custom_proxy_lane() {
     assert!(!should_skip_cname_doh_for_proxy());
 
     // Binding a CustomProxy workspace lane also skips clearnet CNAME DoH.
-    let mut custom =
-        WorkspaceRoutePolicy::new("ws-dev", WorkspaceRouteMode::CustomProxy).unwrap();
+    let mut custom = WorkspaceRoutePolicy::new("ws-dev", WorkspaceRouteMode::CustomProxy).unwrap();
     custom.custom_proxy_url = Some("socks5h://proxy.example.net:1080".into());
     router.bind_workspace(custom).unwrap();
     assert!(should_skip_cname_doh_for_proxy());

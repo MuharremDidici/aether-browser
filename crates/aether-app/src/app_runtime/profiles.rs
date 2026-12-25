@@ -114,8 +114,10 @@ impl AppRuntime {
             return Err("Cannot delete the default profile".to_string());
         }
         let profile_dir = self.base_data_dir.join("profiles").join(&clean_id);
-        let canon_self = std::fs::canonicalize(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
-        let canon_target = std::fs::canonicalize(&profile_dir).unwrap_or_else(|_| profile_dir.clone());
+        let canon_self =
+            std::fs::canonicalize(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
+        let canon_target =
+            std::fs::canonicalize(&profile_dir).unwrap_or_else(|_| profile_dir.clone());
         if canon_self == canon_target {
             return Err("Cannot delete the currently active profile".to_string());
         }

@@ -600,7 +600,10 @@ mod tests {
             Some(("privacy.shieldPanel".to_string(), true))
         );
         let mut overrides = HashMap::new();
-        overrides.insert("security.shieldPopover".to_string(), "Ctrl+Alt+U".to_string());
+        overrides.insert(
+            "security.shieldPopover".to_string(),
+            "Ctrl+Alt+U".to_string(),
+        );
         let custom = ShortcutMap::from_overrides(&overrides);
         assert_eq!(custom.lookup(0x55, true, true, false, false), None);
         assert_eq!(

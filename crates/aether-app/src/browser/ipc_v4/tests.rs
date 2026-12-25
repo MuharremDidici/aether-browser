@@ -17,10 +17,10 @@ use super::pilot_core::{
     load_pilot_memory_from_disk, pilot_memory_file_path, save_pilot_memory_to_disk,
     tidy_group_color, tidy_group_display_name,
 };
-use aether_pilot::TIDY_GROUP_COLORS;
 use super::*;
 use crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED;
 use aether_core::models::{AiPosture, Tab};
+use aether_pilot::TIDY_GROUP_COLORS;
 use aether_pilot::{
     canonical_origin, sanitize_boost_css, ActionKind, McpDecision, NodeBinding, PilotPosture,
     PilotSlot, RiskTier,
@@ -969,7 +969,10 @@ fn deferred_mcp_open_url_with_little_true_opens_glance_on_checkpoint_approve() {
         &window,
     );
 
-    assert!(rx.try_recv().is_err(), "open_url must wait for checkpoint approval");
+    assert!(
+        rx.try_recv().is_err(),
+        "open_url must wait for checkpoint approval"
+    );
     let grant_id = engine
         .pending_checkpoints
         .keys()
@@ -997,7 +1000,10 @@ fn deferred_mcp_open_url_with_little_true_opens_glance_on_checkpoint_approve() {
         .expect("responder must receive deferred Glance result")
         .expect("deferred little open_url must succeed");
     assert_eq!(bridge_res["ok"], true);
-    let glance = engine.glance.as_ref().expect("Glance must be opened for little=true");
+    let glance = engine
+        .glance
+        .as_ref()
+        .expect("Glance must be opened for little=true");
     assert!(glance.is_open);
     assert_eq!(glance.url, "https://example.com/glance-preview");
 
@@ -1122,7 +1128,12 @@ fn space_route_test_excludes_blocked_workspaces() {
     let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
     engine.apply_ai_posture_transition(AiPosture::Pilot, false, false);
 
-    if let Some(ws) = engine.tab_state.workspaces.iter_mut().find(|w| w.id == "ws-default") {
+    if let Some(ws) = engine
+        .tab_state
+        .workspaces
+        .iter_mut()
+        .find(|w| w.id == "ws-default")
+    {
         ws.external_agent_policy = "read-only".to_string();
     }
     let blocked_ws = aether_core::models::Workspace {
@@ -1239,7 +1250,9 @@ fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
     let err_promote_tab_locked = engine
         .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-locked" })], &window)
         .expect_err("promote_to_tab must reject locked workspaceId override");
-    assert!(err_promote_tab_locked.to_ascii_lowercase().contains("locked"));
+    assert!(err_promote_tab_locked
+        .to_ascii_lowercase()
+        .contains("locked"));
     assert!(engine.glance.is_some());
 
     let promoted = engine
@@ -1266,7 +1279,9 @@ fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
             &window,
         )
         .expect_err("promote_to_split must reject locked workspaceId override");
-    assert!(err_promote_split_locked.to_ascii_lowercase().contains("locked"));
+    assert!(err_promote_split_locked
+        .to_ascii_lowercase()
+        .contains("locked"));
     assert!(engine.glance.is_some());
 
     let split_from_priv_glance = engine
@@ -1309,14 +1324,18 @@ fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
     let err_tab_from_locked_glance = engine
         .handle_glance_promote_to_tab(&[json!({ "workspaceId": "ws-default" })], &window)
         .expect_err("promote_to_tab must reject locked active glance workspace");
-    assert!(err_tab_from_locked_glance.to_ascii_lowercase().contains("locked"));
+    assert!(err_tab_from_locked_glance
+        .to_ascii_lowercase()
+        .contains("locked"));
     let err_split_from_locked_glance = engine
         .handle_glance_promote_to_split(
             &[json!({ "leftTabId": "t-pub", "workspaceId": "ws-default" })],
             &window,
         )
         .expect_err("promote_to_split must reject locked active glance workspace");
-    assert!(err_split_from_locked_glance.to_ascii_lowercase().contains("locked"));
+    assert!(err_split_from_locked_glance
+        .to_ascii_lowercase()
+        .contains("locked"));
     assert!(engine.glance.is_some());
 
     let _ = std::fs::remove_dir_all(&temp_dir);

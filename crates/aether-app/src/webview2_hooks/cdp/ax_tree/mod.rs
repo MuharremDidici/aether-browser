@@ -155,13 +155,13 @@ mod scripts;
 #[cfg(test)]
 mod tests;
 
-pub use scripts::{
-    build_ax_tree_extract_script_with_key, build_click_handle_script_with_key,
-    build_type_handle_script_with_key, build_verify_handle_script_with_key,
-};
 #[cfg(test)]
 pub use scripts::{
     build_ax_tree_extract_script, build_click_handle_script, build_type_handle_script,
+};
+pub use scripts::{
+    build_ax_tree_extract_script_with_key, build_click_handle_script_with_key,
+    build_type_handle_script_with_key, build_verify_handle_script_with_key,
 };
 
 fn unwrap_exec_script_json(raw: &str) -> Result<Value, String> {
@@ -425,17 +425,18 @@ pub fn verify_and_execute_handle_action_async<W, F>(
             }
             let action_h = HSTRING::from(action_script.as_str());
             let action_cb_slot = std::sync::Arc::clone(&cb_slot);
-            let action_handler = ExecuteScriptCompletedHandler::create(Box::new(move |ahr, araw| {
-                let res = if ahr.is_ok() {
-                    Ok(araw)
-                } else {
-                    Err((false, format!("ExecuteScript action failed: {ahr:?}")))
-                };
-                if let Some(cb) = action_cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                    cb(res);
-                }
-                Ok(())
-            }));
+            let action_handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |ahr, araw| {
+                    let res = if ahr.is_ok() {
+                        Ok(araw)
+                    } else {
+                        Err((false, format!("ExecuteScript action failed: {ahr:?}")))
+                    };
+                    if let Some(cb) = action_cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        cb(res);
+                    }
+                    Ok(())
+                }));
             if core_for_action
                 .ExecuteScript(&action_h, &action_handler)
                 .is_err()
@@ -480,4 +481,3 @@ pub fn verify_and_execute_handle_action_async<W, F>(
         "AX action result verification requires the Windows WebView2 runtime".to_string(),
     )));
 }
-

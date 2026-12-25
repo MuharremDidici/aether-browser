@@ -264,7 +264,8 @@ impl BrowserEngine {
                     )
                     .map_err(|e| sync_err(state.to_status(false), e))?
                 } else {
-                    let (Some(enc_root), Some(kdf)) = (&state.encrypted_root_key, &state.kdf) else {
+                    let (Some(enc_root), Some(kdf)) = (&state.encrypted_root_key, &state.kdf)
+                    else {
                         return Err(sync_err(
                             state.to_status(false),
                             "Sync key is not configured. Set a Sync Passphrase or provide an export passphrase.".to_string(),

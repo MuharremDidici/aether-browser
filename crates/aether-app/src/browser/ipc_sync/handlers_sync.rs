@@ -11,8 +11,8 @@ use super::scheduler::{
 use aether_core::byoc_sync::ByocWebDavTransport;
 use aether_core::sync::{
     load_sync_state, save_sync_state, seal_bearer_token_dpapi, secure_wipe_file,
-    validate_relay_url_syntax, validate_sync_endpoint_syntax, wipe_sync_state_file,
-    SyncLocalState, SyncSnapshot,
+    validate_relay_url_syntax, validate_sync_endpoint_syntax, wipe_sync_state_file, SyncLocalState,
+    SyncSnapshot,
 };
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -77,7 +77,10 @@ impl BrowserEngine {
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut state = load_sync_state(&self.runtime.data_dir);
 
-                if let Some(cols_val) = obj.and_then(|m| m.get("collections")).filter(|v| !v.is_null()) {
+                if let Some(cols_val) = obj
+                    .and_then(|m| m.get("collections"))
+                    .filter(|v| !v.is_null())
+                {
                     let cols = parse_collections_patch(cols_val)?;
                     if let Some(b) = cols.bookmarks {
                         state.collections.bookmarks = b;
@@ -128,7 +131,10 @@ impl BrowserEngine {
                     }
                 }
 
-                if let Some(auto_val) = obj.and_then(|m| m.get("autoSyncEnabled")).filter(|v| !v.is_null()) {
+                if let Some(auto_val) = obj
+                    .and_then(|m| m.get("autoSyncEnabled"))
+                    .filter(|v| !v.is_null())
+                {
                     let enabled = auto_val
                         .as_bool()
                         .ok_or_else(|| "autoSyncEnabled must be a boolean".to_string())?;

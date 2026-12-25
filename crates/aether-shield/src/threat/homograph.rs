@@ -720,7 +720,11 @@ mod sec39_tests {
 
         // Pure-non-ASCII UTS #39 skeleton (accented + Armenian 'օ') matches protected brand
         assert!(detect_idn_homograph("example.com", "https://g\u{0585}\u{0585}gle.com/").is_some());
-        assert!(detect_idn_homograph("example.com", "https://\u{FF50}\u{FF41}\u{FF59}\u{FF50}\u{FF41}\u{FF4C}.com/").is_some());
+        assert!(detect_idn_homograph(
+            "example.com",
+            "https://\u{FF50}\u{FF41}\u{FF59}\u{FF50}\u{FF41}\u{FF4C}.com/"
+        )
+        .is_some());
         assert!(detect_idn_homograph("example.com", "https://example.com/").is_none());
     }
 }

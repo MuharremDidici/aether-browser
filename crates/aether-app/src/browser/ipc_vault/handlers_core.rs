@@ -184,7 +184,12 @@ pub(crate) fn export_workspace_env_with_verifier(
     workspace_id: &str,
     verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
 ) -> Result<Value, String> {
-    if !ensure_reveal_verified(vault, profile_dir, "export workspace API secrets", verify_os)? {
+    if !ensure_reveal_verified(
+        vault,
+        profile_dir,
+        "export workspace API secrets",
+        verify_os,
+    )? {
         return Err("Password vault is locked.".to_string());
     }
     let pairs = {
@@ -222,11 +227,7 @@ pub(super) fn run_verified_vault_reply<F>(
     op: F,
 ) -> IpcReply
 where
-    F: FnOnce(
-            &Arc<Mutex<aether_vault::PasswordVault>>,
-            &Path,
-            bool,
-        ) -> Result<Value, String>
+    F: FnOnce(&Arc<Mutex<aether_vault::PasswordVault>>, &Path, bool) -> Result<Value, String>
         + Send
         + 'static,
 {
@@ -748,9 +749,7 @@ impl BrowserEngine {
             self.proxy.clone(),
             msg.id.clone(),
             move |vault, profile_dir, invoke_prompt| {
-                get_card_with_verifier(vault, profile_dir, &id, || {
-                    default_os_verify(invoke_prompt)
-                })
+                get_card_with_verifier(vault, profile_dir, &id, || default_os_verify(invoke_prompt))
             },
         )
     }
@@ -929,7 +928,12 @@ mod tests {
         let ssh = vault
             .lock()
             .unwrap()
-            .create_ssh_key("Dev", aether_vault::SshKeyAlgorithm::Ed25519, "ada@host", None)
+            .create_ssh_key(
+                "Dev",
+                aether_vault::SshKeyAlgorithm::Ed25519,
+                "ada@host",
+                None,
+            )
             .unwrap();
         let api = vault
             .lock()
@@ -948,14 +952,18 @@ mod tests {
             crate::vault_hello::HelloVerificationOutcome::Canceled
         })
         .is_err());
-        assert!(get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
-            crate::vault_hello::HelloVerificationOutcome::AuthError
-        })
-        .is_err());
-        assert!(sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
-            crate::vault_hello::HelloVerificationOutcome::Unavailable
-        })
-        .is_err());
+        assert!(
+            get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
+                crate::vault_hello::HelloVerificationOutcome::AuthError
+            })
+            .is_err()
+        );
+        assert!(
+            sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
+                crate::vault_hello::HelloVerificationOutcome::Unavailable
+            })
+            .is_err()
+        );
         assert!(
             get_api_secret_with_verifier(&vault, &dir, &api.id, "ws-dev", || {
                 crate::vault_hello::HelloVerificationOutcome::Canceled
@@ -976,16 +984,20 @@ mod tests {
             .unwrap()["password"],
             json!("SecretPassword!99")
         );
-        assert!(get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
-            crate::vault_hello::HelloVerificationOutcome::Verified
-        })
-        .unwrap()["code"]
-            .is_string());
-        assert!(sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
-            crate::vault_hello::HelloVerificationOutcome::Verified
-        })
-        .unwrap()["signatureB64"]
-            .is_string());
+        assert!(
+            get_totp_with_verifier(&vault, &dir, &entry.id, 1_700_000_000, || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap()["code"]
+                .is_string()
+        );
+        assert!(
+            sign_ssh_with_verifier(&vault, &pw_in_flight, &dir, &ssh.id, b"msg", || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap()["signatureB64"]
+                .is_string()
+        );
         assert_eq!(
             get_api_secret_with_verifier(&vault, &dir, &api.id, "ws-dev", || {
                 crate::vault_hello::HelloVerificationOutcome::Verified

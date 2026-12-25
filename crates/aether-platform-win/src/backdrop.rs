@@ -301,7 +301,11 @@ impl std::fmt::Display for DwmError {
             Self::InvalidHwnd => f.write_str("invalid or null HWND"),
             Self::UnsupportedPlatform => f.write_str("Win32 DWM is only available on Windows"),
             Self::CallFailed { operation, hresult } => {
-                write!(f, "{operation} failed with HRESULT 0x{:08X}", *hresult as u32)
+                write!(
+                    f,
+                    "{operation} failed with HRESULT 0x{:08X}",
+                    *hresult as u32
+                )
             }
         }
     }
@@ -491,7 +495,10 @@ mod win_dwm {
         }
     }
 
-    pub fn apply_backdrop(raw_hwnd: isize, policy: WinBackdropPolicy) -> Result<(), aether_platform::PlatformError> {
+    pub fn apply_backdrop(
+        raw_hwnd: isize,
+        policy: WinBackdropPolicy,
+    ) -> Result<(), aether_platform::PlatformError> {
         apply_dark_mode(raw_hwnd, policy.immersive_dark_mode)?;
         let m = if policy.extend_glass_frame { -1 } else { 0 };
         extend_frame(raw_hwnd, m, m, m, m)?;
@@ -500,7 +507,10 @@ mod win_dwm {
         Ok(())
     }
 
-    pub fn apply_corner_policy(raw_hwnd: isize, corner_pref: i32) -> Result<(), aether_platform::PlatformError> {
+    pub fn apply_corner_policy(
+        raw_hwnd: isize,
+        corner_pref: i32,
+    ) -> Result<(), aether_platform::PlatformError> {
         apply_corner_style(raw_hwnd, corner_pref).map_err(Into::into)
     }
 }

@@ -159,12 +159,16 @@ fn parse_github_release_json_detects_available_and_ignores_drafts_or_equal() {
     );
     assert!(available.sha256_url.is_some());
     assert_eq!(
-        parse_github_release_json("2.1.1", release_json, 1234).unwrap().status,
+        parse_github_release_json("2.1.1", release_json, 1234)
+            .unwrap()
+            .status,
         "up-to-date"
     );
     let draft_json = release_json.replace("\"draft\": false", "\"draft\": true");
     assert_eq!(
-        parse_github_release_json("2.1.0", &draft_json, 1234).unwrap().status,
+        parse_github_release_json("2.1.0", &draft_json, 1234)
+            .unwrap()
+            .status,
         "up-to-date"
     );
 }
@@ -265,7 +269,9 @@ fn strict_signature_rejects_missing_or_unparseable_sha256_while_nonstrict_falls_
         ),
         Ok(None)
     );
-    let sha_url = Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/SHA256SUMS.txt");
+    let sha_url = Some(
+        "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/SHA256SUMS.txt",
+    );
     assert!(resolve_expected_sha256_with(
         sha_url,
         "aether-browser-v2.1.1-windows-x64.exe",
@@ -305,7 +311,10 @@ fn prefer_ipv4_sorts_v4_before_v6() {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     let v6_a = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443);
     let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 443);
-    let v6_b = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+    let v6_b = SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+        443,
+    );
     let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(140, 82, 121, 4)), 443);
     assert_eq!(
         prefer_ipv4_addrs(vec![v6_a, v4_a, v6_b, v4_b]),
@@ -371,11 +380,25 @@ fn build_web_fallback_state_detects_newer_and_up_to_date() {
         newer.asset_name.as_deref(),
         Some("aether-browser-v2.2.5-windows-x64.exe")
     );
-    assert!(is_allowed_release_url(newer.release_url.as_deref().unwrap()));
-    assert!(is_allowed_release_url(newer.download_url.as_deref().unwrap()));
+    assert!(is_allowed_release_url(
+        newer.release_url.as_deref().unwrap()
+    ));
+    assert!(is_allowed_release_url(
+        newer.download_url.as_deref().unwrap()
+    ));
     assert!(is_allowed_release_url(newer.sha256_url.as_deref().unwrap()));
-    assert_eq!(build_web_fallback_state("2.2.5", "v2.2.5", 12345).unwrap().status, "up-to-date");
-    assert_eq!(build_web_fallback_state("2.2.6", "v2.2.5", 12345).unwrap().status, "up-to-date");
+    assert_eq!(
+        build_web_fallback_state("2.2.5", "v2.2.5", 12345)
+            .unwrap()
+            .status,
+        "up-to-date"
+    );
+    assert_eq!(
+        build_web_fallback_state("2.2.6", "v2.2.5", 12345)
+            .unwrap()
+            .status,
+        "up-to-date"
+    );
 }
 
 #[test]
@@ -389,7 +412,9 @@ fn apply_staged_update_requires_valid_64_hex_sha256() {
         new_version: None,
         data_dir: None,
     };
-    assert!(apply_staged_update_to_target(&bad).unwrap_err().contains("64-char SHA-256"));
+    assert!(apply_staged_update_to_target(&bad)
+        .unwrap_err()
+        .contains("64-char SHA-256"));
 }
 
 #[test]
@@ -412,7 +437,8 @@ fn resolve_netloc_ipv4_first_handles_literals_localhost_and_bad_inputs() {
 
 #[test]
 fn validate_native_apply_update_paths_enforces_updates_dir_and_returns_canonical_paths() {
-    let tmp_dir = std::env::temp_dir().join(format!("aether-allowlist-test-{}", uuid::Uuid::new_v4()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("aether-allowlist-test-{}", uuid::Uuid::new_v4()));
     let updates = tmp_dir.join("updates");
     let outside = tmp_dir.join("outside");
     fs::create_dir_all(&updates).unwrap();
@@ -439,7 +465,8 @@ fn validate_native_apply_update_paths_enforces_updates_dir_and_returns_canonical
             .is_err()
     );
     assert!(
-        validate_native_apply_update_paths(&good_staged, &arbitrary_target, &updates, true).is_err()
+        validate_native_apply_update_paths(&good_staged, &arbitrary_target, &updates, true)
+            .is_err()
     );
 
     let known_target = outside
@@ -458,11 +485,16 @@ fn validate_native_apply_update_paths_enforces_updates_dir_and_returns_canonical
     assert!(validate_native_apply_update_paths(&evil_staged, &cur_exe, &updates, false).is_err());
     let traversal = updates.join("..").join("outside").join("evil.exe");
     assert!(validate_native_apply_update_paths(&traversal, &cur_exe, &updates, false).is_err());
-    assert!(validate_native_apply_update_paths(&good_staged, &bad_target, &updates, false).is_err());
     assert!(
-        validate_native_apply_update_paths(&good_staged, &outside.join("missing.exe"), &updates, false)
-            .is_err()
+        validate_native_apply_update_paths(&good_staged, &bad_target, &updates, false).is_err()
     );
+    assert!(validate_native_apply_update_paths(
+        &good_staged,
+        &outside.join("missing.exe"),
+        &updates,
+        false
+    )
+    .is_err());
     let _ = fs::remove_dir_all(&tmp_dir);
 }
 
@@ -491,11 +523,14 @@ fn verify_authenticode_signature_rejects_unsigned_binary_and_respects_host_signi
         validate_staged_update_for_spawn_with(&canon_staged, Some(&sha), true, false).unwrap(),
         sha
     );
-    assert!(
-        validate_staged_update_for_spawn_with(&canon_staged, Some(&"0".repeat(64)), true, false)
-            .unwrap_err()
-            .contains("SHA-256")
-    );
+    assert!(validate_staged_update_for_spawn_with(
+        &canon_staged,
+        Some(&"0".repeat(64)),
+        true,
+        false
+    )
+    .unwrap_err()
+    .contains("SHA-256"));
     assert!(
         spawn_windows_self_updater(&unsigned, None, true, Some("2.6.8"), &tmp_dir)
             .unwrap_err()
@@ -553,8 +588,11 @@ fn verify_authenticode_signature_rejects_unsigned_binary_and_respects_host_signi
 #[test]
 fn ed25519_detached_signature_hook_verifies_rfc8032_and_skips_unconfigured_key() {
     let msg = b"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789  aether.exe\n";
-    let sha_url = "https://github.com/MuharremDidici/aether-browser/releases/download/v2.9.0/SHA256SUMS.txt";
-    assert!(!has_configured_release_signing_key(&RELEASE_SIGNING_ED25519_PUBLIC_KEY));
+    let sha_url =
+        "https://github.com/MuharremDidici/aether-browser/releases/download/v2.9.0/SHA256SUMS.txt";
+    assert!(!has_configured_release_signing_key(
+        &RELEASE_SIGNING_ED25519_PUBLIC_KEY
+    ));
     let mut fetched = false;
     verify_optional_sha256_sums_signature_with(
         sha_url,
@@ -570,16 +608,16 @@ fn ed25519_detached_signature_hook_verifies_rfc8032_and_skips_unconfigured_key()
     assert!(!fetched);
 
     let pk1: [u8; 32] = [
-        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
-        0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
-        0xf7, 0x07, 0x51, 0x1a,
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
     ];
     let sig1: [u8; 64] = [
-        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
-        0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
-        0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
-        0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
-        0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82,
+        0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49,
+        0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c,
+        0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43,
+        0x8e, 0x7a, 0x10, 0x0b,
     ];
     verify_optional_sha256_sums_signature_with(
         sha_url,
@@ -605,16 +643,16 @@ fn ed25519_detached_signature_hook_verifies_rfc8032_and_skips_unconfigured_key()
     assert!(verify_sha256_sums_detached_sig(b"tampered", &sig1, &pk1).is_err());
 
     let pk3: [u8; 32] = [
-        0xfc, 0x51, 0xcd, 0x8e, 0x62, 0x18, 0xa1, 0xa3, 0x8d, 0xa4, 0x7e, 0xd0, 0x02, 0x30,
-        0xf0, 0x58, 0x08, 0x16, 0xed, 0x13, 0xba, 0x33, 0x03, 0xac, 0x5d, 0xeb, 0x91, 0x15,
-        0x48, 0x90, 0x80, 0x25,
+        0xfc, 0x51, 0xcd, 0x8e, 0x62, 0x18, 0xa1, 0xa3, 0x8d, 0xa4, 0x7e, 0xd0, 0x02, 0x30, 0xf0,
+        0x58, 0x08, 0x16, 0xed, 0x13, 0xba, 0x33, 0x03, 0xac, 0x5d, 0xeb, 0x91, 0x15, 0x48, 0x90,
+        0x80, 0x25,
     ];
     let sig3: [u8; 64] = [
-        0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02, 0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe,
-        0x01, 0xa3, 0x0c, 0xe5, 0x48, 0xa2, 0x84, 0x74, 0x3a, 0x44, 0x5e, 0x36, 0x80, 0xd7,
-        0xdb, 0x5a, 0xc3, 0xac, 0x18, 0xff, 0x9b, 0x53, 0x8d, 0x16, 0xf2, 0x90, 0xae, 0x67,
-        0xf7, 0x60, 0x98, 0x4d, 0xc6, 0x59, 0x4a, 0x7c, 0x15, 0xe9, 0x71, 0x6e, 0xd2, 0x8d,
-        0xc0, 0x27, 0xbe, 0xce, 0xea, 0x1e, 0xc4, 0x0a,
+        0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02, 0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe, 0x01,
+        0xa3, 0x0c, 0xe5, 0x48, 0xa2, 0x84, 0x74, 0x3a, 0x44, 0x5e, 0x36, 0x80, 0xd7, 0xdb, 0x5a,
+        0xc3, 0xac, 0x18, 0xff, 0x9b, 0x53, 0x8d, 0x16, 0xf2, 0x90, 0xae, 0x67, 0xf7, 0x60, 0x98,
+        0x4d, 0xc6, 0x59, 0x4a, 0x7c, 0x15, 0xe9, 0x71, 0x6e, 0xd2, 0x8d, 0xc0, 0x27, 0xbe, 0xce,
+        0xea, 0x1e, 0xc4, 0x0a,
     ];
     verify_sha256_sums_detached_sig(&[0xaf, 0x82], &sig3, &pk3).unwrap();
 }
@@ -634,8 +672,14 @@ fn resolve_system_explorer_exe_returns_absolute_explorer_path() {
 fn elevated_apply_update_ignores_untrusted_data_dir() {
     let untrusted = PathBuf::from(r"C:\Temp\attacker-data-dir");
     let default_dir = aether_core::storage::StorageManager::default_data_dir();
-    assert_eq!(resolve_apply_update_data_dir(true, Some(&untrusted)), default_dir);
-    assert_eq!(resolve_apply_update_data_dir(false, Some(&untrusted)), untrusted);
+    assert_eq!(
+        resolve_apply_update_data_dir(true, Some(&untrusted)),
+        default_dir
+    );
+    assert_eq!(
+        resolve_apply_update_data_dir(false, Some(&untrusted)),
+        untrusted
+    );
     assert_eq!(resolve_apply_update_data_dir(false, None), default_dir);
 }
 
@@ -648,14 +692,17 @@ fn ed25519_pubkey_hex_parser_and_node_base64_sig_compat() {
     assert!(parse_ed25519_public_key_hex("").is_none());
     assert!(parse_ed25519_public_key_hex("deadbeef").is_none());
     assert!(parse_ed25519_public_key_hex(&"zz".repeat(32)).is_none());
-    assert_eq!(active_release_signing_public_key(), RELEASE_SIGNING_ED25519_PUBLIC_KEY);
+    assert_eq!(
+        active_release_signing_public_key(),
+        RELEASE_SIGNING_ED25519_PUBLIC_KEY
+    );
 
     let sig1_bytes: [u8; 64] = [
-        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
-        0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
-        0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
-        0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
-        0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82,
+        0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49,
+        0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c,
+        0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43,
+        0x8e, 0x7a, 0x10, 0x0b,
     ];
     let mut b64_sig = base64::engine::general_purpose::STANDARD.encode(sig1_bytes);
     b64_sig.push('\n');
@@ -665,21 +712,21 @@ fn ed25519_pubkey_hex_parser_and_node_base64_sig_compat() {
 #[test]
 fn ed25519_dalek_verify_strict_rejects_malleable_and_small_order_signatures() {
     let pk1: [u8; 32] = [
-        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
-        0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
-        0xf7, 0x07, 0x51, 0x1a,
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
+        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
+        0x51, 0x1a,
     ];
     let sig1: [u8; 64] = [
-        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
-        0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
-        0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
-        0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
-        0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82,
+        0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49,
+        0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c,
+        0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43,
+        0x8e, 0x7a, 0x10, 0x0b,
     ];
     const L_BYTES_LE: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
-        0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x10,
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
     ];
     let mut malleable_s_sig = sig1;
     let mut carry: u16 = 0;
@@ -697,7 +744,8 @@ fn ed25519_dalek_verify_strict_rejects_malleable_and_small_order_signatures() {
     small_order_sig[0] = 1;
     assert!(verify_sha256_sums_detached_sig(b"test", &small_order_sig, &small_order_pk).is_err());
 
-    let sha_url = "https://github.com/MuharremDidici/aether-browser/releases/download/v2.9.2/SHA256SUMS.txt";
+    let sha_url =
+        "https://github.com/MuharremDidici/aether-browser/releases/download/v2.9.2/SHA256SUMS.txt";
     assert!(verify_sha256_sums_signature_with_policy(
         sha_url,
         b"",
@@ -782,16 +830,22 @@ fn sec17_monotonic_version_floor_blocks_rollback_replay_and_filename_spoof() {
         (4, 6, 2)
     );
     // Equal (replay) and older (rollback) versions are refused.
-    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.1"), None, None)
-        .unwrap_err()
-        .contains("rollback/replay"));
-    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.0"), None, None)
-        .unwrap_err()
-        .contains("rollback/replay"));
+    assert!(
+        enforce_monotonic_version_floor("4.6.1", Some("4.6.1"), None, None)
+            .unwrap_err()
+            .contains("rollback/replay")
+    );
+    assert!(
+        enforce_monotonic_version_floor("4.6.1", Some("4.6.0"), None, None)
+            .unwrap_err()
+            .contains("rollback/replay")
+    );
     // Persisted high-water floor blocks rollback even if higher than running version.
-    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.2"), Some("4.7.0"), None)
-        .unwrap_err()
-        .contains("rollback/replay"));
+    assert!(
+        enforce_monotonic_version_floor("4.6.1", Some("4.6.2"), Some("4.7.0"), None)
+            .unwrap_err()
+            .contains("rollback/replay")
+    );
     // Missing/invalid candidate version fails closed.
     assert!(enforce_monotonic_version_floor("4.6.1", None, None, None).is_err());
     assert!(enforce_monotonic_version_floor("4.6.1", Some("bogus"), None, None).is_err());
@@ -820,7 +874,8 @@ fn sec17_monotonic_version_floor_blocks_rollback_replay_and_filename_spoof() {
 
 #[test]
 fn sec17_non_elevated_sidecar_policy_verifies_ed25519_when_key_configured() {
-    let tmp_dir = std::env::temp_dir().join(format!("aether-sec17-sidecar-{}", uuid::Uuid::new_v4()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("aether-sec17-sidecar-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp_dir).unwrap();
     let staged = tmp_dir.join("aether-browser-v4.6.2-windows-x64.exe");
     let payload = b"MZ\x90\x00test-update";

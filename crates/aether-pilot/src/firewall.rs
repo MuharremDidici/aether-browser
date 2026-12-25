@@ -484,7 +484,10 @@ fn is_beacon_html_tag(tag_name: &str, attrs: &[(String, String)]) -> bool {
         "link" => has_external_attr(&["href"]),
         "input" => {
             let is_image_input = attrs.iter().any(|(k, v)| {
-                k == "type" && decode_html_entities_for_scan(v).trim().eq_ignore_ascii_case("image")
+                k == "type"
+                    && decode_html_entities_for_scan(v)
+                        .trim()
+                        .eq_ignore_ascii_case("image")
             });
             is_image_input && has_external_attr(&["src"])
         }

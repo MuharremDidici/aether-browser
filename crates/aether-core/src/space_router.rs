@@ -705,7 +705,8 @@ mod tests {
             "https://sso.evil.example/cb#redirect_uri=https%3A%2F%2Ffoo.example",
             "https://idp.evil.example/cb#SAMLRequest=PHNhbWxw",
         ] {
-            let decision = SpaceRouter::evaluate(non_sso, "ws-personal", Some("tab-1"), &rules, &guard);
+            let decision =
+                SpaceRouter::evaluate(non_sso, "ws-personal", Some("tab-1"), &rules, &guard);
             assert!(
                 matches!(decision, SpaceRouteDecision::Route { .. }),
                 "expected Route for untrusted host {non_sso}, got {decision:?}"

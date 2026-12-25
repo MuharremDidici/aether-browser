@@ -14,49 +14,49 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub use apply::{run_native_apply_update, spawn_windows_self_updater};
+#[cfg(all(test, target_os = "windows"))]
+pub use apply::resolve_system_explorer_exe;
 #[cfg(test)]
 pub use apply::{
     apply_staged_update_to_target, validate_native_apply_update_paths, validate_staged_path_in_dir,
 };
-#[cfg(all(test, target_os = "windows"))]
-pub use apply::resolve_system_explorer_exe;
 #[cfg(test)]
 pub(crate) use apply::{
     enforce_monotonic_version_floor, ensure_elevated_verification_satisfied,
-    extract_version_from_release_filename, is_allowed_apply_target_exe,
-    known_aether_install_paths, read_persisted_version_floor, verify_staged_sidecar_policy,
+    extract_version_from_release_filename, is_allowed_apply_target_exe, known_aether_install_paths,
+    read_persisted_version_floor, verify_staged_sidecar_policy,
 };
+pub use apply::{run_native_apply_update, spawn_windows_self_updater};
 
-pub use authenticode::verify_authenticode_signature;
 #[cfg(test)]
 pub(crate) use authenticode::compare_signer_thumbprints;
+pub use authenticode::verify_authenticode_signature;
 
+pub use network::parse_semver;
 #[cfg(test)]
 pub(crate) use network::{apply_proxy_to_builder, redact_url_userinfo};
-pub use network::{
-    check_for_updates, is_allowed_release_url, resolve_host_port_ipv4_first,
-    resolve_netloc_ipv4_first,
-};
+use network::{build_download_agent, build_metadata_agent, get_with_validated_redirects};
 #[cfg(test)]
 pub use network::{
     build_web_fallback_state, is_newer_version, parse_github_release_json,
     parse_latest_tag_from_redirect_location, parse_sha256_sums, prefer_ipv4_addrs,
 };
-pub use network::parse_semver;
-use network::{build_download_agent, build_metadata_agent, get_with_validated_redirects};
+pub use network::{
+    check_for_updates, is_allowed_release_url, resolve_host_port_ipv4_first,
+    resolve_netloc_ipv4_first,
+};
 
+pub use crate::updater_signing::{
+    active_release_signing_public_key, has_configured_release_signing_key,
+    is_current_exe_authenticode_signed, is_release_signing_required, should_require_authenticode,
+    verify_sha256_sums_detached_sig, verify_sha256_sums_signature_with_policy,
+    Ed25519ReleaseVerifier,
+};
 /// Optional 32-byte Ed25519 release signing public key for `SHA256SUMS.txt.sig`.
 #[cfg(test)]
 pub use crate::updater_signing::{
     parse_ed25519_public_key_hex, verify_optional_sha256_sums_signature_with,
     RELEASE_SIGNING_ED25519_PUBLIC_KEY,
-};
-pub use crate::updater_signing::{
-    active_release_signing_public_key, has_configured_release_signing_key,
-    is_current_exe_authenticode_signed, is_release_signing_required,
-    should_require_authenticode, verify_sha256_sums_detached_sig,
-    verify_sha256_sums_signature_with_policy, Ed25519ReleaseVerifier,
 };
 
 pub const MAX_UPDATE_BYTES: u64 = 150 * 1024 * 1024;
@@ -398,9 +398,8 @@ fn fetch_expected_sha256_with_sidecar(
                                 "SHA256SUMS.txt exceeds maximum allowed size ({MAX_SHA_FILE_BYTES} bytes)"
                             ));
                         }
-                        let body = String::from_utf8(raw).map_err(|_| {
-                            "SHA256SUMS.txt is not valid UTF-8".to_string()
-                        })?;
+                        let body = String::from_utf8(raw)
+                            .map_err(|_| "SHA256SUMS.txt is not valid UTF-8".to_string())?;
                         let signing_pubkey = active_release_signing_public_key();
                         let mut captured_sig: Option<Vec<u8>> = None;
                         verify_sha256_sums_signature_with_policy(
@@ -417,8 +416,8 @@ fn fetch_expected_sha256_with_sidecar(
                         )?;
                         let expected_sha = network::parse_sha256_sums(&body, asset_name)
                             .ok_or_else(|| {
-                            format!("SHA256SUMS.txt does not contain checksum for {asset_name}")
-                        })?;
+                                format!("SHA256SUMS.txt does not contain checksum for {asset_name}")
+                            })?;
                         if !sums_manifest_contains_hash(&body, &expected_sha, Some(asset_name)) {
                             return Err(format!(
                                 "SHA256SUMS.txt entry for {asset_name} failed strict executable filename validation"

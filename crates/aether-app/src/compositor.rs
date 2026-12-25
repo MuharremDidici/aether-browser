@@ -456,7 +456,8 @@ mod imp {
         );
         let mut compositor = Win32DwmCompositor::new();
         let policy_applied = compositor.apply_policy_checked(raw_hwnd, policy).is_ok();
-        let glass_ok = mica_active && policy_applied && compositor.extend_sheet_of_glass(raw_hwnd).is_ok();
+        let glass_ok =
+            mica_active && policy_applied && compositor.extend_sheet_of_glass(raw_hwnd).is_ok();
         let effective_mica = mica_active && glass_ok;
         if effective_mica {
             super::set_hwnd_mica_active(raw_hwnd, true);

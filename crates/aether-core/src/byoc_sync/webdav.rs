@@ -59,7 +59,10 @@ impl ByocWebDavAuth {
             Self::None => None,
             Self::Basic { username, password } => {
                 let raw = Zeroizing::new(format!("{username}:{password}"));
-                Some(Zeroizing::new(format!("Basic {}", B64.encode(raw.as_bytes()))))
+                Some(Zeroizing::new(format!(
+                    "Basic {}",
+                    B64.encode(raw.as_bytes())
+                )))
             }
             Self::Bearer(tok) => {
                 let trimmed = tok.trim();
@@ -267,7 +270,9 @@ impl ByocWebDavTransport {
         let text = String::from_utf8_lossy(&xml);
         let lower_xml = text.to_ascii_lowercase();
         if lower_xml.contains("<!entity") || lower_xml.contains("<!doctype") {
-            return Err("WebDAV PROPFIND XML rejected due to disallowed DTD/ENTITY declaration".to_string());
+            return Err(
+                "WebDAV PROPFIND XML rejected due to disallowed DTD/ENTITY declaration".to_string(),
+            );
         }
         Ok(extract_webdav_hrefs(&text))
     }
@@ -392,11 +397,9 @@ impl ByocSyncTransport for ByocWebDavTransport {
             let dir_rel = format!("{BYOC_ROOT_DIR}/{BYOC_DELTAS_DIR}/{dev}");
             let child_hrefs = self.propfind_hrefs(&dir_rel)?;
             for href in child_hrefs {
-                if let Some(fname) = extract_subsegment_after_for_base(
-                    &href,
-                    &format!("{dir_rel}/"),
-                    &self.base_url,
-                ) {
+                if let Some(fname) =
+                    extract_subsegment_after_for_base(&href, &format!("{dir_rel}/"), &self.base_url)
+                {
                     if !fname.starts_with('.')
                         && fname.ends_with(BYOC_DELTA_EXT)
                         && validate_segment(&fname, "delta_file").is_ok()
@@ -543,7 +546,10 @@ pub fn extract_webdav_hrefs(xml: &str) -> Vec<String> {
 
     while let Some(lt_rel) = cleaned[cursor..].find('<') {
         let lt = cursor + lt_rel;
-        if cleaned[lt..].starts_with("<?") || cleaned[lt..].starts_with("<!") || cleaned[lt..].starts_with("</") {
+        if cleaned[lt..].starts_with("<?")
+            || cleaned[lt..].starts_with("<!")
+            || cleaned[lt..].starts_with("</")
+        {
             cursor = lt + 2;
             continue;
         }
@@ -556,10 +562,7 @@ pub fn extract_webdav_hrefs(xml: &str) -> Vec<String> {
             cursor = gt + 1;
             continue;
         }
-        let tag_name = tag_inner
-            .split_ascii_whitespace()
-            .next()
-            .unwrap_or("");
+        let tag_name = tag_inner.split_ascii_whitespace().next().unwrap_or("");
         if !is_href_tag_name(tag_name) {
             cursor = gt + 1;
             continue;

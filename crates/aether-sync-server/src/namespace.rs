@@ -165,8 +165,7 @@ pub(super) async fn handle_pull_deltas(
                 has_more = true;
                 break;
             }
-            if !deltas_out.is_empty()
-                && cumulative_bytes.saturating_add(dmeta.bytes) > max_pull_raw
+            if !deltas_out.is_empty() && cumulative_bytes.saturating_add(dmeta.bytes) > max_pull_raw
             {
                 has_more = true;
                 break;
@@ -340,10 +339,7 @@ pub(super) async fn handle_put_checkpoint(
                 );
             }
             let Ok(v) = s.parse::<u64>() else {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "X-Compacted-Through-Seq overflow",
-                );
+                return json_error(StatusCode::BAD_REQUEST, "X-Compacted-Through-Seq overflow");
             };
             Some(v)
         }
@@ -424,7 +420,11 @@ pub(super) async fn handle_put_checkpoint(
 
 const BROADCAST_SEND_TAB_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-fn load_send_tab_inbox(state: &SyncServerState, ns: &str, legacy: &[SendTabRecord]) -> Vec<SendTabRecord> {
+fn load_send_tab_inbox(
+    state: &SyncServerState,
+    ns: &str,
+    legacy: &[SendTabRecord],
+) -> Vec<SendTabRecord> {
     let path = state.ns_send_tab_path(ns);
     if let Ok(raw) = fs::read(&path) {
         if let Ok(items) = serde_json::from_slice::<Vec<SendTabRecord>>(&raw) {

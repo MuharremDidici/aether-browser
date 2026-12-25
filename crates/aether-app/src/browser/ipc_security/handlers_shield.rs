@@ -564,8 +564,8 @@ impl BrowserEngine {
                 unmounted_parts.push(part);
             }
         }
-        let data_dir = (!unmounted_parts.is_empty())
-            .then(|| self.storage_lock().data_dir().to_path_buf());
+        let data_dir =
+            (!unmounted_parts.is_empty()).then(|| self.storage_lock().data_dir().to_path_buf());
         for origin in &filtered {
             if let Some(canon) = super::super::ipc_vault::extract_origin_strict(origin) {
                 for wv in &live_targets {

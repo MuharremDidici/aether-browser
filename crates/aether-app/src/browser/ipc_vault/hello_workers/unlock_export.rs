@@ -181,4 +181,3 @@ pub(crate) fn export_passwords_with(
     aether_vault::zeroize_string(&mut content);
     payload
 }
-

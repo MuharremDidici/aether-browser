@@ -1,4 +1,6 @@
-use super::matching::{contains_ci, fold_case_query, score_candidate, CandidateMeta, ParsedCandidateUrl};
+use super::matching::{
+    contains_ci, fold_case_query, score_candidate, CandidateMeta, ParsedCandidateUrl,
+};
 use super::suggestions_builders::{
     consider_domain_candidate, push_bang_suggestions, push_calculator_suggestion,
     push_fallback_and_finalize, push_ranked_history_hits, push_synthesized_domain_entries,
