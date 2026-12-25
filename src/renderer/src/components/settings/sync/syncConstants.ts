@@ -44,7 +44,10 @@ export interface ExtendedSyncPairingResult {
   ok: boolean;
   code?: string;
   pairingCode?: string;
+  pairingSecret?: string;
+  recoverySecret?: string;
   roomId?: string | null;
+  roomToken?: string | null;
   relayUrl?: string | null;
   expiresAt?: number | null;
   expiresAtMs?: number | null;
@@ -64,7 +67,9 @@ export interface ExtendedSyncBridge {
       | string
       | {
           code: string;
+          pairingSecret?: string;
           roomId?: string;
+          roomToken?: string;
           relayUrl?: string;
           allowLoopbackHttp?: boolean;
         }
@@ -119,7 +124,6 @@ export const BYOC_PROVIDERS: ReadonlyArray<{ id: ByocProvider; label: string }> 
   { id: 'icloud', label: 'iCloud Drive' },
   { id: 'gdrive', label: 'Google Drive' },
   { id: 'dropbox', label: 'Dropbox' },
-  { id: 's3', label: 'S3' },
   { id: 'webdav', label: 'WebDAV' },
 ];
 

@@ -3,14 +3,14 @@
 use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::byoc::{
     emit_sync_status_event_enriched, enrich_sync_status_json, load_sync_tier_config,
-    pick_sync_bundle_path, resolve_byoc_provider_hint, resolve_tier1_relay_url, run_byoc_sync_core,
-    run_relay_v2_sync_core, save_sync_tier_config,
+    pick_sync_bundle_path, resolve_byoc_provider_hint, resolve_tier1_relay_url,
+    run_byoc_sync_core_with_ctx, run_relay_v2_sync_core_with_ctx, save_sync_tier_config,
 };
 use super::byos::{
     canceled_operation_result, derive_deterministic_pairing_material,
-    emit_applied_collection_events, emit_sync_status_event, error_operation_result,
-    queue_synced_open_tabs, reload_vault_after_sync, spawn_byos_sync_task, sync_err, ByosSyncJob,
-    SyncOperationResult, SyncSetupResult, SyncTaskErr,
+    emit_applied_collection_events, error_operation_result, queue_synced_open_tabs,
+    reload_vault_after_sync, spawn_byos_sync_task, sync_err, ByosSyncJob, SyncOperationResult,
+    SyncSetupResult, SyncTaskErr,
 };
 use super::scheduler::{
     update_auto_sync_cache_from_state, SyncInFlightGuard, AUTO_SYNC_SCHEDULER, SYNC_ENGINE_DIRTY,
@@ -19,19 +19,20 @@ use super::scheduler::{
 use crate::events::UserEvent;
 use aether_core::models::SavedTab;
 use aether_core::sync::{
-    count_active_records, decode_pairing_bundle_root_key, derive_deterministic_sync_salt,
-    derive_relay_bearer_token, derive_sync_root_key, derive_sync_subkeys,
-    filter_snapshot_by_collections, generate_pairing_code, generate_recovery_secret,
-    is_safe_synced_url, load_sync_state, merge_snapshots, normalize_sync_secret,
-    open_envelope_with_passphrase, open_envelope_with_root_key, open_pairing_bundle,
-    open_send_tab_payload, parse_and_normalize_recovery_secret, prune_expired_tombstones,
-    random_sync_root_key, random_sync_salt, read_sync_bundle_file, reconcile_local_storage,
-    save_sync_state, seal_pairing_bundle, seal_root_key_dpapi, seal_send_tab_payload,
+    build_joiner_hello, complete_initiator_bundle, count_active_records,
+    decode_pairing_bundle_root_key, derive_deterministic_sync_salt, derive_relay_bearer_token,
+    derive_sync_root_key, derive_sync_subkeys, filter_snapshot_by_collections,
+    generate_pairing_secret, generate_recovery_secret, is_safe_synced_url, load_sync_state,
+    merge_snapshots, normalize_sync_secret, open_envelope_with_passphrase,
+    open_envelope_with_root_key, open_initiator_bundle, open_send_tab_payload,
+    parse_and_normalize_recovery_secret, prune_expired_tombstones, random_sync_root_key,
+    random_sync_salt, read_sync_bundle_file, reconcile_local_storage, save_sync_state,
+    seal_bearer_token_dpapi, seal_root_key_dpapi, seal_send_tab_payload,
     seal_snapshot_with_passphrase, seal_snapshot_with_root_key, sync_now_millis,
-    unseal_bearer_token_dpapi, unseal_root_key_dpapi, validate_pairing_code,
+    unseal_bearer_token_dpapi, unseal_root_key_dpapi, validate_pairing_secret,
     validate_relay_url_syntax, validate_sync_kdf_meta, write_sync_bundle_atomic,
     zeroize_sync_string, PairingKeyBundle, SendTabPayload, SyncCounts, SyncKdfMeta,
-    SyncRelayV2Client,
+    SyncRelayV2Client, X25519KeypairBytes,
 };
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -90,8 +91,12 @@ fn looks_like_recovery_secret(raw: &str) -> bool {
         || parse_and_normalize_recovery_secret(raw).is_ok()
 }
 
-/// Creates a pairing session: uses the configured Sync v2 Relay E2EE code-room when a relay URL
-/// is available, or falls back to deterministic offline pairing with valid `scrypt` KDF + DPAPI key.
+/// Creates a pairing session:
+/// - With a Relay v2 URL: creates an opaque-token room on the relay (`roomId`, `roomToken`),
+///   generates a client-only 80-bit `pairing_secret` (NEVER sent to the relay!) and an ephemeral
+///   X25519 keypair `(skA, pkA)`, persisting DPAPI-sealed pending initiator state in `sync_tier.json`.
+/// - Offline (no relay URL): rejects overwriting an existing key and generates a full 256-bit
+///   recovery secret (never a 6-char 30-bit root key!).
 pub(crate) fn create_pairing_core(
     data_dir: &std::path::Path,
     relay_url_override: Option<&str>,
@@ -113,7 +118,7 @@ pub(crate) fn create_pairing_core(
         let client = SyncRelayV2Client::new(&normalized_relay, allow_loopback, proxy_url)?;
 
         // Ensure the initiator has a valid scrypt KDF + DPAPI-sealed random root key.
-        let (kdf, root_key, namespace_id) = match (
+        let (_kdf, _root_key, namespace_id) = match (
             state.encrypted_root_key.as_deref(),
             state.kdf.as_ref(),
             state.namespace_id.as_deref(),
@@ -134,73 +139,77 @@ pub(crate) fn create_pairing_core(
                 state.encrypted_root_key = Some(sealed_root);
                 state.last_error = None;
                 save_sync_state(data_dir, &state)?;
-                update_auto_sync_cache_from_state(&state);
                 (new_kdf, rk, subkeys.namespace_id)
             }
         };
 
         let room = client.pair_create(ttl_secs)?;
-        let bundle = PairingKeyBundle {
-            version: 1,
-            namespace_id: namespace_id.clone(),
-            kdf,
-            root_key_b64: B64.encode(*root_key),
-            sender_device_id: state.device_id.clone(),
-            relay_url: Some(normalized_relay.clone()),
-            created_at_ms: sync_now_millis(),
-        };
-        let sealed_bundle = seal_pairing_bundle(&bundle, &room.pairing_code, &room.room_id)?;
-        client.pair_post_msg(
-            &room.room_id,
-            &room.pairing_code,
-            "initiator",
-            &sealed_bundle,
-        )?;
+        let pairing_secret = generate_pairing_secret();
+        let kp_a = X25519KeypairBytes::generate();
+
+        let sealed_room_token = seal_bearer_token_dpapi(&room.room_token)?;
+        let sealed_secret = seal_bearer_token_dpapi(&pairing_secret)?;
+        let sealed_sk_a = seal_root_key_dpapi(&kp_a.secret)?;
 
         tier_cfg.tier = "tier1-spake2".to_string();
         tier_cfg.relay_url = Some(normalized_relay.clone());
         tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
         tier_cfg.pairing_room_id = Some(room.room_id.clone());
-        tier_cfg.pairing_mode = Some("relay-code-room-e2ee".to_string());
+        tier_cfg.pairing_mode = Some("relay-x25519-e2ee".to_string());
+        tier_cfg.encrypted_pairing_room_token = Some(sealed_room_token);
+        tier_cfg.encrypted_pairing_secret = Some(sealed_secret);
+        tier_cfg.encrypted_pairing_sk_a = Some(sealed_sk_a);
+        tier_cfg.pairing_expires_at_ms = Some(room.expires_at_ms);
         save_sync_tier_config(data_dir, &tier_cfg)?;
+        update_auto_sync_cache_from_state(data_dir, &state);
 
         let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
         let enriched = enrich_sync_status_json(data_dir, &status);
         return Ok(json!({
             "ok": true,
-            "code": room.pairing_code,
-            "pairingCode": room.pairing_code,
+            "code": pairing_secret.as_str(),
+            "pairingCode": pairing_secret.as_str(),
+            "pairingSecret": pairing_secret.as_str(),
             "roomId": room.room_id,
+            "roomToken": room.room_token,
             "relayUrl": normalized_relay,
             "expiresAt": room.expires_at_ms,
             "expiresAtMs": room.expires_at_ms,
             "ttlSecs": room.ttl_secs,
             "maxAttempts": room.max_attempts,
-            "mode": "relay-code-room-e2ee",
+            "mode": "relay-x25519-e2ee",
             "saltFingerprint": &namespace_id[..namespace_id.len().min(16)],
             "status": enriched,
         }));
     }
 
-    // Offline local pairing fallback: valid scrypt KDF (Base64 salt) + DPAPI root key.
-    let code = generate_pairing_code();
-    let salt = derive_deterministic_sync_salt(&code);
-    let kdf = SyncKdfMeta::new_scrypt(&salt);
-    let root_key = derive_sync_root_key(&code, &salt, kdf.log_n, kdf.r, kdf.p)?;
-    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
-    if !state.has_key_configured() {
-        let sealed_root = seal_root_key_dpapi(&root_key)?;
-        state.kdf = Some(kdf);
-        state.namespace_id = Some(subkeys.namespace_id.clone());
-        state.encrypted_root_key = Some(sealed_root);
-        state.last_error = None;
-        save_sync_state(data_dir, &state)?;
-        update_auto_sync_cache_from_state(&state);
+    // Offline pairing: NEVER derive a root key from a 6-char 30-bit code, and NEVER return a
+    // fresh random secret alongside an unrelated existing namespace_id.
+    if state.has_key_configured() {
+        return Err(
+            "A sync key is already configured. Configure a Sync v2 Relay URL to pair a device, or use your existing 256-bit recovery secret."
+                .to_string(),
+        );
     }
+
+    let recovery = generate_recovery_secret();
+    let salt = derive_deterministic_sync_salt(&recovery);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(&recovery, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    let sealed_root = seal_root_key_dpapi(&root_key)?;
+    state.kdf = Some(kdf);
+    state.namespace_id = Some(subkeys.namespace_id.clone());
+    state.encrypted_root_key = Some(sealed_root);
+    state.last_error = None;
+    save_sync_state(data_dir, &state)?;
+
     tier_cfg.tier = "tier1-spake2".to_string();
     tier_cfg.pairing_room_id = None;
-    tier_cfg.pairing_mode = Some("offline-code".to_string());
+    tier_cfg.pairing_mode = Some("offline-recovery-secret".to_string());
+    tier_cfg.clear_pending_pairing_secrets();
     let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    update_auto_sync_cache_from_state(data_dir, &state);
 
     let ns = state
         .namespace_id
@@ -210,68 +219,233 @@ pub(crate) fn create_pairing_core(
     let enriched = enrich_sync_status_json(data_dir, &status);
     Ok(json!({
         "ok": true,
-        "code": code,
-        "pairingCode": code,
+        "code": recovery.as_str(),
+        "recoverySecret": recovery.as_str(),
         "roomId": Value::Null,
+        "roomToken": Value::Null,
         "relayUrl": Value::Null,
         "expiresAt": Value::Null,
-        "mode": "offline-code",
+        "mode": "offline-recovery-secret",
         "saltFingerprint": &ns[..ns.len().min(16)],
         "status": enriched,
     }))
 }
 
-/// Joins a pairing session: fetches and decrypts the initiator's root key & KDF bundle from the
-/// configured Sync v2 Relay code-room, or falls back to deterministic offline pairing using
-/// valid `scrypt` KDF (Base64 salt) + DPAPI root key.
+/// Device A step 2: polls the active pairing room for `joiner_hello`, verifies `macB` in constant
+/// time, performs X25519 DH, seals `PairingKeyBundle` with AES-256-GCM + AAD, posts
+/// `initiator_bundle`, and clears pending initiator secrets.
+/// Returns `Ok(true)` once completed, `Ok(false)` if Device B has not posted `joiner_hello` yet.
+pub(crate) fn complete_pairing_initiator_core(
+    data_dir: &std::path::Path,
+    expected_room_id: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<bool, String> {
+    // Snapshot state under lock, then release SYNC_STATE_IO_LOCK before network/scrypt I/O.
+    let (room_id, relay_url, allow_loopback, room_token, pairing_secret, sk_a, bundle) = {
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = load_sync_state(data_dir);
+        let tier_cfg = load_sync_tier_config(data_dir);
+
+        let Some(room_id) = tier_cfg.pairing_room_id.clone() else {
+            return Ok(false);
+        };
+        if expected_room_id.is_some_and(|want| want != room_id) {
+            return Ok(false);
+        }
+        let (Some(enc_tok), Some(enc_sec), Some(enc_sk_a)) = (
+            tier_cfg.encrypted_pairing_room_token.as_deref(),
+            tier_cfg.encrypted_pairing_secret.as_deref(),
+            tier_cfg.encrypted_pairing_sk_a.as_deref(),
+        ) else {
+            return Ok(false);
+        };
+        let Some(relay_url) = resolve_tier1_relay_url(&tier_cfg, &state, None) else {
+            return Err("No Sync v2 Relay Server URL configured.".to_string());
+        };
+        let allow_loopback = tier_cfg.relay_allow_loopback_http.unwrap_or(false);
+        let room_token = unseal_bearer_token_dpapi(enc_tok)?;
+        let pairing_secret = unseal_bearer_token_dpapi(enc_sec)?;
+        let sk_a = unseal_root_key_dpapi(enc_sk_a)?;
+
+        let (Some(enc_root), Some(kdf), Some(namespace_id)) = (
+            state.encrypted_root_key.as_deref(),
+            state.kdf.clone(),
+            state.namespace_id.clone(),
+        ) else {
+            return Err("Initiator sync key is not configured.".to_string());
+        };
+        let root_key = unseal_root_key_dpapi(enc_root)?;
+        let bundle = PairingKeyBundle {
+            version: 1,
+            namespace_id,
+            kdf,
+            root_key_b64: B64.encode(*root_key),
+            sender_device_id: state.device_id.clone(),
+            relay_url: Some(relay_url.clone()),
+            created_at_ms: sync_now_millis(),
+        };
+        (
+            room_id,
+            relay_url,
+            allow_loopback,
+            room_token,
+            pairing_secret,
+            sk_a,
+            bundle,
+        )
+    };
+
+    let client = SyncRelayV2Client::new(&relay_url, allow_loopback, proxy_url)?;
+    let fetched = client.pair_get_msg(&room_id, &room_token, 0)?;
+    if fetched
+        .messages
+        .iter()
+        .any(|m| m.sender_role == "initiator_bundle")
+    {
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tier_cfg = load_sync_tier_config(data_dir);
+        if tier_cfg.pairing_room_id.as_deref() == Some(room_id.as_str()) {
+            tier_cfg.clear_pending_pairing_secrets();
+            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        }
+        return Ok(true);
+    }
+    let Some(hello_msg) = fetched
+        .messages
+        .iter()
+        .find(|m| m.sender_role == "joiner_hello")
+    else {
+        return Ok(false);
+    };
+
+    let init_bundle_b64 = complete_initiator_bundle(
+        &bundle,
+        &sk_a,
+        &hello_msg.payload_b64,
+        &pairing_secret,
+        &room_id,
+    )?;
+    client.pair_post_msg(&room_id, &room_token, "initiator_bundle", &init_bundle_b64)?;
+
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+    if tier_cfg.pairing_room_id.as_deref() == Some(room_id.as_str()) {
+        tier_cfg.clear_pending_pairing_secrets();
+        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    }
+    Ok(true)
+}
+
+/// Joins a pairing session:
+/// - With Relay URL + `room_id` + `room_token`: runs zero-knowledge X25519 ephemeral DH bound to
+///   the client-only 80-bit `pairing_secret`, unseals `PairingKeyBundle`, zeroizes secrets, and
+///   deletes/consumes the pairing room via `DELETE /v2/pair/{room_id}`.
+/// - Offline (no relay URL): rejects 6-char codes and requires a full 256-bit recovery secret or
+///   `>= 12`-char passphrase (`MIN_SYNC_PASSPHRASE_LEN`).
 pub(crate) fn join_pairing_core(
     data_dir: &std::path::Path,
-    raw_code: &str,
+    raw_secret: &str,
     room_id_override: Option<&str>,
+    room_token_override: Option<&str>,
     relay_url_override: Option<&str>,
     allow_loopback_override: Option<bool>,
     proxy_url: Option<&str>,
 ) -> Result<Value, String> {
-    let normalized = validate_pairing_code(raw_code)?;
-    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = load_sync_state(data_dir);
-    let mut tier_cfg = load_sync_tier_config(data_dir);
+    join_pairing_core_with_wait(
+        data_dir,
+        raw_secret,
+        room_id_override,
+        room_token_override,
+        relay_url_override,
+        allow_loopback_override,
+        proxy_url,
+        std::time::Duration::from_secs(20),
+    )
+}
 
-    let effective_relay_url = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
-    let effective_room_id = room_id_override
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn join_pairing_core_with_wait(
+    data_dir: &std::path::Path,
+    raw_secret: &str,
+    room_id_override: Option<&str>,
+    room_token_override: Option<&str>,
+    relay_url_override: Option<&str>,
+    allow_loopback_override: Option<bool>,
+    proxy_url: Option<&str>,
+    max_wait: std::time::Duration,
+) -> Result<Value, String> {
+    // Snapshot relay parameters under lock, then drop SYNC_STATE_IO_LOCK before network/poll loop!
+    let (effective_relay_url, effective_room_id, allow_loopback) = {
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = load_sync_state(data_dir);
+        let tier_cfg = load_sync_tier_config(data_dir);
+        let relay = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
+        let room = room_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                tier_cfg
+                    .pairing_room_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            });
+        let loopback = allow_loopback_override
+            .or(tier_cfg.relay_allow_loopback_http)
+            .unwrap_or(false);
+        (relay, room, loopback)
+    };
+    let effective_room_token = room_token_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or_else(|| {
-            tier_cfg
-                .pairing_room_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        });
-    let allow_loopback = allow_loopback_override
-        .or(tier_cfg.relay_allow_loopback_http)
-        .unwrap_or(false);
+        .map(String::from);
 
     if let (Some(raw_relay), Some(room_id)) = (effective_relay_url, effective_room_id) {
+        let Some(room_token) = effective_room_token else {
+            return Err(
+                "Pairing roomToken is required for relay X25519 pairing (never send pairing secret to relay)."
+                    .to_string(),
+            );
+        };
+        let pairing_secret = validate_pairing_secret(raw_secret)?;
         let (_, normalized_relay, _) = validate_relay_url_syntax(&raw_relay, allow_loopback)?;
         let client = SyncRelayV2Client::new(&normalized_relay, allow_loopback, proxy_url)?;
-        let fetched = client.pair_get_msg(&room_id, &normalized, 0)?;
-        let msg = fetched
-            .messages
-            .iter()
-            .find(|m| m.sender_role == "initiator")
-            .or_else(|| fetched.messages.first())
-            .ok_or_else(|| {
-                "Pairing room is empty; create a pairing code on your primary device first."
-                    .to_string()
-            })?;
 
-        let bundle = open_pairing_bundle(&msg.payload_b64, &normalized, &room_id)?;
+        let (kp_b, hello_b64) = build_joiner_hello(&pairing_secret, &room_id)?;
+        client.pair_post_msg(&room_id, &room_token, "joiner_hello", &hello_b64)?;
+
+        let deadline = Instant::now() + max_wait;
+        let bundle_b64 = loop {
+            let fetched = client.pair_get_msg(&room_id, &room_token, 0)?;
+            if let Some(msg) = fetched
+                .messages
+                .iter()
+                .find(|m| m.sender_role == "initiator_bundle")
+            {
+                break msg.payload_b64.clone();
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "Timed out waiting for initiator device to complete X25519 key exchange."
+                        .to_string(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+
+        let bundle =
+            open_initiator_bundle(&bundle_b64, &kp_b.secret, &pairing_secret, &room_id)?;
         let rk = decode_pairing_bundle_root_key(&bundle)?;
         let sealed_root = seal_root_key_dpapi(&rk)?;
 
+        // Consume/delete room immediately after successful unsealing.
+        let _ = client.pair_delete_room(&room_id, &room_token);
+
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load_sync_state(data_dir);
+        let mut tier_cfg = load_sync_tier_config(data_dir);
         state.kdf = Some(bundle.kdf);
         state.namespace_id = Some(bundle.namespace_id.clone());
         state.encrypted_root_key = Some(sealed_root);
@@ -279,25 +453,25 @@ pub(crate) fn join_pairing_core(
         state.last_remote_revision = 0;
         state.last_error = None;
         save_sync_state(data_dir, &state)?;
-        update_auto_sync_cache_from_state(&state);
 
         tier_cfg.tier = "tier1-spake2".to_string();
         tier_cfg.relay_url = Some(normalized_relay.clone());
         tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
         tier_cfg.pairing_room_id = Some(room_id.clone());
-        tier_cfg.pairing_mode = Some("relay-code-room-e2ee".to_string());
+        tier_cfg.pairing_mode = Some("relay-x25519-e2ee".to_string());
+        tier_cfg.clear_pending_pairing_secrets();
         tier_cfg.relay_last_delta_seq = None;
         tier_cfg.relay_checkpoint_etag = None;
         save_sync_tier_config(data_dir, &tier_cfg)?;
+        update_auto_sync_cache_from_state(data_dir, &state);
 
         let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
         let enriched = enrich_sync_status_json(data_dir, &status);
         return Ok(json!({
             "ok": true,
-            "normalizedCode": normalized,
             "roomId": room_id,
             "relayUrl": normalized_relay,
-            "mode": "relay-code-room-e2ee",
+            "mode": "relay-x25519-e2ee",
             "saltFingerprint": &bundle.namespace_id[..bundle.namespace_id.len().min(16)],
             "revision": state.revision,
             "mergedCounts": SyncCounts::default(),
@@ -305,13 +479,19 @@ pub(crate) fn join_pairing_core(
         }));
     }
 
-    // Offline local pairing fallback: valid scrypt KDF (Base64 salt) + DPAPI-sealed root key.
+    // Offline pairing fallback: strictly reject short 6-char codes! Require a full 256-bit
+    // recovery secret OR >= 12-char passphrase (`MIN_SYNC_PASSPHRASE_LEN`).
+    let is_rec = looks_like_recovery_secret(raw_secret);
+    let normalized = normalize_sync_secret(raw_secret, is_rec)?;
     let salt = derive_deterministic_sync_salt(&normalized);
     let kdf = SyncKdfMeta::new_scrypt(&salt);
     let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
     let subkeys = derive_sync_subkeys(&root_key, &salt)?;
     let sealed_root = seal_root_key_dpapi(&root_key)?;
 
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
     state.kdf = Some(kdf);
     state.namespace_id = Some(subkeys.namespace_id.clone());
     state.encrypted_root_key = Some(sealed_root);
@@ -319,19 +499,26 @@ pub(crate) fn join_pairing_core(
     state.last_remote_revision = 0;
     state.last_error = None;
     save_sync_state(data_dir, &state)?;
-    update_auto_sync_cache_from_state(&state);
 
     tier_cfg.tier = "tier1-spake2".to_string();
     tier_cfg.pairing_room_id = None;
-    tier_cfg.pairing_mode = Some("offline-code".to_string());
+    tier_cfg.pairing_mode = Some(
+        if is_rec {
+            "offline-recovery-secret"
+        } else {
+            "offline-passphrase"
+        }
+        .to_string(),
+    );
+    tier_cfg.clear_pending_pairing_secrets();
     let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    update_auto_sync_cache_from_state(data_dir, &state);
 
     let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
     let enriched = enrich_sync_status_json(data_dir, &status);
     Ok(json!({
         "ok": true,
-        "normalizedCode": normalized,
-        "mode": "offline-code",
+        "mode": tier_cfg.pairing_mode.as_deref().unwrap_or("offline-passphrase"),
         "saltFingerprint": &subkeys.namespace_id[..subkeys.namespace_id.len().min(16)],
         "revision": state.revision,
         "mergedCounts": SyncCounts::default(),
@@ -549,10 +736,10 @@ impl BrowserEngine {
                         state.last_error = None;
                         save_sync_state(&data_dir, &state)
                             .map_err(|e| sync_err(state.to_status(false), e))?;
-                        update_auto_sync_cache_from_state(&state);
+                        update_auto_sync_cache_from_state(&data_dir, &state);
 
                         let status = state.to_status(false);
-                        emit_sync_status_event(&proxy, window_id, &status);
+                        emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &status);
                         Ok(SyncSetupResult {
                             ok: true,
                             status,
@@ -562,15 +749,31 @@ impl BrowserEngine {
                     })();
 
                     let payload = match res {
-                        Ok(ok_res) => json!(ok_res),
+                        Ok(ok_res) => {
+                            let mut val = json!(ok_res);
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &ok_res.status),
+                                );
+                            }
+                            val
+                        }
                         Err(boxed) => {
                             let (status, err) = *boxed;
-                            json!(SyncSetupResult {
+                            let mut val = json!(SyncSetupResult {
                                 ok: false,
-                                status,
+                                status: status.clone(),
                                 recovery_secret: None,
                                 error: Some(err),
-                            })
+                            });
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &status),
+                                );
+                            }
+                            val
                         }
                     };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -672,7 +875,7 @@ impl BrowserEngine {
                             .map_err(|e| sync_err(state.to_status(false), e))?;
 
                         let status = state.to_status(false);
-                        emit_sync_status_event(&proxy, window_id, &status);
+                        emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &status);
                         Ok(SyncOperationResult {
                             ok: true,
                             canceled: false,
@@ -688,10 +891,26 @@ impl BrowserEngine {
                         zeroize_sync_string(p);
                     }
                     let payload = match res {
-                        Ok(ok_res) => json!(ok_res),
+                        Ok(ok_res) => {
+                            let mut val = json!(ok_res);
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &ok_res.status),
+                                );
+                            }
+                            val
+                        }
                         Err(boxed) => {
                             let (status, err) = *boxed;
-                            json!(error_operation_result(status, err))
+                            let mut val = json!(error_operation_result(status.clone(), err));
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &status),
+                                );
+                            }
+                            val
                         }
                     };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -808,7 +1027,7 @@ impl BrowserEngine {
                             .map_err(|e| sync_err(state.to_status(false), e))?;
 
                         let status = state.to_status(false);
-                        emit_sync_status_event(&proxy, window_id, &status);
+                        emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &status);
                         Ok(SyncOperationResult {
                             ok: true,
                             canceled: false,
@@ -824,10 +1043,26 @@ impl BrowserEngine {
                         zeroize_sync_string(p);
                     }
                     let payload = match res {
-                        Ok(ok_res) => json!(ok_res),
+                        Ok(ok_res) => {
+                            let mut val = json!(ok_res);
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &ok_res.status),
+                                );
+                            }
+                            val
+                        }
                         Err(boxed) => {
                             let (status, err) = *boxed;
-                            json!(error_operation_result(status, err))
+                            let mut val = json!(error_operation_result(status.clone(), err));
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &status),
+                                );
+                            }
+                            val
                         }
                     };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -857,6 +1092,7 @@ impl BrowserEngine {
                 let ipc_id = msg.id.clone();
 
                 std::thread::spawn(move || {
+                    let watcher_room: Option<(String, u64)>;
                     let payload = match create_pairing_core(
                         &data_dir,
                         relay_url_override.as_deref(),
@@ -865,6 +1101,16 @@ impl BrowserEngine {
                         proxy_url.as_deref(),
                     ) {
                         Ok(val) => {
+                            watcher_room = match (
+                                val.get("mode").and_then(|v| v.as_str()),
+                                val.get("roomId").and_then(|v| v.as_str()),
+                                val.get("expiresAtMs").and_then(|v| v.as_u64()),
+                            ) {
+                                (Some("relay-x25519-e2ee"), Some(rid), Some(exp)) => {
+                                    Some((rid.to_string(), exp))
+                                }
+                                _ => None,
+                            };
                             if let Some(status_val) = val.get("status") {
                                 if let Some(wid) = window_id {
                                     let _ = proxy.send_event(UserEvent::EmitEvent {
@@ -877,6 +1123,7 @@ impl BrowserEngine {
                             val
                         }
                         Err(err) => {
+                            watcher_room = None;
                             let status = load_sync_state(&data_dir)
                                 .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
                             json!({
@@ -891,6 +1138,37 @@ impl BrowserEngine {
                         ok: true,
                         payload,
                     });
+
+                    // Background initiator watcher automatically completes X25519 DH once Device B
+                    // posts `joiner_hello`, bounded by room TTL and exiting if room changes.
+                    if let Some((room_id, expires_at_ms)) = watcher_room {
+                        while sync_now_millis() <= expires_at_ms {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            match complete_pairing_initiator_core(
+                                &data_dir,
+                                Some(&room_id),
+                                proxy_url.as_deref(),
+                            ) {
+                                Ok(true) => break,
+                                Ok(false) => {
+                                    let cur = load_sync_tier_config(&data_dir);
+                                    if cur.pairing_room_id.as_deref() != Some(room_id.as_str())
+                                        || cur.encrypted_pairing_sk_a.is_none()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(err)
+                                    if err.contains("HTTP 404")
+                                        || err.contains("HTTP 410")
+                                        || err.contains("HTTP 429") =>
+                                {
+                                    break;
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
                 });
                 Some(IpcReply::Deferred)
             }
@@ -900,13 +1178,20 @@ impl BrowserEngine {
                     .first()
                     .and_then(|v| {
                         v.as_str()
-                            .or_else(|| v.get("code").and_then(|c| c.as_str()))
+                            .or_else(|| {
+                                v.get("pairingSecret")
+                                    .or_else(|| v.get("code"))
+                                    .and_then(|c| c.as_str())
+                            })
                     })
                     .unwrap_or("")
                     .to_string();
                 let obj = msg.args.first().and_then(|v| v.as_object());
                 let room_id_override = obj
                     .and_then(|o| o.get("roomId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let room_token_override = obj
+                    .and_then(|o| o.get("roomToken").and_then(|v| v.as_str()))
                     .map(String::from);
                 let relay_url_override = obj
                     .and_then(|o| o.get("relayUrl").and_then(|v| v.as_str()))
@@ -928,6 +1213,7 @@ impl BrowserEngine {
                         &data_dir,
                         &raw_code,
                         room_id_override.as_deref(),
+                        room_token_override.as_deref(),
                         relay_url_override.as_deref(),
                         allow_loopback_override,
                         proxy_url.as_deref(),
@@ -1074,6 +1360,9 @@ impl BrowserEngine {
                 if use_relay || use_byoc {
                     let data_dir = self.runtime.data_dir.clone();
                     let storage_arc = self.runtime.storage.clone();
+                    let vault_arc = self.runtime.vault.clone();
+                    let vault_write_gen = self.runtime.vault_write_gen.clone();
+                    let active_ws_id = self.tab_state.active_workspace_id.clone();
                     let proxy_url = self.runtime.active_http_proxy_url();
                     let proxy = self.proxy.clone();
                     let window_id = self.window_id;
@@ -1090,9 +1379,28 @@ impl BrowserEngine {
                         );
 
                         let result = if use_relay {
-                            run_relay_v2_sync_core(&data_dir, &storage_arc, proxy_url.as_deref())
+                            run_relay_v2_sync_core_with_ctx(
+                                &data_dir,
+                                &storage_arc,
+                                Some(&vault_arc),
+                                Some(&vault_write_gen),
+                                Some(&active_ws_id),
+                                Some(&proxy),
+                                window_id,
+                                proxy_url.as_deref(),
+                            )
                         } else {
-                            run_byoc_sync_core(&data_dir, &storage_arc, None, proxy_url.as_deref())
+                            run_byoc_sync_core_with_ctx(
+                                &data_dir,
+                                &storage_arc,
+                                Some(&vault_arc),
+                                Some(&vault_write_gen),
+                                Some(&active_ws_id),
+                                Some(&proxy),
+                                window_id,
+                                None,
+                                proxy_url.as_deref(),
+                            )
                         };
                         let payload = match result {
                             Ok(outcome) => {
@@ -1248,6 +1556,9 @@ impl BrowserEngine {
 
                 let data_dir = self.runtime.data_dir.clone();
                 let storage_arc = self.runtime.storage.clone();
+                let vault_arc = self.runtime.vault.clone();
+                let vault_write_gen = self.runtime.vault_write_gen.clone();
+                let active_ws_id = self.tab_state.active_workspace_id.clone();
                 let proxy_url = self.runtime.active_http_proxy_url();
                 let proxy = self.proxy.clone();
                 let window_id = self.window_id;
@@ -1258,9 +1569,14 @@ impl BrowserEngine {
                     let start_status = load_sync_state(&data_dir).to_status(true);
                     emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
 
-                    let payload = match run_byoc_sync_core(
+                    let payload = match run_byoc_sync_core_with_ctx(
                         &data_dir,
                         &storage_arc,
+                        Some(&vault_arc),
+                        Some(&vault_write_gen),
+                        Some(&active_ws_id),
+                        Some(&proxy),
+                        window_id,
                         folder_override.as_deref(),
                         proxy_url.as_deref(),
                     ) {

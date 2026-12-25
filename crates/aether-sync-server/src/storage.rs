@@ -31,7 +31,7 @@ pub(super) fn now_millis_epoch() -> u64 {
 }
 
 pub(super) fn validate_path_segment(seg: &str) -> bool {
-    !seg.is_empty()
+    seg.len() >= 4
         && seg.len() <= 128
         && seg != "."
         && seg != ".."
@@ -114,7 +114,7 @@ pub(super) struct PairingMessage {
 #[serde(rename_all = "camelCase")]
 pub(super) struct PairingRoomRecord {
     pub(super) room_id: String,
-    pub(super) code_hmac: String,
+    pub(super) token_hmac: String,
     pub(super) failed_attempts: u32,
     pub(super) max_attempts: u32,
     pub(super) created_at_ms: u64,
@@ -155,5 +155,7 @@ pub(super) struct NamespaceMeta {
     pub(super) checkpoint_bytes: usize,
     pub(super) send_tab_head_seq: u64,
     pub(super) deltas: BTreeMap<u64, DeltaMeta>,
+    /// Legacy in-meta inbox retained for read migration only; never written back into `meta.json`.
+    #[serde(default, skip_serializing)]
     pub(super) send_tab_inbox: Vec<SendTabRecord>,
 }

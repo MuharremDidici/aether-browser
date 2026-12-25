@@ -10,6 +10,7 @@ use crate::SyncServerConfig;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
@@ -54,6 +55,7 @@ pub(super) struct ParsedRequest {
     pub(super) headers: HeaderMap,
     pub(super) body: Vec<u8>,
     pub(super) keep_alive: bool,
+    pub(super) peer_ip: std::net::IpAddr,
 }
 
 fn parse_query_params(raw_query: &str) -> HashMap<String, String> {
@@ -92,13 +94,26 @@ pub(super) fn max_body_limit_for_route(
     config: &SyncServerConfig,
     method: &Method,
     path: &str,
+    headers: &HeaderMap,
 ) -> usize {
     if path.starts_with("/v2/pair/") || path == "/v2/pair/create" {
         config.max_pair_msg_bytes
     } else if path.ends_with("/checkpoint") && *method == Method::PUT {
         config.max_checkpoint_bytes
     } else if path.ends_with("/deltas") && *method == Method::POST {
-        config.max_delta_bytes
+        let is_json = headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+        if is_json {
+            config
+                .max_delta_bytes
+                .saturating_mul(4)
+                .div_ceil(3)
+                .saturating_add(4096)
+        } else {
+            config.max_delta_bytes
+        }
     } else if path.ends_with("/send-tab") && *method == Method::POST {
         config.max_send_tab_bytes
     } else {
@@ -106,9 +121,10 @@ pub(super) fn max_body_limit_for_route(
     }
 }
 
-async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+async fn read_bounded_line_until<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
+    deadline: tokio::time::Instant,
 ) -> Result<Option<Vec<u8>>, HttpResponse> {
     let fut = async {
         let mut buf = Vec::new();
@@ -150,9 +166,17 @@ async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
         }
     };
 
-    tokio::time::timeout(IO_TIMEOUT, fut)
+    tokio::time::timeout_at(deadline, fut)
         .await
         .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "request timeout"))?
+}
+
+#[cfg(test)]
+async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, HttpResponse> {
+    read_bounded_line_until(reader, max_bytes, tokio::time::Instant::now() + HEAD_TIMEOUT).await
 }
 
 fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
@@ -190,7 +214,11 @@ fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
 pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
 ) -> Result<Option<ParsedRequestHead>, HttpResponse> {
-    let Some(raw_request_line) = read_bounded_line(reader, MAX_HEADER_BYTES).await? else {
+    // Enforce ONE total deadline across the entire request line + all headers to stop Slowloris.
+    let deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
+    let Some(raw_request_line) =
+        read_bounded_line_until(reader, MAX_HEADER_BYTES, deadline).await?
+    else {
         return Ok(None);
     };
     if !raw_request_line.ends_with(b"\n") {
@@ -234,7 +262,7 @@ pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
                 "headers too large",
             ));
         }
-        let Some(raw_line) = read_bounded_line(reader, remaining).await? else {
+        let Some(raw_line) = read_bounded_line_until(reader, remaining, deadline).await? else {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 "unexpected EOF in HTTP headers",
@@ -301,8 +329,9 @@ pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     head: ParsedRequestHead,
     config: &SyncServerConfig,
+    peer_ip: std::net::IpAddr,
 ) -> Result<ParsedRequest, HttpResponse> {
-    let max_body = max_body_limit_for_route(config, &head.method, &head.path);
+    let max_body = max_body_limit_for_route(config, &head.method, &head.path, &head.headers);
     if head.content_length > max_body {
         return Err(json_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -325,6 +354,7 @@ pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
         headers: head.headers,
         body,
         keep_alive: head.keep_alive,
+        peer_ip,
     })
 }
 
@@ -336,7 +366,14 @@ async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
     let Some(head) = read_http_request_head(reader).await? else {
         return Ok(None);
     };
-    read_http_body(reader, head, config).await.map(Some)
+    read_http_body(
+        reader,
+        head,
+        config,
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+    )
+    .await
+    .map(Some)
 }
 
 pub(super) async fn write_http_response<W: tokio::io::AsyncWrite + Unpin>(

@@ -403,9 +403,11 @@ fn byoc_folder_sync_roundtrip_pushes_and_pulls_encrypted_crdt_deltas() {
 }
 
 #[test]
-fn offline_pairing_writes_valid_scrypt_kdf_and_dpapi_root_key_never_pairing_v2() {
+fn offline_pairing_requires_256bit_secret_or_12char_passphrase_and_guards_existing_key() {
     use super::handlers_deferred::{create_pairing_core, join_pairing_core};
-    use aether_core::sync::{load_sync_state, validate_sync_kdf_meta};
+    use aether_core::sync::{
+        load_sync_state, parse_and_normalize_recovery_secret, validate_sync_kdf_meta,
+    };
 
     let dir_a = std::env::temp_dir().join(format!("aether-pair-off-a-{}", Uuid::new_v4()));
     let dir_b = std::env::temp_dir().join(format!("aether-pair-off-b-{}", Uuid::new_v4()));
@@ -414,15 +416,24 @@ fn offline_pairing_writes_valid_scrypt_kdf_and_dpapi_root_key_never_pairing_v2()
     std::fs::create_dir_all(&dir_b).unwrap();
     std::fs::create_dir_all(&shared_folder).unwrap();
 
+    // Create offline generates a full 256-bit recovery secret (NEVER a 6-char 30-bit code).
     let created = create_pairing_core(&dir_a, None, None, None, None).unwrap();
     assert_eq!(created["ok"], true);
-    assert_eq!(created["mode"], "offline-code");
-    let code = created["code"].as_str().unwrap().to_string();
-    assert_eq!(code, created["pairingCode"].as_str().unwrap());
+    assert_eq!(created["mode"], "offline-recovery-secret");
+    assert!(created.get("pairingCode").is_none());
+    let recovery = created["recoverySecret"].as_str().unwrap().to_string();
+    assert!(parse_and_normalize_recovery_secret(&recovery).is_ok());
 
-    let joined = join_pairing_core(&dir_b, &code, None, None, None, None).unwrap();
+    // Calling offline create again when a key already exists MUST error (never return fresh code with unrelated ns!).
+    assert!(create_pairing_core(&dir_a, None, None, None, None).is_err());
+
+    // Short 6-char codes and <12-char passphrases are strictly rejected offline.
+    assert!(join_pairing_core(&dir_b, "AE7H9R", None, None, None, None, None).is_err());
+    assert!(join_pairing_core(&dir_b, "short-pw", None, None, None, None, None).is_err());
+
+    let joined = join_pairing_core(&dir_b, &recovery, None, None, None, None, None).unwrap();
     assert_eq!(joined["ok"], true);
-    assert_eq!(joined["mode"], "offline-code");
+    assert_eq!(joined["mode"], "offline-recovery-secret");
 
     let st_a = load_sync_state(&dir_a);
     let st_b = load_sync_state(&dir_b);
@@ -434,7 +445,6 @@ fn offline_pairing_writes_valid_scrypt_kdf_and_dpapi_root_key_never_pairing_v2()
     let kdf_b = st_b.kdf.as_ref().unwrap();
     assert_eq!(kdf_a.algorithm, "scrypt");
     assert_eq!(kdf_b.algorithm, "scrypt");
-    assert_ne!(kdf_a.algorithm, "pairing-v2");
     assert!(validate_sync_kdf_meta(kdf_a).is_ok());
     assert!(validate_sync_kdf_meta(kdf_b).is_ok());
 
@@ -466,10 +476,11 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
         SyncTierConfig,
     };
     use super::handlers_deferred::{
-        create_pairing_core, join_pairing_core, poll_sent_tabs_relay_core, send_tab_relay_core,
+        complete_pairing_initiator_core, create_pairing_core, join_pairing_core_with_wait,
+        poll_sent_tabs_relay_core, send_tab_relay_core,
     };
     use aether_core::sync::{
-        generate_pairing_code, load_sync_state, seal_bearer_token_dpapi, validate_sync_kdf_meta,
+        load_sync_state, random_sync_root_key, seal_bearer_token_dpapi, validate_sync_kdf_meta,
     };
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
@@ -491,6 +502,7 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_srv = Arc::clone(&stop);
     let srv_state = Arc::new(Mutex::new(State::default()));
+    let srv_state_bg = Arc::clone(&srv_state);
 
     let srv = std::thread::spawn(move || {
         while !stop_srv.load(Ordering::Relaxed) {
@@ -529,63 +541,85 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
                     if len > 0 {
                         let _ = std::io::Read::read_exact(&mut reader, &mut body);
                     }
-                    let mut st = srv_state.lock().unwrap();
+                    let mut st = srv_state_bg.lock().unwrap();
                     let (code, extra, resp_body): (u16, Vec<(&str, String)>, Vec<u8>) =
                         if method == "POST" && path == "/v2/pair/create" {
-                            let pcode = generate_pairing_code();
+                            let tok_bytes = random_sync_root_key();
+                            let tok: String =
+                                tok_bytes.iter().map(|b| format!("{b:02x}")).collect();
                             let room = "roomabcdef0123456789".to_string();
-                            st.rooms.insert(room.clone(), (pcode.clone(), Vec::new()));
+                            st.rooms.insert(room.clone(), (tok.clone(), Vec::new()));
                             (
                                 201,
                                 vec![],
                                 serde_json::to_vec(&json!({
                                     "roomId": room,
-                                    "pairingCode": pcode,
+                                    "roomToken": tok,
                                     "ttlSecs": 180,
-                                    "expiresAtMs": 99999999,
+                                    "expiresAtMs": 9999999999999u64,
                                     "maxAttempts": 3
                                 }))
                                 .unwrap(),
                             )
                         } else if let Some(rest) = path.strip_prefix("/v2/pair/") {
+                            let is_msg = rest.ends_with("/msg");
                             let room = rest.trim_end_matches("/msg");
-                            let supplied = hdrs.get("x-pairing-code").cloned().unwrap_or_default();
-                            match st.rooms.get_mut(room) {
-                                Some((want, msgs)) if want == &supplied => {
-                                    if method == "POST" {
-                                        let v: serde_json::Value =
-                                            serde_json::from_slice(&body).unwrap();
-                                        let seq = msgs.len() as u64 + 1;
-                                        msgs.push(json!({
-                                            "seq": seq,
-                                            "senderRole": v["senderRole"],
-                                            "payloadB64": v["payloadB64"],
-                                            "createdAtMs": 1000 + seq
-                                        }));
-                                        (
-                                            201,
-                                            vec![],
-                                            serde_json::to_vec(&json!({
-                                                "roomId": room,
-                                                "seq": seq,
-                                                "expiresAtMs": 99999999
-                                            }))
-                                            .unwrap(),
-                                        )
-                                    } else {
+                            let supplied =
+                                hdrs.get("x-pairing-token").cloned().unwrap_or_default();
+                            if !is_msg && method == "DELETE" {
+                                match st.rooms.get(room) {
+                                    Some((want, _)) if want == &supplied => {
+                                        st.rooms.remove(room);
                                         (
                                             200,
                                             vec![],
                                             serde_json::to_vec(&json!({
-                                                "roomId": room,
-                                                "expiresAtMs": 99999999,
-                                                "messages": msgs
+                                                "deleted": true,
+                                                "roomId": room
                                             }))
                                             .unwrap(),
                                         )
                                     }
+                                    _ => (403, vec![], br#"{"error":"invalid token"}"#.to_vec()),
                                 }
-                                _ => (403, vec![], br#"{"error":"invalid code"}"#.to_vec()),
+                            } else {
+                                match st.rooms.get_mut(room) {
+                                    Some((want, msgs)) if want == &supplied => {
+                                        if method == "POST" {
+                                            let v: serde_json::Value =
+                                                serde_json::from_slice(&body).unwrap();
+                                            let seq = msgs.len() as u64 + 1;
+                                            msgs.push(json!({
+                                                "seq": seq,
+                                                "senderRole": v["senderRole"],
+                                                "payloadB64": v["payloadB64"],
+                                                "createdAtMs": 1000 + seq
+                                            }));
+                                            (
+                                                201,
+                                                vec![],
+                                                serde_json::to_vec(&json!({
+                                                    "roomId": room,
+                                                    "seq": seq,
+                                                    "expiresAtMs": 9999999999999u64
+                                                }))
+                                                .unwrap(),
+                                            )
+                                        } else {
+                                            (
+                                                200,
+                                                vec![],
+                                                serde_json::to_vec(&json!({
+                                                    "roomId": room,
+                                                    "expiresAtMs": 9999999999999u64,
+                                                    "messages": msgs
+                                                }))
+                                                .unwrap(),
+                                            )
+                                        }
+                                    }
+                                    _ => (403, vec![], br#"{"error":"invalid token"}"#.to_vec()),
+                                }
                             }
                         } else if let Some(rest) = path.strip_prefix("/v2/ns/") {
                             let (ns, res) = rest.split_once('/').unwrap_or((rest, ""));
@@ -738,32 +772,53 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
 
-    // Device A creates E2EE relay pairing room; Device B joins and imports identical root key + scrypt KDF.
+    // Device A creates zero-knowledge X25519 pairing room; Device B joins and completes DH.
     let created =
         create_pairing_core(&dir_a, Some(&relay_url), Some(true), Some(120), None).unwrap();
     assert_eq!(created["ok"], true);
-    assert_eq!(created["mode"], "relay-code-room-e2ee");
-    let code = created["code"].as_str().unwrap();
-    let room_id = created["roomId"].as_str().unwrap();
+    assert_eq!(created["mode"], "relay-x25519-e2ee");
+    let pairing_secret = created["pairingSecret"].as_str().unwrap().to_string();
+    let room_id = created["roomId"].as_str().unwrap().to_string();
+    let room_token = created["roomToken"].as_str().unwrap().to_string();
 
-    let joined = join_pairing_core(
+    // Drive initiator responder in background thread just like the IPC handler does.
+    let dir_a_bg = dir_a.clone();
+    let room_id_bg = room_id.clone();
+    let init_task = std::thread::spawn(move || {
+        for _ in 0..40 {
+            if complete_pairing_initiator_core(&dir_a_bg, Some(&room_id_bg), None).unwrap_or(false) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    });
+
+    let joined = join_pairing_core_with_wait(
         &dir_b,
-        code,
-        Some(room_id),
+        &pairing_secret,
+        Some(&room_id),
+        Some(&room_token),
         Some(&relay_url),
         Some(true),
         None,
+        Duration::from_secs(5),
     )
     .unwrap();
+    assert!(init_task.join().unwrap(), "initiator must complete X25519 handshake");
     assert_eq!(joined["ok"], true);
-    assert_eq!(joined["mode"], "relay-code-room-e2ee");
+    assert_eq!(joined["mode"], "relay-x25519-e2ee");
+
+    // Verify room was consumed/deleted by Device B.
+    assert!(srv_state.lock().unwrap().rooms.is_empty());
 
     let st_a = load_sync_state(&dir_a);
     let st_b = load_sync_state(&dir_b);
     assert_eq!(st_a.namespace_id, st_b.namespace_id);
     assert!(validate_sync_kdf_meta(st_b.kdf.as_ref().unwrap()).is_ok());
 
-    // Push bookmark delta from A, pull on B
+    // Verify sync_v2_byoc.json is DPAPI-sealed on disk (not plaintext JSON) after sync,
+    // and wipe_sync_state overwrites & deletes sync.state.json, sync_tier.json, AND sync_v2_byoc.json!
     let storage_a = Arc::new(Mutex::new(StorageManager::new(dir_a.clone())));
     storage_a.lock().unwrap().add_bookmark(
         "Relay BM".into(),
@@ -774,6 +829,10 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
     let storage_b = Arc::new(Mutex::new(StorageManager::new(dir_b.clone())));
     let pushed = run_relay_v2_sync_core(&dir_a, &storage_a, None).unwrap();
     assert!(pushed.report.delta_pushed.is_some());
+    let byoc_disk = std::fs::read_to_string(dir_a.join("sync_v2_byoc.json")).unwrap();
+    assert!(byoc_disk.starts_with("AETHERSYNCBYOC1:"));
+    assert!(!byoc_disk.contains("relay.example.org"));
+
     let pulled = run_relay_v2_sync_core(&dir_b, &storage_b, None).unwrap();
     assert!(pulled.report.checkpoint_applied.is_some() || pulled.report.deltas_pulled == 1);
     assert_eq!(storage_b.lock().unwrap().list_bookmarks().len(), 1);
@@ -809,8 +868,164 @@ fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() 
     assert!(enriched.get("encryptedWebdavPassword").is_none());
     assert!(run_byoc_sync_core(&dir_a, &storage_a, None, None).is_err());
 
+    // SYNC-05: wipe_sync_state removes all three files
+    super::scheduler::wipe_sync_state(&dir_a);
+    assert!(!dir_a.join("sync.state.json").exists());
+    assert!(!dir_a.join("sync_tier.json").exists());
+    assert!(!dir_a.join("sync_v2_byoc.json").exists());
+
     stop.store(true, Ordering::Relaxed);
     srv.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn sync04_workspace_security_preserved_and_byoc_multi_collection_and_dpapi_migration() {
+    use super::byoc::{load_or_init_byoc_replica, run_byoc_folder_sync_core};
+    use aether_core::models::Workspace;
+    use aether_core::sync::{
+        load_sync_state, reconcile_local_storage, save_sync_state, SyncLocalState, SyncRecord,
+        SyncSnapshot, SyncedWorkspace,
+    };
+
+    // 1. Reconcile workspace merge preserves local security fields & local is_private workspace
+    let ws_dir = std::env::temp_dir().join(format!("aether-sync04-ws-{}", Uuid::new_v4()));
+    let mut storage = StorageManager::new(ws_dir.clone());
+    let mut local_ws = storage.workspaces();
+    if let Some(w) = local_ws.iter_mut().find(|w| w.id == "ws-default") {
+        w.route_mode = "tor".into();
+        w.locked_by_biometric = true;
+        w.biometric_auto_lock_minutes = 5;
+        w.biometric_lock_on_blur = true;
+        w.external_agent_policy = "blocked".into();
+    }
+    local_ws.push(Workspace {
+        id: "ws-private".into(),
+        name: "Private".into(),
+        icon: "eye-off".into(),
+        color: "rose".into(),
+        partition: "private:ephemeral".into(),
+        is_private: true,
+        strict_isolation: true,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "tor".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "blocked".into(),
+        routing_rules: Vec::new(),
+    });
+    storage.save_workspaces(local_ws);
+
+    let mut remote_snap = SyncSnapshot::default();
+    remote_snap.workspaces.insert(
+        "ws-default".into(),
+        SyncRecord {
+            id: "ws-default".into(),
+            updated_at: 99_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-remote".into(),
+            payload: Some(SyncedWorkspace {
+                id: "ws-default".into(),
+                name: "Renamed Home".into(),
+                icon: "home".into(),
+                color: "blue".into(),
+                partition: "persist:default".into(),
+                strict_isolation: true,
+                theme_override: Some("nord".into()),
+                accent_override: None,
+            }),
+        },
+    );
+    remote_snap.settings.insert(
+        "sidebarAutoHide".into(),
+        SyncRecord {
+            id: "sidebarAutoHide".into(),
+            updated_at: 99_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-remote".into(),
+            payload: Some(json!(true)),
+        },
+    );
+    storage.apply_synced_snapshot(&remote_snap, &SyncCollectionsConfig::default());
+    let after_ws = storage.workspaces();
+    let default_after = after_ws.iter().find(|w| w.id == "ws-default").unwrap();
+    assert_eq!(default_after.name, "Renamed Home");
+    assert_eq!(default_after.route_mode, "tor");
+    assert!(default_after.locked_by_biometric);
+    assert_eq!(default_after.biometric_auto_lock_minutes, 5);
+    assert!(default_after.biometric_lock_on_blur);
+    assert_eq!(default_after.external_agent_policy, "blocked");
+    assert!(after_ws.iter().any(|w| w.id == "ws-private" && w.is_private));
+    assert!(storage.settings_ref().sidebar_auto_hide);
+
+    // 2. Legacy plaintext sync_v2_byoc.json migrates transparently to DPAPI-sealed file
+    let mig_dir = std::env::temp_dir().join(format!("aether-sync05-mig-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    let legacy_replica =
+        aether_core::byoc_sync::SyncV2ReplicaState::new("ns_mig_0001", "dev-local").unwrap();
+    let legacy_path = mig_dir.join("sync_v2_byoc.json");
+    std::fs::write(&legacy_path, serde_json::to_vec(&legacy_replica).unwrap()).unwrap();
+    let _loaded = load_or_init_byoc_replica(&mig_dir, "ns_mig_0001", "dev-local").unwrap();
+    let on_disk = std::fs::read_to_string(&legacy_path).unwrap();
+    assert!(on_disk.starts_with("AETHERSYNCBYOC1:"));
+
+    // 3. BYOC multi-collection sync gates on state.collections (settings syncs even when bookmarks=false)
+    let dir_a = std::env::temp_dir().join(format!("aether-byoc-mc-a-{}", Uuid::new_v4()));
+    let dir_b = std::env::temp_dir().join(format!("aether-byoc-mc-b-{}", Uuid::new_v4()));
+    let shared = std::env::temp_dir().join(format!("aether-byoc-mc-s-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    let (kdf, root_key, ns) =
+        derive_deterministic_pairing_material("multi-collection-byoc-passphrase").unwrap();
+    let sealed_rk = seal_root_key_dpapi(&root_key).unwrap();
+    for (dir, dev) in [(&dir_a, "dev-mc-a"), (&dir_b, "dev-mc-b")] {
+        let st = SyncLocalState {
+            device_id: dev.into(),
+            namespace_id: Some(ns.clone()),
+            kdf: Some(kdf.clone()),
+            encrypted_root_key: Some(sealed_rk.clone()),
+            collections: SyncCollectionsConfig {
+                bookmarks: false,
+                settings: true,
+                workspaces: false,
+                reading_list: false,
+                history: false,
+                open_tabs: false,
+                vault: false,
+            },
+            ..Default::default()
+        };
+        save_sync_state(dir, &st).unwrap();
+    }
+    let st_a = Arc::new(Mutex::new(StorageManager::new(dir_a.clone())));
+    {
+        let mut s = st_a.lock().unwrap();
+        s.add_bookmark("LocalOnly".into(), "https://localonly.example/".into(), "".into(), None);
+        let mut cfg = s.settings();
+        cfg.compact_mode = true;
+        cfg.sidebar_auto_hide = true;
+        s.update_settings(cfg);
+    }
+    let st_b = Arc::new(Mutex::new(StorageManager::new(dir_b.clone())));
+    let folder = shared.to_string_lossy().into_owned();
+    let _ = run_byoc_folder_sync_core(&dir_a, &st_a, Some(&folder)).unwrap();
+    let pull_b = run_byoc_folder_sync_core(&dir_b, &st_b, Some(&folder)).unwrap();
+    assert_eq!(pull_b.report.deltas_pulled, 1);
+    assert!(st_b.lock().unwrap().list_bookmarks().is_empty(), "bookmarks=false must not sync bookmarks");
+    assert!(st_b.lock().unwrap().settings_ref().compact_mode, "settings=true must sync over BYOC");
+    assert!(st_b.lock().unwrap().settings_ref().sidebar_auto_hide, "v4 setting must sync over BYOC");
+    let _ = (load_sync_state(&dir_b), reconcile_local_storage);
+
+    drop(storage);
+    let _ = std::fs::remove_dir_all(&ws_dir);
+    let _ = std::fs::remove_dir_all(&mig_dir);
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::remove_dir_all(&shared);
 }

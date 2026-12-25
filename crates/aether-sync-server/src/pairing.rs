@@ -1,4 +1,7 @@
-//! scrypt + AES-256-GCM pairing code-room relay creation, code verification, and mailbox endpoints.
+//! Zero-knowledge X25519 pairing mailbox endpoints authenticated solely by opaque `roomToken`.
+//!
+//! All disk I/O runs inside `tokio::task::spawn_blocking` under an owned `pair_lock`, with active
+//! room cap, per-IP creation rate limiting (keyed by TCP peer IP), 180s TTL, and 3-attempt lockout.
 
 use std::fs;
 use std::sync::Arc;
@@ -7,10 +10,10 @@ use http::StatusCode;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use aether_core::sync::{generate_pairing_code, validate_pairing_code};
+use aether_core::sync::random_sync_root_key;
 
 use crate::http_proto::{json_error, json_resp, HttpResponse, ParsedRequest};
-use crate::storage::{ct_eq_bytes, write_json_atomic, PairingMessage, PairingRoomRecord};
+use crate::storage::{ct_eq_bytes, hex_encode, write_json_atomic, PairingMessage, PairingRoomRecord};
 use crate::SyncServerState;
 
 const MAX_PAIR_ROOM_MESSAGES: usize = 16;
@@ -38,16 +41,26 @@ pub(super) async fn handle_pair_create(
         }
     };
 
+    let now = state.now_ms();
+    if let Err(retry_secs) = state.check_pair_create_ip_rate_limit(req.peer_ip, now) {
+        let mut resp = json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "pairing room creation rate limit exceeded",
+        );
+        resp.headers
+            .push(("Retry-After".to_string(), retry_secs.to_string()));
+        return resp;
+    }
+
     let ttl_secs = body
         .ttl_secs
         .unwrap_or(state.config.pair_ttl_secs)
         .clamp(10, state.config.pair_ttl_secs);
-    let now = state.now_ms();
     let expires_at_ms = now.saturating_add(ttl_secs.saturating_mul(1000));
     let room_id = Uuid::new_v4().simple().to_string();
-    let pairing_code = generate_pairing_code();
-    let code_hmac =
-        state.hmac_hex(format!("aether-sync:v2:pair:{room_id}:{pairing_code}").as_bytes());
+    let room_token = hex_encode(&*random_sync_root_key());
+    let token_hmac =
+        state.hmac_hex(format!("aether-sync:v2:pair-token:{room_id}:{room_token}").as_bytes());
 
     let mut messages = Vec::new();
     if let Some(init_payload) = body.payload_b64.or(body.message) {
@@ -67,7 +80,7 @@ pub(super) async fn handle_pair_create(
 
     let record = PairingRoomRecord {
         room_id: room_id.clone(),
-        code_hmac,
+        token_hmac,
         failed_attempts: 0,
         max_attempts: state.config.pair_max_attempts,
         created_at_ms: now,
@@ -76,49 +89,91 @@ pub(super) async fn handle_pair_create(
         messages,
     };
 
-    let _guard = state.pair_lock.lock().await;
-    // Opportunistic expiry sweep
-    if let Ok(entries) = fs::read_dir(state.config.data_dir.join("pairing")) {
-        for entry in entries.flatten() {
-            if let Ok(raw) = fs::read(entry.path()) {
-                if let Ok(room) = serde_json::from_slice::<PairingRoomRecord>(&raw) {
-                    if now > room.expires_at_ms {
-                        let _ = fs::remove_file(entry.path());
+    let st = Arc::clone(state);
+    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
+    let max_active = state.config.max_active_pair_rooms;
+    let max_attempts = state.config.pair_max_attempts;
+    let room_id_bg = room_id.clone();
+
+    let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
+        let _hold = guard;
+        let pair_dir = st.config.data_dir.join("pairing");
+        let mut active_rooms = 0usize;
+        if let Ok(entries) = fs::read_dir(&pair_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read(&p) {
+                    if let Ok(room) = serde_json::from_slice::<PairingRoomRecord>(&raw) {
+                        if now > room.expires_at_ms {
+                            let _ = fs::remove_file(&p);
+                        } else {
+                            active_rooms += 1;
+                        }
+                    } else {
+                        let _ = fs::remove_file(&p);
                     }
                 }
             }
         }
-    }
+        if active_rooms >= max_active {
+            let mut resp = json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "pairing room capacity reached",
+            );
+            resp.headers.push((
+                "Retry-After".to_string(),
+                st.config.pair_create_rate_window_secs.to_string(),
+            ));
+            return Err(resp);
+        }
+        write_json_atomic(&st.pairing_path(&room_id_bg), &record).map_err(|err| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("failed to persist pairing room: {err}"),
+            )
+        })
+    })
+    .await;
 
-    if let Err(err) = write_json_atomic(&state.pairing_path(&room_id), &record) {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("failed to persist pairing room: {err}"),
-        );
+    match disk_res {
+        Ok(Ok(())) => json_resp(
+            StatusCode::CREATED,
+            serde_json::json!({
+                "roomId": room_id,
+                "roomToken": room_token,
+                "ttlSecs": ttl_secs,
+                "expiresAtMs": expires_at_ms,
+                "maxAttempts": max_attempts,
+            }),
+        ),
+        Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
     }
-
-    json_resp(
-        StatusCode::CREATED,
-        serde_json::json!({
-            "roomId": room_id,
-            "pairingCode": pairing_code,
-            "ttlSecs": ttl_secs,
-            "expiresAtMs": expires_at_ms,
-            "maxAttempts": state.config.pair_max_attempts,
-        }),
-    )
 }
 
-fn verify_pair_room_and_code(
+fn verify_pair_room_and_token_blocking(
     state: &SyncServerState,
     room_id: &str,
-    supplied_code: Option<&str>,
+    has_legacy_code_header: bool,
+    supplied_token: Option<&str>,
     now: u64,
 ) -> Result<PairingRoomRecord, HttpResponse> {
-    let code_raw = match supplied_code.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => c,
-        None => {
-            return Err(json_error(StatusCode::UNAUTHORIZED, "missing pairing code"));
+    if has_legacy_code_header {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "legacy X-Pairing-Code header is rejected; authenticate with X-Pairing-Token",
+        ));
+    }
+    let token = match supplied_token.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) if t.len() <= 256 => t,
+        _ => {
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "missing X-Pairing-Token",
+            ));
         }
     };
 
@@ -144,12 +199,10 @@ fn verify_pair_room_and_code(
         ));
     }
 
-    let candidate_hmac = validate_pairing_code(code_raw)
-        .ok()
-        .map(|norm| state.hmac_hex(format!("aether-sync:v2:pair:{room_id}:{norm}").as_bytes()))
-        .unwrap_or_default();
+    let candidate_hmac =
+        state.hmac_hex(format!("aether-sync:v2:pair-token:{room_id}:{token}").as_bytes());
 
-    if !ct_eq_bytes(candidate_hmac.as_bytes(), room.code_hmac.as_bytes()) {
+    if !ct_eq_bytes(candidate_hmac.as_bytes(), room.token_hmac.as_bytes()) {
         room.failed_attempts = room.failed_attempts.saturating_add(1);
         if room.failed_attempts >= room.max_attempts {
             room.locked = true;
@@ -168,7 +221,7 @@ fn verify_pair_room_and_code(
         return Err(json_resp(
             StatusCode::FORBIDDEN,
             serde_json::json!({
-                "error": "invalid pairing code",
+                "error": "invalid pairing token",
                 "attemptsRemaining": remaining,
             }),
         ));
@@ -180,7 +233,7 @@ fn verify_pair_room_and_code(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairPostMsgBody {
-    pairing_code: Option<String>,
+    pairing_code: Option<serde_json::Value>,
     sender_role: Option<String>,
     role: Option<String>,
     payload_b64: Option<String>,
@@ -192,26 +245,24 @@ pub(super) async fn handle_pair_post_msg(
     state: &Arc<SyncServerState>,
     room_id: &str,
 ) -> HttpResponse {
-    let body: PairPostMsgBody = match serde_json::from_slice(&req.body) {
-        Ok(b) => b,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid JSON body"),
-    };
-    let header_code = req
+    let has_legacy_hdr = req.headers.contains_key("x-pairing-code");
+    let supplied_token = req
         .headers
-        .get("x-pairing-code")
+        .get("x-pairing-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let body_code = body
-        .pairing_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let supplied_code = header_code.or(body_code);
-    if supplied_code.is_none() {
-        return json_error(StatusCode::UNAUTHORIZED, "missing pairing code");
+
+    let body: PairPostMsgBody = match serde_json::from_slice(&req.body) {
+        Ok(b) => b,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid JSON body"),
+    };
+    if body.pairing_code.is_some() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "legacy pairingCode field is rejected; authenticate with X-Pairing-Token",
+        );
     }
     let payload = body.payload_b64.or(body.message).unwrap_or_default();
     if payload.is_empty() {
@@ -220,43 +271,60 @@ pub(super) async fn handle_pair_post_msg(
             "missing opaque pairing payloadB64/message",
         );
     }
-
-    let _guard = state.pair_lock.lock().await;
-    let now = state.now_ms();
-    let mut room = match verify_pair_room_and_code(state, room_id, supplied_code.as_deref(), now) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-
-    if room.messages.len() >= MAX_PAIR_ROOM_MESSAGES {
-        return json_error(StatusCode::TOO_MANY_REQUESTS, "pairing mailbox full");
-    }
-    let next_seq = room.messages.last().map_or(1, |m| m.seq + 1);
     let role = body
         .sender_role
         .or(body.role)
         .unwrap_or_else(|| "peer".to_string());
-    room.messages.push(PairingMessage {
-        seq: next_seq,
-        sender_role: role.chars().take(32).collect(),
-        payload_b64: payload,
-        created_at_ms: now,
-    });
-    if let Err(err) = write_json_atomic(&state.pairing_path(room_id), &room) {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("failed to persist pairing message: {err}"),
-        );
-    }
 
-    json_resp(
-        StatusCode::CREATED,
-        serde_json::json!({
-            "roomId": room_id,
-            "seq": next_seq,
-            "expiresAtMs": room.expires_at_ms,
-        }),
-    )
+    let st = Arc::clone(state);
+    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
+    let room_id_bg = room_id.to_string();
+    let now = state.now_ms();
+
+    let disk_res = tokio::task::spawn_blocking(move || -> Result<(u64, u64), HttpResponse> {
+        let _hold = guard;
+        let mut room = verify_pair_room_and_token_blocking(
+            &st,
+            &room_id_bg,
+            has_legacy_hdr,
+            supplied_token.as_deref(),
+            now,
+        )?;
+        if room.messages.len() >= MAX_PAIR_ROOM_MESSAGES {
+            return Err(json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "pairing mailbox full",
+            ));
+        }
+        let next_seq = room.messages.last().map_or(1, |m| m.seq + 1);
+        room.messages.push(PairingMessage {
+            seq: next_seq,
+            sender_role: role.chars().take(32).collect(),
+            payload_b64: payload,
+            created_at_ms: now,
+        });
+        write_json_atomic(&st.pairing_path(&room_id_bg), &room).map_err(|err| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("failed to persist pairing message: {err}"),
+            )
+        })?;
+        Ok((next_seq, room.expires_at_ms))
+    })
+    .await;
+
+    match disk_res {
+        Ok(Ok((next_seq, expires_at_ms))) => json_resp(
+            StatusCode::CREATED,
+            serde_json::json!({
+                "roomId": room_id,
+                "seq": next_seq,
+                "expiresAtMs": expires_at_ms,
+            }),
+        ),
+        Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+    }
 }
 
 pub(super) async fn handle_pair_get_msg(
@@ -264,9 +332,10 @@ pub(super) async fn handle_pair_get_msg(
     state: &Arc<SyncServerState>,
     room_id: &str,
 ) -> HttpResponse {
-    let supplied_code = req
+    let has_legacy_hdr = req.headers.contains_key("x-pairing-code");
+    let supplied_token = req
         .headers
-        .get("x-pairing-code")
+        .get("x-pairing-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -277,21 +346,86 @@ pub(super) async fn handle_pair_get_msg(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let _guard = state.pair_lock.lock().await;
+    let st = Arc::clone(state);
+    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
+    let room_id_bg = room_id.to_string();
     let now = state.now_ms();
-    let room = match verify_pair_room_and_code(state, room_id, supplied_code.as_deref(), now) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
 
-    let filtered: Vec<&PairingMessage> =
-        room.messages.iter().filter(|m| m.seq > since_seq).collect();
-    json_resp(
-        StatusCode::OK,
-        serde_json::json!({
-            "roomId": room_id,
-            "expiresAtMs": room.expires_at_ms,
-            "messages": filtered,
-        }),
-    )
+    let disk_res =
+        tokio::task::spawn_blocking(move || -> Result<(u64, Vec<PairingMessage>), HttpResponse> {
+            let _hold = guard;
+            let room = verify_pair_room_and_token_blocking(
+                &st,
+                &room_id_bg,
+                has_legacy_hdr,
+                supplied_token.as_deref(),
+                now,
+            )?;
+            let filtered = room
+                .messages
+                .into_iter()
+                .filter(|m| m.seq > since_seq)
+                .collect();
+            Ok((room.expires_at_ms, filtered))
+        })
+        .await;
+
+    match disk_res {
+        Ok(Ok((expires_at_ms, messages))) => json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "roomId": room_id,
+                "expiresAtMs": expires_at_ms,
+                "messages": messages,
+            }),
+        ),
+        Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+    }
+}
+
+pub(super) async fn handle_pair_delete(
+    req: ParsedRequest,
+    state: &Arc<SyncServerState>,
+    room_id: &str,
+) -> HttpResponse {
+    let has_legacy_hdr = req.headers.contains_key("x-pairing-code");
+    let supplied_token = req
+        .headers
+        .get("x-pairing-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let st = Arc::clone(state);
+    let guard = Arc::clone(&state.pair_lock).lock_owned().await;
+    let room_id_bg = room_id.to_string();
+    let now = state.now_ms();
+
+    let disk_res = tokio::task::spawn_blocking(move || -> Result<(), HttpResponse> {
+        let _hold = guard;
+        let _room = verify_pair_room_and_token_blocking(
+            &st,
+            &room_id_bg,
+            has_legacy_hdr,
+            supplied_token.as_deref(),
+            now,
+        )?;
+        let _ = fs::remove_file(st.pairing_path(&room_id_bg));
+        Ok(())
+    })
+    .await;
+
+    match disk_res {
+        Ok(Ok(())) => json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "deleted": true,
+                "roomId": room_id,
+            }),
+        ),
+        Ok(Err(resp)) => resp,
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "pairing storage task failed"),
+    }
 }

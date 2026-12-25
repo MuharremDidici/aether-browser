@@ -164,6 +164,7 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.60.0",
+ "x25519-dalek",
  "zeroize",
  "zstd",
 ]

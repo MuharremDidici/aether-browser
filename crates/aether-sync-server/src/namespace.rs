@@ -313,6 +313,27 @@ pub(super) async fn handle_put_checkpoint(
     resp
 }
 
+const BROADCAST_SEND_TAB_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+fn load_send_tab_inbox(state: &SyncServerState, ns: &str, legacy: &[SendTabRecord]) -> Vec<SendTabRecord> {
+    let path = state.ns_send_tab_path(ns);
+    if let Ok(raw) = fs::read(&path) {
+        if let Ok(items) = serde_json::from_slice::<Vec<SendTabRecord>>(&raw) {
+            return items;
+        }
+    }
+    legacy.to_vec()
+}
+
+fn save_send_tab_inbox(
+    state: &SyncServerState,
+    ns: &str,
+    items: &[SendTabRecord],
+) -> Result<(), HttpResponse> {
+    crate::storage::write_json_atomic(&state.ns_send_tab_path(ns), &items)
+        .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("io error: {e}")))
+}
+
 pub(super) async fn handle_post_send_tab(
     req: ParsedRequest,
     state: &Arc<SyncServerState>,
@@ -348,21 +369,32 @@ pub(super) async fn handle_post_send_tab(
     };
 
     let now = state.now_ms();
+    let mut inbox = load_send_tab_inbox(state, ns, &meta.send_tab_inbox);
+    // Expire old broadcast entries by TTL while preserving recent broadcasts.
+    inbox.retain(|item| {
+        item.target_device_id.is_some()
+            || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
+    });
+
     meta.send_tab_head_seq = meta.send_tab_head_seq.saturating_add(1);
     let seq = meta.send_tab_head_seq;
 
-    meta.send_tab_inbox.push(SendTabRecord {
+    inbox.push(SendTabRecord {
         seq,
         id: item_id.clone(),
         target_device_id,
         payload,
         created_at_ms: now,
     });
-    if meta.send_tab_inbox.len() > state.config.max_send_tab_inbox {
-        let excess = meta.send_tab_inbox.len() - state.config.max_send_tab_inbox;
-        meta.send_tab_inbox.drain(0..excess);
+    if inbox.len() > state.config.max_send_tab_inbox {
+        let excess = inbox.len() - state.config.max_send_tab_inbox;
+        inbox.drain(0..excess);
     }
 
+    if let Err(resp) = save_send_tab_inbox(state, ns, &inbox) {
+        return resp;
+    }
+    meta.send_tab_inbox.clear();
     if let Err(resp) = state.save_ns_meta(ns, &meta) {
         return resp;
     }
@@ -406,8 +438,16 @@ pub(super) async fn handle_get_send_tab(
         Err(resp) => return resp,
     };
 
-    let matched: Vec<SendTabRecord> = meta
-        .send_tab_inbox
+    let now = state.now_ms();
+    let mut inbox = load_send_tab_inbox(state, ns, &meta.send_tab_inbox);
+    let before_len = inbox.len();
+    inbox.retain(|item| {
+        item.target_device_id.is_some()
+            || now.saturating_sub(item.created_at_ms) <= BROADCAST_SEND_TAB_TTL_MS
+    });
+    let ttl_pruned = inbox.len() != before_len;
+
+    let matched: Vec<SendTabRecord> = inbox
         .iter()
         .filter(|item| {
             item.seq > since_seq
@@ -419,17 +459,35 @@ pub(super) async fn handle_get_send_tab(
         .cloned()
         .collect();
 
+    let mut modified = ttl_pruned || !meta.send_tab_inbox.is_empty();
     if consume && !matched.is_empty() {
         let max_seq = matched.last().map_or(0, |m| m.seq);
-        meta.send_tab_inbox.retain(|item| {
-            let matches_target = match (&target_device, &item.target_device_id) {
-                (Some(want), Some(actual)) => want == actual,
-                _ => true,
+        let prev_len = inbox.len();
+        inbox.retain(|item| {
+            // Never delete broadcast items (target_device_id IS NULL) on per-device consume=true;
+            // rely on since_seq + TTL + max_send_tab_inbox cap.
+            let Some(ref actual_target) = item.target_device_id else {
+                return true;
+            };
+            let matches_target = match &target_device {
+                Some(want) => want == actual_target,
+                None => true,
             };
             !(item.seq > since_seq && item.seq <= max_seq && matches_target)
         });
-        if let Err(resp) = state.save_ns_meta(ns, &meta) {
+        if inbox.len() != prev_len {
+            modified = true;
+        }
+    }
+    if modified {
+        if let Err(resp) = save_send_tab_inbox(state, ns, &inbox) {
             return resp;
+        }
+        if !meta.send_tab_inbox.is_empty() {
+            meta.send_tab_inbox.clear();
+            if let Err(resp) = state.save_ns_meta(ns, &meta) {
+                return resp;
+            }
         }
     }
 

@@ -6,13 +6,22 @@ PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS pairing_rooms (
   room_id TEXT PRIMARY KEY,
-  code_hmac TEXT NOT NULL,
+  token_hmac TEXT NOT NULL, -- Existing DBs: recreate pairing_rooms (ephemeral 180s TTL)
   failed_attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 3,
   created_at_ms INTEGER NOT NULL,
   expires_at_ms INTEGER NOT NULL,
   locked INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS pair_rate_limits (
+  ip_hash TEXT PRIMARY KEY,
+  window_start_ms INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pair_rate_limits_window
+  ON pair_rate_limits (window_start_ms);
 
 CREATE INDEX IF NOT EXISTS idx_pairing_rooms_expires
   ON pairing_rooms (expires_at_ms);
@@ -38,6 +47,7 @@ CREATE TABLE IF NOT EXISTS namespaces (
   namespace_id TEXT PRIMARY KEY,
   auth_hmac TEXT NOT NULL,
   head_seq INTEGER NOT NULL DEFAULT 0,
+  next_delta_seq INTEGER NOT NULL DEFAULT 0, -- Existing DBs: ALTER TABLE namespaces ADD COLUMN next_delta_seq INTEGER NOT NULL DEFAULT 0;
   compacted_before_seq INTEGER NOT NULL DEFAULT 0,
   checkpoint_etag TEXT,
   checkpoint_r2_key TEXT, -- Existing DBs: ALTER TABLE namespaces ADD COLUMN checkpoint_r2_key TEXT;

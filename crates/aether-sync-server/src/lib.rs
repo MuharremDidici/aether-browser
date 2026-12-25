@@ -2,9 +2,10 @@
 //!
 //! Endpoints:
 //! - `GET  /health`
-//! - `POST /v2/pair/create`               (6-char Crockford Base32, 180s TTL, max 3 failed attempts)
-//! - `POST /v2/pair/{room_id}/msg`        (opaque scrypt + AES-256-GCM pairing code-room relay mailbox)
+//! - `POST /v2/pair/create`               (opaque CSPRNG roomToken, 180s TTL, max 3 failed attempts)
+//! - `POST /v2/pair/{room_id}/msg`        (opaque X25519 E2EE pairing mailbox, `X-Pairing-Token`)
 //! - `GET  /v2/pair/{room_id}/msg`
+//! - `DELETE /v2/pair/{room_id}`          (consume/delete pairing room, `X-Pairing-Token`)
 //! - `POST /v2/ns/{ns}/deltas`            (Bearer HMAC capability auth w/ `subtle::ConstantTimeEq`)
 //! - `GET  /v2/ns/{ns}/deltas?since_seq=N`
 //! - `PUT  /v2/ns/{ns}/checkpoint`        (ETag `If-Match` CAS compaction + delta pruning)
@@ -19,7 +20,7 @@ mod storage;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,7 +29,7 @@ use http::{Method, StatusCode};
 use sha2::Sha256;
 use tokio::io::BufReader;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::sync::{oneshot, Mutex, RwLock, Semaphore};
 
 use http_proto::{
     extract_bearer_token, json_error, json_resp, max_body_limit_for_route, read_http_body,
@@ -38,7 +39,7 @@ use namespace::{
     check_checkpoint_if_match, handle_get_checkpoint, handle_get_send_tab, handle_post_send_tab,
     handle_pull_deltas, handle_push_delta, handle_put_checkpoint,
 };
-use pairing::{handle_pair_create, handle_pair_get_msg, handle_pair_post_msg};
+use pairing::{handle_pair_create, handle_pair_delete, handle_pair_get_msg, handle_pair_post_msg};
 use storage::{
     ct_eq_bytes, hex_encode, load_or_init_pepper, now_millis_epoch, validate_path_segment,
     write_json_atomic, NamespaceMeta,
@@ -49,10 +50,15 @@ type HmacSha256 = Hmac<Sha256>;
 pub const DEFAULT_PAIR_TTL_SECS: u64 = 180;
 pub const DEFAULT_PAIR_MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_MAX_PAIR_MSG_BYTES: usize = 16 * 1024;
+pub const DEFAULT_MAX_ACTIVE_PAIR_ROOMS: usize = 1000;
+pub const DEFAULT_PAIR_CREATE_PER_IP_LIMIT: usize = 20;
+pub const DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS: u64 = 60;
 pub const DEFAULT_MAX_DELTA_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_SEND_TAB_BYTES: usize = 64 * 1024;
 pub const DEFAULT_MAX_SEND_TAB_INBOX: usize = 100;
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+const MAX_PAIR_RATE_ENTRIES: usize = 4096;
 
 /// Configuration for [`SyncServerState`] and [`spawn_server`].
 #[derive(Debug, Clone)]
@@ -62,6 +68,9 @@ pub struct SyncServerConfig {
     pub pair_ttl_secs: u64,
     pub pair_max_attempts: u32,
     pub max_pair_msg_bytes: usize,
+    pub max_active_pair_rooms: usize,
+    pub pair_create_per_ip_limit: usize,
+    pub pair_create_rate_window_secs: u64,
     pub max_delta_bytes: usize,
     pub max_checkpoint_bytes: usize,
     pub max_send_tab_bytes: usize,
@@ -79,6 +88,9 @@ impl SyncServerConfig {
             pair_ttl_secs: DEFAULT_PAIR_TTL_SECS,
             pair_max_attempts: DEFAULT_PAIR_MAX_ATTEMPTS,
             max_pair_msg_bytes: DEFAULT_MAX_PAIR_MSG_BYTES,
+            max_active_pair_rooms: DEFAULT_MAX_ACTIVE_PAIR_ROOMS,
+            pair_create_per_ip_limit: DEFAULT_PAIR_CREATE_PER_IP_LIMIT,
+            pair_create_rate_window_secs: DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
             max_delta_bytes: DEFAULT_MAX_DELTA_BYTES,
             max_checkpoint_bytes: DEFAULT_MAX_CHECKPOINT_BYTES,
             max_send_tab_bytes: DEFAULT_MAX_SEND_TAB_BYTES,
@@ -101,7 +113,8 @@ pub fn derive_capability_token(secret: &[u8], namespace_id: &str) -> String {
 pub struct SyncServerState {
     config: SyncServerConfig,
     pepper: [u8; 32],
-    pair_lock: Mutex<()>,
+    pair_lock: Arc<Mutex<()>>,
+    pair_rate_buckets: std::sync::Mutex<HashMap<IpAddr, (u64, usize)>>,
     ns_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     clock_override: std::sync::atomic::AtomicU64,
 }
@@ -114,10 +127,44 @@ impl SyncServerState {
         Ok(Arc::new(Self {
             config,
             pepper,
-            pair_lock: Mutex::new(()),
+            pair_lock: Arc::new(Mutex::new(())),
+            pair_rate_buckets: std::sync::Mutex::new(HashMap::new()),
             ns_locks: RwLock::new(HashMap::new()),
             clock_override: std::sync::atomic::AtomicU64::new(0),
         }))
+    }
+
+    pub(crate) fn check_pair_create_ip_rate_limit(
+        &self,
+        peer_ip: IpAddr,
+        now_ms: u64,
+    ) -> Result<(), u64> {
+        let window_secs = self.config.pair_create_rate_window_secs.max(1);
+        let window_ms = window_secs.saturating_mul(1000);
+        let limit = self.config.pair_create_per_ip_limit.max(1);
+        let mut buckets = self
+            .pair_rate_buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
+            buckets.retain(|_, (ws, _)| now_ms.saturating_sub(*ws) < window_ms && now_ms >= *ws);
+            if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
+                if let Some(oldest) = buckets.keys().next().copied() {
+                    buckets.remove(&oldest);
+                }
+            }
+        }
+        let entry = buckets.entry(peer_ip).or_insert((now_ms, 0));
+        if now_ms < entry.0 || now_ms.saturating_sub(entry.0) >= window_ms {
+            *entry = (now_ms, 1);
+            return Ok(());
+        }
+        if entry.1 >= limit {
+            let rem_ms = window_ms.saturating_sub(now_ms.saturating_sub(entry.0)).max(1000);
+            return Err(rem_ms.div_ceil(1000));
+        }
+        entry.1 += 1;
+        Ok(())
     }
 
     /// Overrides the server clock for deterministic TTL expiration tests (`0` restores real wall clock).
@@ -152,11 +199,26 @@ impl SyncServerState {
             }
         }
         let mut guard = self.ns_locks.write().await;
+        // Evict idle namespace locks whenever map grows to bound memory under unique-ns flooding.
+        if guard.len() >= 64 {
+            guard.retain(|_, v| Arc::strong_count(v) > 1);
+        }
         Arc::clone(
             guard
                 .entry(ns.to_string())
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
+    }
+
+    pub async fn gc_idle_ns_locks(&self) -> usize {
+        let mut guard = self.ns_locks.write().await;
+        let before = guard.len();
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+        before.saturating_sub(guard.len())
+    }
+
+    pub async fn ns_locks_len(&self) -> usize {
+        self.ns_locks.read().await.len()
     }
 
     fn pairing_path(&self, room_id: &str) -> PathBuf {
@@ -172,6 +234,10 @@ impl SyncServerState {
 
     fn ns_meta_path(&self, ns: &str) -> PathBuf {
         self.ns_dir(ns).join("meta.json")
+    }
+
+    fn ns_send_tab_path(&self, ns: &str) -> PathBuf {
+        self.ns_dir(ns).join("send_tab_inbox.json")
     }
 
     fn ns_delta_path(&self, ns: &str, seq: u64) -> PathBuf {
@@ -325,36 +391,8 @@ impl Drop for SyncServerHandle {
 pub async fn spawn_server(
     config: SyncServerConfig,
 ) -> Result<SyncServerHandle, Box<dyn std::error::Error>> {
-    let bind_addr = config.bind_addr;
-    let state = SyncServerState::new(config)?;
-    let listener = TcpListener::bind(bind_addr).await?;
-    let local_addr = listener.local_addr()?;
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
-    let join = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_rx => break,
-                accepted = listener.accept() => {
-                    match accepted {
-                        Ok((stream, _)) => {
-                            let st = Arc::clone(&state);
-                            tokio::spawn(async move {
-                                let _ = handle_connection(stream, st).await;
-                            });
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }
-        }
-    });
-
-    Ok(SyncServerHandle {
-        local_addr,
-        shutdown_tx: Some(shutdown_tx),
-        join: Some(join),
-    })
+    let (handle, _) = spawn_server_with_state(config).await?;
+    Ok(handle)
 }
 
 /// Runs the sync server foreground loop until error.
@@ -362,11 +400,17 @@ pub async fn run_server(config: SyncServerConfig) -> Result<(), Box<dyn std::err
     let bind_addr = config.bind_addr;
     let state = SyncServerState::new(config)?;
     let listener = TcpListener::bind(bind_addr).await?;
+    let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, peer_addr) = listener.accept().await?;
+        let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         let st = Arc::clone(&state);
         tokio::spawn(async move {
-            let _ = handle_connection(stream, st).await;
+            let _permit = permit;
+            let _ = handle_connection(stream, peer_addr.ip(), st).await;
         });
     }
 }
@@ -381,6 +425,7 @@ pub async fn spawn_server_with_state(
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
     let join = tokio::spawn(async move {
         loop {
@@ -388,10 +433,15 @@ pub async fn spawn_server_with_state(
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
                     match accepted {
-                        Ok((stream, _)) => {
+                        Ok((stream, peer_addr)) => {
+                            let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                                drop(stream);
+                                continue;
+                            };
                             let st = Arc::clone(&state);
                             tokio::spawn(async move {
-                                let _ = handle_connection(stream, st).await;
+                                let _permit = permit;
+                                let _ = handle_connection(stream, peer_addr.ip(), st).await;
                             });
                         }
                         Err(_) => break,
@@ -411,16 +461,30 @@ pub async fn spawn_server_with_state(
     ))
 }
 
+fn method_not_allowed(allow: &str) -> HttpResponse {
+    let mut resp = json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    resp.headers.push(("Allow".to_string(), allow.to_string()));
+    resp
+}
+
 async fn prevalidate_request_head(
     head: &ParsedRequestHead,
     state: &Arc<SyncServerState>,
 ) -> Result<(), HttpResponse> {
-    if head.method == Method::GET && head.path == "/health" {
-        return Ok(());
+    if head.path == "/health" {
+        return if head.method == Method::GET {
+            Ok(())
+        } else {
+            Err(method_not_allowed("GET"))
+        };
     }
 
-    if head.method == Method::POST && head.path == "/v2/pair/create" {
-        let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+    if head.path == "/v2/pair/create" {
+        if head.method != Method::POST {
+            return Err(method_not_allowed("POST"));
+        }
+        let max_body =
+            max_body_limit_for_route(&state.config, &head.method, &head.path, &head.headers);
         if head.content_length > max_body {
             return Err(json_error(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -435,30 +499,59 @@ async fn prevalidate_request_head(
             if !validate_path_segment(room_id) {
                 return Err(json_error(StatusCode::BAD_REQUEST, "invalid room_id"));
             }
+            if head.headers.contains_key("x-pairing-code") {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "legacy X-Pairing-Code header is rejected; authenticate with X-Pairing-Token",
+                ));
+            }
             match head.method {
-                Method::GET => {
-                    let has_code = head
+                Method::GET | Method::POST => {
+                    let has_tok = head
                         .headers
-                        .get("x-pairing-code")
+                        .get("x-pairing-token")
                         .and_then(|v| v.to_str().ok())
                         .is_some_and(|s| !s.trim().is_empty());
-                    if !has_code {
-                        return Err(json_error(StatusCode::UNAUTHORIZED, "missing pairing code"));
+                    if !has_tok {
+                        return Err(json_error(
+                            StatusCode::UNAUTHORIZED,
+                            "missing X-Pairing-Token",
+                        ));
                     }
                 }
-                Method::POST => {}
-                _ => {
-                    return Err(json_error(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        "method not allowed",
-                    ));
-                }
+                _ => return Err(method_not_allowed("GET, POST")),
             }
-            let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+            let max_body =
+                max_body_limit_for_route(&state.config, &head.method, &head.path, &head.headers);
             if head.content_length > max_body {
                 return Err(json_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "payload exceeds route size cap",
+                ));
+            }
+            return Ok(());
+        } else if !rest.contains('/') {
+            if !validate_path_segment(rest) {
+                return Err(json_error(StatusCode::BAD_REQUEST, "invalid room_id"));
+            }
+            if head.method != Method::DELETE {
+                return Err(method_not_allowed("DELETE"));
+            }
+            if head.headers.contains_key("x-pairing-code") {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "legacy X-Pairing-Code header is rejected; authenticate with X-Pairing-Token",
+                ));
+            }
+            let has_tok = head
+                .headers
+                .get("x-pairing-token")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_tok {
+                return Err(json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "missing X-Pairing-Token",
                 ));
             }
             return Ok(());
@@ -477,12 +570,9 @@ async fn prevalidate_request_head(
                 ("deltas", &Method::GET)
                 | ("checkpoint", &Method::GET)
                 | ("send-tab", &Method::GET) => false,
-                ("deltas" | "checkpoint" | "send-tab", _) => {
-                    return Err(json_error(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        "method not allowed",
-                    ));
-                }
+                ("deltas", _) => return Err(method_not_allowed("GET, POST")),
+                ("checkpoint", _) => return Err(method_not_allowed("GET, PUT")),
+                ("send-tab", _) => return Err(method_not_allowed("GET, POST")),
                 _ => return Err(json_error(StatusCode::NOT_FOUND, "not found")),
             };
 
@@ -503,7 +593,8 @@ async fn prevalidate_request_head(
                 )?;
             }
 
-            let max_body = max_body_limit_for_route(&state.config, &head.method, &head.path);
+            let max_body =
+                max_body_limit_for_route(&state.config, &head.method, &head.path, &head.headers);
             if head.content_length > max_body {
                 return Err(json_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
@@ -517,7 +608,11 @@ async fn prevalidate_request_head(
     Err(json_error(StatusCode::NOT_FOUND, "not found"))
 }
 
-async fn handle_connection(stream: TcpStream, state: Arc<SyncServerState>) -> std::io::Result<()> {
+async fn handle_connection(
+    stream: TcpStream,
+    peer_ip: IpAddr,
+    state: Arc<SyncServerState>,
+) -> std::io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     loop {
@@ -529,7 +624,7 @@ async fn handle_connection(stream: TcpStream, state: Arc<SyncServerState>) -> st
                     write_http_response(&mut write_half, err_resp, false).await?;
                     break;
                 }
-                match read_http_body(&mut reader, head, &state.config).await {
+                match read_http_body(&mut reader, head, &state.config, peer_ip).await {
                     Ok(req) => {
                         let keep_alive = req.keep_alive;
                         let resp = dispatch_request(req, &state).await;
@@ -555,20 +650,28 @@ async fn handle_connection(stream: TcpStream, state: Arc<SyncServerState>) -> st
 }
 
 async fn dispatch_request(req: ParsedRequest, state: &Arc<SyncServerState>) -> HttpResponse {
-    if req.method == Method::GET && req.path == "/health" {
-        return json_resp(
-            StatusCode::OK,
-            serde_json::json!({
-                "status": "ok",
-                "service": "aether-sync-server",
-                "version": 2,
-                "timestampMs": state.now_ms(),
-            }),
-        );
+    if req.path == "/health" {
+        return if req.method == Method::GET {
+            json_resp(
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "ok",
+                    "service": "aether-sync-server",
+                    "version": 2,
+                    "timestampMs": state.now_ms(),
+                }),
+            )
+        } else {
+            method_not_allowed("GET")
+        };
     }
 
-    if req.method == Method::POST && req.path == "/v2/pair/create" {
-        return handle_pair_create(req, state).await;
+    if req.path == "/v2/pair/create" {
+        return if req.method == Method::POST {
+            handle_pair_create(req, state).await
+        } else {
+            method_not_allowed("POST")
+        };
     }
 
     if let Some(rest) = req.path.strip_prefix("/v2/pair/") {
@@ -580,7 +683,17 @@ async fn dispatch_request(req: ParsedRequest, state: &Arc<SyncServerState>) -> H
             return match req.method {
                 Method::POST => handle_pair_post_msg(req, state, &room_id).await,
                 Method::GET => handle_pair_get_msg(req, state, &room_id).await,
-                _ => json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+                _ => method_not_allowed("GET, POST"),
+            };
+        } else if !rest.contains('/') {
+            let room_id = rest.to_string();
+            if !validate_path_segment(&room_id) {
+                return json_error(StatusCode::BAD_REQUEST, "invalid room_id");
+            }
+            return if req.method == Method::DELETE {
+                handle_pair_delete(req, state, &room_id).await
+            } else {
+                method_not_allowed("DELETE")
             };
         }
     }
@@ -599,9 +712,9 @@ async fn dispatch_request(req: ParsedRequest, state: &Arc<SyncServerState>) -> H
                 ("checkpoint", Method::GET) => handle_get_checkpoint(req, state, &ns).await,
                 ("send-tab", Method::POST) => handle_post_send_tab(req, state, &ns).await,
                 ("send-tab", Method::GET) => handle_get_send_tab(req, state, &ns).await,
-                ("deltas" | "checkpoint" | "send-tab", _) => {
-                    json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
-                }
+                ("deltas", _) => method_not_allowed("GET, POST"),
+                ("checkpoint", _) => method_not_allowed("GET, PUT"),
+                ("send-tab", _) => method_not_allowed("GET, POST"),
                 _ => json_error(StatusCode::NOT_FOUND, "not found"),
             };
         }

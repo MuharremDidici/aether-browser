@@ -42,8 +42,10 @@ pub use crypto::{
     validate_sync_kdf_meta,
 };
 
+#[cfg(test)]
+pub use delta_v2::byoc_delta_rel_path;
 pub use delta_v2::{
-    bookmark_tree_has_cycle, byoc_delta_rel_path, generate_pairing_code, merge_bookmark_trees,
+    bookmark_tree_has_cycle, generate_pairing_code, merge_bookmark_trees,
     migrate_flat_bookmarks_to_tree, seal_delta_v2, unseal_delta_v2, validate_pairing_code,
     would_bookmark_move_create_cycle, BookmarkNode, BookmarkNodeKind, HlcTimestamp, SendTabPayload,
     SyncDeltaV2, SyncedExtensionManifest, SyncedNote, SyncedPasskeyEntry, SyncedSpaceRule,
@@ -65,13 +67,16 @@ pub use persistence::{
 pub use reconcile::reconcile_local_storage;
 
 pub use relay_v2::{
-    decode_pairing_bundle_root_key, derive_relay_bearer_token, open_pairing_bundle,
-    open_send_tab_payload, random_sync_root_key, seal_pairing_bundle, seal_send_tab_payload,
-    validate_relay_url, validate_relay_url_syntax, PairCreateResponse, PairGetMsgResponse,
-    PairPostMsgResponse, PairingKeyBundle, PollSentTabsResponse, PullDeltasResponse,
-    PushDeltaResponse, PutCheckpointOutcome, PutCheckpointResponse, RelayCheckpoint,
-    RelayDeltaRecord, RelayHealthResponse, RelayPairingMessage, RelaySendTabItem,
-    RelaySendTabUpload, SendTabUploadResponse, SyncRelayV2Client,
+    build_joiner_hello, complete_initiator_bundle, decode_pairing_bundle_root_key,
+    derive_pairing_auth_key, derive_relay_bearer_token, generate_pairing_secret,
+    open_initiator_bundle, open_pairing_bundle, open_send_tab_payload, random_sync_root_key,
+    seal_pairing_bundle, seal_send_tab_payload, validate_pairing_secret, validate_relay_url,
+    validate_relay_url_syntax, verify_joiner_hello, InitiatorBundleMessage, JoinerHelloMessage,
+    PairCreateResponse, PairDeleteResponse, PairGetMsgResponse, PairPostMsgResponse,
+    PairingKeyBundle, PollSentTabsResponse, PullDeltasResponse, PushDeltaResponse,
+    PutCheckpointOutcome, PutCheckpointResponse, RelayCheckpoint, RelayDeltaRecord,
+    RelayHealthResponse, RelayPairingMessage, RelaySendTabItem, RelaySendTabUpload,
+    SendTabUploadResponse, SyncRelayV2Client, X25519KeypairBytes, PAIRING_SECRET_CHARS,
 };
 
 pub use sanitize::is_safe_synced_url;
@@ -153,4 +158,19 @@ pub(super) const SYNCED_SETTINGS_KEYS: &[&str] = &[
     "themeScheduleDarkTheme",
     "vaultAutoLockMinutes",
     "shortcutOverrides",
+    "micaBackdrop",
+    "extensionsEnabled",
+    "personaPreset",
+    "aiPosture",
+    "studioPalette",
+    "tabStripScope",
+    "unifiedGroupBySpace",
+    "sidebarAutoHide",
+    "compactTopBarAutoHide",
+    "todayAutoArchiveHours",
+    "littleAetherEnabled",
+    "globalLauncherEnabled",
+    "toolbarSlots",
+    "gestureBindings",
+    "aetherMods",
 ];

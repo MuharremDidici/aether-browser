@@ -155,6 +155,8 @@ pub struct SyncCheckpointV2 {
     pub space_rules: BTreeMap<String, SyncedSpaceRule>,
     pub extensions: BTreeMap<String, SyncedExtensionManifest>,
     pub send_tab_inbox: BTreeMap<String, SendTabPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<crate::sync::SyncSnapshot>,
 }
 
 fn build_checkpoint_v2_aad(ckpt: &SyncCheckpointV2) -> Vec<u8> {
@@ -172,6 +174,20 @@ pub fn seal_checkpoint_v2(
 ) -> Result<Vec<u8>, String> {
     let mut normalized = ckpt.clone();
     normalized.version = BYOC_CHECKPOINT_VERSION;
+    if let Some(ref snap) = normalized.snapshot {
+        normalized.snapshot = Some(crate::sync::filter_snapshot_by_collections(
+            snap,
+            &crate::sync::SyncCollectionsConfig {
+                bookmarks: true,
+                settings: true,
+                workspaces: true,
+                reading_list: true,
+                history: true,
+                open_tabs: true,
+                vault: true,
+            },
+        ));
+    }
     let json = Zeroizing::new(
         serde_json::to_vec(&normalized)
             .map_err(|e| format!("Failed to serialize SyncCheckpointV2: {e}"))?,

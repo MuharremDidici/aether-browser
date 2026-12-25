@@ -361,13 +361,36 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     env,
   );
   assert.equal(createResp.status, 201);
-  const { roomId, pairingCode } = await createResp.json();
+  const createJson = await createResp.json();
+  const { roomId, roomToken } = createJson;
+  assert.equal(createJson.pairingCode, undefined, "server must never generate or return pairingCode");
+  assert.ok(typeof roomToken === "string" && roomToken.length >= 64);
+
+  // Legacy X-Pairing-Code header and pairingCode body field must be rejected
+  const legacyHdrResp = await worker.fetch(
+    new Request(`https://sync.example/v2/pair/${roomId}/msg`, {
+      method: "GET",
+      headers: { "X-Pairing-Code": "AE7H9R" },
+    }),
+    env,
+  );
+  assert.equal(legacyHdrResp.status, 400);
+
+  const legacyBodyResp = await worker.fetch(
+    new Request(`https://sync.example/v2/pair/${roomId}/msg`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Pairing-Token": roomToken },
+      body: JSON.stringify({ pairingCode: "AE7H9R", payloadB64: "legacy" }),
+    }),
+    env,
+  );
+  assert.equal(legacyBodyResp.status, 400);
 
   for (let expectedSeq = 2; expectedSeq <= 16; expectedSeq++) {
     const r = await worker.fetch(
       new Request(`https://sync.example/v2/pair/${roomId}/msg`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Pairing-Code": pairingCode },
+        headers: { "Content-Type": "application/json", "X-Pairing-Token": roomToken },
         body: JSON.stringify({ payloadB64: `msg-${expectedSeq}` }),
       }),
       env,
@@ -381,12 +404,26 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
   const r17 = await worker.fetch(
     new Request(`https://sync.example/v2/pair/${roomId}/msg`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pairing-Code": pairingCode },
+      headers: { "Content-Type": "application/json", "X-Pairing-Token": roomToken },
       body: JSON.stringify({ payloadB64: "msg-17-overflow" }),
     }),
     env,
   );
   assert.equal(r17.status, 429);
+
+  // DELETE /v2/pair/:room_id consumes room and removes messages explicitly
+  const delResp = await worker.fetch(
+    new Request(`https://sync.example/v2/pair/${roomId}`, {
+      method: "DELETE",
+      headers: { "X-Pairing-Token": roomToken },
+    }),
+    env,
+  );
+  assert.equal(delResp.status, 200);
+  const leftoverMsgs = env.SYNC_DB.db
+    .prepare("SELECT COUNT(*) AS cnt FROM pairing_messages WHERE room_id = ?")
+    .get(roomId);
+  assert.equal(leftoverMsgs.cnt, 0);
 
   // Concurrent Promise.all posts (20 writers) -> strictly 16 succeed with unique seq 1..16, 4 get 429, zero 500s
   const concCreate = await worker.fetch(
@@ -396,13 +433,13 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     }),
     env,
   );
-  const { roomId: concRoomId, pairingCode: concCode } = await concCreate.json();
+  const { roomId: concRoomId, roomToken: concToken } = await concCreate.json();
   const concResps = await Promise.all(
     Array.from({ length: 20 }, (_, i) =>
       worker.fetch(
         new Request(`https://sync.example/v2/pair/${concRoomId}/msg`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Pairing-Code": concCode },
+          headers: { "Content-Type": "application/json", "X-Pairing-Token": concToken },
           body: JSON.stringify({ payloadB64: `conc-pair-${i}` }),
         }),
         env,
@@ -426,7 +463,7 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     Array.from({ length: 16 }, (_, i) => i + 1),
   );
 
-  // 2. Simulate exact race: valid POST passes verifyRoomAndCode SELECT, then a 3rd wrong attempt locks room before INSERT runs!
+  // 2. Simulate exact race: valid POST passes verifyRoomAndToken SELECT, then a 3rd wrong attempt locks room before INSERT runs!
   let injectLockBeforeInsert = false;
   let injectLockBeforeGet = false;
   const raceEnv = makeEnv({ PAIR_CREATE_PER_IP_LIMIT: "100" }, ({ query, db }) => {
@@ -454,13 +491,13 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     }),
     raceEnv,
   );
-  const { roomId: raceRoomId, pairingCode: raceCode } = await rc1.json();
+  const { roomId: raceRoomId, roomToken: raceToken } = await rc1.json();
 
   injectLockBeforeInsert = true;
   const racedPost = await worker.fetch(
     new Request(`https://sync.example/v2/pair/${raceRoomId}/msg`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pairing-Code": raceCode },
+      headers: { "Content-Type": "application/json", "X-Pairing-Token": raceToken },
       body: JSON.stringify({ payloadB64: "should-never-land-in-locked-room" }),
     }),
     raceEnv,
@@ -471,7 +508,7 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     .get(raceRoomId);
   assert.equal(msgCount.cnt, 0, "no message may be written into a locked pairing room");
 
-  // Also test GET race (room locked right after verifyRoomAndCode SELECT, even before DELETE runs)
+  // Also test GET race (room locked right after verifyRoomAndToken SELECT, even before DELETE runs)
   const rc2 = await worker.fetch(
     new Request("https://sync.example/v2/pair/create", {
       method: "POST",
@@ -480,13 +517,13 @@ test("P2: pairing concurrent 3rd-attempt lock race cannot write or read a locked
     }),
     raceEnv,
   );
-  const { roomId: raceRoom2Id, pairingCode: raceCode2 } = await rc2.json();
+  const { roomId: raceRoom2Id, roomToken: raceToken2 } = await rc2.json();
 
   injectLockBeforeGet = true;
   const racedGet = await worker.fetch(
     new Request(`https://sync.example/v2/pair/${raceRoom2Id}/msg`, {
       method: "GET",
-      headers: { "X-Pairing-Code": raceCode2 },
+      headers: { "X-Pairing-Token": raceToken2 },
     }),
     raceEnv,
   );
@@ -530,50 +567,9 @@ test("P2: POST /v2/pair/create enforces active room cap and rate limiting", asyn
   );
   assert.equal(afterExpiry.status, 201);
 
-  // 2. Global D1 sliding-window creation rate limit across distinct IPs (PAIR_CREATE_RATE_LIMIT = 2)
-  const envGlobalRate = makeEnv({
-    MAX_ACTIVE_PAIR_ROOMS: "100",
-    PAIR_CREATE_RATE_LIMIT: "2",
-    PAIR_CREATE_PER_IP_LIMIT: "100",
-  });
-  assert.equal(
-    (
-      await worker.fetch(
-        new Request("https://sync.example/v2/pair/create", {
-          method: "POST",
-          headers: { "CF-Connecting-IP": "198.51.100.11" },
-        }),
-        envGlobalRate,
-      )
-    ).status,
-    201,
-  );
-  assert.equal(
-    (
-      await worker.fetch(
-        new Request("https://sync.example/v2/pair/create", {
-          method: "POST",
-          headers: { "CF-Connecting-IP": "198.51.100.12" },
-        }),
-        envGlobalRate,
-      )
-    ).status,
-    201,
-  );
-  const globalThrottled = await worker.fetch(
-    new Request("https://sync.example/v2/pair/create", {
-      method: "POST",
-      headers: { "CF-Connecting-IP": "198.51.100.13" },
-    }),
-    envGlobalRate,
-  );
-  assert.equal(globalThrottled.status, 429);
-  assert.ok(globalThrottled.headers.get("Retry-After"));
-
-  // 3. Per-IP rate limit (PAIR_CREATE_PER_IP_LIMIT = 2)
+  // 2. Per-IP hashed-key D1 rate limit (no raw IP stored, no single-actor global lockout)
   const envIpRate = makeEnv({
     MAX_ACTIVE_PAIR_ROOMS: "100",
-    PAIR_CREATE_RATE_LIMIT: "100",
     PAIR_CREATE_PER_IP_LIMIT: "2",
   });
   const ipHeaders = { "CF-Connecting-IP": "192.0.2.77" };
@@ -591,6 +587,25 @@ test("P2: POST /v2/pair/create enforces active room cap and rate limiting", asyn
   );
   assert.equal(ipThrottled.status, 429);
   assert.ok(ipThrottled.headers.get("Retry-After"));
+
+  // Distinct IP is NOT starved/locked out by 192.0.2.77 exhausting its per-IP quota!
+  const otherIpResp = await worker.fetch(
+    new Request("https://sync.example/v2/pair/create", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "198.51.100.88" },
+    }),
+    envIpRate,
+  );
+  assert.equal(otherIpResp.status, 201);
+
+  // Verify raw IP addresses are NEVER stored in D1 pair_rate_limits
+  const rateRows = envIpRate.SYNC_DB.db.prepare("SELECT ip_hash FROM pair_rate_limits").all();
+  assert.equal(rateRows.length, 2);
+  for (const row of rateRows) {
+    assert.ok(!String(row.ip_hash).includes("192.0.2.77"));
+    assert.ok(!String(row.ip_hash).includes("198.51.100.88"));
+    assert.match(String(row.ip_hash), /^[0-9a-f]{64}$/);
+  }
 });
 
 test("P2: SendTab ?consume=true is atomic via DELETE ... RETURNING and also safe on fallback", async () => {
@@ -636,34 +651,68 @@ test("P2: SendTab ?consume=true is atomic via DELETE ... RETURNING and also safe
   assert.equal(c2.status, 200);
   assert.equal((await c2.json()).items.length, 0);
 
-  // Verify concurrent Promise.all consumers never receive duplicate items
+  // Verify broadcast rows (targetDeviceId = null) are NOT deleted by consume=true!
+  for (const id of ["bcast-1", "bcast-2"]) {
+    await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${ns}/send-tab`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ id, encryptedPayloadB64: "bcast" }),
+      }),
+      env,
+    );
+  }
+  const bc1 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-a&consume=true`, {
+      method: "GET",
+      headers: { Authorization: "Bearer sendtab-tok" },
+    }),
+    env,
+  );
+  assert.deepEqual(
+    (await bc1.json()).items.map((i) => i.id),
+    ["bcast-1", "bcast-2"],
+  );
+  const bc2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-b&consume=true`, {
+      method: "GET",
+      headers: { Authorization: "Bearer sendtab-tok" },
+    }),
+    env,
+  );
+  assert.deepEqual(
+    (await bc2.json()).items.map((i) => i.id),
+    ["bcast-1", "bcast-2"],
+  );
+
+  // Verify targeted concurrent Promise.all consumers never receive duplicate items
   for (const id of ["conc-1", "conc-2", "conc-3", "conc-4"]) {
     await worker.fetch(
       new Request(`https://sync.example/v2/ns/${ns}/send-tab`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ id, encryptedPayloadB64: "conc" }),
+        body: JSON.stringify({ id, targetDeviceId: "dev-shared", encryptedPayloadB64: "conc" }),
       }),
       env,
     );
   }
   const [cr1, cr2, cr3] = await Promise.all([
     worker.fetch(
-      new Request(`https://sync.example/v2/ns/${ns}/send-tab?consume=true`, {
+      new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-shared&consume=true`, {
         method: "GET",
         headers: { Authorization: "Bearer sendtab-tok" },
       }),
       env,
     ),
     worker.fetch(
-      new Request(`https://sync.example/v2/ns/${ns}/send-tab?consume=true`, {
+      new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-shared&consume=true`, {
         method: "GET",
         headers: { Authorization: "Bearer sendtab-tok" },
       }),
       env,
     ),
     worker.fetch(
-      new Request(`https://sync.example/v2/ns/${ns}/send-tab?consume=true`, {
+      new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-shared&consume=true`, {
         method: "GET",
         headers: { Authorization: "Bearer sendtab-tok" },
       }),
@@ -671,9 +720,9 @@ test("P2: SendTab ?consume=true is atomic via DELETE ... RETURNING and also safe
     ),
   ]);
   const allConsumedIds = [
-    ...(await cr1.json()).items,
-    ...(await cr2.json()).items,
-    ...(await cr3.json()).items,
+    ...(await cr1.json()).items.filter((i) => i.targetDeviceId === "dev-shared"),
+    ...(await cr2.json()).items.filter((i) => i.targetDeviceId === "dev-shared"),
+    ...(await cr3.json()).items.filter((i) => i.targetDeviceId === "dev-shared"),
   ].map((i) => i.id);
   assert.deepEqual(allConsumedIds.sort(), ["conc-1", "conc-2", "conc-3", "conc-4"]);
 
@@ -688,12 +737,12 @@ test("P2: SendTab ?consume=true is atomic via DELETE ... RETURNING and also safe
     new Request(`https://sync.example/v2/ns/${ns}/send-tab`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ id: "fallback-tab-1", encryptedPayloadB64: "xyz" }),
+      body: JSON.stringify({ id: "fallback-tab-1", targetDeviceId: "dev-fb", encryptedPayloadB64: "xyz" }),
     }),
     fallbackEnv,
   );
   const f1 = await worker.fetch(
-    new Request(`https://sync.example/v2/ns/${ns}/send-tab?consume=true`, {
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-fb&consume=true`, {
       method: "GET",
       headers: { Authorization: "Bearer sendtab-tok" },
     }),
@@ -705,7 +754,7 @@ test("P2: SendTab ?consume=true is atomic via DELETE ... RETURNING and also safe
     ["fallback-tab-1"],
   );
   const f2 = await worker.fetch(
-    new Request(`https://sync.example/v2/ns/${ns}/send-tab?consume=true`, {
+    new Request(`https://sync.example/v2/ns/${ns}/send-tab?target_device_id=dev-fb&consume=true`, {
       method: "GET",
       headers: { Authorization: "Bearer sendtab-tok" },
     }),
@@ -780,4 +829,67 @@ test("P2: MAX_OPEN_NAMESPACES evicts idle abandoned namespaces and reclaims R2 b
   );
   assert.ok(r2KeysAfter.some((k) => k.includes("ns_open_02")), "active namespace must survive");
   assert.ok(r2KeysAfter.some((k) => k.includes("ns_open_03")), "newly created namespace must exist");
+});
+
+test("SYNC-02 & SYNC-06: nosniff on GET /checkpoint, 405 methods, JSON delta cap, and MAX(seq) compaction", async () => {
+  const env = makeEnv({ MAX_DELTA_BYTES: "64" });
+  const ns = "ns_hardening_01";
+  const headers = { Authorization: "Bearer tok-hard" };
+
+  // 405 Method Not Allowed on known routes
+  const m1 = await worker.fetch(new Request("https://sync.example/health", { method: "POST" }), env);
+  assert.equal(m1.status, 405);
+  const m2 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, { method: "DELETE", headers }),
+    env,
+  );
+  assert.equal(m2.status, 405);
+
+  // Near-cap JSON-wrapped delta (64 raw bytes -> 88 base64 chars + JSON wrapper > 64 bytes) succeeds
+  const raw64 = new Uint8Array(64).fill(0x42);
+  const b64 = Buffer.from(raw64).toString("base64");
+  const jsonOk = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ payloadB64: b64 }),
+    }),
+    env,
+  );
+  assert.equal(jsonOk.status, 201);
+  assert.equal((await jsonOk.json()).seq, 1);
+
+  // 65 decoded bytes inside JSON wrapper rejected with 413
+  const b64TooBig = Buffer.from(new Uint8Array(65).fill(0x43)).toString("base64");
+  const jsonTooBig = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ payloadB64: b64TooBig }),
+    }),
+    env,
+  );
+  assert.equal(jsonTooBig.status, 413);
+
+  // Artificially inflate namespaces.head_seq past MAX(sync_deltas.seq) -> checkpoint throughSeq MUST clamp to MAX(seq)=1
+  env.SYNC_DB.db
+    .prepare("UPDATE namespaces SET head_seq = 99 WHERE namespace_id = ?")
+    .run(ns);
+  const putCkpt = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
+      method: "PUT",
+      headers: { ...headers, "X-Compacted-Through-Seq": "99" },
+      body: new TextEncoder().encode("ckpt-blob"),
+    }),
+    env,
+  );
+  assert.equal(putCkpt.status, 200);
+  assert.equal((await putCkpt.json()).compactedThroughSeq, 1);
+
+  const getCkpt = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, { method: "GET", headers }),
+    env,
+  );
+  assert.equal(getCkpt.status, 200);
+  assert.equal(getCkpt.headers.get("X-Content-Type-Options"), "nosniff");
 });

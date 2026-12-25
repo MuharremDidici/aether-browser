@@ -215,6 +215,8 @@ impl PartialEq for SyncSnapshot {
     }
 }
 
+impl Eq for SyncSnapshot {}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncCounts {
