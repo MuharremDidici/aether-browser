@@ -12,29 +12,7 @@ use std::sync::mpsc::Sender;
 use tao::window::Window;
 use uuid::Uuid;
 
-pub(super) const TIDY_GROUP_COLORS: &[&str] = &["indigo", "emerald", "amber", "rose", "cyan"];
-
-pub(super) fn tidy_group_display_name(origin: &str) -> String {
-    if origin.is_empty() || origin == "opaque://invalid" {
-        return "General".to_string();
-    }
-    if let Ok(parsed) = url::Url::parse(origin) {
-        if let Some(host) = parsed.host_str() {
-            let trimmed = host.strip_prefix("www.").unwrap_or(host);
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    origin.to_string()
-}
-
-pub(super) fn tidy_group_color(name: &str) -> &'static str {
-    let hash = name.bytes().fold(0u64, |acc, b| {
-        acc.wrapping_mul(31).wrapping_add(u64::from(b))
-    });
-    TIDY_GROUP_COLORS[(hash as usize) % TIDY_GROUP_COLORS.len()]
-}
+pub(super) use aether_pilot::{tidy_group_color, tidy_group_display_name};
 
 pub(super) fn pilot_memory_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("pilot_memory.json")
@@ -178,15 +156,12 @@ impl BrowserEngine {
         })
     }
 
-    pub(super) fn handle_pilot_set_posture(&mut self, args: &[Value]) -> Result<Value, String> {
-        let raw = args
-            .first()
-            .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.get("posture").and_then(|p| p.as_str()))
-            })
-            .ok_or_else(|| "Missing posture string".to_string())?;
-        let ai_posture = parse_ai_posture(raw)?;
+    pub(in crate::browser) fn apply_ai_posture_transition(
+        &mut self,
+        ai_posture: AiPosture,
+        persist_settings: bool,
+        broadcast_to_siblings: bool,
+    ) -> Value {
         let was_dormant = self.pilot.is_dormant();
         self.pilot.transition(ai_posture_to_pilot(ai_posture));
         if ai_posture != AiPosture::Pilot {
@@ -218,14 +193,48 @@ impl BrowserEngine {
             self.load_pilot_skills_from_disk();
             self.load_pilot_tasks_from_disk();
         }
-        let mut settings = self.storage_lock().settings();
-        settings.ai_posture = ai_posture;
-        self.save_and_emit_settings(settings);
+        if persist_settings {
+            let mut settings = self.storage_lock().settings();
+            settings.ai_posture = ai_posture;
+            self.save_and_emit_settings(settings);
+        }
         self.runtime
             .sync_mcp_bridge_for_posture(ai_posture, &self.proxy);
         let status = self.pilot_status_json();
         self.emit("event:pilot-status-updated", status.clone());
-        Ok(status)
+        if broadcast_to_siblings {
+            let _ = self.proxy.send_event(crate::events::UserEvent::BroadcastEvent {
+                source_window_id: self.window_id,
+                channel: "event:pilot-status-updated".to_string(),
+                payload: status.clone(),
+            });
+        }
+        status
+    }
+
+    pub(crate) fn reload_pilot_state_from_sibling(&mut self, kind: &str) {
+        match kind {
+            "memory" => self.load_pilot_memory_if_active(),
+            "skills" => self.load_pilot_skills_from_disk(),
+            "tasks" => self.load_pilot_tasks_from_disk(),
+            _ => {
+                self.load_pilot_memory_if_active();
+                self.load_pilot_skills_from_disk();
+                self.load_pilot_tasks_from_disk();
+            }
+        }
+    }
+
+    pub(super) fn handle_pilot_set_posture(&mut self, args: &[Value]) -> Result<Value, String> {
+        let raw = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("posture").and_then(|p| p.as_str()))
+            })
+            .ok_or_else(|| "Missing posture string".to_string())?;
+        let ai_posture = parse_ai_posture(raw)?;
+        Ok(self.apply_ai_posture_transition(ai_posture, true, true))
     }
 
     pub(in crate::browser) fn attach_run_id_to_checkpoint(
@@ -667,6 +676,12 @@ impl BrowserEngine {
                 .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
         };
         save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
+        let _ = self
+            .proxy
+            .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
+                source_window_id: self.window_id,
+                kind: "memory".to_string(),
+            });
         Ok(json!(fact))
     }
 
@@ -685,6 +700,12 @@ impl BrowserEngine {
             .delete_fact(id)
             .map_err(|e| format!("Failed to delete memory fact: {e:?}"))?;
         save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
+        let _ = self
+            .proxy
+            .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
+                source_window_id: self.window_id,
+                kind: "memory".to_string(),
+            });
         Ok(json!({ "ok": true, "deleted": removed }))
     }
 }

@@ -182,7 +182,12 @@ impl BrowserEngine {
             tabs: self.redacted_tabs_for_ipc(),
             active_tab_id: self.tab_state.active_tab_id.clone(),
             tab_groups: self.tab_state.tab_groups.clone(),
-            tab_folders: Vec::new(),
+            tab_folders: self
+                .runtime
+                .tab_folders
+                .lock()
+                .map(|f| f.clone())
+                .unwrap_or_default(),
             workspaces: self.tab_state.workspaces.clone(),
             active_workspace_id: self.tab_state.active_workspace_id.clone(),
             split_view: self.tab_state.split_view.clone(),
@@ -216,11 +221,26 @@ impl BrowserEngine {
         }
     }
 
+    pub(super) fn emit_and_broadcast_downloads_updated(&self) {
+        let payload = json!(self
+            .runtime
+            .shared_downloads
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default());
+        self.emit("event:downloads-updated", payload.clone());
+        let _ = self.proxy.send_event(UserEvent::BroadcastEvent {
+            source_window_id: self.window_id,
+            channel: "event:downloads-updated".to_string(),
+            payload,
+        });
+    }
+
     pub(super) fn emit_downloads_throttled(&mut self) {
         if self.session.coalesce.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
             self.session.coalesce.downloads_dirty = false;
             self.session.coalesce.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         } else {
             self.session.coalesce.downloads_dirty = true;
             self.mark_coalesced_dirty();
@@ -243,7 +263,7 @@ impl BrowserEngine {
         {
             self.session.coalesce.downloads_dirty = false;
             self.session.coalesce.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+            self.emit_and_broadcast_downloads_updated();
         }
         if self.session.coalesce.session_dirty
             && self.session.coalesce.last_session_persist.elapsed() >= SESSION_SAVE_DEBOUNCE

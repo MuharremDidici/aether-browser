@@ -19,6 +19,7 @@ pub(crate) use hello_workers::rotate_master_password_off_lock;
 #[cfg(test)]
 pub use helpers::{classify_password_prompt, should_auto_show_autofill_picker};
 pub use helpers::{extract_origin_strict, wipe_vault_device_key_state, wipe_vault_hello_state};
+pub(in crate::browser) use helpers::is_vault_device_seamless;
 #[cfg(test)]
 pub(crate) use hibp::{parse_hibp_range_suffixes, run_hibp_breach_check_with_fetcher};
 

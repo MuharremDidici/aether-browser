@@ -56,13 +56,6 @@ fn truncate_to_chars(text: &str, max_chars: usize) -> (String, bool) {
     }
 }
 
-fn majority_detected_lang(counts: &HashMap<String, usize>) -> Option<String> {
-    counts
-        .iter()
-        .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
-        .map(|(lang, _)| lang.clone())
-}
-
 /// Legacy compatibility helper retained for existing unit tests.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn split_batch_translation(blob: &str, expected_count: usize) -> Option<Vec<String>> {
@@ -186,18 +179,15 @@ pub fn translate_batch_detailed(
     if texts.is_empty() {
         return Ok(TranslateBatchResult {
             items,
-            detected_source_lang: (norm_sl != "auto").then_some(norm_sl),
             provider: PROVIDER_GOOGLE_FREE.to_string(),
             translated_count: 0,
             failed_count: 0,
-            skipped_count: 0,
             first_error: None,
         });
     }
 
     let mut unique_indices: HashMap<String, Vec<usize>> = HashMap::new();
     let mut unique_order: Vec<String> = Vec::new();
-    let mut skipped_count = 0usize;
     let mut translated_count = 0usize;
     let mut lang_counts: HashMap<String, usize> = HashMap::new();
 
@@ -205,12 +195,10 @@ pub fn translate_batch_detailed(
         let trimmed = raw.trim();
         if !format_html && !is_translatable_segment(trimmed) {
             items[idx].ok = true;
-            skipped_count += 1;
             continue;
         }
         if format_html && trimmed.is_empty() {
             items[idx].ok = true;
-            skipped_count += 1;
             continue;
         }
         let key_text = cache_key_text(trimmed, format_html);
@@ -350,16 +338,11 @@ pub fn translate_batch_detailed(
         }
     }
 
-    let detected_source_lang =
-        majority_detected_lang(&lang_counts).or_else(|| (norm_sl != "auto").then_some(norm_sl));
-
     Ok(TranslateBatchResult {
         items,
-        detected_source_lang,
         provider: provider_used.to_string(),
         translated_count,
         failed_count,
-        skipped_count,
         first_error,
     })
 }

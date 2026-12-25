@@ -516,6 +516,15 @@ impl BrowserEngine {
             Path::new(&extension.install_path),
         );
         self.emit("event:extensions-updated", json!(manifest));
+        let _ = self
+            .proxy
+            .send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                source_window_id: self.window_id,
+                manifest: manifest.clone(),
+                action: "install".to_string(),
+                ext_id: Some(extension.id.clone()),
+                enabled: Some(extension.enabled),
+            });
         let payload = if include_canceled {
             json!({
                 "canceled": false,
@@ -533,6 +542,36 @@ impl BrowserEngine {
             ok: true,
             payload,
         });
+    }
+
+    pub(crate) fn on_extensions_updated_from_sibling(
+        &mut self,
+        manifest: &ExtensionsManifest,
+        action: &str,
+        ext_id: Option<&str>,
+        enabled: Option<bool>,
+    ) {
+        let Some(id) = ext_id else {
+            return;
+        };
+        match action {
+            "install" => {
+                if let Some(ext) = manifest.get(id) {
+                    self.register_extension_with_live_webviews(id, Path::new(&ext.install_path));
+                }
+            }
+            "toggle" => {
+                if let (Some(ext), Some(en)) = (manifest.get(id), enabled) {
+                    self.toggle_extension_with_live_webviews(ext, en);
+                }
+            }
+            "remove" => {
+                // Manifest already removed the extension; clear profile sync cache so newly
+                // mounted profiles never re-register it.
+                self.synced_extension_profiles.clear();
+            }
+            _ => {}
+        }
     }
 
     fn register_single_extension_on_webview(
@@ -801,6 +840,7 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
+        let ext_id_for_bcast = id.clone();
         std::thread::spawn(
             move || match ext_store.set_extension_enabled(&id, enabled) {
                 Ok(manifest) => {
@@ -811,6 +851,13 @@ impl BrowserEngine {
                             payload: json!(manifest),
                         });
                     }
+                    let _ = proxy.send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                        source_window_id: window_id,
+                        manifest: manifest.clone(),
+                        action: "toggle".to_string(),
+                        ext_id: Some(ext_id_for_bcast),
+                        enabled: Some(enabled),
+                    });
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -856,11 +903,14 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
+        let ext_id_for_bcast = id.clone();
         std::thread::spawn(move || {
             if !install_path.is_empty() {
                 let path = Path::new(&install_path);
                 if is_path_strictly_inside_root(path, &install_root) {
-                    let _ = remove_dir_all_with_retry(path, "uninstall extension");
+                    if let Err(err) = remove_dir_all_with_retry(path, "uninstall extension") {
+                        eprintln!("[aether-extensions] cleanup error for '{id}': {err}");
+                    }
                 }
             }
             match ext_store.remove_extension(&id) {
@@ -872,6 +922,13 @@ impl BrowserEngine {
                             payload: json!(manifest),
                         });
                     }
+                    let _ = proxy.send_event(UserEvent::ExtensionsUpdatedBroadcast {
+                        source_window_id: window_id,
+                        manifest: manifest.clone(),
+                        action: "remove".to_string(),
+                        ext_id: Some(ext_id_for_bcast),
+                        enabled: None,
+                    });
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,

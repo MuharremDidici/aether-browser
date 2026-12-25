@@ -209,7 +209,7 @@ pub(super) fn take_ai_attachments(ipc_id: &str) -> Vec<AiImageAttachment> {
         .unwrap_or_default()
 }
 
-pub(super) fn clear_ai_attachments(ipc_id: &str) {
+pub(crate) fn clear_ai_attachments(ipc_id: &str) {
     if let Ok(mut map) = AI_REQUEST_ATTACHMENTS.lock() {
         map.remove(ipc_id);
     }

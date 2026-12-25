@@ -1,5 +1,4 @@
-use super::SharedPrivateProfile;
-use crate::browser::{remove_dir_with_retry, remove_dir_with_retry_sync, SHIELD_SNAPSHOT_FILE};
+use crate::browser::SHIELD_SNAPSHOT_FILE;
 use crate::webview2_hooks;
 use aether_core::storage::write_json_atomic;
 use aether_shield::ShieldEngine;
@@ -9,8 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-#[cfg(test)]
-use uuid::Uuid;
 
 /// Debounces and coalesces rapid origin zoom updates onto at most ONE background writer thread.
 pub(crate) fn schedule_coalesced_origin_zoom_save(
@@ -92,51 +89,6 @@ pub(super) fn unmount_partition_in(map: &mut HashMap<String, usize>, partition: 
             map.remove(partition);
         } else {
             *count -= 1;
-        }
-    }
-}
-
-#[cfg(test)]
-pub(super) fn acquire_shared_private_profile_in(
-    slot: &Mutex<Option<SharedPrivateProfile>>,
-) -> PathBuf {
-    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref mut existing) = *guard {
-        existing.ref_count += 1;
-        return existing.dir.clone();
-    }
-    let name = crate::limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
-    let dir = std::env::temp_dir().join(name);
-    let _ = std::fs::create_dir_all(&dir);
-    *guard = Some(SharedPrivateProfile {
-        dir: dir.clone(),
-        ref_count: 1,
-    });
-    dir
-}
-
-pub(super) fn release_shared_private_profile_in(
-    slot: &Mutex<Option<SharedPrivateProfile>>,
-    dir: &Path,
-    sync_remove: bool,
-) {
-    let mut to_delete: Option<PathBuf> = None;
-    {
-        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut existing) = *guard {
-            if existing.dir == dir {
-                existing.ref_count = existing.ref_count.saturating_sub(1);
-                if existing.ref_count == 0 {
-                    to_delete = guard.take().map(|s| s.dir);
-                }
-            }
-        }
-    }
-    if let Some(stale) = to_delete {
-        if sync_remove {
-            remove_dir_with_retry_sync(&stale);
-        } else {
-            remove_dir_with_retry(stale);
         }
     }
 }

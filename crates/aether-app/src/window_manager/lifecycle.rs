@@ -404,7 +404,7 @@ impl WindowManagerState {
             self.closing_windows.remove(&window_id);
             return;
         };
-        self.ipc_owners.retain(|_, (wid, _)| *wid != window_id);
+        self.ipc_owners.retain(|_, (wid, _, _)| *wid != window_id);
         self.window_z_order.retain(|&id| id != window_id);
         if self.active_drop_preview_window == Some(window_id) {
             self.active_drop_preview_window = None;
@@ -423,11 +423,15 @@ impl WindowManagerState {
                 .copied()
                 .or_else(|| self.windows.keys().next().copied());
         }
-        bw.engine.cancel_all_work_expeditions();
-        bw.engine.stop_all_scheduled_tasks();
-        crate::voice_local::shutdown_voice_on_pure();
-        bw.engine.clear_in_memory_rag_on_pure();
         let is_last_window = self.windows.is_empty();
+        if is_last_window {
+            bw.engine.cancel_all_work_expeditions();
+            bw.engine.stop_all_scheduled_tasks();
+            crate::voice_local::shutdown_voice_on_pure();
+            bw.engine.clear_in_memory_rag_on_pure();
+        } else {
+            bw.engine.cancel_all_work_expeditions();
+        }
         #[cfg(target_os = "windows")]
         let chrome_browser_pid = if is_last_window {
             use crate::webview2_hooks::AsWebViewRef;

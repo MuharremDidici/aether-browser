@@ -169,7 +169,9 @@ impl BrowserEngine {
         }
 
         let gate_id = format!("navgate-{}", Uuid::new_v4());
-        let remaining_count = Arc::new(AtomicUsize::new(pending.len()));
+        // +1 sentinel prevents a synchronous burn callback from releasing the gate before all items are dispatched.
+        let remaining_count = Arc::new(AtomicUsize::new(pending.len().saturating_add(1)));
+        let mut not_started = 0usize;
         let mut dispatched_any = false;
         for item in pending {
             let proxy = self.proxy.clone();
@@ -193,10 +195,15 @@ impl BrowserEngine {
             );
             if started {
                 dispatched_any = true;
+            } else {
+                not_started += 1;
             }
         }
+        let release_delta = 1usize.saturating_add(not_started);
+        let prev_after_sentinel = remaining_count.fetch_sub(release_delta, Ordering::AcqRel);
+        let still_pending = prev_after_sentinel > release_delta;
 
-        if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
+        if dispatched_any && still_pending {
             self.security.pending_burn_navigations.insert(
                 gate_id.clone(),
                 (tab_id.to_string(), target_url.to_string()),

@@ -96,13 +96,9 @@ pub struct TranslateBatchItem {
 #[derive(Debug, Clone)]
 pub struct TranslateBatchResult {
     pub items: Vec<TranslateBatchItem>,
-    #[allow(dead_code)]
-    pub detected_source_lang: Option<String>,
     pub provider: String,
     pub translated_count: usize,
     pub failed_count: usize,
-    #[allow(dead_code)]
-    pub skipped_count: usize,
     pub first_error: Option<TranslateError>,
 }
 

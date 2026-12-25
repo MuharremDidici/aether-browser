@@ -62,8 +62,6 @@ fn initial_window_theme_prefers_detached_workspace_override_then_global() {
         has_password_form: false,
         workspaces: vec![ws],
         insets: ChromeLayoutInsets::default(),
-        private_profile_dir: None,
-        private_profile_hold: None,
     };
     assert_eq!(
         resolve_initial_window_theme(&settings, Some(&live)),

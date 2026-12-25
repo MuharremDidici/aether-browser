@@ -128,6 +128,14 @@ fn replace_selection_cancel_flag(tab_id: &str) -> Arc<AtomicBool> {
     next
 }
 
+pub(in crate::browser) fn clear_selection_cancel_flag(tab_id: &str) {
+    if let Ok(mut map) = SELECTION_CANCEL_FLAGS.lock() {
+        if let Some(prev) = map.remove(tab_id) {
+            prev.store(true, Ordering::Release);
+        }
+    }
+}
+
 pub(crate) fn should_deliver_selection_event(
     active_entry: Option<&(String, String)>,
     request_id: &str,

@@ -6,6 +6,10 @@ use std::path::Path;
 impl AppRuntime {
     // --- Profile Management (`profiles.json` in `base_data_dir`) ---
 
+    fn reload_profiles_locked(&self, guard: &mut ProfilesManifest) {
+        *guard = load_profiles_manifest(&self.base_data_dir);
+    }
+
     pub fn get_profiles(&self) -> ProfilesManifest {
         self.profiles
             .lock()
@@ -25,6 +29,7 @@ impl AppRuntime {
         }
         let clean_name: String = trimmed.chars().take(64).collect();
         let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_profiles_locked(&mut guard);
         let base_slug = sanitize_profile_slug(&clean_name);
         let mut candidate = if base_slug == "default" {
             "profile".to_string()
@@ -72,6 +77,7 @@ impl AppRuntime {
     ) -> Result<BrowserProfile, String> {
         let clean_id = sanitize_profile_id(id);
         let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_profiles_locked(&mut guard);
         let updated = {
             let Some(existing) = guard.profiles.iter_mut().find(|p| p.id == clean_id) else {
                 return Err(format!("Profile not found: {clean_id}"));
@@ -107,18 +113,49 @@ impl AppRuntime {
         if clean_id == "default" {
             return Err("Cannot delete the default profile".to_string());
         }
+        let profile_dir = self.base_data_dir.join("profiles").join(&clean_id);
+        let canon_self = std::fs::canonicalize(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
+        let canon_target = std::fs::canonicalize(&profile_dir).unwrap_or_else(|_| profile_dir.clone());
+        if canon_self == canon_target {
+            return Err("Cannot delete the currently active profile".to_string());
+        }
         let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_profiles_locked(&mut guard);
+        if guard.active_profile_id == clean_id {
+            return Err("Cannot delete the active profile".to_string());
+        }
+        let lock_path = profile_dir.join("profile.lock");
+        if lock_path.exists() {
+            let lock_file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|e| format!("Profile '{clean_id}' lock file cannot be opened: {e}"))?;
+            lock_file
+                .try_lock()
+                .map_err(|_| format!("Cannot delete profile '{clean_id}': profile is currently open in another window"))?;
+            drop(lock_file);
+        }
         if !guard.remove_profile(&clean_id) {
             return Err(format!("Cannot remove profile: {clean_id}"));
         }
         save_profiles_manifest(&self.base_data_dir, &guard)
             .map_err(|e| format!("Failed to save profiles manifest: {e}"))?;
+        if profile_dir.is_dir() {
+            if let Err(err) = std::fs::remove_dir_all(&profile_dir) {
+                eprintln!(
+                    "[aether-profiles] warning: failed removing profile dir {}: {err}",
+                    profile_dir.display()
+                );
+            }
+        }
         Ok(guard.clone())
     }
 
     pub fn set_active_profile(&self, id: &str) -> Result<ProfilesManifest, String> {
         let clean_id = sanitize_profile_id(id);
         let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_profiles_locked(&mut guard);
         if !guard.set_active_profile(&clean_id) {
             return Err(format!("Profile not found: {clean_id}"));
         }

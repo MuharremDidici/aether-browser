@@ -48,7 +48,7 @@ pub struct WindowManagerState {
     pub closing_windows: HashSet<WindowId>,
     pub active_drop_preview_window: Option<WindowId>,
     pub active_single_tab_drag: Option<SingleTabDragState>,
-    pub ipc_owners: HashMap<String, (WindowId, Instant)>,
+    pub ipc_owners: HashMap<String, (WindowId, Instant, String)>,
     pub startup_urls: Vec<String>,
     pub exit_armed: bool,
 }

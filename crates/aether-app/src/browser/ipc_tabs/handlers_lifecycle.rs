@@ -208,7 +208,9 @@ impl BrowserEngine {
             "app:get-snapshot" => {
                 let mut val = json!(self.snapshot(window));
                 let bootstrap = self.build_bootstrap_bundle();
+                let folders_with_live = self.runtime.folders_with_live_items_json();
                 if let Some(obj) = val.as_object_mut() {
+                    obj.insert("tabFolders".into(), folders_with_live);
                     obj.insert(
                         "uncleanShutdown".into(),
                         json!(self.session.unclean_shutdown),
@@ -266,7 +268,22 @@ impl BrowserEngine {
                 }
             }
             "tab:pin-toggle" => {
-                let updated = toggle_pin_and_reposition(&mut self.tabs, &arg_str(args, 0));
+                let id = arg_str(args, 0);
+                let updated = toggle_pin_and_reposition(&mut self.tabs, &id).map(|mut t| {
+                    if t.is_pinned {
+                        if t.pin_tier == "none" || t.pin_tier.trim().is_empty() {
+                            t.pin_tier = "workspace".into();
+                        }
+                    } else {
+                        t.pin_tier = "none".into();
+                        t.essential_container_id = None;
+                    }
+                    if let Some(live) = self.tabs.iter_mut().find(|x| x.id == t.id) {
+                        live.pin_tier = t.pin_tier.clone();
+                        live.essential_container_id = t.essential_container_id.clone();
+                    }
+                    t
+                });
                 self.emit_tabs_now();
                 self.persist_session();
                 Ok(json!(updated))
@@ -301,8 +318,12 @@ impl BrowserEngine {
                 let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
                     t.pin_tier = normalized.clone();
                     t.is_pinned = normalized != "none";
-                    if let Some(cid) = container_id {
-                        t.essential_container_id = Some(cid);
+                    if normalized == "essential" {
+                        if let Some(cid) = container_id {
+                            t.essential_container_id = Some(cid);
+                        }
+                    } else {
+                        t.essential_container_id = None;
                     }
                     t.clone()
                 });

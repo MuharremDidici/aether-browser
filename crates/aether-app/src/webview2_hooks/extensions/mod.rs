@@ -1,17 +1,11 @@
 //! Chrome / MV3 WebExtensions loader for Aether Browser.
 //!
-//! Includes:
-//! - Pure-Rust CRX2/CRX3 (`Cr24`) + ZIP (Store / Deflate via `flate2`) extractor with strict
-//!   zip-slip, symlink, file-count (2,048), and uncompressed-size (64 MB) bounds.
-//! - `manifest.json` parser (`ExtensionManifest`) supporting MV2 & MV3.
-//! - WebView2 COM wrappers for `ICoreWebView2Profile7::{AddBrowserExtension, GetBrowserExtensions}`
-//!   and `ICoreWebView2BrowserExtension::{Enable, Remove}`.
+//! Packaging, CRX2/CRX3 verification, bounded ZIP extraction, and `manifest.json` parsing are
+//! delegated to `aether_core::extensions_pkg` (feature `extensions-pkg`).
+//! WebView2 COM wrappers live in `webview2_win.rs` / `webview2_stub.rs`.
 
 use serde::{Deserialize, Serialize};
 
-mod archive;
-mod crx;
-mod manifest;
 #[cfg(not(target_os = "windows"))]
 mod webview2_stub;
 #[cfg(target_os = "windows")]
@@ -20,28 +14,16 @@ mod webview2_win;
 #[cfg(test)]
 mod tests;
 
-/// Maximum cumulative uncompressed size allowed for a single extension archive (64 MB).
-pub const MAX_EXTENSION_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
-
-/// Maximum number of entries allowed inside a single extension archive.
-pub const MAX_EXTENSION_FILES: usize = 2_048;
-
-/// Parsed Chrome WebExtension `manifest.json` metadata (MV2 / MV3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExtensionManifest {
-    pub name: String,
-    pub version: String,
-    pub manifest_version: u8,
-    pub description: String,
-    pub permissions: Vec<String>,
-    pub host_permissions: Vec<String>,
-    #[serde(default)]
-    pub icons: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    pub update_url: Option<String>,
-    #[serde(default)]
-    pub key: Option<String>,
-}
+pub use aether_core::extensions_pkg::{
+    chromium_id_from_manifest_key, extract_crx_chromium_id, extract_extension_archive,
+    parse_crx_header, parse_manifest_json, select_best_extension_icon, verify_crx_signature,
+    CrxFormat, ExtensionManifest,
+};
+#[cfg(test)]
+pub use aether_core::extensions_pkg::{
+    chromium_id_from_public_key, strip_crx_header, MAX_EXTENSION_FILES,
+    MAX_EXTENSION_UNCOMPRESSED_BYTES,
+};
 
 /// Live WebView2 extension descriptor queried from `ICoreWebView2Profile7`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,16 +33,6 @@ pub struct BrowserExtensionInfo {
     pub enabled: bool,
 }
 
-pub use archive::extract_extension_archive;
-pub use crx::{
-    chromium_id_from_manifest_key, extract_crx_chromium_id, parse_crx_header, verify_crx_signature,
-    CrxFormat,
-};
-#[cfg(test)]
-pub use crx::{chromium_id_from_public_key, strip_crx_header};
-#[allow(unused_imports)]
-pub use crx::{verify_crx_publisher_signature, PublisherKeyPin};
-pub use manifest::{parse_manifest_json, select_best_extension_icon};
 #[allow(unused_imports)]
 #[cfg(not(target_os = "windows"))]
 pub use webview2_stub::{

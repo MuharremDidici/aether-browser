@@ -56,7 +56,10 @@ impl AppRuntime {
         external_webview2_args: bool,
     ) -> Arc<Self> {
         let clean_profile_id = sanitize_profile_id(&profile_id);
-        let mut storage_mgr = StorageManager::new(data_dir.clone());
+        let mut storage_mgr = StorageManager::try_new(data_dir.clone()).unwrap_or_else(|err| {
+            eprintln!("[aether] StorageManager::try_new failed for {}: {err}; falling back to StorageManager::new", data_dir.display());
+            StorageManager::new(data_dir.clone())
+        });
         let profile_locked = storage_mgr.is_profile_locked();
         if !profile_locked {
             let settings: BrowserSettings = storage_mgr.settings();
@@ -101,7 +104,11 @@ impl AppRuntime {
                 hibernation: Arc::new(Mutex::new(HibernationEngine::new(settings.eco))),
                 cpu_limiter: Arc::new(Mutex::new(CpuLimiter::new())),
                 tunnel: None,
-                tunnel_startup_error: None,
+                tunnel_startup_error: Mutex::new(None),
+                tab_folders: Arc::new(Mutex::new(Vec::new())),
+                live_folder_items: Arc::new(Mutex::new(HashMap::new())),
+                installed_pwas: Arc::new(Mutex::new(Vec::new())),
+                shared_downloads: Arc::new(Mutex::new(Vec::new())),
                 permissions_map: Arc::new(Mutex::new(HashMap::new())),
                 boost_css_map: Arc::new(Mutex::new(HashMap::new())),
                 download_settings: Arc::new(Mutex::new(DownloadSettings {
@@ -132,7 +139,6 @@ impl AppRuntime {
                 pending_partition_wipes: Mutex::new(HashMap::new()),
                 proxy_auth_realm: String::new(),
                 proxy_auth_password: String::new(),
-                private_profile: Mutex::new(None),
                 mcp_bridge: Mutex::new(None),
             });
         }
@@ -151,9 +157,7 @@ impl AppRuntime {
             }
         }
         if cleaned_stale {
-            for dl in loaded_downloads {
-                storage_mgr.upsert_download(dl);
-            }
+            storage_mgr.save_downloads(loaded_downloads.clone());
         }
 
         let settings: BrowserSettings = storage_mgr.settings();
@@ -430,7 +434,11 @@ impl AppRuntime {
             hibernation,
             cpu_limiter,
             tunnel,
-            tunnel_startup_error,
+            tunnel_startup_error: Mutex::new(tunnel_startup_error),
+            tab_folders: Arc::new(Mutex::new(browser::load_tab_folders(&data_dir))),
+            live_folder_items: Arc::new(Mutex::new(HashMap::new())),
+            installed_pwas: Arc::new(Mutex::new(browser::load_installed_pwas(&data_dir))),
+            shared_downloads: Arc::new(Mutex::new(loaded_downloads)),
             permissions_map,
             boost_css_map,
             download_settings,
@@ -458,7 +466,6 @@ impl AppRuntime {
             pending_partition_wipes: Mutex::new(HashMap::new()),
             proxy_auth_realm: proxy_auth_realm.clone(),
             proxy_auth_password: proxy_auth_password.clone(),
-            private_profile: Mutex::new(None),
             mcp_bridge: Mutex::new(None),
         });
         runtime.sync_translator_proxy();

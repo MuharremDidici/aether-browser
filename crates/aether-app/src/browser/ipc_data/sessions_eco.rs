@@ -122,10 +122,14 @@ pub fn resolve_session_save_tabs(
             zoom_factor: t.zoom_factor,
             scroll_y: t.scroll_y,
             island_id: t.island_id.clone(),
-            pin_tier: "none".into(),
-            essential_container_id: None,
-            folder_id: None,
-            last_touched_at: 0,
+            pin_tier: t.pin_tier.clone(),
+            essential_container_id: t.essential_container_id.clone(),
+            folder_id: t.folder_id.clone(),
+            last_touched_at: if t.last_touched_at > 0 {
+                t.last_touched_at
+            } else {
+                now_millis()
+            },
         })
         .collect();
 
@@ -163,7 +167,7 @@ pub fn resolve_session_save_tabs(
                     pin_tier: "none".into(),
                     essential_container_id: None,
                     folder_id: None,
-                    last_touched_at: 0,
+                    last_touched_at: now_millis(),
                 });
             }
         }
@@ -263,7 +267,7 @@ impl BrowserEngine {
                 Ok(json!(self.telemetry.latest_metrics))
             }
             "perf:set-eco-mode" => self.handle_perf_set_eco_mode(args, window),
-            "perf:update-eco-policy" => self.handle_perf_update_eco_policy(args),
+            "perf:update-eco-policy" => self.handle_perf_update_eco_policy(args, window),
             "perf:update-limiter" => self.handle_perf_update_limiter(args, window),
             "perf:kill-tab" => Ok(json!(self.kill_tab_process(&arg_str(args, 0), window))),
             "perf:set-telemetry-active" => {
@@ -312,16 +316,34 @@ impl BrowserEngine {
         self.save_and_emit_settings(s);
         self.apply_memory_target_all();
         self.apply_eco_throttle_all();
+        let active_effective =
+            self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+        let mica_enabled = self.storage_lock().settings_ref().mica_backdrop;
+        if let Some(ref chrome_wv) = self.chrome.chrome_webview {
+            crate::compositor::apply_window_mica_policy(
+                window,
+                &**chrome_wv,
+                &active_effective,
+                mica_enabled,
+            );
+        } else {
+            crate::compositor::apply_dwm_window_theme(window, &active_effective);
+        }
         self.layout_webviews(window);
         self.sweep_delayed_suspends();
         Ok(json!(policy))
     }
 
-    fn handle_perf_update_eco_policy(&mut self, args: &[Value]) -> Result<Value, String> {
+    fn handle_perf_update_eco_policy(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
         let mut cur = serde_json::to_value(self.hibernation_lock().policy()).unwrap_or(json!({}));
         merge_json_object_patch(&mut cur, args.first(), "EcoPolicy")?;
         let next = serde_json::from_value::<EcoPolicy>(cur)
             .map_err(|e| format!("Invalid EcoPolicy payload: {e}"))?;
+        let prev_reduce_motion = self.hibernation_lock().policy().reduce_motion;
         let policy = self.hibernation_lock().update_policy(next);
         self.security
             .block_heavy_media
@@ -331,6 +353,22 @@ impl BrowserEngine {
         self.save_and_emit_settings(s);
         self.apply_memory_target_all();
         self.apply_eco_throttle_all();
+        if prev_reduce_motion != policy.reduce_motion {
+            let active_effective =
+                self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+            let mica_enabled = self.storage_lock().settings_ref().mica_backdrop;
+            if let Some(ref chrome_wv) = self.chrome.chrome_webview {
+                crate::compositor::apply_window_mica_policy(
+                    window,
+                    &**chrome_wv,
+                    &active_effective,
+                    mica_enabled,
+                );
+            } else {
+                crate::compositor::apply_dwm_window_theme(window, &active_effective);
+            }
+            self.layout_webviews(window);
+        }
         Ok(json!(policy))
     }
 
@@ -438,10 +476,22 @@ impl BrowserEngine {
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
-            pin_tier: "none".into(),
-            essential_container_id: None,
-            folder_id: None,
-            last_touched_at: 0,
+            pin_tier: if st.pin_tier.trim().is_empty() {
+                if st.is_pinned {
+                    "workspace".into()
+                } else {
+                    "none".into()
+                }
+            } else {
+                st.pin_tier
+            },
+            essential_container_id: st.essential_container_id,
+            folder_id: st.folder_id,
+            last_touched_at: if st.last_touched_at > 0 {
+                st.last_touched_at
+            } else {
+                now_millis()
+            },
         }
     }
 
@@ -663,10 +713,14 @@ pub(in crate::browser) fn build_session_data_from_parts(
                     zoom_factor: t.zoom_factor,
                     scroll_y: t.scroll_y,
                     island_id: t.island_id.clone(),
-                    pin_tier: "none".into(),
-                    essential_container_id: None,
-                    folder_id: None,
-                    last_touched_at: 0,
+                    pin_tier: t.pin_tier.clone(),
+                    essential_container_id: t.essential_container_id.clone(),
+                    folder_id: t.folder_id.clone(),
+                    last_touched_at: if t.last_touched_at > 0 {
+                        t.last_touched_at
+                    } else {
+                        now_millis()
+                    },
                 });
             }
         }

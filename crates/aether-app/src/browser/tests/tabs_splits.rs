@@ -178,13 +178,13 @@ fn toggle_pin_and_reorder_preserve_pinned_boundary_and_place_after() {
 
 #[test]
 fn detached_window_payload_serializes_and_deserializes_camel_case() {
-    use super::super::{validate_reusable_private_profile_dir, DetachedWindowPayload};
+    use super::super::DetachedWindowPayload;
     let payload = DetachedWindowPayload {
         url: Some("https://example.com".into()),
         title: Some("Example".into()),
         workspace_id: Some("ws-work".into()),
+        pwa_id: Some("pwa-123".into()),
         partition: Some("persist:work".into()),
-        private_profile_dir: Some("C:\\Temp\\AetherBrowserPrivate-123".into()),
         is_private: Some(false),
         is_muted: Some(true),
         zoom_factor: Some(1.25),
@@ -198,29 +198,14 @@ fn detached_window_payload_serializes_and_deserializes_camel_case() {
     let json_str = serde_json::to_string(&payload).unwrap();
     assert!(json_str.contains("\"workspaceId\":\"ws-work\""));
     assert!(json_str.contains("\"partition\":\"persist:work\""));
-    assert!(json_str.contains("\"privateProfileDir\""));
+    assert!(json_str.contains("\"pwaId\":\"pwa-123\""));
     assert!(json_str.contains("\"screenX\":320"));
     let decoded: DetachedWindowPayload = serde_json::from_str(&json_str).unwrap();
     assert_eq!(decoded.url.as_deref(), Some("https://example.com"));
     assert_eq!(decoded.partition.as_deref(), Some("persist:work"));
+    assert_eq!(decoded.pwa_id.as_deref(), Some("pwa-123"));
     assert_eq!(decoded.scroll_y, Some(420));
     assert_eq!(decoded.is_muted, Some(true));
-
-    // validate_reusable_private_profile_dir accepts valid temp_dir AetherBrowserPrivate-* only
-    let valid_priv =
-        std::env::temp_dir().join(format!("AetherBrowserPrivate-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&valid_priv).unwrap();
-    assert!(validate_reusable_private_profile_dir(&valid_priv.to_string_lossy()).is_some());
-    let _ = std::fs::remove_dir_all(&valid_priv);
-
-    // Traversal / non-private prefix / non-temp paths must be rejected
-    assert!(validate_reusable_private_profile_dir("").is_none());
-    assert!(validate_reusable_private_profile_dir("..").is_none());
-    let bad_prefix =
-        std::env::temp_dir().join(format!("NotAetherPrivate-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&bad_prefix).unwrap();
-    assert!(validate_reusable_private_profile_dir(&bad_prefix.to_string_lossy()).is_none());
-    let _ = std::fs::remove_dir_all(&bad_prefix);
 }
 
 #[test]

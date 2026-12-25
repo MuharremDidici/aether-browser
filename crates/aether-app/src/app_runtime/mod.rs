@@ -22,7 +22,10 @@ use crate::webview2_hooks::{
     DownloadSettings, PermissionsStore, SharedTabEnvManager, ShortcutMap, TabEnvConfig,
 };
 use aether_core::hibernation::HibernationEngine;
-use aether_core::models::{ExtensionsManifest, ProfilesManifest, SavedTab};
+use aether_core::models::{
+    DownloadItem, ExtensionsManifest, ProfilesManifest, SavedTab, TabFolder, LiveFolderItem,
+};
+use aether_core::pwa::InstalledWebApp;
 use aether_core::storage::StorageManager;
 use aether_shield::ShieldEngine;
 use aether_tunnel::TunnelManager;
@@ -32,12 +35,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
-
-#[derive(Debug, Clone)]
-struct SharedPrivateProfile {
-    dir: PathBuf,
-    ref_count: usize,
-}
 
 /// Concurrent read-mostly wrapper around `ShieldEngine` exposing `.read()`, `.write()`,
 /// and a backward-compatible `.lock()` alias returning `RwLockWriteGuard` so legacy
@@ -82,7 +79,11 @@ pub struct AppRuntime {
     pub hibernation: Arc<Mutex<HibernationEngine>>,
     pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
     pub tunnel: Option<Arc<TunnelManager>>,
-    pub tunnel_startup_error: Option<String>,
+    pub tunnel_startup_error: Mutex<Option<String>>,
+    pub tab_folders: Arc<Mutex<Vec<TabFolder>>>,
+    pub live_folder_items: Arc<Mutex<HashMap<String, Vec<LiveFolderItem>>>>,
+    pub installed_pwas: Arc<Mutex<Vec<InstalledWebApp>>>,
+    pub shared_downloads: Arc<Mutex<Vec<DownloadItem>>>,
     pub permissions_map: PermissionsStore,
     pub boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     pub download_settings: Arc<Mutex<DownloadSettings>>,
@@ -110,7 +111,6 @@ pub struct AppRuntime {
     pub pending_partition_wipes: Mutex<HashMap<String, PendingPartitionWipe>>,
     proxy_auth_realm: String,
     proxy_auth_password: String,
-    private_profile: Mutex<Option<SharedPrivateProfile>>,
     pub mcp_bridge: Mutex<Option<crate::mcp_bridge::McpBridgeHandle>>,
 }
 

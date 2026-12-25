@@ -187,6 +187,32 @@ pub(crate) fn should_ignore_transient_default_zoom(
     None
 }
 
+pub(crate) fn resolve_navigation_zoom_with_default(
+    origin_changed: bool,
+    is_internal: bool,
+    current_tab_zoom: f64,
+    persisted_origin_zoom: Option<f64>,
+    allow_persisted_same_origin_lookup: bool,
+    default_zoom_factor: f64,
+) -> f64 {
+    let default_zoom = normalize_zoom_factor(default_zoom_factor);
+    let raw = if is_internal {
+        1.0
+    } else if !origin_changed {
+        if current_tab_zoom.is_finite() && (current_tab_zoom - 1.0).abs() > 0.005 {
+            current_tab_zoom
+        } else if allow_persisted_same_origin_lookup {
+            persisted_origin_zoom.unwrap_or(default_zoom)
+        } else {
+            1.0
+        }
+    } else {
+        persisted_origin_zoom.unwrap_or(default_zoom)
+    };
+    normalize_zoom_factor(raw)
+}
+
+#[cfg(test)]
 pub(crate) fn resolve_navigation_zoom(
     origin_changed: bool,
     is_internal: bool,
@@ -194,20 +220,14 @@ pub(crate) fn resolve_navigation_zoom(
     persisted_origin_zoom: Option<f64>,
     allow_persisted_same_origin_lookup: bool,
 ) -> f64 {
-    let raw = if is_internal {
-        1.0
-    } else if !origin_changed {
-        if current_tab_zoom.is_finite() && (current_tab_zoom - 1.0).abs() > 0.005 {
-            current_tab_zoom
-        } else if allow_persisted_same_origin_lookup {
-            persisted_origin_zoom.unwrap_or(1.0)
-        } else {
-            1.0
-        }
-    } else {
-        persisted_origin_zoom.unwrap_or(1.0)
-    };
-    normalize_zoom_factor(raw)
+    resolve_navigation_zoom_with_default(
+        origin_changed,
+        is_internal,
+        current_tab_zoom,
+        persisted_origin_zoom,
+        allow_persisted_same_origin_lookup,
+        1.0,
+    )
 }
 
 impl BrowserEngine {
@@ -599,6 +619,21 @@ mod tests {
         // Internal pages always reset to 1.0.
         assert_eq!(
             resolve_navigation_zoom(true, true, 1.5, Some(1.3), true),
+            1.0
+        );
+        // Cross-origin navigation without per-origin zoom uses configured default zoom.
+        assert_eq!(
+            super::resolve_navigation_zoom_with_default(true, false, 1.0, None, true, 1.25),
+            1.25
+        );
+        // Persisted per-origin zoom still overrides default zoom.
+        assert_eq!(
+            super::resolve_navigation_zoom_with_default(true, false, 1.0, Some(0.9), true, 1.25),
+            0.9
+        );
+        // Internal pages stay 1.0 even when default zoom is customized.
+        assert_eq!(
+            super::resolve_navigation_zoom_with_default(true, true, 1.25, Some(1.3), true, 1.25),
             1.0
         );
     }

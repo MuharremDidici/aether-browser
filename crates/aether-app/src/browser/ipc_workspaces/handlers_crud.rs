@@ -262,6 +262,12 @@ impl BrowserEngine {
                     if id == self.tab_state.active_workspace_id {
                         self.sync_scheduled_themes_if_changed();
                     }
+                    if parsed_route_mode.is_some() {
+                        let (mode, port) = self.current_tunnel_mode_and_port();
+                        self.set_effective_proxy_port(port);
+                        self.runtime.sync_translator_proxy();
+                        self.reconcile_tunnel_tab_migration(mode, port, window);
+                    }
                     self.emit_and_broadcast_workspaces_updated(None);
                     self.persist_session();
                 }
@@ -365,20 +371,23 @@ impl BrowserEngine {
         }
         self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
         for tid in &doomed_ids {
-            webview2_hooks::cancel_pending_permissions_for_tab(tid);
-            self.remove_tab_webview(tid);
-            self.vault_ui.password_form_tabs.remove(tid);
-            self.tab_state.tab_nav_history.remove(tid);
-            self.security.pending_allowed_local_files.remove(tid);
-            if let Ok(mut sh) = self.shield.lock() {
-                sh.prune_tab(tid);
-            }
+            self.teardown_tab_resources(tid);
         }
         let doomed_refs: Vec<&str> = doomed_ids.iter().map(String::as_str).collect();
         self.handle_removed_tabs_in_split(&doomed_refs);
 
         self.tab_state.workspaces.retain(|w| w.id != ws_id);
         super::handlers_lock_routing::clear_biometric_unlock_time(ws_id);
+        if let Some(ref tunnel) = self.tunnel {
+            let _ = tunnel.remove_workspace_lane(ws_id);
+        }
+        {
+            let (mode, port) = self.current_tunnel_mode_and_port();
+            self.set_effective_proxy_port(port);
+            self.runtime.sync_translator_proxy();
+            self.reconcile_tunnel_tab_migration(mode, port, window);
+        }
+        self.prune_folders_for_workspace(ws_id);
         self.tabs.retain(|t| t.workspace_id != ws_id);
         self.tab_state
             .tab_groups

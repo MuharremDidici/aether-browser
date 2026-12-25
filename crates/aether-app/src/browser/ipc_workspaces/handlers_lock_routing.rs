@@ -1,6 +1,6 @@
 //! Workspace routing rules, biometric lock/unlock, and locked-tab redaction IPC handlers.
 
-use super::super::{arg_str, BrowserEngine};
+use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::helpers::redact_tabs_for_locked_workspaces;
 use aether_core::models::{SpaceRoutingRule, Tab, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use tao::window::WindowId;
+use tao::window::{Window, WindowId};
 
 pub(super) const BIOMETRIC_UNAVAILABLE_ERR: &str =
     "OS biometric verification is unavailable; configure Windows Hello or provide your Vault master password to unlock.";
@@ -233,10 +233,143 @@ impl BrowserEngine {
         tunnel.set_workspace_lane(policy).map(|_| ())
     }
 
+    pub(super) fn handle_workspace_unlock_deferred(
+        &mut self,
+        msg: &IpcMessage,
+        window: &Window,
+    ) -> Option<IpcReply> {
+        if msg.channel != "workspace:unlock" {
+            return None;
+        }
+        let obj = msg.args.first().and_then(|v| v.as_object());
+        let ws_id = msg
+            .args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.tab_state.active_workspace_id)
+            .to_string();
+        if !self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
+            return Some(IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Workspace not found: {ws_id}")),
+            ));
+        }
+        let reason = obj
+            .and_then(|o| o.get("reason").and_then(|v| v.as_str()))
+            .unwrap_or("Unlock Aether Space")
+            .to_string();
+        let bypass_for_test = {
+            #[cfg(test)]
+            {
+                parse_bypass_for_test(obj, true)
+            }
+            #[cfg(not(test))]
+            {
+                let _ = parse_bypass_for_test(obj, false);
+                false
+            }
+        };
+        if bypass_for_test {
+            let res = self.finish_workspace_unlock(&ws_id, Ok("verified".to_string()), window);
+            return Some(match res {
+                Ok(val) => IpcReply::Immediate(msg.id.clone(), true, val),
+                Err(err) => IpcReply::Immediate(msg.id.clone(), false, json!(err)),
+            });
+        }
+        let master_password = obj
+            .and_then(|o| o.get("masterPassword").and_then(|v| v.as_str()))
+            .map(|s| aether_vault::Zeroizing::new(s.to_string()));
+        let vault_path = self.runtime.data_dir.join("vault.enc.json");
+        let vault_arc = std::sync::Arc::clone(&self.runtime.vault);
+        let ipc_id = msg.id.clone();
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("aether-ws-unlock".into())
+            .spawn(move || {
+                let outcome = {
+                    let _prompt_guard = BiometricPromptGuard::enter();
+                    match crate::vault_hello::request_os_verification(&reason) {
+                        crate::vault_hello::HelloVerificationOutcome::Verified => {
+                            aether_platform::BiometricOutcome::Verified
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Canceled => {
+                            aether_platform::BiometricOutcome::Cancelled
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::AuthError => {
+                            aether_platform::BiometricOutcome::Failed(
+                                "Biometric verification failed".to_string(),
+                            )
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Unavailable => {
+                            aether_platform::BiometricOutcome::Unavailable
+                        }
+                    }
+                };
+                let pw_ref = master_password.as_ref().map(|z| z.as_str());
+                let resolution =
+                    resolve_workspace_unlock_outcome(outcome, pw_ref, |pw| {
+                        let mut live_vault =
+                            vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        verify_vault_master_password_without_unlocking(
+                            &vault_path,
+                            &mut live_vault,
+                            pw,
+                        )
+                    });
+                drop(master_password);
+                let _ = proxy.send_event(crate::events::UserEvent::WorkspaceUnlockCompleted {
+                    ipc_id,
+                    workspace_id: ws_id,
+                    result: resolution.map(str::to_string),
+                });
+            });
+        if spawned.is_ok() {
+            Some(IpcReply::Deferred)
+        } else {
+            Some(IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Failed to spawn biometric unlock worker thread"),
+            ))
+        }
+    }
+
+    pub(crate) fn finish_workspace_unlock(
+        &mut self,
+        ws_id: &str,
+        resolution: Result<String, String>,
+        window: &tao::window::Window,
+    ) -> Result<Value, String> {
+        let outcome_label = resolution?;
+        let Some(ws) = self.tab_state.workspaces.iter_mut().find(|w| w.id == ws_id) else {
+            return Err(format!("Workspace not found: {ws_id}"));
+        };
+        ws.locked_by_biometric = false;
+        record_biometric_unlocked_at(self.window_id, ws_id, Instant::now());
+        let updated = ws.clone();
+        self.storage_lock()
+            .save_workspaces(self.tab_state.workspaces.clone());
+        self.layout_webviews(window);
+        self.emit_and_broadcast_workspaces_updated(None);
+        self.emit_tabs_now();
+        Ok(json!({
+            "ok": true,
+            "workspace": updated,
+            "outcome": outcome_label,
+        }))
+    }
+
     pub(super) fn handle_ipc_workspaces_lock_routing(
         &mut self,
         channel: &str,
         args: &[Value],
+        window: &tao::window::Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "workspace:set-routing-rules" => {
@@ -293,6 +426,12 @@ impl BrowserEngine {
                         let updated = ws.clone();
                         self.storage_lock()
                             .save_workspaces(self.tab_state.workspaces.clone());
+                        if route_mode.is_some() {
+                            let (mode, port) = self.current_tunnel_mode_and_port();
+                            self.set_effective_proxy_port(port);
+                            self.runtime.sync_translator_proxy();
+                            self.reconcile_tunnel_tab_migration(mode, port, window);
+                        }
                         self.emit_and_broadcast_workspaces_updated(None);
                         Ok(json!(updated))
                     }
@@ -330,11 +469,14 @@ impl BrowserEngine {
                 let updated = ws.clone();
                 self.storage_lock()
                     .save_workspaces(self.tab_state.workspaces.clone());
+                self.layout_webviews(window);
                 self.emit_and_broadcast_workspaces_updated(None);
                 self.emit_tabs_now();
                 Ok(json!({ "ok": true, "workspace": updated }))
             }
             "workspace:unlock" => {
+                // Synchronous fallback only reachable in direct unit tests calling
+                // `handle_ipc_workspaces_lock_routing` without `handle_ipc_workspaces_deferred`.
                 let obj = args.first().and_then(|v| v.as_object());
                 let ws_id = args
                     .first()
@@ -346,9 +488,6 @@ impl BrowserEngine {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&self.tab_state.active_workspace_id)
                     .to_string();
-                let reason = obj
-                    .and_then(|o| o.get("reason").and_then(|v| v.as_str()))
-                    .unwrap_or("Unlock Aether Space");
                 let bypass_for_test = {
                     #[cfg(test)]
                     {
@@ -360,63 +499,10 @@ impl BrowserEngine {
                         false
                     }
                 };
-                let outcome = if bypass_for_test {
-                    aether_platform::BiometricOutcome::Verified
+                if bypass_for_test {
+                    self.finish_workspace_unlock(&ws_id, Ok("verified".to_string()), window)
                 } else {
-                    let _prompt_guard = BiometricPromptGuard::enter();
-                    match crate::vault_hello::request_os_verification(reason) {
-                        crate::vault_hello::HelloVerificationOutcome::Verified => {
-                            aether_platform::BiometricOutcome::Verified
-                        }
-                        crate::vault_hello::HelloVerificationOutcome::Canceled => {
-                            aether_platform::BiometricOutcome::Cancelled
-                        }
-                        crate::vault_hello::HelloVerificationOutcome::AuthError => {
-                            aether_platform::BiometricOutcome::Failed(
-                                "Biometric verification failed".to_string(),
-                            )
-                        }
-                        crate::vault_hello::HelloVerificationOutcome::Unavailable => {
-                            aether_platform::BiometricOutcome::Unavailable
-                        }
-                    }
-                };
-                let mut master_password = obj
-                    .and_then(|o| o.get("masterPassword").and_then(|v| v.as_str()))
-                    .map(str::to_string);
-                let vault_path = self.runtime.data_dir.join("vault.enc.json");
-                let resolution =
-                    resolve_workspace_unlock_outcome(outcome, master_password.as_deref(), |pw| {
-                        let mut live_vault = self.vault_lock();
-                        verify_vault_master_password_without_unlocking(
-                            &vault_path,
-                            &mut live_vault,
-                            pw,
-                        )
-                    });
-                if let Some(ref mut pw) = master_password {
-                    aether_vault::zeroize_string(pw);
-                }
-                match resolution {
-                    Ok(outcome_label) => {
-                        let Some(ws) = self.tab_state.workspaces.iter_mut().find(|w| w.id == ws_id)
-                        else {
-                            return Some(Err(format!("Workspace not found: {ws_id}")));
-                        };
-                        ws.locked_by_biometric = false;
-                        record_biometric_unlocked_at(self.window_id, &ws_id, Instant::now());
-                        let updated = ws.clone();
-                        self.storage_lock()
-                            .save_workspaces(self.tab_state.workspaces.clone());
-                        self.emit_and_broadcast_workspaces_updated(None);
-                        self.emit_tabs_now();
-                        Ok(json!({
-                            "ok": true,
-                            "workspace": updated,
-                            "outcome": outcome_label,
-                        }))
-                    }
-                    Err(msg) => Err(msg),
+                    Err("workspace:unlock must run via deferred background worker".to_string())
                 }
             }
             _ => return None,
@@ -433,7 +519,7 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_window_blur_biometric_lock(&mut self) {
+    pub fn on_window_blur_biometric_lock(&mut self, window: &tao::window::Window) {
         if should_skip_blur_biometric_lock(
             BIOMETRIC_PROMPT_ACTIVE.load(Ordering::Acquire),
             is_foreground_window_same_process(),
@@ -451,12 +537,13 @@ impl BrowserEngine {
         if locked_any {
             self.storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
+            self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();
         }
     }
 
-    pub fn check_biometric_auto_lock(&mut self) {
+    pub fn check_biometric_auto_lock(&mut self, window: &tao::window::Window) {
         let now = Instant::now();
         let due = {
             let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() else {
@@ -483,6 +570,7 @@ impl BrowserEngine {
         if locked_any {
             self.storage_lock()
                 .save_workspaces(self.tab_state.workspaces.clone());
+            self.layout_webviews(window);
             self.emit_and_broadcast_workspaces_updated(None);
             self.emit_tabs_now();
         }

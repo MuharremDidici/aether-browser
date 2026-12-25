@@ -142,9 +142,27 @@ impl BrowserEngine {
         if let Some(stack) = self.tab_state.tab_nav_history.remove(tab_id) {
             stash_nav_history(tab_id, stack);
         }
-        self.session
+        self.on_tab_closed_cancel_translate(tab_id);
+        super::ipc_tabs::clear_selection_cancel_flag(tab_id);
+        crate::webview2_hooks::navigation_gate::prune_bounce_tab(tab_id);
+        let stale_ai_jobs: Vec<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> = self
+            .session
             .pending_ai_jobs
-            .retain(|_, job| job.tab_id != tab_id);
+            .iter()
+            .filter(|(_, job)| job.tab_id == tab_id)
+            .map(|(k, job)| (k.clone(), std::sync::Arc::clone(&job.cancel_flag)))
+            .collect();
+        for (req_id, cancel_flag) in stale_ai_jobs {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(job) = self.session.pending_ai_jobs.remove(&req_id) {
+                super::ipc_media_ai::clear_ai_attachments(&job.ipc_id);
+                let _ = self.proxy.send_event(crate::events::UserEvent::ResolveIpc {
+                    id: job.ipc_id,
+                    ok: false,
+                    payload: json!("Tab transferred to another window before AI request completed"),
+                });
+            }
+        }
         if self
             .vault_ui
             .pending_password_prompt
@@ -182,8 +200,6 @@ impl BrowserEngine {
             }
         }
 
-        let (private_profile_dir, private_profile_hold) = (None, None);
-
         if !allow_last_tab {
             self.refresh_after_tab_extracted(window);
         }
@@ -196,8 +212,6 @@ impl BrowserEngine {
             has_password_form,
             workspaces: self.tab_state.workspaces.clone(),
             insets: self.insets,
-            private_profile_dir,
-            private_profile_hold,
         })
     }
 
@@ -229,7 +243,6 @@ impl BrowserEngine {
             }),
         );
 
-        let _transit_hold = detached.private_profile_hold;
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
         let mut adopted_wv = detached.webview;
         if adopted_wv.as_ref().is_some_and(|wv| {
@@ -238,7 +251,6 @@ impl BrowserEngine {
         }) {
             drop(adopted_wv.take());
         }
-        drop(_transit_hold);
         if let Some(cert) = detached.certificate {
             self.security.tab_certificates.insert(tab_id.clone(), cert);
         }
@@ -317,7 +329,6 @@ impl BrowserEngine {
         }
 
         let mut webview = detached.webview;
-        let transit_hold = detached.private_profile_hold;
         let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
         if parity_mismatch
             || webview.as_ref().is_some_and(|wv| {
@@ -329,7 +340,6 @@ impl BrowserEngine {
             // in the target workspace/private/tunnel profile.
             drop(webview.take());
         }
-        drop(transit_hold);
         if let Some(cert) = detached.certificate {
             self.security.tab_certificates.insert(tab_id.clone(), cert);
         }

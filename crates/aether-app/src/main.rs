@@ -13,6 +13,7 @@ mod locale_strings;
 mod mcp_bridge;
 mod translator;
 mod updater;
+mod updater_signing;
 mod user_event_dispatch;
 mod user_event_ops;
 mod vault_hello;
@@ -74,6 +75,8 @@ fn main() {
         &forward_urls,
         launch_opts.new_window || is_pwa_launch(&cli_overrides),
         custom_pipe_dir.as_deref(),
+        cli_overrides.pwa_id.as_deref(),
+        cli_overrides.workspace_id.as_deref(),
     ) {
         return;
     }
@@ -187,8 +190,11 @@ fn main() {
                     last_telemetry.elapsed(),
                 );
                 if wait_dur > Duration::ZERO {
+                    let deadline = Instant::now() + wait_dur;
                     let (mut g, _) = cvar
-                        .wait_timeout(guard, wait_dur)
+                        .wait_timeout_while(guard, wait_dur, |woken| {
+                            !*woken && Instant::now() < deadline
+                        })
                         .unwrap_or_else(|e| e.into_inner());
                     *g = false;
                 }
@@ -399,10 +405,13 @@ fn is_pwa_launch(cli: &CliLaunchOverrides) -> bool {
 }
 
 fn build_pwa_window_payload(cli: &CliLaunchOverrides) -> Option<browser::DetachedWindowPayload> {
-    let app_url = cli.app_url.as_ref()?;
+    if cli.app_url.is_none() && cli.pwa_id.is_none() {
+        return None;
+    }
     Some(browser::DetachedWindowPayload {
-        url: Some(app_url.clone()),
+        url: cli.app_url.clone(),
         workspace_id: cli.workspace_id.clone(),
+        pwa_id: cli.pwa_id.clone(),
         is_private: Some(false),
         ..Default::default()
     })

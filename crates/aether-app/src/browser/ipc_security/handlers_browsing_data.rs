@@ -21,17 +21,23 @@ impl BrowserEngine {
                 || d.state == "paused"
                 || download_cutoff.is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
         };
-        let mut deleted_ids: Vec<String> = self
-            .session
-            .downloads
-            .iter()
-            .filter(|d| !keep_download(d))
-            .map(|d| d.id.clone())
-            .collect();
-        self.session.downloads.retain(keep_download);
-        self.session
-            .private_download_ids
-            .retain(|pid| self.session.downloads.iter().any(|d| &d.id == pid));
+        let mut deleted_ids: Vec<String> = {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let ids = dls
+                .iter()
+                .filter(|d| !keep_download(d))
+                .map(|d| d.id.clone())
+                .collect();
+            dls.retain(keep_download);
+            self.session
+                .private_download_ids
+                .retain(|pid| dls.iter().any(|d| &d.id == pid));
+            ids
+        };
         {
             let mut storage = self.storage_lock();
             let mut stored = storage.list_downloads();
@@ -44,7 +50,7 @@ impl BrowserEngine {
             storage.save_downloads(stored);
         }
         super::super::ipc_data::mark_downloads_deleted(deleted_ids);
-        self.emit("event:downloads-updated", json!(self.session.downloads));
+        self.emit_and_broadcast_downloads_updated();
         download_cutoff
     }
 
@@ -266,15 +272,20 @@ impl BrowserEngine {
         self.tab_state.tab_nav_history.clear();
         self.security.pending_allowed_local_files.clear();
 
-        for dl in &self.session.downloads {
-            if dl.state == "progressing" || dl.state == "paused" {
-                let _ = webview2_hooks::cancel_download(&dl.id);
+        {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for dl in dls.iter() {
+                if dl.state == "progressing" || dl.state == "paused" {
+                    let _ = webview2_hooks::cancel_download(&dl.id);
+                }
             }
+            super::super::ipc_data::mark_downloads_deleted(dls.iter().map(|d| d.id.clone()));
+            dls.clear();
         }
-        super::super::ipc_data::mark_downloads_deleted(
-            self.session.downloads.iter().map(|d| d.id.clone()),
-        );
-        self.session.downloads.clear();
         self.session.private_download_ids.clear();
         self.tab_state.closed_tabs.clear();
 
@@ -353,15 +364,21 @@ impl BrowserEngine {
         download_cutoff: Option<u64>,
     ) {
         if cleared_downloads {
-            self.session.downloads.retain(|d| {
+            let mut dls = self
+                .runtime
+                .shared_downloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            dls.retain(|d| {
                 d.state == "progressing"
                     || d.state == "paused"
                     || download_cutoff.is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
             });
             self.session
                 .private_download_ids
-                .retain(|pid| self.session.downloads.iter().any(|d| &d.id == pid));
-            self.emit("event:downloads-updated", json!(self.session.downloads));
+                .retain(|pid| dls.iter().any(|d| &d.id == pid));
+            drop(dls);
+            self.emit_and_broadcast_downloads_updated();
         }
 
         if wipe.is_empty() {
@@ -482,6 +499,6 @@ impl BrowserEngine {
             self.emit_workspaces_updated();
         }
         self.emit_autofill_state_for_active_tab(false);
-        self.emit("event:downloads-updated", json!(self.session.downloads));
+        self.emit_and_broadcast_downloads_updated();
     }
 }

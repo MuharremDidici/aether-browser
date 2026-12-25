@@ -4,7 +4,7 @@
 
 use aether_core::models::now_millis;
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -15,35 +15,18 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const MCP_BRIDGE_FILE_NAME: &str = "mcp-bridge.json";
+pub use aether_pilot::{McpBridgeConfig, McpBridgeResponse, MCP_BRIDGE_FILE_NAME};
 pub const MCP_BRIDGE_VERSION: u32 = 1;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// Error codes shared with `aether-cli`.
 pub const BRIDGE_ERR_UNAUTHORIZED: i64 = -32001;
-#[allow(dead_code)]
 pub(crate) const BRIDGE_ERR_POLICY_DENIED: i64 = -32003;
-#[allow(dead_code)]
 pub const BRIDGE_ERR_CHECKPOINT_REQUIRED: i64 = -32004;
-#[allow(dead_code)]
 pub(crate) const BRIDGE_ERR_NOT_FOUND: i64 = -32005;
-#[allow(dead_code)]
-pub const BRIDGE_ERR_METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) const BRIDGE_ERR_INVALID_PARAMS: i64 = -32602;
 pub(crate) const BRIDGE_ERR_INTERNAL: i64 = -32603;
-
-/// Session discovery file written atomically to `<data_dir>/mcp-bridge.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpBridgeConfig {
-    pub version: u32,
-    pub pipe_path: String,
-    pub token: String,
-    pub pid: u32,
-    pub data_dir: String,
-    pub created_at_ms: u64,
-}
 
 /// Wire request envelope sent as a single JSON line by `aether-cli`.
 #[derive(Debug, Clone, Deserialize)]
@@ -55,50 +38,6 @@ struct WireBridgeRequest {
     method: String,
     #[serde(default)]
     params: Value,
-}
-
-/// Error object returned inside [`McpBridgeResponse`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpBridgeError {
-    pub code: i64,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-}
-
-/// Wire response envelope serialized as a single JSON line back to `aether-cli`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct McpBridgeResponse {
-    pub id: Value,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<McpBridgeError>,
-}
-
-impl McpBridgeResponse {
-    pub fn ok(id: Value, result: Value) -> Self {
-        Self {
-            id,
-            ok: true,
-            result: Some(result),
-            error: None,
-        }
-    }
-
-    pub fn err(id: Value, code: i64, message: impl Into<String>, data: Option<Value>) -> Self {
-        Self {
-            id,
-            ok: false,
-            result: None,
-            error: Some(McpBridgeError {
-                code,
-                message: message.into(),
-                data,
-            }),
-        }
-    }
 }
 
 /// Authenticated bridge request forwarded to the browser main loop (`UserEvent::McpBridgeRequest`).

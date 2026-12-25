@@ -17,6 +17,7 @@ use tao::window::Window;
 
 #[cfg(test)]
 pub(crate) use ai_core::validate_ollama_list_models_endpoint;
+pub(crate) use ai_core::clear_ai_attachments;
 pub(in crate::browser) use ai_core::{
     ai_concurrency_limit_error, ai_concurrency_saturated, format_memory_preferences_block,
     resolve_effective_ai_config, try_acquire_ai_request_slot, AiConcurrencyGuard,

@@ -319,6 +319,7 @@ impl BrowserEngine {
         #[cfg(target_os = "windows")]
         created.load_url(url)?;
 
+        crate::window_subclass::subclass_tab_webview_child(&created, window);
         self.sidebar.webview = Some(created);
         self.sidebar.proxy_port = active_port;
         Ok(())

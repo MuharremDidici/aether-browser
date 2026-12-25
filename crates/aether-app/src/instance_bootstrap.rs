@@ -16,6 +16,10 @@ pub struct SingleInstanceCommand {
     pub new_window: bool,
     #[serde(default)]
     pub focus: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwa_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -66,6 +70,8 @@ pub fn try_forward_to_running_instance(
     urls: &[String],
     new_window: bool,
     custom_data_dir: Option<&Path>,
+    pwa_id: Option<&str>,
+    workspace_id: Option<&str>,
 ) -> bool {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{
@@ -83,6 +89,8 @@ pub fn try_forward_to_running_instance(
         urls: urls.to_vec(),
         new_window,
         focus: true,
+        pwa_id: pwa_id.map(str::to_string),
+        workspace_id: workspace_id.map(str::to_string),
     };
     let Ok(mut payload) = serde_json::to_vec(&cmd) else {
         return false;
@@ -137,6 +145,8 @@ pub fn try_forward_to_running_instance(
     _urls: &[String],
     _new_window: bool,
     _custom_data_dir: Option<&Path>,
+    _pwa_id: Option<&str>,
+    _workspace_id: Option<&str>,
 ) -> bool {
     false
 }
@@ -359,6 +369,8 @@ pub fn start_single_instance_pipe_server(
                                     urls,
                                     new_window: cmd.new_window,
                                     focus: cmd.focus,
+                                    pwa_id: cmd.pwa_id,
+                                    workspace_id: cmd.workspace_id,
                                 })
                                 .is_err()
                             {
@@ -644,6 +656,8 @@ mod tests {
             urls: vec!["https://example.com".into()],
             new_window: false,
             focus: true,
+            pwa_id: None,
+            workspace_id: None,
         };
         let raw = serde_json::to_string(&cmd).unwrap();
         let parsed: SingleInstanceCommand = serde_json::from_str(&raw).unwrap();

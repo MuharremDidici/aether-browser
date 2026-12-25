@@ -182,10 +182,22 @@ pub(crate) fn merge_synced_open_tabs_into_tabs(
             blocked_count: None,
             island_id: st.island_id.clone(),
             thumbnail_url: None,
-            pin_tier: "none".into(),
-            essential_container_id: None,
-            folder_id: None,
-            last_touched_at: now,
+            pin_tier: if st.pin_tier.trim().is_empty() {
+                if st.is_pinned {
+                    "workspace".into()
+                } else {
+                    "none".into()
+                }
+            } else {
+                st.pin_tier.clone()
+            },
+            essential_container_id: st.essential_container_id.clone(),
+            folder_id: st.folder_id.clone(),
+            last_touched_at: if st.last_touched_at > 0 {
+                st.last_touched_at
+            } else {
+                now
+            },
         });
         added += 1;
     }

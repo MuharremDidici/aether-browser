@@ -118,6 +118,7 @@ impl BrowserEngine {
                 .as_deref()
                 .and_then(|o| self.runtime.get_origin_zoom(o))
         };
+        let default_zoom_factor = self.storage_lock().settings_ref().default_zoom_factor;
         let mut base_url_changed = false;
         let mut tab_is_private = None;
         let mut applied_zoom: Option<f64> = None;
@@ -135,12 +136,13 @@ impl BrowserEngine {
                 }
             }
             tab.url = url.clone();
-            let desired_zoom = super::super::tab_health::resolve_navigation_zoom(
+            let desired_zoom = super::super::tab_health::resolve_navigation_zoom_with_default(
                 origin_changed,
                 is_internal,
                 tab.zoom_factor,
                 persisted_origin_zoom,
                 !tab.is_private && !is_forgetful,
+                default_zoom_factor,
             );
             tab.zoom_factor = desired_zoom;
             if (desired_zoom - 1.0).abs() > 0.005 {
@@ -397,9 +399,21 @@ impl BrowserEngine {
         let tunnel = self.tunnel_status_payload();
         let sidebar = self.sidebar_state_payload();
         let vault_status = self.vault_status_payload();
+        let installed_pwas = self
+            .runtime
+            .installed_pwas
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_default();
+        let downloads_snap = self
+            .runtime
+            .shared_downloads
+            .lock()
+            .map(|d| d.clone())
+            .unwrap_or_default();
         json!({
             "bookmarks": bookmarks,
-            "downloads": self.session.downloads,
+            "downloads": downloads_snap,
             "boosts": boosts,
             "updater": self.session.update_state,
             "tunnel": tunnel,
@@ -407,7 +421,8 @@ impl BrowserEngine {
             "profiles": self.runtime.get_profiles(),
             "sidebar": sidebar,
             "vaultStatus": vault_status,
-            "installedPwas": self.installed_pwas,
+            "installedPwas": installed_pwas,
+            "tabFolders": self.runtime.folders_with_live_items_json(),
         })
     }
 

@@ -104,10 +104,14 @@ impl BrowserEngine {
                     if let Some(current_zoom) =
                         self.tabs.iter().find(|t| t.id == id).map(|t| t.zoom_factor)
                     {
+                        let default_zoom = {
+                            let z = self.storage_lock().settings_ref().default_zoom_factor;
+                            if z.is_finite() { z.clamp(0.25, 3.0) } else { 1.0 }
+                        };
                         let next = match shortcut_id {
                             "view.zoomIn" => (current_zoom + 0.1).min(3.0),
                             "view.zoomOut" => (current_zoom - 0.1).max(0.25),
-                            _ => 1.0,
+                            _ => default_zoom,
                         };
                         let _ = self.apply_explicit_tab_zoom(&id, next);
                     }

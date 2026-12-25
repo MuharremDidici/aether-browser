@@ -98,8 +98,9 @@ impl BrowserEngine {
                 Err(err) => return IpcReply::Immediate(msg.id.clone(), false, json!(err)),
             };
         let shield_changed = prev.shield != next.shield;
-        let blocklist_changed =
-            shield_changed && Self::shield_blocklist_changed(&prev.shield, &next.shield);
+        let blocklist_changed = shield_changed
+            && (Self::shield_blocklist_changed(&prev.shield, &next.shield)
+                || prev.shield.custom_filter_urls != next.shield.custom_filter_urls);
         let disabled_changed =
             prev.shield.disabled_filter_lists != next.shield.disabled_filter_lists;
         let next_shield_for_rebuild = blocklist_changed.then(|| next.shield.clone());
@@ -180,7 +181,10 @@ impl BrowserEngine {
                 }
                 self.refresh_all_tab_shields();
             }
-            if prev.shield.strict_tracking_prevention != next.shield.strict_tracking_prevention {
+            if prev.shield.strict_tracking_prevention != next.shield.strict_tracking_prevention
+                || prev.shield.enabled != next.shield.enabled
+                || prev.shield.block_third_party_cookies != next.shield.block_third_party_cookies
+            {
                 self.apply_tracking_prevention_to_tabs(&next.shield);
             }
         }
@@ -208,8 +212,12 @@ impl BrowserEngine {
             self.apply_network_limiter_all(&next.resource_limiter);
         }
         if prev.vault_auto_lock_minutes != next.vault_auto_lock_minutes {
-            self.vault_lock()
-                .set_auto_lock_minutes(next.vault_auto_lock_minutes);
+            let mut vault = self.vault_lock();
+            let device_seamless =
+                super::super::ipc_vault::is_vault_device_seamless(&self.runtime.data_dir, &vault);
+            if !device_seamless {
+                vault.set_auto_lock_minutes(next.vault_auto_lock_minutes);
+            }
         }
         if explicit_key_patch == Some("") {
             self.storage_lock().clear_unreadable_ai_api_key();
@@ -225,9 +233,13 @@ impl BrowserEngine {
         tunnel_changed: bool,
         window: &Window,
     ) {
-        let shield_or_hw_changed = prev.shield != ipc_safe.shield
-            || prev.eco.hardware_acceleration != ipc_safe.eco.hardware_acceleration;
-        if shield_or_hw_changed {
+        if prev.ai_posture != ipc_safe.ai_posture {
+            self.apply_ai_posture_transition(ipc_safe.ai_posture, false, false);
+        }
+        let env_cfg_changed = prev.shield != ipc_safe.shield
+            || prev.eco.hardware_acceleration != ipc_safe.eco.hardware_acceleration
+            || prev.extensions_enabled != ipc_safe.extensions_enabled;
+        if env_cfg_changed {
             self.sync_tab_env_config_from_settings(ipc_safe);
         }
         if tunnel_changed {
@@ -251,6 +263,7 @@ impl BrowserEngine {
         let theme_changed = theme_or_schedule_changed(prev, ipc_safe);
         let mica_or_modifier_changed = prev.mica_backdrop != ipc_safe.mica_backdrop
             || prev.high_contrast != ipc_safe.high_contrast
+            || prev.eco.reduce_motion != ipc_safe.eco.reduce_motion
             || (matches!(prev.eco.mode, EcoMode::UltraEco)
                 != matches!(ipc_safe.eco.mode, EcoMode::UltraEco));
         if theme_changed || mica_or_modifier_changed {

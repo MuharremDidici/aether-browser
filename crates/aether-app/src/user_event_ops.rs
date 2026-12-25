@@ -15,6 +15,25 @@ fn should_broadcast_to_sibling(
     Some(candidate_window_id) != source_window_id
 }
 
+fn is_exempt_from_ipc_timeout(channel: &str) -> bool {
+    matches!(
+        channel,
+        "extensions:install-unpacked"
+            | "extensions:install-archive"
+            | "vault:unlock-hello"
+            | "vault:hello-enable"
+            | "workspace:unlock"
+            | "voice:start"
+            | "voice:model-download"
+            | "pilot:run-start"
+            | "folders:refresh-live"
+    ) || channel.starts_with("dialog:")
+        || channel.starts_with("importer:")
+        || channel.starts_with("ai:")
+        || channel.starts_with("translate:")
+        || channel.starts_with("updater:")
+}
+
 fn should_clear_drop_preview(active: bool, window_count: usize) -> bool {
     !active || window_count <= 1
 }
@@ -61,7 +80,7 @@ fn handle_shield_and_filter_event(
         } => {
             let target_wid = ipc_id
                 .as_deref()
-                .and_then(|id| state.ipc_owners.get(id).map(|(w, _)| *w))
+                .and_then(|id| state.ipc_owners.get(id).map(|(w, _, _)| *w))
                 .or(state.focused_window_id)
                 .or_else(|| state.windows.keys().next().copied());
             for (wid, bw) in &mut state.windows {
@@ -362,9 +381,25 @@ fn handle_tick_metrics_and_runtime_event(
 ) -> Option<UserEvent> {
     match event {
         UserEvent::FlushCoalesced => {
-            state
-                .ipc_owners
-                .retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(120));
+            let mut expired = Vec::new();
+            state.ipc_owners.retain(|id, (wid, ts, ch)| {
+                if !is_exempt_from_ipc_timeout(ch) && ts.elapsed() >= Duration::from_secs(120) {
+                    expired.push((id.clone(), *wid));
+                    false
+                } else {
+                    true
+                }
+            });
+            for (id, wid) in expired {
+                if let Some(bw) = state.windows.get(&wid) {
+                    crate::window_manager::resolve_ipc_in_chrome(
+                        &bw.chrome_webview,
+                        &id,
+                        false,
+                        &serde_json::json!("Request timed out"),
+                    );
+                }
+            }
             for bw in state.windows.values_mut() {
                 bw.engine.flush_coalesced();
             }
@@ -372,41 +407,99 @@ fn handle_tick_metrics_and_runtime_event(
                 .windows
                 .values()
                 .any(|bw| bw.engine.is_coalesced_dirty());
+            let any_bg_tabs = state
+                .windows
+                .values()
+                .any(|bw| bw.engine.has_background_tabs());
+            let any_telem_active = state
+                .windows
+                .values()
+                .any(|bw| bw.engine.is_telemetry_active());
             state
                 .runtime
                 .shared_coalesced_dirty
                 .store(any_dirty, Ordering::Release);
+            state
+                .runtime
+                .shared_has_background_tabs
+                .store(any_bg_tabs, Ordering::Release);
+            state
+                .runtime
+                .shared_telemetry_active
+                .store(any_telem_active, Ordering::Release);
         }
         UserEvent::TickTelemetry => {
-            let mut auto_sync_ticked = false;
-            for bw in state.windows.values_mut() {
+            let auto_sync_wid = state
+                .focused_window_id
+                .filter(|wid| {
+                    state
+                        .windows
+                        .get(wid)
+                        .is_some_and(|bw| !bw.engine.is_private_window_context())
+                })
+                .or_else(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| {
+                            !bw.engine.is_secondary_window && !bw.engine.is_private_window_context()
+                        })
+                        .map(|(&wid, _)| wid)
+                });
+            for (&wid, bw) in &mut state.windows {
                 bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.request_background_metrics(&bw.window);
-                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                if Some(wid) == auto_sync_wid {
                     bw.engine.maybe_tick_auto_sync();
-                    auto_sync_ticked = true;
                 }
             }
+            let any_telem_active = state
+                .windows
+                .values()
+                .any(|bw| bw.engine.is_telemetry_active());
+            state
+                .runtime
+                .shared_telemetry_active
+                .store(any_telem_active, Ordering::Release);
         }
         UserEvent::TickHibernation => {
-            let mut auto_sync_ticked = false;
-            let mut tasks_ticked = false;
-            for bw in state.windows.values_mut() {
+            let primary_non_private_wid = state
+                .windows
+                .iter()
+                .find(|(_, bw)| {
+                    !bw.engine.is_secondary_window && !bw.engine.is_private_window_context()
+                })
+                .map(|(&wid, _)| wid)
+                .or_else(|| {
+                    state
+                        .focused_window_id
+                        .filter(|wid| {
+                            state
+                                .windows
+                                .get(wid)
+                                .is_some_and(|bw| !bw.engine.is_private_window_context())
+                        })
+                });
+            for (&wid, bw) in &mut state.windows {
                 bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.sweep_idle_tabs(&bw.window);
-                bw.engine.check_biometric_auto_lock();
-                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                bw.engine.check_biometric_auto_lock(&bw.window);
+                if Some(wid) == primary_non_private_wid {
                     bw.engine.maybe_tick_auto_sync();
-                    auto_sync_ticked = true;
-                }
-                if !tasks_ticked
-                    && !bw.engine.is_private_window_context()
-                    && bw.engine.pilot.posture() == aether_pilot::PilotPosture::Pilot
-                {
-                    bw.engine.tick_scheduled_pilot_tasks();
-                    tasks_ticked = true;
+                    bw.engine.sweep_expired_today_tabs(&bw.window);
+                    if bw.engine.pilot.posture() == aether_pilot::PilotPosture::Pilot {
+                        bw.engine.tick_scheduled_pilot_tasks(&bw.window);
+                    }
                 }
             }
+            let any_bg_tabs = state
+                .windows
+                .values()
+                .any(|bw| bw.engine.has_background_tabs());
+            state
+                .runtime
+                .shared_has_background_tabs
+                .store(any_bg_tabs, Ordering::Release);
         }
         UserEvent::MetricsReady { window_id, metrics } => {
             if let Some(bw) = state.windows.get_mut(&window_id) {
@@ -477,7 +570,7 @@ fn handle_async_job_event(event: UserEvent, state: &mut WindowManagerState) -> O
             let target_wid = state
                 .ipc_owners
                 .get(&ipc_id)
-                .map(|(w, _)| *w)
+                .map(|(w, _, _)| *w)
                 .filter(|wid| state.windows.contains_key(wid))
                 .or_else(|| {
                     state
@@ -503,7 +596,7 @@ fn handle_async_job_event(event: UserEvent, state: &mut WindowManagerState) -> O
             is_private,
             draft_config,
         } => {
-            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
+            if let Some(wid) = state.ipc_owners.get(&ipc_id).map(|(w, _, _)| *w) {
                 if let Some(bw) = state.windows.get(&wid) {
                     bw.engine
                         .on_ai_page_context_ready(browser::AiPageContextRequest {
@@ -526,7 +619,7 @@ fn handle_async_job_event(event: UserEvent, state: &mut WindowManagerState) -> O
             browser_id,
             result,
         } => {
-            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
+            if let Some(wid) = state.ipc_owners.get(&ipc_id).map(|(w, _, _)| *w) {
                 if let Some(bw) = state.windows.get_mut(&wid) {
                     bw.engine.on_importer_finished(ipc_id, browser_id, result);
                 }
@@ -704,6 +797,83 @@ fn handle_drag_broadcast_and_exit_event(
                         download_cutoff,
                     );
                 }
+            }
+        }
+        UserEvent::BroadcastEvent {
+            source_window_id,
+            channel,
+            payload,
+        } => {
+            for (&wid, bw) in &state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine.emit(&channel, payload.clone());
+                }
+            }
+        }
+        UserEvent::ExtensionsUpdatedBroadcast {
+            source_window_id,
+            manifest,
+            action,
+            ext_id,
+            enabled,
+        } => {
+            let payload = serde_json::json!(&manifest);
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine.on_extensions_updated_from_sibling(
+                        &manifest,
+                        &action,
+                        ext_id.as_deref(),
+                        enabled,
+                    );
+                    bw.engine.emit("event:extensions-updated", payload.clone());
+                }
+            }
+        }
+        UserEvent::PilotStateReloadBroadcast {
+            source_window_id,
+            kind,
+        } => {
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine.reload_pilot_state_from_sibling(&kind);
+                }
+            }
+        }
+        UserEvent::LiveFoldersUpdated {
+            items_by_folder,
+            polled_at_by_folder,
+            ipc_id,
+        } => {
+            if let Ok(mut cache) = state.runtime.live_folder_items.lock() {
+                for (fid, items) in items_by_folder {
+                    cache.insert(fid, items);
+                }
+            }
+            if let Ok(mut folders) = state.runtime.tab_folders.lock() {
+                for f in folders.iter_mut() {
+                    if let Some(&ts) = polled_at_by_folder.get(&f.id) {
+                        if let Some(ref mut cfg) = f.live_config {
+                            cfg.last_polled_at = ts;
+                        }
+                    }
+                }
+            }
+            let payload = state.runtime.folders_with_live_items_json();
+            for bw in state.windows.values() {
+                bw.engine.emit("event:folders-updated", payload.clone());
+            }
+            if let Some(id) = ipc_id {
+                let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                    id,
+                    ok: true,
+                    payload,
+                });
+            }
+        }
+        UserEvent::VoiceEvent { channel, payload } => {
+            for bw in state.windows.values() {
+                bw.engine.emit(&channel, payload.clone());
             }
         }
         UserEvent::ExtensionRegisteredInProfile {

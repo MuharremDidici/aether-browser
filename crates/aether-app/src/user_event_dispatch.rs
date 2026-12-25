@@ -37,7 +37,7 @@ fn find_ipc_or_tab_window(
     state
         .ipc_owners
         .get(ipc_id)
-        .map(|(w, _)| *w)
+        .map(|(w, _, _)| *w)
         .filter(|wid| state.windows.contains_key(wid))
         .or_else(|| {
             state
@@ -49,7 +49,7 @@ fn find_ipc_or_tab_window(
 }
 
 fn emit_tunnel_startup_error_if_present(window_id: WindowId, state: &WindowManagerState) {
-    let Some(ref err) = state.runtime.tunnel_startup_error else {
+    let Some(err) = state.runtime.tunnel_startup_error() else {
         return;
     };
     let Some(bw) = state.windows.get(&window_id) else {
@@ -118,7 +118,9 @@ fn handle_parsed_ipc_message(window_id: WindowId, msg: IpcMessage, state: &mut W
             }
             IpcReply::Deferred => {
                 if !msg.id.is_empty() {
-                    state.ipc_owners.insert(msg.id, (window_id, Instant::now()));
+                    state
+                        .ipc_owners
+                        .insert(msg.id, (window_id, Instant::now(), msg.channel));
                 }
             }
         }
@@ -129,12 +131,16 @@ fn handle_external_launch(
     urls: Vec<String>,
     new_window: bool,
     focus: bool,
+    pwa_id: Option<String>,
+    workspace_id: Option<String>,
     target: &EventLoopWindowTarget<UserEvent>,
     state: &mut WindowManagerState,
 ) {
-    if new_window || state.windows.is_empty() {
+    if new_window || pwa_id.is_some() || state.windows.is_empty() {
         let payload = crate::browser::DetachedWindowPayload {
             url: urls.first().cloned(),
+            pwa_id,
+            workspace_id,
             ..Default::default()
         };
         if let Some(wid) =
@@ -226,9 +232,34 @@ fn handle_window_and_chrome_event(
         }
         UserEvent::IpcRequest { window_id, raw } => handle_ipc_request(window_id, &raw, state),
         UserEvent::ResolveIpc { id, ok, payload } => {
-            if let Some((wid, _)) = state.ipc_owners.remove(&id) {
+            if let Some((wid, _, _)) = state.ipc_owners.remove(&id) {
                 if let Some(bw) = state.windows.get(&wid) {
                     resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+                }
+            }
+        }
+        UserEvent::WorkspaceUnlockCompleted {
+            ipc_id,
+            workspace_id,
+            result,
+        } => {
+            let target_wid = state.ipc_owners.remove(&ipc_id).map(|(w, _, _)| w);
+            if let Some(wid) = target_wid {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    match bw
+                        .engine
+                        .finish_workspace_unlock(&workspace_id, result, &bw.window)
+                    {
+                        Ok(payload) => {
+                            resolve_ipc_in_chrome(&bw.chrome_webview, &ipc_id, true, &payload)
+                        }
+                        Err(err) => resolve_ipc_in_chrome(
+                            &bw.chrome_webview,
+                            &ipc_id,
+                            false,
+                            &serde_json::json!(err),
+                        ),
+                    }
                 }
             }
         }
@@ -273,7 +304,9 @@ fn handle_window_and_chrome_event(
             urls,
             new_window,
             focus,
-        } => handle_external_launch(urls, new_window, focus, target, state),
+            pwa_id,
+            workspace_id,
+        } => handle_external_launch(urls, new_window, focus, pwa_id, workspace_id, target, state),
         UserEvent::StartWindowDrag { window_id, tab_id } => {
             handle_start_window_drag(window_id, tab_id, state);
         }
@@ -343,7 +376,7 @@ fn handle_window_and_chrome_event(
             let _ = std::thread::Builder::new()
                 .name("aether-mcp-resp".into())
                 .spawn(move || {
-                    let resp = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                    let resp = match rx.recv_timeout(std::time::Duration::from_secs(75)) {
                         Ok(Ok(val)) => crate::mcp_bridge::McpBridgeResponse::ok(req_id, val),
                         Ok(Err((code, msg, data))) => {
                             crate::mcp_bridge::McpBridgeResponse::err(req_id, code, msg, data)

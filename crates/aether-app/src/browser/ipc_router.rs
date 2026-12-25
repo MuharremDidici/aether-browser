@@ -1,6 +1,7 @@
 //! Top-level Chrome WebView2 IPC parser and router dispatching to domain IPC modules.
 
 use super::BrowserEngine;
+use crate::events::UserEvent;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tao::window::Window;
@@ -107,6 +108,65 @@ pub fn merge_json_object_patch(
 }
 
 impl BrowserEngine {
+    fn handle_ipc_voice_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+        let data_dir = self.runtime.data_dir.clone();
+        let is_pure = self.pilot.is_dormant();
+        let args = msg.args.clone();
+        let ipc_id = msg.id.clone();
+        let proxy = self.proxy.clone();
+        match msg.channel.as_str() {
+            "voice:start" => {
+                let spawned = std::thread::Builder::new()
+                    .name("aether-voice-start".into())
+                    .spawn(move || {
+                        let (reply, evt) =
+                            crate::voice_local::voice_start(&data_dir, is_pure, &args);
+                        if let Some(payload) = evt {
+                            let _ = proxy.send_event(UserEvent::VoiceEvent {
+                                channel: "event:voice-transcript".to_string(),
+                                payload,
+                            });
+                        }
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: reply,
+                        });
+                    });
+                if spawned.is_ok() {
+                    return Some(IpcReply::Deferred);
+                }
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    false,
+                    json!("Failed to spawn local voice worker thread"),
+                ))
+            }
+            "voice:model-download" => {
+                let spawned = std::thread::Builder::new()
+                    .name("aether-voice-dl".into())
+                    .spawn(move || {
+                        let reply =
+                            crate::voice_local::voice_model_download(&data_dir, is_pure, &args);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: reply,
+                        });
+                    });
+                if spawned.is_ok() {
+                    return Some(IpcReply::Deferred);
+                }
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    false,
+                    json!("Failed to spawn voice model download worker thread"),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub fn handle_ipc_raw(&mut self, raw: &str, window: &Window) -> Option<IpcReply> {
         let msg = parse_ipc_message(raw)?;
@@ -134,7 +194,9 @@ impl BrowserEngine {
                     self.handle_ipc_data_deferred(msg, window)
                 }
                 "extensions" => self.handle_ipc_extensions_deferred(msg, window),
-                "pilot" => self.handle_ipc_v4_deferred(msg),
+                "pilot" | "pwa" | "folders" => self.handle_ipc_v4_deferred(msg),
+                "workspace" => self.handle_ipc_workspaces_deferred(msg, window),
+                "voice" => self.handle_ipc_voice_deferred(msg),
                 _ => None,
             };
             if let Some(reply) = deferred {
@@ -212,20 +274,7 @@ impl BrowserEngine {
                     "voice:status" => {
                         Some(Ok(crate::voice_local::voice_status(&data_dir, is_pure)))
                     }
-                    "voice:start" => {
-                        let (reply, evt) =
-                            crate::voice_local::voice_start(&data_dir, is_pure, args);
-                        if let Some(payload) = evt {
-                            if self.window_id.is_some() {
-                                self.emit("event:voice-transcript", payload);
-                            }
-                        }
-                        Some(Ok(reply))
-                    }
                     "voice:stop" => Some(Ok(crate::voice_local::voice_stop(&data_dir))),
-                    "voice:model-download" => Some(Ok(crate::voice_local::voice_model_download(
-                        &data_dir, is_pure, args,
-                    ))),
                     _ => None,
                 }
             }
