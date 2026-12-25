@@ -434,10 +434,9 @@ fn verify_pt_authenticode_windows(path: &Path, require_signature: bool) -> Resul
         return Ok(());
     }
     if status == TRUST_E_NOSIGNATURE && !require_signature {
-        eprintln!(
-            "[aether-tunnel] warning: pluggable transport '{}' has no Authenticode signature (set AETHER_PT_REQUIRE_SIGNATURE=1 to reject unsigned binaries)",
-            path.display()
-        );
+        // Unsigned pluggable transport binaries are permitted only when
+        // AETHER_PT_REQUIRE_SIGNATURE is unset/false. Do not print to stderr
+        // inside the `aether-tunnel` library crate.
         return Ok(());
     }
     Err(format!(

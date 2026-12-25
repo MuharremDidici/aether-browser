@@ -103,8 +103,12 @@ impl ByocWebDavTransport {
 
         let base_url = if let Some(raw_proxy) = active_proxy {
             let (_, normalized, _) = validate_sync_endpoint_syntax(raw_url)?;
-            let proxy = ureq::Proxy::new(raw_proxy)
-                .map_err(|e| format!("Invalid WebDAV proxy URL: {e}"))?;
+            let proxy = ureq::Proxy::new(raw_proxy).map_err(|e| {
+                format!(
+                    "Invalid WebDAV proxy URL: {}",
+                    redact_proxy_error(&e.to_string(), raw_proxy)
+                )
+            })?;
             builder = builder.proxy(proxy);
             normalized
         } else {
@@ -657,4 +661,133 @@ fn extract_subsegment_after_for_base(href: &str, marker: &str, base_url: &str) -
         return None;
     }
     Some(rest.to_string())
+}
+
+fn redact_proxy_url_userinfo(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+        }
+        return parsed.to_string();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if let Some((_userinfo, host_part)) = rest.rsplit_once('@') {
+            return format!("{scheme}://***@{host_part}");
+        }
+        return format!("{scheme}://<redacted>");
+    }
+    "<redacted>".to_string()
+}
+
+fn redact_proxy_error(raw_err: &str, raw_proxy: &str) -> String {
+    let mut out = raw_err.to_string();
+    let trimmed_proxy = raw_proxy.trim();
+    if !trimmed_proxy.is_empty() {
+        let safe_proxy = redact_proxy_url_userinfo(trimmed_proxy);
+        if out.contains(trimmed_proxy) {
+            out = out.replace(trimmed_proxy, &safe_proxy);
+        }
+        if let Ok(parsed) = url::Url::parse(trimmed_proxy) {
+            let user = parsed.username();
+            if !user.is_empty() {
+                out = out.replace(user, "***");
+            }
+            if let Some(pass) = parsed.password().filter(|p| !p.is_empty()) {
+                out = out.replace(pass, "***");
+            }
+        } else if let Some((_scheme, rest)) = trimmed_proxy.split_once("://") {
+            if let Some((userinfo, _host)) = rest.rsplit_once('@') {
+                if !userinfo.is_empty() {
+                    out = out.replace(userinfo, "***");
+                }
+                if let Some((user, pass)) = userinfo.split_once(':') {
+                    if !user.is_empty() {
+                        out = out.replace(user, "***");
+                    }
+                    if !pass.is_empty() {
+                        out = out.replace(pass, "***");
+                    }
+                }
+            }
+        }
+    }
+    let mut scrubbed = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme = &rest[scheme_pos + 3..];
+        let seg_end = after_scheme
+            .find(['/', ' ', '\t', '\r', '\n', ')', ']', '"', '\''])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..seg_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            scrubbed.push_str(&rest[..scheme_pos + 3]);
+            scrubbed.push_str("***");
+            scrubbed.push_str(&authority[at_pos..]);
+            rest = &after_scheme[seg_end..];
+        } else {
+            scrubbed.push_str(&rest[..scheme_pos + 3 + seg_end]);
+            rest = &after_scheme[seg_end..];
+        }
+    }
+    scrubbed.push_str(rest);
+    scrubbed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{redact_proxy_error, ByocWebDavAuth, ByocWebDavTransport};
+
+    #[test]
+    fn redact_proxy_error_strips_valid_and_malformed_userinfo() {
+        let valid_proxy = "http://alice:s3cr3t-pw@proxy.example:8080";
+        let err = format!("failed parsing {valid_proxy} (user alice, pass s3cr3t-pw)");
+        let redacted = redact_proxy_error(&err, valid_proxy);
+        assert!(!redacted.contains("alice"), "leaked username: {redacted}");
+        assert!(
+            !redacted.contains("s3cr3t-pw"),
+            "leaked password: {redacted}"
+        );
+        assert!(
+            redacted.contains("http://***@proxy.example:8080"),
+            "expected redacted host: {redacted}"
+        );
+
+        let malformed_proxy = "ftp://bob:p@ssword!@bad host:9999";
+        let err2 = format!("proxy parse error: {malformed_proxy}");
+        let redacted2 = redact_proxy_error(&err2, malformed_proxy);
+        assert!(!redacted2.contains("bob"), "leaked username: {redacted2}");
+        assert!(
+            !redacted2.contains("p@ssword!"),
+            "leaked password: {redacted2}"
+        );
+        assert!(
+            redacted2.contains("ftp://***@bad host:9999"),
+            "expected redacted malformed host: {redacted2}"
+        );
+
+        let generic = redact_proxy_error(
+            "connect via socks5://carol:hunter2@10.0.0.1:1080 failed",
+            "",
+        );
+        assert!(!generic.contains("carol"));
+        assert!(!generic.contains("hunter2"));
+        assert!(generic.contains("socks5://***@10.0.0.1:1080"));
+    }
+
+    #[test]
+    fn webdav_transport_new_redacts_proxy_userinfo_on_error() {
+        let res = ByocWebDavTransport::new(
+            "https://dav.example.com/sync",
+            ByocWebDavAuth::None,
+            Some("invalid-scheme://secretuser:secretpass@proxy.example:8080"),
+        );
+        let err = match res {
+            Ok(_) => panic!("expected invalid proxy URL error"),
+            Err(e) => e,
+        };
+        assert!(!err.contains("secretuser"), "leaked username: {err}");
+        assert!(!err.contains("secretpass"), "leaked password: {err}");
+    }
 }

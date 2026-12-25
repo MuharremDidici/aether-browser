@@ -278,6 +278,16 @@ pub fn shared_bg_io_pool() -> &'static BoundedBgPool {
     &POOL
 }
 
+/// Shared bounded worker pool for blocking pairing join operations (max 2 active, 16 queued).
+///
+/// Kept separate from [`shared_bg_io_pool`] so concurrent 20-second pairing polls cannot starve
+/// general background I/O tasks.
+pub fn shared_pairing_pool() -> &'static BoundedBgPool {
+    static POOL: LazyLock<BoundedBgPool> =
+        LazyLock::new(|| BoundedBgPool::new("aether-pairing", 2, 16, Duration::from_secs(60)));
+    &POOL
+}
+
 /// Shared bounded timer scheduler for delayed one-shot background callbacks.
 pub fn shared_timer_scheduler() -> &'static BoundedTimerScheduler {
     static SCHED: LazyLock<BoundedTimerScheduler> =
