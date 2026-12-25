@@ -24,8 +24,8 @@ import {
   useActiveTab,
   useApi,
   useSettingsCore,
+  useTabById,
   useTabsActions,
-  useTabsList,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
@@ -75,14 +75,11 @@ function isRetryableTargetUrl(url: string): boolean {
 export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ url, tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
-  const { tabs } = useTabsList();
   const { activeTab, activeTabId } = useActiveTab();
+  const explicitTab = useTabById(tabId);
   const { openInternalPage } = useTabsActions();
   const resolvedTabId = tabId ?? activeTabId;
-  const resolvedTab = useMemo(
-    () => (tabId ? (tabs.find((item) => item.id === tabId) ?? activeTab) : activeTab),
-    [tabId, tabs, activeTab]
-  );
+  const resolvedTab = tabId ? (explicitTab ?? activeTab) : activeTab;
   const {
     tunnelStatus,
     tunnelTesting,
@@ -400,7 +397,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                 className="aether-btn-secondary px-3 py-1 rounded-ae-md text-micro"
               >
                 {tunnelTesting ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-indigo" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-tonal-indigo" />
                 ) : (
                   <Activity className="w-3.5 h-3.5 text-tonal-teal" />
                 )}
@@ -414,7 +411,9 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   onClick={() => void handleTorAction()}
                   className="aether-btn-primary px-3 py-1 rounded-ae-md text-micro"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${torBusy ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${torBusy ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                  />
                   <span>
                     {tunnelStatus.state === 'error'
                       ? t('tunnel.torRetry')

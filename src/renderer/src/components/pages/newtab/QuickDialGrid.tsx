@@ -10,9 +10,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import { useBookmarks, useTabsList, useToast } from '../../../store/useBrowserStore';
+import { useLatestRef } from '../../../hooks/useLatestRef';
+import { useBookmarks, useHostFaviconMap, useToast } from '../../../store/useBrowserStore';
 import { isSafeChromeImageSrc } from '../../../utils/format';
-import { getContrastTextColor } from '../../../utils/theme';
+import { DEFAULT_DIAL_FALLBACK_COLOR, getContrastTextColor } from '../../../utils/theme';
 import { DIAL_COLORS, normalizeQuickDialUrl, type QuickDial } from './ntpTypes';
 
 function extractHostSafe(rawUrl: string): string {
@@ -37,24 +38,27 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
   const { t } = useI18n();
   const { showToast } = useToast();
   const { bookmarks } = useBookmarks();
-  const { tabs } = useTabsList();
+  const tabHostFaviconMap = useHostFaviconMap();
+  const dialsRef = useLatestRef(dials);
+  const onChangeDialsRef = useLatestRef(onChangeDials);
 
   const [addingDial, setAddingDial] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newUrl, setNewUrl] = useState('');
-  const [newColor, setNewColor] = useState<string>(DIAL_COLORS[0] ?? '#4f46e5');
+  const [newColor, setNewColor] = useState<string>(DIAL_COLORS[0] ?? DEFAULT_DIAL_FALLBACK_COLOR);
   const [addUrlError, setAddUrlError] = useState('');
 
   const [editingDialId, setEditingDialId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editUrl, setEditUrl] = useState('');
-  const [editColor, setEditColor] = useState<string>(DIAL_COLORS[0] ?? '#4f46e5');
+  const [editColor, setEditColor] = useState<string>(DIAL_COLORS[0] ?? DEFAULT_DIAL_FALLBACK_COLOR);
   const [editUrlError, setEditUrlError] = useState('');
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
   const [deletedUndo, setDeletedUndo] = useState<{ dial: QuickDial; index: number } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
+  const didDragTimerRef = useRef<number | null>(null);
 
   const [draggedDialId, setDraggedDialId] = useState<string | null>(null);
   const [dragOverDialId, setDragOverDialId] = useState<string | null>(null);
@@ -62,6 +66,21 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const menuRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    const validIds = new Set(dials.map((d) => d.id));
+    for (const key of Object.keys(menuTriggerRefs.current)) {
+      if (!validIds.has(key)) {
+        delete menuTriggerRefs.current[key];
+      }
+    }
+    for (const key of Object.keys(menuRefs.current)) {
+      if (!validIds.has(key)) {
+        delete menuRefs.current[key];
+      }
+    }
+  }, [dials]);
 
   useEffect(() => {
     return () => {
@@ -69,12 +88,20 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
       dragCleanupRef.current = null;
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      if (didDragTimerRef.current !== null) {
+        window.clearTimeout(didDragTimerRef.current);
+        didDragTimerRef.current = null;
       }
     };
   }, []);
 
   useEffect(() => {
     if (!openMenuId) return;
+    const activeMenu = menuRefs.current[openMenuId];
+    const firstItem = activeMenu?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    firstItem?.focus();
     const onPointerDown = (e: MouseEvent) => {
       if (gridContainerRef.current && !gridContainerRef.current.contains(e.target as Node)) {
         setOpenMenuId(null);
@@ -82,7 +109,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const trigger = menuTriggerRefs.current[openMenuId];
         setOpenMenuId(null);
+        trigger?.focus();
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -93,12 +122,38 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     };
   }, [openMenuId]);
 
+  const handleMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    const menuItems = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+    );
+    if (menuItems.length === 0) return;
+    const currentIndex = menuItems.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % menuItems.length : 0;
+      menuItems[nextIndex]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const nextIndex =
+        currentIndex >= 0
+          ? (currentIndex - 1 + menuItems.length) % menuItems.length
+          : menuItems.length - 1;
+      menuItems[nextIndex]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      menuItems[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      menuItems[menuItems.length - 1]?.focus();
+    }
+  }, []);
+
   const hostFaviconMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const tab of tabs) {
-      if (isSafeChromeImageSrc(tab.favicon)) {
-        const host = extractHostSafe(tab.url);
-        if (host && !map.has(host)) map.set(host, tab.favicon);
+    for (const [rawHost, fav] of Object.entries(tabHostFaviconMap)) {
+      const host = rawHost.toLowerCase().replace(/^www\./, '');
+      if (host && isSafeChromeImageSrc(fav) && !map.has(host)) {
+        map.set(host, fav);
       }
     }
     for (const bm of bookmarks) {
@@ -108,7 +163,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
       }
     }
     return map;
-  }, [tabs, bookmarks]);
+  }, [tabHostFaviconMap, bookmarks]);
 
   const resolveDialFavicon = (dial: QuickDial): string | null => {
     if (isSafeChromeImageSrc(dial.favicon)) return dial.favicon;
@@ -141,7 +196,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     onChangeDials([...dials, created]);
     setNewTitle('');
     setNewUrl('');
-    setNewColor(DIAL_COLORS[(dials.length + 1) % DIAL_COLORS.length] ?? '#4f46e5');
+    setNewColor(DIAL_COLORS[(dials.length + 1) % DIAL_COLORS.length] ?? DEFAULT_DIAL_FALLBACK_COLOR);
     setAddingDial(false);
     showToast(`${t('newtab.addShortcut')}: ${title}`, 'success');
   };
@@ -186,7 +241,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     setEditingDialId(dial.id);
     setEditTitle(dial.title);
     setEditUrl(dial.url);
-    setEditColor(dial.color || DIAL_COLORS[0] || '#4f46e5');
+    setEditColor(dial.color || DIAL_COLORS[0] || DEFAULT_DIAL_FALLBACK_COLOR);
     setEditUrlError('');
   };
 
@@ -314,24 +369,36 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
         setDraggedDialId(null);
         setDragOverDialId(null);
         if (active) {
-          window.setTimeout(() => {
+          if (didDragTimerRef.current !== null) {
+            window.clearTimeout(didDragTimerRef.current);
+          }
+          didDragTimerRef.current = window.setTimeout(() => {
+            didDragTimerRef.current = null;
             didDragRef.current = false;
           }, 80);
         }
       };
 
       const onUp = () => {
+        if (active && rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+          updateHitTarget();
+        } else if (active) {
+          updateHitTarget();
+        }
         const dropTargetId = currentOverId;
         finish();
         if (active && dropTargetId && dropTargetId !== dial.id) {
-          const fromIdx = dials.findIndex((d) => d.id === dial.id);
-          const toIdx = dials.findIndex((d) => d.id === dropTargetId);
+          const currentDials = dialsRef.current;
+          const fromIdx = currentDials.findIndex((d) => d.id === dial.id);
+          const toIdx = currentDials.findIndex((d) => d.id === dropTargetId);
           if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
-            const copy = [...dials];
+            const copy = [...currentDials];
             const [moved] = copy.splice(fromIdx, 1);
             if (!moved) return;
             copy.splice(toIdx, 0, moved);
-            onChangeDials(copy);
+            onChangeDialsRef.current(copy);
           }
         }
       };
@@ -345,7 +412,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
       window.addEventListener('pointerup', onUp, true);
       window.addEventListener('pointercancel', onCancel, true);
     },
-    [dials, onChangeDials]
+    [dialsRef, onChangeDialsRef]
   );
 
   return (
@@ -609,8 +676,13 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
 
               {menuOpen && (
                 <div
+                  ref={(el) => {
+                    menuRefs.current[dial.id] = el;
+                  }}
                   role="menu"
+                  aria-label={dial.title}
                   data-dial-menu="true"
+                  onKeyDown={handleMenuKeyDown}
                   onClick={(e) => e.stopPropagation()}
                   className="surface-popover aether-pop-in absolute top-9 end-2 z-popover w-36 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-micro"
                 >
@@ -668,7 +740,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             setNewTitle('');
             setNewUrl('');
             setAddUrlError('');
-            setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563EB');
+            setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? DEFAULT_DIAL_FALLBACK_COLOR);
             setAddingDial((v) => !v);
           }}
           className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-start"

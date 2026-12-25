@@ -86,7 +86,7 @@ export const SettingsNavSidebar: React.FC<{
             aria-label={t('common.clear')}
             title={t('common.clear')}
             onClick={() => onSearchChange('')}
-            className="p-0.5 rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
           >
             <X className="w-3 h-3" />
           </button>

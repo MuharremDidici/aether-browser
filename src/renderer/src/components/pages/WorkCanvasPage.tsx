@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Copy,
@@ -49,6 +49,18 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
   const [exporting, setExporting] = useState(false);
   const [markdownPreview, setMarkdownPreview] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const hydrateSeqRef = useRef(0);
+  const exportSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      hydrateSeqRef.current += 1;
+      exportSeqRef.current += 1;
+    };
+  }, []);
 
   const workCanvasGet = api.pilot?.workCanvasGet;
   const workExpeditionStart = api.pilot?.workExpeditionStart;
@@ -111,6 +123,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   const hydrateCanvas = useCallback(
     async (expeditionId?: string) => {
+      const seq = ++hydrateSeqRef.current;
       if (settings.aiPosture === 'pure') {
         setLoading(false);
         return;
@@ -122,15 +135,19 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       setLoading(true);
       try {
         const res = await workCanvasGet(expeditionId);
+        if (!mountedRef.current || hydrateSeqRef.current !== seq) return;
         if (!res?.ok) {
           if (res?.error) showToast(res.error, 'error');
           return;
         }
         applyWorkSnapshot(res);
       } catch {
+        if (!mountedRef.current || hydrateSeqRef.current !== seq) return;
         showToast(tl('work.loadError', 'Unable to load Aether Work canvas.'), 'error');
       } finally {
-        setLoading(false);
+        if (mountedRef.current && hydrateSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     },
     [settings.aiPosture, workCanvasGet, applyWorkSnapshot, showToast, tl]
@@ -144,6 +161,8 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
     if (settings.aiPosture === 'pure') return;
     const unsub = onWorkUpdated?.((payload) => {
       if (!payload || typeof payload !== 'object') return;
+      hydrateSeqRef.current += 1;
+      setLoading(false);
       applyWorkSnapshot(payload);
       if (payload.error) showToast(payload.error, 'error');
     });
@@ -238,9 +257,11 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
       return;
     }
+    const seq = ++exportSeqRef.current;
     setExporting(true);
     try {
       const res = await workCanvasExportMd(activeExpedition.id);
+      if (!mountedRef.current || exportSeqRef.current !== seq) return;
       if (!res?.ok || typeof res.markdown !== 'string') {
         showToast(res?.error || tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
         return;
@@ -250,15 +271,21 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       if (navigator.clipboard?.writeText) {
         try {
           await navigator.clipboard.writeText(res.markdown);
-          showToast(tl('work.exportCopied', 'Comparison matrix copied as Markdown.'), 'success');
+          if (mountedRef.current && exportSeqRef.current === seq) {
+            showToast(tl('work.exportCopied', 'Comparison matrix copied as Markdown.'), 'success');
+          }
         } catch {
           // preview is still opened
         }
       }
     } catch {
-      showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
+      if (mountedRef.current && exportSeqRef.current === seq) {
+        showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
+      }
     } finally {
-      setExporting(false);
+      if (mountedRef.current && exportSeqRef.current === seq) {
+        setExporting(false);
+      }
     }
   };
 
@@ -351,7 +378,10 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
           )}
           actions={
             loading ? (
-              <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin text-chrome-muted" />
+              <Loader2
+                aria-hidden="true"
+                className="w-4 h-4 animate-spin motion-reduce:animate-none text-chrome-muted"
+              />
             ) : undefined
           }
         />
@@ -419,7 +449,10 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90 transition-opacity disabled:opacity-45"
                 >
                   {exporting ? (
-                    <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none"
+                    />
                   ) : (
                     <Copy aria-hidden="true" className="w-3.5 h-3.5" />
                   )}
@@ -466,6 +499,8 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
             activeExpedition={activeExpedition}
             expeditions={expeditions}
             onSelectExpedition={(expId) => {
+              exportSeqRef.current += 1;
+              setExporting(false);
               setActiveExpeditionId(expId);
               setPreviewOpen(false);
               setMarkdownPreview(null);

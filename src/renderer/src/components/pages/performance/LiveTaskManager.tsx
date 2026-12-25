@@ -158,16 +158,19 @@ export const LiveTaskManager: React.FC<{
     [sortedCoreProcesses, sortedTabs]
   );
 
+  const getTaskRowKey = useCallback((row: (typeof taskRows)[number]) => row.key, []);
   const taskVirtual = useVirtualList({
     items: taskRows,
     itemHeight: TASK_ROW_HEIGHT,
     overscan: 6,
+    getItemKey: getTaskRowKey,
   });
   const topSpacerHeight = taskVirtual.offsetY;
-  const bottomSpacerHeight = Math.max(
-    0,
-    taskVirtual.totalHeight - taskVirtual.offsetY - taskVirtual.visibleItems.length * TASK_ROW_HEIGHT
-  );
+  const lastVisible = taskVirtual.visibleItems[taskVirtual.visibleItems.length - 1];
+  const bottomSpacerHeight =
+    taskVirtual.endIndex >= taskRows.length || !lastVisible
+      ? 0
+      : Math.max(0, taskVirtual.totalHeight - lastVisible.offsetTop - TASK_ROW_HEIGHT);
 
   return (
     <div className="rounded-ae-2xl bg-tonal-surface-low overflow-hidden">
@@ -290,9 +293,16 @@ export const LiveTaskManager: React.FC<{
                     />
                   </tr>
                 )}
-                {taskVirtual.visibleItems.map(({ item: row }) => {
+                {taskVirtual.visibleItems.map(({ item: row, index }) => {
                   if (row.kind === 'core') {
-                    return <CoreProcessRow key={row.key} proc={row.proc} compact={compact} />;
+                    return (
+                      <CoreProcessRow
+                        key={row.key}
+                        proc={row.proc}
+                        compact={compact}
+                        rowRef={(el) => taskVirtual.measureElement?.(index, el)}
+                      />
+                    );
                   }
                   const { tab, proc, cpuVal, memKB, tabLabel } = row.item;
                   return (
@@ -315,6 +325,7 @@ export const LiveTaskManager: React.FC<{
                       onCancelKill={handleCancelKill}
                       onConfirmKill={handleConfirmKill}
                       onCloseTab={handleCloseTab}
+                      rowRef={(el) => taskVirtual.measureElement?.(index, el)}
                     />
                   );
                 })}

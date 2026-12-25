@@ -3,6 +3,7 @@ import { Check, Image as ImageIcon, Palette, Trash2, Upload, X } from 'lucide-re
 import type { NtpWidgetConfig } from '@shared/types';
 import { useI18n } from '../../../i18n';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useModalInert } from '../../../hooks/useModalInert';
 import { ToggleSwitch } from '../../ToggleSwitch';
 import {
   BACKDROPS,
@@ -40,6 +41,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
   const [wallpaperInput, setWallpaperInput] = useState(widgets.customWallpaperUrl ?? '');
   const [invalidAttempt, setInvalidAttempt] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeFileReaderRef = useRef<FileReader | null>(null);
@@ -65,6 +67,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
     onEscape: () => onOpenChange(false),
     autoFocus: true,
   });
+  useModalInert(open, overlayRef);
 
   useEffect(() => {
     if (!open) return;
@@ -140,7 +143,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
   };
 
   return (
-    <div className="absolute inset-0 z-popover flex justify-end">
+    <div ref={overlayRef} className="absolute inset-0 z-popover flex justify-end">
       {/* Backdrop scrim */}
       <div
         aria-hidden="true"

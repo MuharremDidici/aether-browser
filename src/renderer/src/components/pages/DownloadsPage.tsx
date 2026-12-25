@@ -123,10 +123,12 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     return rows;
   }, [groupedDownloads]);
 
+  const getRowKey = useCallback((row: DownloadVirtualRow) => row.key, []);
   const downloadsVirtual = useVirtualList<DownloadVirtualRow>({
     items: virtualRows,
-    itemHeight: 74,
+    itemHeight: 84,
     overscan: 5,
+    getItemKey: getRowKey,
   });
 
   const filterPills: { id: DownloadFilter; label: string; count: number }[] = [
@@ -343,7 +345,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
                 onClick={() => setSearch('')}
-                className="p-0.5 rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
+                className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -391,16 +393,14 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
             </div>
           ) : (
             <div style={{ height: downloadsVirtual.totalHeight, position: 'relative' }}>
-              <div
-                style={{ transform: `translateY(${downloadsVirtual.offsetY}px)` }}
-                className="space-y-2.5"
-              >
-                {downloadsVirtual.visibleItems.map(({ item: row }) => {
+              <div style={{ transform: `translateY(${downloadsVirtual.offsetY}px)` }}>
+                {downloadsVirtual.visibleItems.map(({ item: row, index }) => {
                   if (row.kind === 'header') {
                     return (
                       <div
                         key={row.key}
-                        className="font-mono text-micro font-semibold text-tonal-teal px-1 pt-2"
+                        ref={(el) => downloadsVirtual.measureElement?.(index, el)}
+                        className="font-mono text-micro font-semibold text-tonal-teal px-1 pt-2 pb-2"
                       >
                         {row.label}
                       </div>
@@ -408,25 +408,30 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   }
                   const dl = row.dl;
                   return (
-                    <DownloadRow
-                      key={dl.id}
-                      dl={dl}
-                      compact={compact}
-                      isCopiedSha={copiedShaId === dl.id}
-                      isCopiedUrl={copiedUrlId === dl.id}
-                      isConfirmingDelete={confirmDeleteId === dl.id}
-                      onPause={handlePause}
-                      onResume={handleResume}
-                      onCancel={handleCancel}
-                      onRetry={handleRetryRow}
-                      onOpen={handleOpenDownload}
-                      onShowInFolder={handleShowInFolder}
-                      onCopyUrl={handleCopyUrlRow}
-                      onRequestDelete={handleRequestDelete}
-                      onCancelDelete={handleCancelDelete}
-                      onConfirmDelete={handleConfirmDelete}
-                      onCopySha={handleCopyShaRow}
-                    />
+                    <div
+                      key={row.key}
+                      ref={(el) => downloadsVirtual.measureElement?.(index, el)}
+                      className="pb-2.5"
+                    >
+                      <DownloadRow
+                        dl={dl}
+                        compact={compact}
+                        isCopiedSha={copiedShaId === dl.id}
+                        isCopiedUrl={copiedUrlId === dl.id}
+                        isConfirmingDelete={confirmDeleteId === dl.id}
+                        onPause={handlePause}
+                        onResume={handleResume}
+                        onCancel={handleCancel}
+                        onRetry={handleRetryRow}
+                        onOpen={handleOpenDownload}
+                        onShowInFolder={handleShowInFolder}
+                        onCopyUrl={handleCopyUrlRow}
+                        onRequestDelete={handleRequestDelete}
+                        onCancelDelete={handleCancelDelete}
+                        onConfirmDelete={handleConfirmDelete}
+                        onCopySha={handleCopyShaRow}
+                      />
+                    </div>
                   );
                 })}
               </div>

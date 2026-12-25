@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark as BookmarkIcon, Download, FolderPlus, Plus, Upload } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import * as sharedConstants from '@shared/constants';
+import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
 import { useActiveTab, useApi, useBookmarks, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { openUrlInBrowser } from '../../utils/navigation';
 import { useVirtualList } from '../../hooks/useVirtualList';
-import { normalizeQuickDialUrl as validateBookmarkUrl } from './newtab/ntpTypes';
+import { normalizeHttpUrl } from '../../utils/urlValidation';
 import { EmptyState } from '../ui/EmptyState';
 import { PageHeader } from '../ui/PageHeader';
 import { BookmarkForm, NewFolderForm } from './bookmarks/BookmarkForm';
@@ -14,9 +15,6 @@ import { BookmarksFolderSidebar } from './bookmarks/BookmarksFolderSidebar';
 import { BookmarkRow } from './bookmarks/BookmarkRow';
 import { BookmarksSearchBar } from './bookmarks/BookmarksSearchBar';
 
-const BOOKMARKS_BAR_FOLDER_ID =
-  (sharedConstants as { BOOKMARKS_BAR_FOLDER_ID?: string }).BOOKMARKS_BAR_FOLDER_ID ??
-  'Bookmarks Bar';
 const CUSTOM_FOLDERS_STORAGE_KEY = 'aether.bookmarks.customFolders';
 const MAX_IMPORT_HTML_BYTES = 20 * 1024 * 1024;
 
@@ -81,6 +79,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bookmarksRef = useLatestRef(bookmarks);
+  const editingRef = useLatestRef(editing);
+  const draggedIdRef = useLatestRef(draggedId);
+  const dragOverIdRef = useLatestRef(dragOverId);
+  const activeTabIdRef = useLatestRef(activeTabId);
 
   useEffect(
     () => () => {
@@ -88,6 +91,28 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     },
     []
   );
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CUSTOM_FOLDERS_STORAGE_KEY || e.key === null) {
+        setCustomFolders(loadCustomFolders());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (editing && !bookmarks.some((b) => b.id === editing.id)) {
+      setEditing(null);
+      setFormTitle('');
+      setFormUrl('');
+      setUrlError('');
+      setTitleError('');
+    }
+  }, [bookmarks, editing]);
 
   const getFolderDisplay = (folderName: string) =>
     folderName === BOOKMARKS_BAR_FOLDER_ID ? t('bookmarks.barDefault') : folderName;
@@ -137,14 +162,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     setConfirmBulkDelete(false);
   }, [filtered]);
 
-  const bookmarksVirtual = useVirtualList<Bookmark>({ items: filtered, itemHeight: 62, overscan: 4 });
-  const visibleBookmarks = useMemo(
-    () => bookmarksVirtual.visibleItems.map((entry) => entry.item),
-    [bookmarksVirtual.visibleItems]
-  );
+  const getBookmarkKey = useCallback((bm: Bookmark) => bm.id, []);
+  const bookmarksVirtual = useVirtualList<Bookmark>({
+    items: filtered,
+    itemHeight: 70,
+    overscan: 4,
+    getItemKey: getBookmarkKey,
+  });
   const canDragReorder = !search.trim();
+  const canDragReorderRef = useLatestRef(canDragReorder);
 
-  const openAddForm = () => {
+  const openAddForm = useCallback(() => {
     setEditing(null);
     setFormTitle('');
     setFormUrl('https://');
@@ -152,20 +180,23 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     setUrlError('');
     setTitleError('');
     setAdding(true);
-  };
+  }, [selectedFolder]);
 
-  const openBookmark = (url: string, background = false) => {
-    void openUrlInBrowser(api, url, {
-      activeTabId,
-      background,
-      onError: () => showToast(t('common.actionFailed'), 'error'),
-    });
-  };
+  const openBookmark = useCallback(
+    (url: string, background = false) => {
+      void openUrlInBrowser(api, url, {
+        activeTabId: activeTabIdRef.current,
+        background,
+        onError: () => showToast(t('common.actionFailed'), 'error'),
+      });
+    },
+    [api, activeTabIdRef, showToast, t]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const titleVal = formTitle.trim();
-    const validUrl = validateBookmarkUrl(formUrl);
+    const validUrl = normalizeHttpUrl(formUrl, { allowAether: true });
     if (!titleVal) {
       setTitleError(t('bookmarks.titlePlaceholder'));
       return showToast(t('bookmarks.titlePlaceholder'), 'error');
@@ -209,14 +240,23 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       setFolderError(t('bookmarks.barProtected'));
       return showToast(t('bookmarks.barProtected'), 'error');
     }
-    setFolderError('');
-    if (!folders.includes(name)) {
-      setCustomFolders((prev) => {
-        const next = prev.includes(name) ? prev : [...prev, name];
-        saveCustomFolders(next);
-        return next;
-      });
+    const existingMatch = folders.find((f) => f.toLowerCase() === name.toLowerCase());
+    if (existingMatch) {
+      setFolderError('');
+      setSelectedFolder(existingMatch);
+      setFormFolder(existingMatch);
+      setNewFolderName('');
+      setCreatingFolder(false);
+      return;
     }
+    setFolderError('');
+    setCustomFolders((prev) => {
+      const next = prev.some((f) => f.toLowerCase() === name.toLowerCase())
+        ? prev
+        : [...prev, name];
+      saveCustomFolders(next);
+      return next;
+    });
     setSelectedFolder(name);
     setFormFolder(name);
     setNewFolderName('');
@@ -231,6 +271,13 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       return setRenamingFolder(null);
     }
     if (nextName === oldName) return setRenamingFolder(null);
+    const conflict = folders.some(
+      (f) => f !== oldName && f.toLowerCase() === nextName.toLowerCase()
+    );
+    if (conflict) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     try {
       await api.bookmarks.renameFolder(oldName, nextName);
       setCustomFolders((prev) => {
@@ -264,27 +311,32 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
   };
 
-  const handleDropReorder = async (targetId: string) => {
-    if (!draggedId || draggedId === targetId || !canDragReorder) {
+  const handleDropReorder = useCallback(
+    async (targetId: string) => {
+      const currentDragged = draggedIdRef.current;
+      if (!currentDragged || currentDragged === targetId || !canDragReorderRef.current) {
+        setDraggedId(null);
+        setDragOverId(null);
+        return;
+      }
+      const allIds = bookmarksRef.current.map((b) => b.id);
+      const fromIdx = allIds.indexOf(currentDragged);
+      const toIdx = allIds.indexOf(targetId);
       setDraggedId(null);
-      return setDragOverId(null);
-    }
-    const allIds = bookmarks.map((b) => b.id);
-    const fromIdx = allIds.indexOf(draggedId);
-    const toIdx = allIds.indexOf(targetId);
-    setDraggedId(null);
-    setDragOverId(null);
-    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
-    const [moved] = allIds.splice(fromIdx, 1);
-    if (!moved) return;
-    allIds.splice(toIdx, 0, moved);
-    try {
-      await api.bookmarks.reorder(allIds);
-      await refreshBookmarks();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
+      setDragOverId(null);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+      const [moved] = allIds.splice(fromIdx, 1);
+      if (!moved) return;
+      allIds.splice(toIdx, 0, moved);
+      try {
+        await api.bookmarks.reorder(allIds);
+        await refreshBookmarks();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, bookmarksRef, canDragReorderRef, draggedIdRef, refreshBookmarks, showToast, t]
+  );
 
   const handleBulkDelete = async () => {
     const ids = Array.from(selectedIds);
@@ -303,6 +355,14 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       }
       const deletedSnapshot = snapshot.filter((b) => !failedIds.has(b.id));
       if (deletedSnapshot.length > 0) {
+        const deletedIds = new Set(deletedSnapshot.map((b) => b.id));
+        if (editing && deletedIds.has(editing.id)) {
+          setEditing(null);
+          setFormTitle('');
+          setFormUrl('');
+          setUrlError('');
+          setTitleError('');
+        }
         setDeletedBulkUndo(deletedSnapshot);
         if (bulkUndoTimerRef.current !== null) window.clearTimeout(bulkUndoTimerRef.current);
         bulkUndoTimerRef.current = window.setTimeout(() => {
@@ -328,9 +388,10 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       bulkUndoTimerRef.current = null;
     }
     try {
+      const failedItems: Bookmark[] = [];
       for (let i = 0; i < toRestore.length; i += 20) {
         const chunk = toRestore.slice(i, i + 20);
-        await Promise.allSettled(
+        const results = await Promise.allSettled(
           chunk.map((bm) =>
             api.bookmarks.add({
               title: bm.title,
@@ -339,9 +400,20 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             })
           )
         );
+        results.forEach((res, idx) => {
+          const item = chunk[idx];
+          if (res.status === 'rejected' && item) {
+            failedItems.push(item);
+          }
+        });
       }
       await refreshBookmarks();
-      showToast(t('bookmarks.savedToast'), 'success');
+      if (failedItems.length > 0) {
+        setDeletedBulkUndo(failedItems);
+        showToast(t('common.actionFailed'), 'error');
+      } else {
+        showToast(t('bookmarks.savedToast'), 'success');
+      }
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -382,17 +454,94 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
   };
 
-  const handleCopyUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast(t('bookmarks.copyUrl'), 'success');
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
+  const handleCopyUrl = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(t('bookmarks.copyUrl'), 'success');
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [showToast, t]
+  );
 
-  const allVisibleSelected =
-    visibleBookmarks.length > 0 && visibleBookmarks.every((b) => selectedIds.has(b.id));
+  const handleRowDragStart = useCallback((id: string) => setDraggedId(id), []);
+  const handleRowDragOver = useCallback(
+    (id: string, e: React.DragEvent) => {
+      if (!canDragReorderRef.current) return;
+      e.preventDefault();
+      if (dragOverIdRef.current !== id) setDragOverId(id);
+    },
+    [canDragReorderRef, dragOverIdRef]
+  );
+  const handleRowDragLeave = useCallback(
+    (id: string) => {
+      if (dragOverIdRef.current === id) setDragOverId(null);
+    },
+    [dragOverIdRef]
+  );
+  const handleRowDrop = useCallback(
+    (id: string, e: React.DragEvent) => {
+      e.preventDefault();
+      void handleDropReorder(id);
+    },
+    [handleDropReorder]
+  );
+  const handleRowDragEnd = useCallback(() => {
+    setDraggedId(null);
+    setDragOverId(null);
+  }, []);
+  const handleRowToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const handleRowFaviconError = useCallback((id: string) => {
+    setFailedFavicons((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+  const handleRowCopyUrl = useCallback(
+    (url: string) => {
+      void handleCopyUrl(url);
+    },
+    [handleCopyUrl]
+  );
+  const handleRowEdit = useCallback((bm: Bookmark) => {
+    setEditing(bm);
+    setAdding(false);
+    setFormTitle(bm.title);
+    setFormUrl(bm.url);
+    setFormFolder(bm.folder || BOOKMARKS_BAR_FOLDER_ID);
+    setUrlError('');
+    setTitleError('');
+  }, []);
+  const handleRowRequestDelete = useCallback((id: string) => setConfirmDeleteId(id), []);
+  const handleRowCancelDelete = useCallback(() => setConfirmDeleteId(null), []);
+  const handleRowConfirmDelete = useCallback(
+    async (id: string) => {
+      try {
+        await api.bookmarks.remove(id);
+        setConfirmDeleteId(null);
+        if (editingRef.current?.id === id) {
+          setEditing(null);
+          setFormTitle('');
+          setFormUrl('');
+          setUrlError('');
+          setTitleError('');
+        }
+        await refreshBookmarks();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, editingRef, refreshBookmarks, showToast, t]
+  );
+
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((b) => selectedIds.has(b.id));
 
   return (
     <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
@@ -507,17 +656,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
           >
             <BookmarksSearchBar
               search={search}
-              visibleCount={visibleBookmarks.length}
+              visibleCount={filtered.length}
               selectedCount={selectedIds.size}
               confirmBulkDelete={confirmBulkDelete}
               deletedBulkUndo={deletedBulkUndo}
               onSearchChange={setSearch}
               onToggleSelectAll={() => {
-                if (allVisibleSelected || selectedIds.size > 0) {
+                if (allFilteredSelected || selectedIds.size > 0) {
                   setSelectedIds(new Set());
                   setConfirmBulkDelete(false);
                 } else {
-                  setSelectedIds(new Set(visibleBookmarks.map((b) => b.id)));
+                  setSelectedIds(new Set(filtered.map((b) => b.id)));
                 }
               }}
               onRequestBulkDelete={() => setConfirmBulkDelete(true)}
@@ -583,69 +732,39 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 </div>
               ) : (
                 <div style={{ height: bookmarksVirtual.totalHeight, position: 'relative' }}>
-                  <div style={{ transform: `translateY(${bookmarksVirtual.offsetY}px)` }} className="space-y-2">
-                    {visibleBookmarks.map((bm) => (
-                      <BookmarkRow
+                  <div style={{ transform: `translateY(${bookmarksVirtual.offsetY}px)` }}>
+                    {bookmarksVirtual.visibleItems.map(({ item: bm, index }) => (
+                      <div
                         key={bm.id}
-                        bm={bm}
-                        compact={compact}
-                        canDragReorder={canDragReorder}
-                        isChecked={selectedIds.has(bm.id)}
-                        isDragged={draggedId === bm.id}
-                        isDragOver={dragOverId === bm.id}
-                        faviconFailed={Boolean(failedFavicons[bm.id])}
-                        confirmDelete={confirmDeleteId === bm.id}
-                        folderDisplay={getFolderDisplay(bm.folder || BOOKMARKS_BAR_FOLDER_ID)}
-                        onDragStart={() => setDraggedId(bm.id)}
-                        onDragOver={(e) => {
-                          if (!canDragReorder) return;
-                          e.preventDefault();
-                          if (dragOverId !== bm.id) setDragOverId(bm.id);
-                        }}
-                        onDragLeave={() => {
-                          if (dragOverId === bm.id) setDragOverId(null);
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          void handleDropReorder(bm.id);
-                        }}
-                        onDragEnd={() => {
-                          setDraggedId(null);
-                          setDragOverId(null);
-                        }}
-                        onToggleSelect={() =>
-                          setSelectedIds((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(bm.id)) next.delete(bm.id);
-                            else next.add(bm.id);
-                            return next;
-                          })
-                        }
-                        onOpen={(bg) => openBookmark(bm.url, bg)}
-                        onFaviconError={() => setFailedFavicons((prev) => ({ ...prev, [bm.id]: true }))}
-                        onCopyUrl={() => void handleCopyUrl(bm.url)}
-                        onEdit={() => {
-                          setEditing(bm);
-                          setAdding(false);
-                          setFormTitle(bm.title);
-                          setFormUrl(bm.url);
-                          setFormFolder(bm.folder || BOOKMARKS_BAR_FOLDER_ID);
-                          setUrlError('');
-                          setTitleError('');
-                        }}
-                        onRequestDelete={() => setConfirmDeleteId(bm.id)}
-                        onConfirmDelete={async () => {
-                          try {
-                            await api.bookmarks.remove(bm.id);
-                            setConfirmDeleteId(null);
-                            await refreshBookmarks();
-                          } catch {
-                            showToast(t('common.actionFailed'), 'error');
-                          }
-                        }}
-                        onCancelDelete={() => setConfirmDeleteId(null)}
-                        t={t}
-                      />
+                        ref={(el) => bookmarksVirtual.measureElement?.(index, el)}
+                        className="pb-2"
+                      >
+                        <BookmarkRow
+                          bm={bm}
+                          compact={compact}
+                          canDragReorder={canDragReorder}
+                          isChecked={selectedIds.has(bm.id)}
+                          isDragged={draggedId === bm.id}
+                          isDragOver={dragOverId === bm.id}
+                          faviconFailed={Boolean(failedFavicons[bm.id])}
+                          confirmDelete={confirmDeleteId === bm.id}
+                          folderDisplay={getFolderDisplay(bm.folder || BOOKMARKS_BAR_FOLDER_ID)}
+                          onDragStart={handleRowDragStart}
+                          onDragOver={handleRowDragOver}
+                          onDragLeave={handleRowDragLeave}
+                          onDrop={handleRowDrop}
+                          onDragEnd={handleRowDragEnd}
+                          onToggleSelect={handleRowToggleSelect}
+                          onOpen={openBookmark}
+                          onFaviconError={handleRowFaviconError}
+                          onCopyUrl={handleRowCopyUrl}
+                          onEdit={handleRowEdit}
+                          onRequestDelete={handleRowRequestDelete}
+                          onConfirmDelete={handleRowConfirmDelete}
+                          onCancelDelete={handleRowCancelDelete}
+                          t={t}
+                        />
+                      </div>
                     ))}
                   </div>
                 </div>

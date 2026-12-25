@@ -14,18 +14,18 @@ interface BookmarkRowProps {
   faviconFailed: boolean;
   confirmDelete: boolean;
   folderDisplay: string;
-  onDragStart: () => void;
-  onDragOver: (e: React.DragEvent) => void;
-  onDragLeave: () => void;
-  onDrop: (e: React.DragEvent) => void;
+  onDragStart: (id: string) => void;
+  onDragOver: (id: string, e: React.DragEvent) => void;
+  onDragLeave: (id: string) => void;
+  onDrop: (id: string, e: React.DragEvent) => void;
   onDragEnd: () => void;
-  onToggleSelect: () => void;
-  onOpen: (background: boolean) => void;
-  onFaviconError: () => void;
-  onCopyUrl: () => void;
-  onEdit: () => void;
-  onRequestDelete: () => void;
-  onConfirmDelete: () => void;
+  onToggleSelect: (id: string) => void;
+  onOpen: (url: string, background: boolean) => void;
+  onFaviconError: (id: string) => void;
+  onCopyUrl: (url: string) => void;
+  onEdit: (bm: Bookmark) => void;
+  onRequestDelete: (id: string) => void;
+  onConfirmDelete: (id: string) => void;
   onCancelDelete: () => void;
   t: (key: string) => string;
 }
@@ -60,10 +60,10 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
     return (
       <div
         draggable={canDragReorder}
-        onDragStart={onDragStart}
-        onDragOver={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
+        onDragStart={() => onDragStart(bm.id)}
+        onDragOver={(e) => onDragOver(bm.id, e)}
+        onDragLeave={() => onDragLeave(bm.id)}
+        onDrop={(e) => onDrop(bm.id, e)}
         onDragEnd={onDragEnd}
         className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg transition-colors ${
           isDragOver && !isDragged
@@ -76,14 +76,14 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
         {canDragReorder && !compact && (
           <GripVertical className="w-3.5 h-3.5 text-chrome-muted opacity-40 group-hover:opacity-100 cursor-grab shrink-0" />
         )}
-        <Checkbox checked={isChecked} onChange={onToggleSelect} ariaLabel={bm.title} />
+        <Checkbox checked={isChecked} onChange={() => onToggleSelect(bm.id)} ariaLabel={bm.title} />
         <button
           type="button"
-          onClick={(e) => onOpen(e.ctrlKey || e.metaKey)}
+          onClick={(e) => onOpen(bm.url, e.ctrlKey || e.metaKey)}
           onAuxClick={(e) => {
             if (e.button === 1) {
               e.preventDefault();
-              onOpen(true);
+              onOpen(bm.url, true);
             }
           }}
           className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer"
@@ -93,7 +93,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
               src={bm.favicon}
               alt=""
               className="w-4 h-4 rounded-ae-xs shrink-0 object-contain"
-              onError={onFaviconError}
+              onError={() => onFaviconError(bm.id)}
             />
           ) : (
             <BookmarkIcon className="w-4 h-4 text-status-warning-fg shrink-0" />
@@ -121,9 +121,9 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
             title={t('bookmarks.openNewTab')}
             onClick={(e) => {
               e.stopPropagation();
-              onOpen(true);
+              onOpen(bm.url, true);
             }}
-            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -133,9 +133,9 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
             title={t('bookmarks.copyUrl')}
             onClick={(e) => {
               e.stopPropagation();
-              onCopyUrl();
+              onCopyUrl(bm.url);
             }}
-            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
@@ -145,9 +145,9 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
             title={t('common.edit')}
             onClick={(e) => {
               e.stopPropagation();
-              onEdit();
+              onEdit(bm);
             }}
-            className="p-1 rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >
             <Edit2 className="w-3.5 h-3.5" />
           </button>
@@ -157,7 +157,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onConfirmDelete();
+                  onConfirmDelete(bm.id);
                 }}
                 className="aether-btn-danger px-2 py-0.5 rounded-ae-sm text-micro"
               >
@@ -181,9 +181,9 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
               title={t('bookmarks.deleteBookmark')}
               onClick={(e) => {
                 e.stopPropagation();
-                onRequestDelete();
+                onRequestDelete(bm.id);
               }}
-              className="p-1 rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
+              className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>

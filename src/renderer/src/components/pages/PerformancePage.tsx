@@ -5,6 +5,7 @@ import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
 import { TelemetryDispatchContext } from '../../store/contexts';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { PageHeader } from '../ui/PageHeader';
@@ -37,8 +38,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
   }, [api, setMetrics]);
 
   const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
-  const remoteLimiterRef = useRef<ResourceLimiterConfig>(remoteLimiter);
-  remoteLimiterRef.current = remoteLimiter;
+  const remoteLimiterRef = useLatestRef(remoteLimiter);
   const [limiter, setLimiter] = useState<ResourceLimiterConfig>(remoteLimiter);
   const [trimming, setTrimming] = useState(false);
 
@@ -95,7 +95,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
       }
     },
-    [api, showToast, t]
+    [api, remoteLimiterRef, showToast, t]
   );
 
   const scheduleLimiterUpdate = useCallback(
@@ -125,7 +125,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           });
       }, 150);
     },
-    [api, showToast, t]
+    [api, remoteLimiterRef, showToast, t]
   );
 
   const runPerfIpc = useCallback(
@@ -235,7 +235,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 text-tonal-teal ${
-                    trimming ? 'animate-spin' : ''
+                    trimming ? 'animate-spin motion-reduce:animate-none' : ''
                   }`}
                 />
                 {t('limiter.trimMemory')}

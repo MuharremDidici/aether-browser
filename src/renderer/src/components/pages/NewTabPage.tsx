@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Palette, SlidersHorizontal, X } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import type { NtpWidgetConfig } from '@shared/types';
+import type { Bookmark, HistoryEntry, NtpWidgetConfig, SearchEngine, Workspace } from '@shared/types';
 import {
   useActiveTab,
   useApi,
@@ -12,8 +12,11 @@ import {
   useTabsActions,
   useTabsList,
   useToast,
+  useWorkspaceSummary,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useLatestRef } from '../../hooks/useLatestRef';
+import { handoffAiPrompt } from '../../utils/aiPromptHandoff';
 import { formatDate, formatTime } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { openUrlInBrowser } from '../../utils/navigation';
@@ -34,7 +37,6 @@ import { NtpNotesWidget } from './newtab/NtpWidgetsSection';
 import { useNtpBackdropAndDials } from './newtab/useNtpBackdropAndDials';
 import { useNtpSearch } from './newtab/useNtpSearch';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
-import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
 import {
   BACKDROPS,
   IMPORT_CTA_DISMISSED_KEY,
@@ -45,23 +47,126 @@ import './NewTabPage.css';
 
 export { validateCustomWallpaperUrl } from './newtab/ntpTypes';
 
+const EMPTY_HISTORY: HistoryEntry[] = [];
+
+const NtpSearchContainer: React.FC<{
+  api: ReturnType<typeof useApi>;
+  bookmarks: Bookmark[];
+  resolvedTabId: string | null;
+  activeWorkspaceId: string;
+  activeWorkspace: Workspace | null;
+  workspaces: Workspace[];
+  isPrivateMode: boolean;
+  activeEngine: SearchEngine;
+  allSearchEngines: SearchEngine[];
+  engineMenuOpen: boolean;
+  searchPlaceholder: string;
+  commandPaletteShortcut: string;
+  onEngineMenuOpenChange: (open: boolean | ((prev: boolean) => boolean)) => void;
+  onSelectEngine: (engineId: string) => void;
+  onOpenCommandPalette: () => void;
+  openUrl: (url: string) => void;
+  showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
+  t: (key: string, params?: Record<string, string | number>) => string;
+}> = React.memo(
+  ({
+    api,
+    bookmarks,
+    resolvedTabId,
+    activeWorkspaceId,
+    activeWorkspace,
+    workspaces,
+    isPrivateMode,
+    activeEngine,
+    allSearchEngines,
+    engineMenuOpen,
+    searchPlaceholder,
+    commandPaletteShortcut,
+    onEngineMenuOpenChange,
+    onSelectEngine,
+    onOpenCommandPalette,
+    openUrl,
+    showToast,
+    t,
+  }) => {
+    const { tabs } = useTabsList();
+    const {
+      query,
+      setQuery,
+      searchFocused,
+      setSearchFocused,
+      ntpSuggestions,
+      safeSelectedIndex,
+      setSelectedIndex,
+      hasManualSelectionRef,
+      workspaceMap,
+      executeNtpSuggestion,
+      handleSearch,
+    } = useNtpSearch({
+      api,
+      bookmarks,
+      tabs,
+      resolvedTabId,
+      activeWorkspaceId,
+      activeWorkspace,
+      workspaces,
+      activeEngine,
+      allSearchEngines,
+      openUrl,
+      showToast,
+      t,
+    });
+
+    const handleManualSelection = useCallback(() => {
+      hasManualSelectionRef.current = true;
+    }, [hasManualSelectionRef]);
+
+    return (
+      <NtpSearchBar
+        isPrivateMode={isPrivateMode}
+        query={query}
+        searchFocused={searchFocused}
+        activeEngine={activeEngine}
+        allSearchEngines={allSearchEngines}
+        engineMenuOpen={engineMenuOpen}
+        ntpSuggestions={ntpSuggestions}
+        safeSelectedIndex={safeSelectedIndex}
+        activeWorkspaceId={activeWorkspaceId}
+        workspaceMap={workspaceMap}
+        searchPlaceholder={searchPlaceholder}
+        commandPaletteShortcut={commandPaletteShortcut}
+        onQueryChange={setQuery}
+        onSearchFocusedChange={setSearchFocused}
+        onEngineMenuOpenChange={onEngineMenuOpenChange}
+        onSelectEngine={onSelectEngine}
+        onSelectedIndexChange={setSelectedIndex}
+        onManualSelection={handleManualSelection}
+        onSubmit={(e) => void handleSearch(e)}
+        onExecuteSuggestion={(item) => void executeNtpSuggestion(item)}
+        onOpenCommandPalette={onOpenCommandPalette}
+        t={t}
+      />
+    );
+  }
+);
+NtpSearchContainer.displayName = 'NtpSearchContainer';
+
 export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { setCommandPaletteOpen, setActivePopover, setSidebarPanel } = useOverlayActions();
-  const { tabs, workspaces, activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { workspaces, activeWorkspaceId, activeWorkspace } = useWorkspaceSummary();
   const { activeTab, activeTabId } = useActiveTab();
   const { openInternalPage } = useTabsActions();
   const { bookmarks } = useBookmarks();
   const { t, lang } = useI18n();
 
   const resolvedTabId = tabId ?? activeTabId;
-  const resolvedTab = useMemo(
-    () => (resolvedTabId ? tabs.find((tab) => tab.id === resolvedTabId) : undefined) ?? activeTab,
-    [tabs, resolvedTabId, activeTab]
+  const isPrivateMode = Boolean(
+    (resolvedTabId && resolvedTabId === activeTabId ? activeTab?.isPrivate : undefined) ??
+      activeWorkspace?.isPrivate
   );
-  const isPrivateMode = Boolean(resolvedTab?.isPrivate || activeWorkspace?.isPrivate);
   const widgets: NtpWidgetConfig = useMemo(
     () => ({
       ...DEFAULT_NTP_WIDGETS,
@@ -70,9 +175,13 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     [settings.ntpWidgets]
   );
   const widgetsRef = useRef(widgets);
-  widgetsRef.current = widgets;
   const newTabPageSettingRef = useRef(settings.newTabPage);
-  newTabPageSettingRef.current = settings.newTabPage;
+  useEffect(() => {
+    widgetsRef.current = widgets;
+  }, [widgets]);
+  useEffect(() => {
+    newTabPageSettingRef.current = settings.newTabPage;
+  }, [settings.newTabPage]);
 
   const allSearchEngines = useMemo(
     () => [...SEARCH_ENGINES, ...(settings.customSearchEngines ?? [])],
@@ -117,16 +226,20 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const [notesState, setNotesState] = useState<NotesStateV2>(() => parseNotesPayload(''));
   const [notesLoaded, setNotesLoaded] = useState(false);
   const notesLoadedRef = useRef(false);
-  notesLoadedRef.current = notesLoaded;
+  const notesSeqRef = useRef(0);
   const [noteSaved, setNoteSaved] = useState(false);
+  const [recentHistory, setRecentHistory] = useState<HistoryEntry[]>(EMPTY_HISTORY);
+  const [closedTabsCount, setClosedTabsCount] = useState(0);
+  const bentoDataSeqRef = useRef(0);
 
-  const apiRef = useRef(api);
-  apiRef.current = api;
-  const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
-  const tRef = useRef(t);
-  tRef.current = t;
+  const apiRef = useLatestRef(api);
+  const showToastRef = useLatestRef(showToast);
+  const tRef = useLatestRef(t);
   const instanceIdRef = useRef(`ntp-${Math.random().toString(36).slice(2)}`);
+
+  useEffect(() => {
+    notesLoadedRef.current = notesLoaded;
+  }, [notesLoaded]);
 
   const notesSaverRef = useRef(
     createNotesSaveController(
@@ -147,17 +260,20 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
   useEffect(() => {
     if (!widgets.showNotes || isPrivateMode) {
+      notesSeqRef.current += 1;
       notesLoadedRef.current = false;
       setNotesLoaded(false);
+      notesSaverRef.current.cancel();
       return;
     }
     let active = true;
+    const initialSeq = ++notesSeqRef.current;
     notesLoadedRef.current = false;
     setNotesLoaded(false);
     api.notes
       .get()
       .then((txt) => {
-        if (active) {
+        if (active && notesSeqRef.current === initialSeq) {
           notesSaverRef.current.cancel();
           setNotesState(parseNotesPayload(txt ?? ''));
           notesLoadedRef.current = true;
@@ -166,7 +282,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       })
       .catch((err) => {
         logIgnoredError('NewTabPage.loadNotes', err);
-        if (active) {
+        if (active && notesSeqRef.current === initialSeq) {
           showToastRef.current(tRef.current('common.actionFailed'), 'error');
         }
       });
@@ -174,6 +290,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     const onNotesUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ sourceId?: string; serialized?: string }>).detail;
       if (!detail || detail.sourceId === instanceIdRef.current) return;
+      const updateSeq = ++notesSeqRef.current;
       notesSaverRef.current.cancel();
       if (typeof detail.serialized === 'string') {
         setNotesState(parseNotesPayload(detail.serialized));
@@ -184,7 +301,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       apiRef.current.notes
         .get()
         .then((txt) => {
-          if (active) {
+          if (active && notesSeqRef.current === updateSeq) {
             notesSaverRef.current.cancel();
             setNotesState(parseNotesPayload(txt ?? ''));
             notesLoadedRef.current = true;
@@ -197,22 +314,49 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     window.addEventListener('aether:notes-updated', onNotesUpdated);
     return () => {
       active = false;
+      notesSeqRef.current += 1;
       window.removeEventListener('aether:notes-updated', onNotesUpdated);
-      if (notesLoadedRef.current) {
-        void notesSaverRef.current.flush();
-      }
-    };
-  }, [api, widgets.showNotes, isPrivateMode]);
-
-  useEffect(() => {
-    return () => {
       if (notesLoadedRef.current) {
         void notesSaverRef.current.flush();
       } else {
         notesSaverRef.current.cancel();
       }
     };
-  }, []);
+  }, [api, apiRef, showToastRef, tRef, widgets.showNotes, isPrivateMode]);
+
+  useEffect(() => {
+    if (isPrivateMode) {
+      bentoDataSeqRef.current += 1;
+      setRecentHistory(EMPTY_HISTORY);
+      setClosedTabsCount(0);
+      return;
+    }
+    let active = true;
+    const seq = ++bentoDataSeqRef.current;
+    const historyPromise = api.history.query('', 6, activeWorkspaceId);
+    const closedPromise =
+      typeof api.tabs.getClosed === 'function' ? api.tabs.getClosed() : Promise.resolve([]);
+
+    void Promise.allSettled([historyPromise, closedPromise]).then(([historyRes, closedRes]) => {
+      if (!active || bentoDataSeqRef.current !== seq) return;
+      if (historyRes.status === 'fulfilled' && Array.isArray(historyRes.value)) {
+        setRecentHistory(historyRes.value.length > 0 ? historyRes.value : EMPTY_HISTORY);
+      } else if (historyRes.status === 'rejected') {
+        logIgnoredError('NewTabPage.loadRecentHistory', historyRes.reason);
+        setRecentHistory(EMPTY_HISTORY);
+      }
+      if (closedRes.status === 'fulfilled' && Array.isArray(closedRes.value)) {
+        setClosedTabsCount(closedRes.value.length);
+      } else if (closedRes.status === 'rejected') {
+        logIgnoredError('NewTabPage.loadClosedTabs', closedRes.reason);
+        setClosedTabsCount(0);
+      }
+    });
+    return () => {
+      active = false;
+      bentoDataSeqRef.current += 1;
+    };
+  }, [api, activeWorkspaceId, isPrivateMode]);
 
   const openUrl = useCallback(
     (url: string) => {
@@ -221,35 +365,48 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         onError: () => showToastRef.current(tRef.current('common.actionFailed'), 'error'),
       });
     },
-    [resolvedTabId]
+    [apiRef, resolvedTabId, showToastRef, tRef]
   );
 
-  const {
-    query,
-    setQuery,
-    searchFocused,
-    setSearchFocused,
-    ntpSuggestions,
-    safeSelectedIndex,
-    setSelectedIndex,
-    hasManualSelectionRef,
-    workspaceMap,
-    executeNtpSuggestion,
-    handleSearch,
-  } = useNtpSearch({
-    api,
-    bookmarks,
-    tabs,
-    resolvedTabId,
-    activeWorkspaceId,
-    activeWorkspace,
-    workspaces,
-    activeEngine,
-    allSearchEngines,
-    openUrl,
-    showToast,
-    t,
-  });
+  const handleOpenCommandPalette = useCallback(
+    () => setCommandPaletteOpen(true),
+    [setCommandPaletteOpen]
+  );
+
+  const handleToggleBentoEditing = useCallback((next?: boolean) => {
+    setBentoEditing((v) => (typeof next === 'boolean' ? next : !v));
+  }, []);
+
+  const handleOpenTunnel = useCallback(() => setActivePopover('tunnel'), [setActivePopover]);
+
+  const handleOpenAi = useCallback(
+    (prompt?: string) => {
+      handoffAiPrompt({
+        prompt: prompt ?? '',
+        isPrivate: isPrivateMode,
+        tabId: resolvedTabId ?? null,
+        setSidebarPanel,
+      });
+    },
+    [isPrivateMode, resolvedTabId, setSidebarPanel]
+  );
+
+  const handleReopenClosed = useCallback(() => {
+    const seq = bentoDataSeqRef.current;
+    void apiRef.current.tabs
+      .reopenClosed()
+      .then(() => {
+        if (typeof apiRef.current.tabs.getClosed === 'function') {
+          return apiRef.current.tabs.getClosed().then((closed) => {
+            if (bentoDataSeqRef.current === seq && Array.isArray(closed)) {
+              setClosedTabsCount(closed.length);
+            }
+          });
+        }
+        return undefined;
+      })
+      .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+  }, [apiRef, showToastRef, tRef]);
 
   useEffect(() => {
     if (!widgets.showClock) return;
@@ -407,39 +564,33 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             timeStr={timeStr}
             greeting={greeting}
             bentoEditing={bentoEditing}
-            onToggleBentoEditing={() => setBentoEditing((v) => !v)}
+            onToggleBentoEditing={handleToggleBentoEditing}
             t={t}
           />
 
-          <NtpSearchBar
+          <NtpSearchContainer
+            api={api}
+            bookmarks={bookmarks}
+            resolvedTabId={resolvedTabId}
+            activeWorkspaceId={activeWorkspaceId}
+            activeWorkspace={activeWorkspace}
+            workspaces={workspaces}
             isPrivateMode={isPrivateMode}
-            query={query}
-            searchFocused={searchFocused}
             activeEngine={activeEngine}
             allSearchEngines={allSearchEngines}
             engineMenuOpen={engineMenuOpen}
-            ntpSuggestions={ntpSuggestions}
-            safeSelectedIndex={safeSelectedIndex}
-            activeWorkspaceId={activeWorkspaceId}
-            workspaceMap={workspaceMap}
             searchPlaceholder={t('newtab.searchPlaceholder', { engine: activeEngine.name })}
             commandPaletteShortcut={commandPaletteShortcut}
-            onQueryChange={setQuery}
-            onSearchFocusedChange={setSearchFocused}
             onEngineMenuOpenChange={setEngineMenuOpen}
             onSelectEngine={setSelectedEngineId}
-            onSelectedIndexChange={setSelectedIndex}
-            onManualSelection={() => {
-              hasManualSelectionRef.current = true;
-            }}
-            onSubmit={(e) => void handleSearch(e)}
-            onExecuteSuggestion={(item) => void executeNtpSuggestion(item)}
-            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            onOpenCommandPalette={handleOpenCommandPalette}
+            openUrl={openUrl}
+            showToast={showToast}
             t={t}
           />
 
           {isPrivateMode ? (
-            <NtpPrivateSummary onOpenTunnel={() => setActivePopover('tunnel')} t={t} />
+            <NtpPrivateSummary onOpenTunnel={handleOpenTunnel} t={t} />
           ) : (
             <div className="space-y-6">
               {widgets.showSpeedDial && (
@@ -452,22 +603,15 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
               <NtpBentoGrid
                 isPrivateMode={isPrivateMode}
-                recentHistory={[]}
-                closedTabsCount={0}
+                recentHistory={recentHistory}
+                closedTabsCount={closedTabsCount}
                 editing={bentoEditing}
-                onToggleEditing={() => setBentoEditing((v) => !v)}
+                onToggleEditing={handleToggleBentoEditing}
                 hideToolbar
                 onOpenUrl={openUrl}
-                onReopenClosed={() =>
-                  void api.tabs
-                    .reopenClosed()
-                    .catch(() => showToast(t('common.actionFailed'), 'error'))
-                }
-                onOpenTunnel={() => setActivePopover('tunnel')}
-                onOpenAi={(prompt) => {
-                  if (prompt) setPrivatePendingAiPrompt(prompt, resolvedTabId ?? null);
-                  setSidebarPanel('ai');
-                }}
+                onReopenClosed={handleReopenClosed}
+                onOpenTunnel={handleOpenTunnel}
+                onOpenAi={handleOpenAi}
               />
 
               {widgets.showNotes && activeNote && (
@@ -519,7 +663,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                   aria-label={t('common.dismiss')}
                   title={t('common.dismiss')}
                   onClick={dismissImportCta}
-                  className="p-0.5 rounded-ae-xs hover:bg-chrome-hover hover:text-chrome"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-chrome-hover hover:text-chrome"
                 >
                   <X className="w-3 h-3" />
                 </button>
