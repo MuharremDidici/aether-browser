@@ -1,19 +1,15 @@
 import { useEffect, useRef } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { Tab } from '@shared/types';
-import { logIgnoredError } from '../../../utils/logIgnoredError';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 import {
-  clearPrivatePendingAiPrompt,
-  consumePrivatePendingAiPrompt,
-} from '../../../utils/pendingAiPrompt';
-import {
-  AI_MAX_CONTEXT_TABS,
-  AI_PENDING_CONTEXT_TABS_KEY,
-  AI_PENDING_PROMPT_KEY,
+  AI_PREFILL_PROMPT_EVENT,
   AI_SUBMIT_PROMPT_EVENT,
-  sanitizeContextTabIds,
+  clearPendingAiPrompt,
+  consumePendingAiPrompt,
   type AiSubmitPromptDetail,
-} from './aiChatUtils';
+} from '../../../utils/aiPromptHandoff';
+import { AI_MAX_CONTEXT_TABS, sanitizeContextTabIds } from './aiChatUtils';
 
 interface UseAiPanelHandoffOptions {
   api: AetherAPI;
@@ -50,82 +46,80 @@ export function useAiPanelHandoff({
   openRewrite,
   t,
 }: UseAiPanelHandoffOptions): void {
-  const tRef = useRef(t);
-  tRef.current = t;
-  const openRewriteRef = useRef(openRewrite);
-  openRewriteRef.current = openRewrite;
-  const setInputRef = useRef(setInput);
-  setInputRef.current = setInput;
-  const setSelectedContextTabIdsRef = useRef(setSelectedContextTabIds);
-  setSelectedContextTabIdsRef.current = setSelectedContextTabIds;
+  const tRef = useLatestRef(t);
+  const openRewriteRef = useLatestRef(openRewrite);
+  const setInputRef = useLatestRef(setInput);
+  const setSelectedContextTabIdsRef = useLatestRef(setSelectedContextTabIds);
+  const focusRafIdsRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
-    const consumePendingPrompt = (incoming?: string, incomingTabIds?: readonly string[]) => {
-      let text = incoming?.trim() ?? '';
-      let pendingTabIds: string[] = [];
-      if (isPrivateModeRef.current) {
-        const stored = consumePrivatePendingAiPrompt(activeTabIdRef.current);
-        if (!text) text = stored;
-      } else {
-        try {
-          if (!text) text = sessionStorage.getItem(AI_PENDING_PROMPT_KEY)?.trim() ?? '';
-          sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
-          const rawTabs = sessionStorage.getItem(AI_PENDING_CONTEXT_TABS_KEY);
-          if (rawTabs) {
-            const parsed: unknown = JSON.parse(rawTabs);
-            if (Array.isArray(parsed)) {
-              pendingTabIds = parsed.filter((id): id is string => typeof id === 'string');
-            }
-          }
-          sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
-        } catch (err) {
-          logIgnoredError('useAiPanelHandoff.consumeSessionStorage', err);
-        }
-        if (text) clearPrivatePendingAiPrompt();
-      }
-      if (!isPrivateModeRef.current) {
+    const rafIds = focusRafIdsRef.current;
+    const scheduleTextareaFocus = () => {
+      const id = window.requestAnimationFrame(() => {
+        rafIds.delete(id);
+        textareaRef.current?.focus();
+      });
+      rafIds.add(id);
+    };
+
+    const consumePrompt = (incoming?: string, incomingTabIds?: readonly string[]) => {
+      const pending = consumePendingAiPrompt(
+        Boolean(isPrivateModeRef.current),
+        activeTabIdRef.current
+      );
+      const text = incoming?.trim() || pending.prompt;
+      const pendingTabIds =
+        incomingTabIds && incomingTabIds.length > 0 ? incomingTabIds : pending.contextTabIds;
+
+      if (!isPrivateModeRef.current && pendingTabIds.length > 0) {
         const merged = sanitizeContextTabIds(
-          incomingTabIds && incomingTabIds.length > 0 ? incomingTabIds : pendingTabIds,
+          pendingTabIds,
           eligibleContextTabsRef.current ?? [],
           AI_MAX_CONTEXT_TABS
         );
         if (merged.length > 0) setSelectedContextTabIdsRef.current(merged);
       }
-      if (text) {
-        setInputRef.current(text);
-        window.requestAnimationFrame(() => textareaRef.current?.focus());
-      }
-    };
-    consumePendingPrompt();
 
-    const clearPendingHandoff = () => {
-      clearPrivatePendingAiPrompt();
-      if (!isPrivateModeRef.current) {
-        try {
-          sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
-          sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
-        } catch (err) {
-          logIgnoredError('useAiPanelHandoff.clearSessionStorage', err);
-        }
+      if (!text) return;
+
+      if (pending.submit && !incoming && !loadingRef.current && !configIncompleteRef.current) {
+        const validTabIds = !isPrivateModeRef.current
+          ? sanitizeContextTabIds(
+              pendingTabIds,
+              eligibleContextTabsRef.current ?? [],
+              AI_MAX_CONTEXT_TABS
+            )
+          : [];
+        setInputRef.current('');
+        void handleSendRef.current?.(undefined, text, {
+          includeContext: isPrivateModeRef.current ? false : validTabIds.length > 0,
+          ...(validTabIds.length > 0 ? { contextTabIds: validTabIds } : {}),
+        });
+        return;
       }
+
+      setInputRef.current(text);
+      scheduleTextareaFocus();
     };
+
+    consumePrompt();
 
     const onPrefill = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
-      consumePendingPrompt(typeof detail === 'string' ? detail : undefined);
+      consumePrompt(typeof detail === 'string' ? detail : undefined);
     };
 
     const onSubmitPrompt = (e: Event) => {
       const detail = (e as CustomEvent<AiSubmitPromptDetail>).detail;
       if (!detail || typeof detail !== 'object') return;
       if (detail.mode === 'rewrite' && detail.rewriteText?.trim()) {
-        clearPendingHandoff();
+        clearPendingAiPrompt(Boolean(isPrivateModeRef.current));
         openRewriteRef.current(detail.rewriteText.trim());
         return;
       }
       const prompt = typeof detail.prompt === 'string' ? detail.prompt.trim() : '';
       if (!prompt) return;
-      clearPendingHandoff();
+      clearPendingAiPrompt(Boolean(isPrivateModeRef.current));
       const validTabIds =
         !isPrivateModeRef.current && Array.isArray(detail.contextTabIds)
           ? sanitizeContextTabIds(
@@ -147,7 +141,7 @@ export function useAiPanelHandoff({
         });
       } else {
         setInputRef.current(prompt);
-        window.requestAnimationFrame(() => textareaRef.current?.focus());
+        scheduleTextareaFocus();
       }
     };
 
@@ -179,17 +173,22 @@ export function useAiPanelHandoff({
         });
       } else {
         setInputRef.current(askPrompt);
-        window.requestAnimationFrame(() => textareaRef.current?.focus());
+        scheduleTextareaFocus();
       }
     });
 
-    window.addEventListener('aether:ai-prefill', onPrefill);
+    window.addEventListener(AI_PREFILL_PROMPT_EVENT, onPrefill);
     window.addEventListener(AI_SUBMIT_PROMPT_EVENT, onSubmitPrompt);
     return () => {
-      window.removeEventListener('aether:ai-prefill', onPrefill);
+      window.removeEventListener(AI_PREFILL_PROMPT_EVENT, onPrefill);
       window.removeEventListener(AI_SUBMIT_PROMPT_EVENT, onSubmitPrompt);
       unsubInline?.();
-      clearPrivatePendingAiPrompt();
+      for (const id of rafIds) {
+        window.cancelAnimationFrame(id);
+      }
+      rafIds.clear();
+      // Intentionally do NOT clear unconsumed private prompts here so StrictMode
+      // remounts and `api` reference changes never drop pending prompts.
     };
   }, [
     api,
@@ -200,5 +199,9 @@ export function useAiPanelHandoff({
     configIncompleteRef,
     textareaRef,
     handleSendRef,
+    tRef,
+    openRewriteRef,
+    setInputRef,
+    setSelectedContextTabIdsRef,
   ]);
 }

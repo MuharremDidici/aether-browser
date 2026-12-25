@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, MicOff } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
-import { logIgnoredError } from '../../../utils/logIgnoredError';
+import { useLatestRef } from '../../../hooks/useLatestRef';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 
 interface AiVoiceIndicatorProps {
   api: AetherAPI;
@@ -16,32 +17,34 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
     const [capturing, setCapturing] = useState(false);
     const [busy, setBusy] = useState(false);
     const [modelId, setModelId] = useState('ggml-base.en.bin');
-    const onTranscriptRef = useRef(onTranscript);
-    onTranscriptRef.current = onTranscript;
+    const onTranscriptRef = useLatestRef(onTranscript);
+    const mountedRef = useRef(true);
 
     useEffect(() => {
+      mountedRef.current = true;
       let active = true;
       if (typeof api.voice?.status === 'function') {
-        void api.voice
-          .status()
-          .then((res) => {
+        fireAndForgetIpc(
+          api.voice.status().then((res) => {
             if (!active || !res?.ok || !res.state) return;
             setCapturing(Boolean(res.state.capturing));
             if (res.state.modelId) setModelId(res.state.modelId);
-          })
-          .catch((err) => logIgnoredError('AiVoiceIndicator.status', err));
+          }),
+          { label: 'AiVoiceIndicator.status' }
+        );
       }
       const unsub = api.on?.voiceTranscript?.((payload) => {
-        if (!payload || typeof payload.text !== 'string') return;
+        if (!active || !payload || typeof payload.text !== 'string') return;
         const snippet = payload.text.trim();
         if (snippet) onTranscriptRef.current(snippet);
         if (payload.final) setCapturing(false);
       });
       return () => {
         active = false;
+        mountedRef.current = false;
         unsub?.();
       };
-    }, [api]);
+    }, [api, onTranscriptRef]);
 
     const handleToggle = async () => {
       if (busy || disabled) return;
@@ -55,6 +58,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
         const res = capturing
           ? await api.voice!.stop()
           : await api.voice!.start({ modelId });
+        if (!mountedRef.current) return;
         if (res?.state) setCapturing(Boolean(res.state.capturing));
         if (!res?.ok) {
           showToast(
@@ -70,6 +74,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
           setCapturing(true);
         }
       } catch (err) {
+        if (!mountedRef.current) return;
         showToast(
           err instanceof Error
             ? err.message
@@ -78,7 +83,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
         );
         setCapturing(false);
       } finally {
-        setBusy(false);
+        if (mountedRef.current) setBusy(false);
       }
     };
 
@@ -102,7 +107,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
         }`}
       >
         {busy ? (
-          <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+          <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
         ) : capturing ? (
           <MicOff aria-hidden="true" className="w-3.5 h-3.5" />
         ) : (

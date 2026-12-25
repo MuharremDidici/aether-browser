@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   CornerUpLeft,
   ExternalLink,
-  Globe,
   Headphones,
   Pause,
   PictureInPicture2,
@@ -11,37 +10,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { MediaSessionInfo } from '@shared/types';
-import { useApi, usePopoverState, useTabsList, useToast } from '../../store/useBrowserStore';
+import { useApi, usePopoverState, useToast, useWorkspaceSummary } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
-import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
+import { getHostname } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { EmptyState } from '../ui/EmptyState';
+import { MediaFavicon, useMediaControlAction } from './media/SharedMediaControls';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
-
-const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [favicon]);
-
-  if (isSafeChromeImageSrc(favicon) && !failed) {
-    return (
-      <img
-        src={favicon}
-        alt=""
-        onError={() => setFailed(true)}
-        className="w-4 h-4 rounded-ae-sm shrink-0 object-contain"
-      />
-    );
-  }
-  return <Globe className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />;
-};
 
 export interface MediaHubPopoverProps {
   onSelectTab?: (tabId: string) => void;
@@ -51,7 +31,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
   const api = useApi();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = usePopoverState();
-  const { activeWorkspaceId } = useTabsList();
+  const { activeWorkspaceId } = useWorkspaceSummary();
   const { t } = useI18n();
 
   const isOpen = activePopover === 'media';
@@ -62,31 +42,9 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
   ]);
 
   const { sessions, loadSessions } = useMediaSessions(isOpen);
+  const handleControl = useMediaControlAction(api, loadSessions, showToast, t);
 
   if (!isOpen) return null;
-
-  const handleControl = async (
-    tabId: string,
-    action: 'play' | 'pause' | 'toggle' | 'mute' | 'unmute' | 'pip',
-    wasPip?: boolean
-  ) => {
-    try {
-      const res = (await api.media.control(tabId, action)) as { ok: boolean; error?: string };
-      if (res && res.ok === false) {
-        showToast(res.error || t('common.actionFailed'), 'error');
-        return;
-      }
-      if (action === 'pip') {
-        showToast(wasPip ? t('media.pipExit') : t('media.pipEnter'), 'info');
-      }
-      await loadSessions();
-    } catch (err) {
-      showToast(
-        err instanceof Error && err.message ? err.message : t('common.actionFailed'),
-        'error'
-      );
-    }
-  };
 
   const handleJump = async (session: MediaSessionInfo) => {
     try {
@@ -226,7 +184,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
               >
                 <div className="flex items-center gap-2.5">
                   <span className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
-                    <MediaFavicon favicon={s.favicon} />
+                    <MediaFavicon favicon={s.favicon} fallbackClassName="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
                     {!s.isPaused && !s.isMuted && (
                       <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
                     )}

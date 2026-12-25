@@ -1,20 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
-  BookOpen,
   ChevronRight,
   Columns2,
-  Cpu,
-  Globe,
-  GlobeLock,
   KeyRound,
-  Maximize2,
-  Moon,
   Pause,
   PictureInPicture2,
   Play,
-  Shield,
   SlidersHorizontal,
-  Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -35,11 +27,15 @@ import {
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
-import { tl, useI18n } from '../../i18n';
+import { useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
-import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
+import { getHostname, isInternalUrl } from '../../utils/format';
+import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { resolveScheduledTheme, resolveThemePolarity } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { ControlCenterFooter } from './controlCenter/ControlCenterFooter';
+import { ControlCenterQuickTiles } from './controlCenter/ControlCenterQuickTiles';
+import { MediaFavicon, useMediaControlAction } from './media/SharedMediaControls';
 import {
   ariaLabelButtonSelector,
   getControlCenterAnchorSource,
@@ -68,8 +64,6 @@ export const ControlCenterPopover: React.FC = () => {
   const { autofillState, passwordPrompt } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
-
-  const [mediaFaviconFailed, setMediaFaviconFailed] = useState(false);
 
   const isOpen = activePopover === 'control-center';
   const anchorSource = isOpen ? getControlCenterAnchorSource() : null;
@@ -120,15 +114,12 @@ export const ControlCenterPopover: React.FC = () => {
   }, [isOpen]);
 
   const { sessions, loadSessions } = useMediaSessions(isOpen);
+  const handleMediaControl = useMediaControlAction(api, loadSessions, showToast, t);
 
   const primaryMedia = useMemo(() => {
     if (sessions.length === 0) return null;
     return sessions.find((s) => s.isAudible && !s.isPaused) ?? sessions[0] ?? null;
   }, [sessions]);
-
-  useEffect(() => {
-    setMediaFaviconFailed(false);
-  }, [primaryMedia?.favicon]);
 
   if (!isOpen) return null;
 
@@ -188,49 +179,34 @@ export const ControlCenterPopover: React.FC = () => {
     }
   };
 
-  const handleMediaControl = async (
-    tabId: string,
-    action: 'play' | 'pause' | 'mute' | 'unmute' | 'pip',
-    wasPip?: boolean
-  ) => {
-    try {
-      const res = (await api.media.control(tabId, action)) as
-        | { ok?: boolean; error?: string }
-        | undefined;
-      if (res && res.ok === false) {
-        showToast(res.error || t('common.actionFailed'), 'error');
-        return;
-      }
-      if (action === 'pip') {
-        showToast(wasPip ? t('media.pipExit') : t('media.pipEnter'), 'info');
-      }
-      await loadSessions();
-    } catch (err) {
-      showToast(
-        err instanceof Error && err.message ? err.message : t('common.actionFailed'),
-        'error'
-      );
-    }
-  };
-
   const handleSwitchLayout = (style: ChromeStyleMode) => {
-    void api.settings
-      .update({
+    fireAndForgetIpc(
+      api.settings.update({
         tabLayout: style === 'spatial' ? 'vertical' : 'horizontal',
         chromeStyle: style,
-      })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
+      }),
+      {
+        label: 'ControlCenterPopover.switchLayout',
+        notify: showToast,
+        errorMessage: t('common.actionFailed'),
+      }
+    );
   };
 
   const handleSwitchTheme = (target: 'dark' | 'light' | 'system') => {
     if (target === 'system') {
       if (settings.theme === 'system' && !settings.themeScheduleEnabled) return;
-      void api.settings
-        .update({
+      fireAndForgetIpc(
+        api.settings.update({
           theme: 'system',
           ...(settings.themeScheduleEnabled ? { themeScheduleEnabled: false } : {}),
-        })
-        .catch(() => showToast(t('common.actionFailed'), 'error'));
+        }),
+        {
+          label: 'ControlCenterPopover.switchThemeSystem',
+          notify: showToast,
+          errorMessage: t('common.actionFailed'),
+        }
+      );
       return;
     }
     const targetPolarity = target;
@@ -278,12 +254,17 @@ export const ControlCenterPopover: React.FC = () => {
       // fallback to 'dark' | 'light'
     }
 
-    void api.settings
-      .update({
+    fireAndForgetIpc(
+      api.settings.update({
         theme: nextTheme,
         ...(settings.themeScheduleEnabled ? { themeScheduleEnabled: false } : {}),
-      })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
+      }),
+      {
+        label: 'ControlCenterPopover.switchTheme',
+        notify: showToast,
+        errorMessage: t('common.actionFailed'),
+      }
+    );
   };
 
   const vaultCount = autofillState?.entries.length ?? 0;
@@ -306,330 +287,50 @@ export const ControlCenterPopover: React.FC = () => {
       subtitle={t('controlCenter.subtitle')}
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
           <SlidersHorizontal className="w-3.5 h-3.5" />
         </div>
       }
       footer={
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-micro font-semibold tracking-tight text-chrome-muted shrink-0">
-              {t('controlCenter.layoutLabel')}
-            </span>
-            <div className="inline-flex items-center p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)]">
-              <button
-                type="button"
-                aria-pressed={activeChromeStyle === 'island'}
-                onClick={() => handleSwitchLayout('island')}
-                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                  activeChromeStyle === 'island'
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                    : 'text-chrome-secondary hover:text-chrome'
-                }`}
-              >
-                {tl(t, 'controlCenter.layoutIsland', 'Island')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={activeChromeStyle === 'spatial'}
-                onClick={() => handleSwitchLayout('spatial')}
-                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                  activeChromeStyle === 'spatial'
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                    : 'text-chrome-secondary hover:text-chrome'
-                }`}
-              >
-                {tl(t, 'controlCenter.layoutSpatial', 'Spatial')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={activeChromeStyle === 'classic'}
-                onClick={() => handleSwitchLayout('classic')}
-                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                  activeChromeStyle === 'classic'
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                    : 'text-chrome-secondary hover:text-chrome'
-                }`}
-              >
-                {tl(t, 'controlCenter.layoutClassic', 'Classic')}
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-micro font-semibold tracking-tight text-chrome-muted shrink-0">
-              {t('controlCenter.themeLabel')}
-            </span>
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              <div className="inline-flex items-center p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface-high)] shrink-0">
-                <button
-                  type="button"
-                  aria-pressed={isDarkPolarity}
-                  onClick={() => handleSwitchTheme('dark')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-                    isDarkPolarity
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                      : 'text-chrome-secondary hover:text-chrome'
-                  }`}
-                >
-                  <Moon className="w-3 h-3" />
-                  <span>{t('controlCenter.themeDark')}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={isLightPolarity}
-                  onClick={() => handleSwitchTheme('light')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-                    isLightPolarity
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                      : 'text-chrome-secondary hover:text-chrome'
-                  }`}
-                >
-                  <Sun className="w-3 h-3" />
-                  <span>{t('controlCenter.themeLight')}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={isSystemTheme}
-                  onClick={() => handleSwitchTheme('system')}
-                  className={`px-2 py-1 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-                    isSystemTheme
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                      : 'text-chrome-secondary hover:text-chrome'
-                  }`}
-                >
-                  {t('settings.themeSystem')}
-                </button>
-              </div>
-              <button
-                type="button"
-                aria-pressed={zenMode}
-                onClick={() => {
-                  setActivePopover('none');
-                  setZenMode(!zenMode);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-                  zenMode
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                    : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-ae-rest'
-                }`}
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>{t('controlCenter.quickZen')}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ControlCenterFooter
+          activeChromeStyle={activeChromeStyle}
+          isDarkPolarity={isDarkPolarity}
+          isLightPolarity={isLightPolarity}
+          isSystemTheme={isSystemTheme}
+          zenMode={zenMode}
+          onSwitchLayout={handleSwitchLayout}
+          onSwitchTheme={handleSwitchTheme}
+          onToggleZen={() => {
+            setActivePopover('none');
+            setZenMode(!zenMode);
+          }}
+          t={t}
+        />
       }
     >
       <div className="p-3.5 space-y-2.5">
-        {/* 2x2 Quick Toggle Tiles */}
-        <div className="grid grid-cols-2 gap-2">
-          <div
-            className={`relative rounded-ae-lg shadow-ae-rest transition-colors ${
-              shieldEnabled
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
-            }`}
-          >
-            <button
-              type="button"
-              aria-pressed={shieldEnabled}
-              onClick={() => void handleToggleShield()}
-              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
-            >
-              <Shield
-                className={`w-4 h-4 mb-1.5 ${
-                  shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-muted'
-                }`}
-              />
-              <div
-                className={`text-caption font-semibold tracking-tight truncate ${
-                  shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome'
-                }`}
-              >
-                {t('shield.title')}
-              </div>
-              <div
-                className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
-                  shieldEnabled
-                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_85%,transparent)]'
-                    : 'text-chrome-muted'
-                }`}
-              >
-                {shieldEnabled
-                  ? t('controlCenter.blockedShort', { count: blockedCount })
-                  : t('common.disabled')}
-              </div>
-            </button>
-            <button
-              type="button"
-              aria-label={`${t('shield.title')} - ${t('controlCenter.openDetails')}`}
-              onClick={() => setActivePopover('shield')}
-              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
-                shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]' : ''
-              }`}
-            >
-              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
-            </button>
-          </div>
+        <ControlCenterQuickTiles
+          shieldEnabled={shieldEnabled}
+          blockedCount={blockedCount}
+          tunnelStatus={tunnelStatus}
+          tunnelModeLabel={tunnelModeLabel}
+          ecoMode={settings.eco.mode}
+          ecoModeLabel={ecoModeLabel}
+          totalMemoryMB={metrics?.totalMemoryMB}
+          isInternal={isInternal}
+          readerActive={readerActive}
+          onToggleShield={() => void handleToggleShield()}
+          onToggleTunnel={() => void quickToggleTunnel()}
+          onCycleEco={() => void handleCycleEco()}
+          onToggleReader={() => {
+            if (isInternal) return;
+            setActivePopover('none');
+            void toggleReaderMode();
+          }}
+          onOpenPopover={(p) => setActivePopover(p)}
+          t={t}
+        />
 
-          <div
-            className={`relative rounded-ae-lg shadow-ae-rest transition-colors ${
-              tunnelStatus.mode !== 'off'
-                ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
-            }`}
-          >
-            <button
-              type="button"
-              aria-pressed={tunnelStatus.mode !== 'off'}
-              onClick={() => void quickToggleTunnel()}
-              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
-            >
-              <GlobeLock
-                className={`w-4 h-4 mb-1.5 ${
-                  tunnelStatus.mode !== 'off'
-                    ? 'text-[var(--aether-tonal-on-indigo)]'
-                    : 'text-chrome-muted'
-                }`}
-              />
-              <div
-                className={`text-caption font-semibold tracking-tight truncate ${
-                  tunnelStatus.mode !== 'off'
-                    ? 'text-[var(--aether-tonal-on-indigo)]'
-                    : 'text-chrome'
-                }`}
-              >
-                {t('tunnel.title')}
-              </div>
-              <div
-                className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
-                  tunnelStatus.mode !== 'off'
-                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
-                    : 'text-chrome-muted'
-                }`}
-              >
-                {tunnelModeLabel}
-              </div>
-            </button>
-            <button
-              type="button"
-              aria-label={`${t('tunnel.title')} - ${t('controlCenter.openDetails')}`}
-              onClick={() => setActivePopover('tunnel')}
-              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
-                tunnelStatus.mode !== 'off' ? 'text-[var(--aether-tonal-on-indigo)]' : ''
-              }`}
-            >
-              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
-            </button>
-          </div>
-
-          <div
-            className={`relative rounded-ae-lg shadow-ae-rest transition-colors ${
-              settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => void handleCycleEco()}
-              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
-            >
-              <Cpu
-                className={`w-4 h-4 mb-1.5 ${
-                  settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                    ? 'text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'text-[var(--aether-tonal-teal)]'
-                }`}
-              />
-              <div
-                className={`text-caption font-semibold tracking-tight truncate ${
-                  settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                    ? 'text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'text-chrome'
-                }`}
-              >
-                {t('eco.title')}
-              </div>
-              <div
-                className={`text-micro truncate mt-0.5 font-mono tabular-nums ${
-                  settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-teal-soft)_85%,transparent)]'
-                    : 'text-chrome-muted'
-                }`}
-              >
-                {ecoModeLabel}
-                {metrics ? ` · ${Math.round(metrics.totalMemoryMB)} MB` : ''}
-              </div>
-            </button>
-            <button
-              type="button"
-              aria-label={`${t('eco.title')} - ${t('controlCenter.openDetails')}`}
-              onClick={() => setActivePopover('eco')}
-              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
-                settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
-                  ? 'text-[var(--aether-tonal-on-teal-soft)]'
-                  : ''
-              }`}
-            >
-              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
-            </button>
-          </div>
-
-          <div
-            className={`relative rounded-ae-lg shadow-ae-rest transition-colors ${
-              readerActive
-                ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
-            }`}
-          >
-            <button
-              type="button"
-              disabled={isInternal}
-              aria-pressed={readerActive}
-              onClick={() => {
-                if (isInternal) return;
-                setActivePopover('none');
-                void toggleReaderMode();
-              }}
-              className="w-full p-2.5 rounded-ae-lg text-start transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <BookOpen
-                className={`w-4 h-4 mb-1.5 ${
-                  readerActive
-                    ? 'text-[var(--aether-tonal-on-indigo)]'
-                    : 'text-chrome-muted'
-                }`}
-              />
-              <div
-                className={`text-caption font-semibold tracking-tight truncate ${
-                  readerActive
-                    ? 'text-[var(--aether-tonal-on-indigo)]'
-                    : 'text-chrome'
-                }`}
-              >
-                {t('reader.title')}
-              </div>
-              <div
-                className={`text-micro truncate mt-0.5 ${
-                  readerActive
-                    ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
-                    : 'text-chrome-muted'
-                }`}
-              >
-                {isInternal
-                  ? tl(t, 'controlCenter.readerUnavailable', 'Web pages only')
-                  : readerActive
-                    ? t('common.active')
-                    : t('common.disabled')}
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* Dedicated Split View Toggle */}
         <button
           type="button"
           aria-pressed={splitViewShowing}
@@ -638,26 +339,28 @@ export const ControlCenterPopover: React.FC = () => {
             const op = splitViewShowing
               ? api.splitView.disable()
               : api.splitView.enable(activeTab?.id);
-            void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+            fireAndForgetIpc(op, {
+              label: 'ControlCenterPopover.toggleSplitView',
+              notify: showToast,
+              errorMessage: t('common.actionFailed'),
+            });
           }}
           className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors ${
             splitViewShowing
-              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-              : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+              ? 'bg-tonal-indigo text-tonal-on-indigo'
+              : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
           }`}
         >
           <span className="flex items-center gap-2 min-w-0 text-caption font-semibold">
             <Columns2
               className={`w-4 h-4 shrink-0 ${
-                splitViewShowing
-                  ? 'text-[var(--aether-tonal-on-indigo)]'
-                  : 'text-[var(--aether-tonal-teal)]'
+                splitViewShowing ? 'text-tonal-on-indigo' : 'text-tonal-teal'
               }`}
             />
             <span className="truncate">{t('toolbar.splitView')}</span>
           </span>
           <span
-            className={`text-micro font-medium shrink-0 ${
+            className={`text-caption font-medium shrink-0 ${
               splitViewShowing
                 ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
                 : 'text-chrome-muted'
@@ -667,27 +370,17 @@ export const ControlCenterPopover: React.FC = () => {
           </span>
         </button>
 
-        {/* Live Media Strip — shown only when active/paused media exists */}
         {primaryMedia && (
           <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
-                {isSafeChromeImageSrc(primaryMedia.favicon) && !mediaFaviconFailed ? (
-                  <img
-                    src={primaryMedia.favicon}
-                    alt=""
-                    onError={() => setMediaFaviconFailed(true)}
-                    className="w-4 h-4 rounded-ae-sm object-contain"
-                  />
-                ) : (
-                  <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
-                )}
+              <span className="w-8 h-8 rounded-ae-md bg-tonal-surface flex items-center justify-center shrink-0">
+                <MediaFavicon favicon={primaryMedia.favicon} />
               </span>
               <div className="min-w-0">
                 <div className="text-caption font-semibold text-chrome truncate">
                   {primaryMedia.title}
                 </div>
-                <div className="text-micro text-chrome-muted truncate">
+                <div className="text-caption text-chrome-muted truncate">
                   {primaryMedia.isPaused
                     ? t('controlCenter.mediaPaused')
                     : t('controlCenter.mediaPlaying')}{' '}
@@ -706,7 +399,7 @@ export const ControlCenterPopover: React.FC = () => {
                     primaryMedia.isPaused ? 'play' : 'pause'
                   )
                 }
-                className="btn-ghost w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]"
+                className="btn-ghost w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft"
               >
                 {primaryMedia.isPaused ? (
                   <Play className="w-3.5 h-3.5" />
@@ -729,7 +422,7 @@ export const ControlCenterPopover: React.FC = () => {
                 {primaryMedia.isMuted ? (
                   <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
                 ) : (
-                  <Volume2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                  <Volume2 className="w-3.5 h-3.5 text-tonal-teal" />
                 )}
               </button>
               <button
@@ -753,7 +446,7 @@ export const ControlCenterPopover: React.FC = () => {
                   type="button"
                   aria-label={t('media.title')}
                   onClick={() => setActivePopover('media')}
-                  className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums"
+                  className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono tabular-nums"
                 >
                   +{sessions.length - 1}
                 </button>
@@ -762,7 +455,6 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
         )}
 
-        {/* Vault / Autofill Strip */}
         <button
           type="button"
           onClick={() => {
@@ -773,10 +465,10 @@ export const ControlCenterPopover: React.FC = () => {
               void openInternalPage('vault');
             }
           }}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-start transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-start transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-caption font-medium text-chrome">
-            <KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+            <KeyRound className="w-4 h-4 text-tonal-teal shrink-0" />
             <span className="truncate">
               {vaultCount > 0
                 ? t('controlCenter.vaultReady', { count: vaultCount })

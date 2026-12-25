@@ -1,4 +1,4 @@
-import type { TunnelStatus } from '@shared/security-types';
+import type { TunnelConfig, TunnelStatus } from '@shared/security-types';
 
 export type ExtendedTunnelStatus = TunnelStatus & {
   onionSupported?: boolean;
@@ -6,6 +6,11 @@ export type ExtendedTunnelStatus = TunnelStatus & {
   torBridges?: string[];
   torEphemeralPrivate?: boolean;
   quicDirect?: boolean;
+};
+
+export type ExtendedTunnelConfig = TunnelConfig & {
+  torBridges?: string[];
+  torEphemeralPrivate?: boolean;
 };
 
 export type TunnelTranslateFn = (key: string, vars?: Record<string, string | number>) => string;

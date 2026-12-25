@@ -54,6 +54,7 @@ export function useAiRewrite({
   }, []);
 
   const openRewrite = useCallback((text: string, tabId?: string) => {
+    rewriteReqSeqRef.current += 1;
     setRewriteState({
       text,
       ...(tabId ? { tabId } : {}),

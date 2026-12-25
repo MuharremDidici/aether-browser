@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Database, EyeOff } from 'lucide-react';
-import type { AiImageAttachment, AiPosture, PilotRunState } from '@shared/types';
+import type { AiPosture, PilotRunState } from '@shared/types';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import {
   isCapabilityEnabled,
   useActiveTab,
@@ -12,17 +13,11 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { createTl, useI18n } from '../../i18n';
-import { getHostname, isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
+import { getHostname, isInternalUrl } from '../../utils/format';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
-import {
-  AI_CHAT_STORAGE_KEY,
-  AI_MAX_CONTEXT_TABS,
-  LEGACY_AI_CHAT_STORAGE_KEY,
-  sanitizeContextTabIds,
-  type PanelChatMessage,
-} from './ai/aiChatUtils';
+import { AI_MAX_CONTEXT_TABS, sanitizeContextTabIds } from './ai/aiChatUtils';
 import { AiComposer } from './ai/AiComposer';
 import { AiPanelAlerts } from './ai/AiPanelAlerts';
 import { AiPanelDrawers } from './ai/AiPanelDrawers';
@@ -32,11 +27,15 @@ import { AiPanelToolStrip } from './ai/AiPanelToolStrip';
 import { PilotRunTimeline, isPilotRunActive } from './ai/PilotRunTimeline';
 import { useAiControls } from './ai/useAiControls';
 import { useAiPanelHandoff } from './ai/useAiPanelHandoff';
+import { useAiPanelSendHandlers } from './ai/useAiPanelHandlers';
+import { useAiPanelViewCallbacks } from './ai/useAiPanelViewCallbacks';
 import { useAiRewrite } from './ai/useAiRewrite';
 import { useAiStreams } from './ai/useAiStreams';
 import { useAiVisionAttachments } from './ai/AiVisionAttachments';
 
 export { setPrivatePendingAiPrompt };
+
+const MAX_COMPLETED_PILOT_RUN_IDS = 200;
 
 export const AiAssistantPanel: React.FC = () => {
   const { settings } = useSettingsCore();
@@ -63,10 +62,8 @@ const AiAssistantPanelInner: React.FC = () => {
     ? `private:ws:${activeWorkspace.id}`
     : `private:tab:${activeTabId ?? 'default'}`;
   const sessionKey = isPrivateMode ? privateSessionKey : 'normal';
-  const isPrivateModeRef = useRef(isPrivateMode);
-  isPrivateModeRef.current = isPrivateMode;
-  const activeTabIdRef = useRef(activeTabId);
-  activeTabIdRef.current = activeTabId;
+  const isPrivateModeRef = useLatestRef(isPrivateMode);
+  const activeTabIdRef = useLatestRef(activeTabId);
 
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
   const canUsePageContext = isWebPage && !isPrivateMode;
@@ -114,8 +111,7 @@ const AiAssistantPanelInner: React.FC = () => {
         : workspaceTabs.filter((tab) => !tab.isPrivate && !isInternalUrl(tab.url)),
     [isPrivateMode, workspaceTabs]
   );
-  const eligibleContextTabsRef = useRef(eligibleContextTabs);
-  eligibleContextTabsRef.current = eligibleContextTabs;
+  const eligibleContextTabsRef = useLatestRef(eligibleContextTabs);
   const effectiveIncludeMemory = isPrivateMode ? false : includeMemory;
 
   useEffect(() => {
@@ -132,7 +128,13 @@ const AiAssistantPanelInner: React.FC = () => {
 
   const vision = useAiVisionAttachments({ api, activeTabId, sessionKey, showToast, tl });
   const controls = useAiControls({
-    api, settings, activeWorkspace, activePosture, provider, showToast, t,
+    api,
+    settings,
+    activeWorkspace,
+    activePosture,
+    provider,
+    showToast,
+    t,
   });
 
   const {
@@ -167,29 +169,13 @@ const AiAssistantPanelInner: React.FC = () => {
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const copyTimerRef = useRef<number | null>(null);
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  const sessionKeyRef = useRef(sessionKey);
-  sessionKeyRef.current = sessionKey;
-  const loadingRef = useRef(loading);
-  loadingRef.current = loading;
-  const langRef = useRef(lang);
-  langRef.current = lang;
-  const configIncompleteRef = useRef(configIncomplete);
-  configIncompleteRef.current = configIncomplete;
+  const messagesRef = useLatestRef(messages);
+  const sessionKeyRef = useLatestRef(sessionKey);
+  const loadingRef = useLatestRef(loading);
+  const langRef = useLatestRef(lang);
+  const configIncompleteRef = useLatestRef(configIncomplete);
   const completedPilotRunIdsRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  // Rehydrate any active Pilot run on mount
   useEffect(() => {
     const runStatus = api.pilot?.runStatus;
     if (typeof runStatus !== 'function') return;
@@ -227,8 +213,13 @@ const AiAssistantPanelInner: React.FC = () => {
     if (!run || run.status !== 'completed') return;
     const answer = run.finalAnswer?.trim();
     if (!answer) return;
-    if (completedPilotRunIdsRef.current.has(run.runId)) return;
-    completedPilotRunIdsRef.current.add(run.runId);
+    const seen = completedPilotRunIdsRef.current;
+    if (seen.has(run.runId)) return;
+    seen.add(run.runId);
+    if (seen.size > MAX_COMPLETED_PILOT_RUN_IDS) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
     setSessionMessages('normal', (prev) => [
       ...prev,
       {
@@ -240,71 +231,43 @@ const AiAssistantPanelInner: React.FC = () => {
     ]);
   }, [controls.pilotRun, setSessionMessages]);
 
-  const handleSend = useCallback(
-    async (
-      e?: React.FormEvent,
-      overrideText?: string,
-      opts?: {
-        includeContext?: boolean;
-        contextTabIds?: readonly string[];
-        includeMemory?: boolean;
-        attachments?: AiImageAttachment[];
-      }
-    ) => {
-      e?.preventDefault();
-      const pendingAttachments =
-        opts?.attachments ?? (overrideText === undefined ? vision.attachments : []);
-      const rawText = (overrideText ?? input).trim();
-      const text =
-        rawText ||
-        (pendingAttachments.length > 0
-          ? tl('ai.visionDefaultPrompt', 'Analyze the attached image(s).')
-          : '');
-      if (!text || loadingRef.current || configIncompleteRef.current) return;
-      const targetSessionKey = sessionKeyRef.current;
-      const targetPrivate = isPrivateModeRef.current;
-      const launchPilotAgent =
-        pendingAttachments.length === 0 &&
-        activePosture === 'pilot' &&
-        !targetPrivate &&
-        controls.pilotAgentMode;
-      if (launchPilotAgent && controls.startingPilotRun) return;
-      const nextHistory: PanelChatMessage[] = [
-        ...messagesRef.current,
-        {
-          role: 'user' as const,
-          content: text,
-          timestamp: Date.now(),
-          ...(pendingAttachments.length > 0
-            ? { attachmentCount: pendingAttachments.length }
-            : {}),
-        },
-      ];
-      setSessionMessages(targetSessionKey, nextHistory);
-      if (overrideText === undefined) {
-        setInput('');
-        if (pendingAttachments.length > 0) vision.clearAttachments();
-      }
-      setConfirmClear(false);
-      if (launchPilotAgent) {
-        await controls.startPilotRun(text, activeTabIdRef.current);
-        return;
-      }
-      await runChatRequest(nextHistory, targetSessionKey, targetPrivate, {
-        ...opts,
-        ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
-      });
-    },
-    [
-      input, vision.attachments, vision.clearAttachments, tl, activePosture,
-      controls.pilotAgentMode, controls.startingPilotRun, controls.startPilotRun,
-      setSessionMessages, runChatRequest,
-    ]
-  );
+  const handlers = useAiPanelSendHandlers({
+    api,
+    input,
+    activeTab,
+    activeTabId,
+    activePosture,
+    canUsePageContext,
+    loading,
+    configIncomplete,
+    sessionKey,
+    lang,
+    attachments: vision.attachments,
+    clearAttachments: vision.clearAttachments,
+    pilotAgentMode: controls.pilotAgentMode,
+    startingPilotRun: controls.startingPilotRun,
+    startPilotRun: controls.startPilotRun,
+    messagesRef,
+    sessionKeyRef,
+    isPrivateModeRef,
+    activeTabIdRef,
+    eligibleContextTabsRef,
+    loadingRef,
+    langRef,
+    configIncompleteRef,
+    setInput,
+    setConfirmClear,
+    setCopiedIdx,
+    setSelectedContextTabIds,
+    setSessionMessages,
+    runChatRequest,
+    runSummarizeRequest,
+    showToast,
+    t,
+    tl,
+  });
 
-  const handleSendRef = useRef(handleSend);
-  handleSendRef.current = handleSend;
-
+  const handleSendRef = useLatestRef(handlers.handleSend);
   const rewrite = useAiRewrite({
     api,
     langRef,
@@ -373,152 +336,55 @@ const AiAssistantPanelInner: React.FC = () => {
     el.style.height = `${Math.min(120, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
-  const handleSummarize = async () => {
-    if (!activeTabId || !canUsePageContext || loading || configIncomplete) return;
-    const promptMsg: PanelChatMessage = {
-      role: 'user',
-      content: `${t('ai.summarizePage')}: ${activeTab?.title || activeTab?.url}`,
-      timestamp: Date.now(),
-      kind: 'summarize',
-      summarizeTabId: activeTabId,
-      summarizeLang: lang,
-    };
-    setSessionMessages(sessionKey, (prev) => [...prev, promptMsg]);
-    setConfirmClear(false);
-    await runSummarizeRequest(activeTabId, lang, sessionKey);
-  };
+  const cb = useAiPanelViewCallbacks({
+    api,
+    activeTab,
+    canUsePageContext,
+    configIncomplete,
+    isPrivateMode,
+    sessionKey,
+    textareaRef,
+    skillPilotRun,
+    controlsPilotRun: controls.pilotRun,
+    openInternalPage,
+    setSwitcherOpen: controls.setSwitcherOpen,
+    setMemoryOpen: controls.setMemoryOpen,
+    setRagOpen,
+    setSkillsOpen,
+    setConfirmClear,
+    setErrorBanner,
+    setStoppedNotice,
+    setInput,
+    setSkillPilotRun,
+    setSessionMessages,
+    handleStop,
+    handleSend: handlers.handleSend,
+    handleSummarize: handlers.handleSummarize,
+    handleOpenLink: handlers.handleOpenLink,
+    fetchOllamaModels: controls.fetchOllamaModels,
+    handleSelectProvider: controls.handleSelectProvider,
+    handleSelectModel: controls.handleSelectModel,
+    handleTogglePosture: controls.handleTogglePosture,
+    handleTidyTabs: controls.handleTidyTabs,
+    handleDeleteMemory: controls.handleDeleteMemory,
+    cancelPilotRun: controls.cancelPilotRun,
+    dismissPilotRun: controls.dismissPilotRun,
+    runRewrite: rewrite.handleRunRewrite,
+    copyRewrite: rewrite.handleCopyRewrite,
+    captureActiveTab: vision.captureActiveTab,
+    addImageFiles: vision.addFiles,
+    showToast,
+    t,
+    tl,
+  });
 
-  const handleRegenerate = useCallback(
-    async (assistantIdx: number) => {
-      if (loadingRef.current || configIncompleteRef.current) return;
-      const curMessages = messagesRef.current;
-      const targetSessionKey = sessionKeyRef.current;
-      const isTargetPrivate = isPrivateModeRef.current;
-      const assistantMsg = curMessages[assistantIdx];
-      let cutIdx = assistantIdx - 1;
-      while (cutIdx >= 0 && curMessages[cutIdx]?.role !== 'user') cutIdx--;
-      if (cutIdx < 0) return;
-      const userTrigger = curMessages[cutIdx];
-      const baseHistory = curMessages.slice(0, cutIdx + 1);
-      setSessionMessages(targetSessionKey, baseHistory);
-      const summarizeTabId =
-        assistantMsg?.kind === 'summarize'
-          ? (assistantMsg.summarizeTabId ?? activeTabIdRef.current)
-          : userTrigger?.kind === 'summarize'
-            ? (userTrigger.summarizeTabId ?? activeTabIdRef.current)
-            : undefined;
-      const summarizeLang = assistantMsg?.summarizeLang ?? userTrigger?.summarizeLang ?? langRef.current;
-      if ((assistantMsg?.kind === 'summarize' || userTrigger?.kind === 'summarize') && summarizeTabId && !isTargetPrivate) {
-        await runSummarizeRequest(summarizeTabId, summarizeLang, targetSessionKey);
-        return;
-      }
-      await runChatRequest(baseHistory, targetSessionKey, isTargetPrivate);
-    },
-    [setSessionMessages, runSummarizeRequest, runChatRequest]
-  );
-
-  const handleCopyMessage = useCallback(async (idx: number, content: string) => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(content);
-        setCopiedIdx(idx);
-        showToast(t('ai.copied'), 'success');
-        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopiedIdx((cur) => (cur === idx ? null : cur));
-        }, 1500);
-      }
-    } catch { showToast(t('common.actionFailed'), 'error'); }
-  }, [showToast, t]);
-
-  const handleOpenLink = useCallback((url: string) => {
-    if (!isSafeNavigationUrl(url)) return;
-    void api.tabs.create({ url, activate: true }).catch((err) => {
-      logIgnoredError('AiAssistantPanel.openLink', err);
-      showToast(t('common.actionFailed'), 'error');
-    });
-  }, [api, showToast, t]);
-
-  const handleToggleContextTab = useCallback((tabId: string) => {
-    if (isPrivateModeRef.current) return;
-    setSelectedContextTabIds((prev) => {
-      if (prev.includes(tabId)) return prev.filter((id) => id !== tabId);
-      if (prev.length >= AI_MAX_CONTEXT_TABS) return prev;
-      return sanitizeContextTabIds([...prev, tabId], eligibleContextTabsRef.current, AI_MAX_CONTEXT_TABS);
-    });
-  }, []);
-
-  const handleRemoveContextTab = useCallback((tabId: string) => {
-    setSelectedContextTabIds((prev) => prev.filter((id) => id !== tabId));
-  }, []);
-
-  const handleOpenAiSettings = useCallback(() => {
-    controls.setSwitcherOpen(false);
-    void openInternalPage('settings?section=ai');
-  }, [controls.setSwitcherOpen, openInternalPage]);
-
-  const handleToggleSwitcher = useCallback(() => controls.setSwitcherOpen((prev) => !prev), [controls.setSwitcherOpen]);
-  const handleQuoteInPrompt = useCallback((text: string) => {
-    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text));
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
-  }, []);
-  const handleVoiceTranscript = useCallback((text: string) => {
-    setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
-  }, []);
-  const handleCloseMemory = useCallback(() => controls.setMemoryOpen(false), [controls.setMemoryOpen]);
-  const handleSaveMemory = useCallback(
-    (fact: { id?: string; key: string; value: string; tags?: string[] }) =>
-      controls.handleSaveMemory(fact),
-    [controls.handleSaveMemory]
-  );
-  const handleStopClick = useCallback(() => handleStop(), [handleStop]);
-  const handleSubmitForm = useCallback((e?: React.FormEvent) => void handleSend(e), [handleSend]);
   const displayedPilotRun = skillPilotRun ?? controls.pilotRun;
-  const handleCancelPilotRun = useCallback(() => {
-    if (skillPilotRun && (!controls.pilotRun || controls.pilotRun.runId !== skillPilotRun.runId)) {
-      void api.pilot?.runCancel?.(skillPilotRun.runId)?.catch((err) => {
-        logIgnoredError('AiAssistantPanel.cancelSkillPilotRun', err);
-        showToast(t('common.actionFailed'), 'error');
-      });
-      setSkillPilotRun((prev) =>
-        prev && isPilotRunActive(prev.status) ? { ...prev, status: 'cancelled' } : prev
-      );
-      return;
-    }
-    void controls.cancelPilotRun();
-  }, [api, skillPilotRun, controls.pilotRun, controls.cancelPilotRun, showToast, t]);
-  const handleDismissPilotRun = useCallback(() => {
-    setSkillPilotRun(null);
-    controls.dismissPilotRun();
-  }, [controls.dismissPilotRun]);
-  const handleSkillExecuted = useCallback(
-    (res: { kind?: 'expedition' | 'pilotRun'; run?: PilotRunState }) => {
-      if (res.kind === 'expedition') {
-        void openInternalPage('aether://work');
-        showToast(tl('skills.runStartedExpedition', 'Opened Aether Work for skill expedition.'), 'success');
-      } else if (res.kind === 'pilotRun' && res.run) {
-        setSkillPilotRun(res.run);
-        showToast(tl('skills.runStartedPilot', 'Skill run started.'), 'success');
-      }
-    },
-    [openInternalPage, showToast, tl]
-  );
-
   const copyCodeLabel = t('markdown.copyCode');
   const copiedCodeLabel = t('markdown.copied');
   const copyLabel = t('ai.copy');
   const copiedLabel = t('ai.copied');
   const commonCopyLabel = t('common.copy');
   const regenerateLabel = t('ai.regenerate');
-  const starterChips = [
-    ...(canUsePageContext ? [
-      { label: t('ai.summarizePage'), onClick: () => void handleSummarize(), disabled: configIncomplete },
-      { label: t('ai.starterBullets'), onClick: () => void handleSend(undefined, t('ai.starterBulletsPrompt', { page: activeTab?.title || activeTab?.url || '' })), disabled: configIncomplete },
-    ] : []),
-    { label: t('ai.starterExplain'), onClick: () => void handleSend(undefined, canUsePageContext ? t('ai.starterExplainPagePrompt') : t('ai.starterHelpPrompt')), disabled: configIncomplete },
-  ];
 
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
@@ -539,14 +405,14 @@ const AiAssistantPanelInner: React.FC = () => {
           loading={loading}
           hasMessages={messages.length > 0}
           confirmClear={confirmClear}
-          onToggleOpen={handleToggleSwitcher}
-          onRefreshModels={() => void controls.fetchOllamaModels()}
-          onSelectProvider={(p) => void controls.handleSelectProvider(p)}
-          onSelectModel={(m, p) => void controls.handleSelectModel(m, p)}
-          onOpenSettings={handleOpenAiSettings}
-          onVoiceTranscript={handleVoiceTranscript}
-          onSummarize={() => void handleSummarize()}
-          onRequestClear={() => setConfirmClear(true)}
+          onToggleOpen={cb.handleToggleSwitcher}
+          onRefreshModels={cb.handleRefreshModels}
+          onSelectProvider={cb.handleSelectProviderCb}
+          onSelectModel={cb.handleSelectModelCb}
+          onOpenSettings={cb.handleOpenAiSettings}
+          onVoiceTranscript={cb.handleVoiceTranscript}
+          onSummarize={cb.handleSummarizeClick}
+          onRequestClear={cb.handleRequestClear}
           showToast={showToast}
           t={t}
           tl={tl}
@@ -561,43 +427,13 @@ const AiAssistantPanelInner: React.FC = () => {
           ragOpen={ragOpen}
           skillsOpen={skillsOpen}
           memoryOpen={controls.memoryOpen}
-          onTogglePosture={(posture) => void controls.handleTogglePosture(posture)}
-          onTidyTabs={() => void controls.handleTidyTabs()}
-          onCompareWork={() => {
-            const workTabs = eligibleContextTabs.slice(0, AI_MAX_CONTEXT_TABS);
-            const workIds = workTabs.map((tab) => tab.id);
-            if (workIds.length > 0) setSelectedContextTabIds(workIds);
-            const labels = workTabs
-              .map((tab) => tab.title?.trim() || getHostname(tab.url))
-              .filter(Boolean)
-              .join(', ');
-            void handleSend(
-              undefined,
-              labels
-                ? t('ai.workComparisonPrompt', { tabs: labels })
-                : t('palette.aiSynthesizeTabsSubtitle'),
-              {
-                includeContext: workIds.length > 0,
-                ...(workIds.length > 0 ? { contextTabIds: workIds } : {}),
-              }
-            );
-          }}
-          onOpenWorkCanvas={() => void openInternalPage('aether://work')}
-          onToggleRag={() => {
-            setRagOpen((v) => !v);
-            setSkillsOpen(false);
-            controls.setMemoryOpen(false);
-          }}
-          onToggleSkills={() => {
-            setSkillsOpen((v) => !v);
-            setRagOpen(false);
-            controls.setMemoryOpen(false);
-          }}
-          onToggleMemory={() => {
-            controls.setMemoryOpen((v) => !v);
-            setSkillsOpen(false);
-            setRagOpen(false);
-          }}
+          onTogglePosture={cb.handleTogglePostureCb}
+          onTidyTabs={cb.handleTidyTabsCb}
+          onCompareWork={handlers.handleCompareWork}
+          onOpenWorkCanvas={cb.handleOpenWorkCanvas}
+          onToggleRag={cb.handleToggleRag}
+          onToggleSkills={cb.handleToggleSkills}
+          onToggleMemory={cb.handleToggleMemory}
           t={t}
           tl={tl}
         />
@@ -608,25 +444,11 @@ const AiAssistantPanelInner: React.FC = () => {
           needsEndpoint={needsEndpoint}
           errorBanner={errorBanner}
           stoppedNotice={stoppedNotice}
-          onConfirmClear={() => {
-            handleStop(false);
-            setSessionMessages(sessionKey, []);
-            if (!isPrivateMode) {
-              try {
-                if (typeof localStorage !== 'undefined') localStorage.removeItem(AI_CHAT_STORAGE_KEY);
-                if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_AI_CHAT_STORAGE_KEY);
-              } catch (err) {
-                logIgnoredError('AiAssistantPanel.clearStorage', err);
-              }
-            }
-            setErrorBanner(null);
-            setStoppedNotice(false);
-            setConfirmClear(false);
-          }}
-          onCancelClear={() => setConfirmClear(false)}
-          onOpenAiSettings={() => void openInternalPage('settings?section=ai')}
-          onDismissError={() => setErrorBanner(null)}
-          onDismissStopped={() => setStoppedNotice(false)}
+          onConfirmClear={cb.handleConfirmClear}
+          onCancelClear={cb.handleCancelClear}
+          onOpenAiSettings={cb.handleOpenAiSettingsOnly}
+          onDismissError={cb.handleDismissError}
+          onDismissStopped={cb.handleDismissStopped}
           t={t}
         />
 
@@ -648,18 +470,18 @@ const AiAssistantPanelInner: React.FC = () => {
           configIncomplete={configIncomplete}
           copiedLabel={copiedLabel}
           copyLabel={commonCopyLabel}
-          onCloseRag={() => setRagOpen(false)}
-          onCloseSkills={() => setSkillsOpen(false)}
-          onCloseMemory={handleCloseMemory}
-          onQuoteInPrompt={handleQuoteInPrompt}
-          onOpenLink={handleOpenLink}
-          onSkillExecuted={handleSkillExecuted}
+          onCloseRag={cb.handleCloseRag}
+          onCloseSkills={cb.handleCloseSkills}
+          onCloseMemory={cb.handleCloseMemory}
+          onQuoteInPrompt={cb.handleQuoteInPrompt}
+          onOpenLink={cb.handleOpenLinkSafe}
+          onSkillExecuted={cb.handleSkillExecuted}
           onChangeIncludeMemory={setIncludeMemory}
-          onSaveMemory={handleSaveMemory}
-          onDeleteMemory={(id) => void controls.handleDeleteMemory(id)}
+          onSaveMemory={controls.handleSaveMemory}
+          onDeleteMemory={cb.handleDeleteMemoryCb}
           onDismissRewrite={rewrite.resetRewrite}
-          onRunRewrite={(mode) => void rewrite.handleRunRewrite(mode)}
-          onCopyRewrite={() => void rewrite.handleCopyRewrite()}
+          onRunRewrite={cb.handleRunRewriteCb}
+          onCopyRewrite={cb.handleCopyRewriteCb}
           showToast={showToast}
           t={t}
           tl={tl}
@@ -670,7 +492,7 @@ const AiAssistantPanelInner: React.FC = () => {
         messagesContainerRef={messagesContainerRef}
         bottomRef={bottomRef}
         messages={messages}
-        starterChips={starterChips}
+        starterChips={cb.starterChips}
         loading={loading}
         configIncomplete={configIncomplete}
         model={model}
@@ -682,10 +504,10 @@ const AiAssistantPanelInner: React.FC = () => {
         commonCopyLabel={commonCopyLabel}
         regenerateLabel={regenerateLabel}
         onScroll={handleMessagesScroll}
-        onOpenLink={handleOpenLink}
-        onCopy={handleCopyMessage}
-        onRegenerate={handleRegenerate}
-        onStop={handleStopClick}
+        onOpenLink={cb.handleOpenLinkSafe}
+        onCopy={handlers.handleCopyMessage}
+        onRegenerate={handlers.handleRegenerate}
+        onStop={cb.handleStopClick}
         t={t}
       />
 
@@ -693,35 +515,60 @@ const AiAssistantPanelInner: React.FC = () => {
         <div className="px-3 py-2 shrink-0 border-t border-[var(--aether-border)] bg-tonal-surface-low">
           <PilotRunTimeline
             run={displayedPilotRun}
-            onCancel={handleCancelPilotRun}
-            onDismiss={handleDismissPilotRun}
+            onCancel={cb.handleCancelPilotRun}
+            onDismiss={cb.handleDismissPilotRun}
             tl={tl}
           />
         </div>
       )}
 
       <AiComposer
-        textareaRef={textareaRef} input={input} onChangeInput={setInput}
-        onSubmit={handleSubmitForm} onStop={handleStopClick} loading={loading}
-        configIncomplete={configIncomplete} canUsePageContext={canUsePageContext}
-        includeContext={includeContext} onChangeIncludeContext={setIncludeContext}
-        activeHost={activeHost} eligibleContextTabs={eligibleContextTabs}
+        textareaRef={textareaRef}
+        input={input}
+        onChangeInput={setInput}
+        onSubmit={cb.handleSubmitForm}
+        onStop={cb.handleStopClick}
+        loading={loading}
+        configIncomplete={configIncomplete}
+        canUsePageContext={canUsePageContext}
+        includeContext={includeContext}
+        onChangeIncludeContext={setIncludeContext}
+        activeHost={activeHost}
+        eligibleContextTabs={eligibleContextTabs}
         selectedContextTabIds={selectedContextTabIds}
-        onToggleContextTab={handleToggleContextTab} onRemoveContextTab={handleRemoveContextTab}
-        isPrivateMode={isPrivateMode} activePosture={activePosture}
-        pilotAgentMode={controls.pilotAgentMode} onChangePilotAgentMode={controls.setPilotAgentMode}
-        pilotMaxSteps={controls.pilotMaxSteps} onChangePilotMaxSteps={controls.setPilotMaxSteps}
-        attachments={vision.attachments} capturingTab={vision.capturing} canCaptureTab={isWebPage}
-        onCaptureTab={() => void vision.captureActiveTab()}
-        onAddImageFiles={(files) => void vision.addFiles(files)}
+        onToggleContextTab={handlers.handleToggleContextTab}
+        onRemoveContextTab={handlers.handleRemoveContextTab}
+        isPrivateMode={isPrivateMode}
+        activePosture={activePosture}
+        pilotAgentMode={controls.pilotAgentMode}
+        onChangePilotAgentMode={controls.setPilotAgentMode}
+        pilotMaxSteps={controls.pilotMaxSteps}
+        onChangePilotMaxSteps={controls.setPilotMaxSteps}
+        attachments={vision.attachments}
+        capturingTab={vision.capturing}
+        canCaptureTab={isWebPage}
+        onCaptureTab={cb.handleCaptureTabCb}
+        onAddImageFiles={cb.handleAddImageFilesCb}
         onRemoveAttachment={vision.removeAttachment}
-        lang={lang} t={t} tl={tl}
+        t={t}
+        tl={tl}
       />
 
       <div className="px-3 pb-2 pt-0.5 flex items-center justify-between gap-2 text-micro text-chrome-muted bg-tonal-surface-low shrink-0">
-        <span data-testid="ai-persistence-indicator" className={`inline-flex items-center gap-1 min-w-0 truncate ${isPrivateMode ? 'text-status-warning-fg font-medium' : 'text-chrome-muted'}`}>
-          {isPrivateMode ? <EyeOff className="w-3 h-3 shrink-0" /> : <Database className="w-3 h-3 shrink-0 text-tonal-teal" />}
-          <span className="truncate">{isPrivateMode ? tl('ai.privateMemoryOnly', 'Private mode — not saved') : tl('ai.historyPersisted', 'History saved locally')}</span>
+        <span
+          data-testid="ai-persistence-indicator"
+          className={`inline-flex items-center gap-1 min-w-0 truncate ${isPrivateMode ? 'text-status-warning-fg font-medium' : 'text-chrome-muted'}`}
+        >
+          {isPrivateMode ? (
+            <EyeOff className="w-3 h-3 shrink-0" />
+          ) : (
+            <Database className="w-3 h-3 shrink-0 text-tonal-teal" />
+          )}
+          <span className="truncate">
+            {isPrivateMode
+              ? tl('ai.privateMemoryOnly', 'Private mode — not saved')
+              : tl('ai.historyPersisted', 'History saved locally')}
+          </span>
         </span>
         {activePosture === 'assist' && !loading && (
           <span className="text-micro text-chrome-muted shrink-0">{t('pilot.dormantBadge')}</span>

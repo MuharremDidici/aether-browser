@@ -106,7 +106,7 @@ export const AiPanelMessagesArea: React.FC<AiPanelMessagesAreaProps> = ({
     {loading && (
       <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted me-2">
         <span className="flex items-center gap-2 min-w-0">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-teal shrink-0" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-tonal-teal shrink-0" />
           <span className="truncate font-mono text-micro">{model}...</span>
         </span>
         <button

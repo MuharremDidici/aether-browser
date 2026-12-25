@@ -79,7 +79,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
     </div>
     {state.loading && (
       <div className="flex items-center gap-1.5 text-chrome-muted">
-        <Loader2 className="w-3 h-3 animate-spin text-tonal-teal" />
+        <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none text-tonal-teal" />
         <span>{rewritingLabel}</span>
       </div>
     )}

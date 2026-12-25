@@ -13,26 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import type { VaultHelloStatus } from '@shared/security-types';
+import { getClipboardTimeoutSecs } from '../../utils/clipboard';
 import { PasswordStrengthMeter } from '../vault/PasswordStrengthMeter';
 
 export type ExtendedVaultHelloStatus = VaultHelloStatus & {
   hardwareBacked?: boolean;
 };
 
-const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
-
-export function getClipboardTimeoutSecs(): number {
-  try {
-    const raw = window.localStorage.getItem(CLIPBOARD_TIMEOUT_STORAGE_KEY);
-    const parsed = raw ? Number(raw) : NaN;
-    if (Number.isFinite(parsed)) {
-      return Math.min(120, Math.max(15, Math.round(parsed)));
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return 30;
-}
+export { getClipboardTimeoutSecs };
 
 type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
 
@@ -63,7 +51,7 @@ export const HelloUnlockBlock: React.FC<HelloUnlockBlockProps> = ({
         className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
       >
         {helloBusy ? (
-          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" />
         ) : (
           <Fingerprint className="w-4 h-4 shrink-0" />
         )}
@@ -141,7 +129,7 @@ export const RecoveryUnlockBlock: React.FC<RecoveryUnlockBlockProps> = ({
             className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
           >
             {busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
             ) : (
               <Unlock className="w-3.5 h-3.5 shrink-0" />
             )}
@@ -185,7 +173,7 @@ export const SeamlessUnlockCard: React.FC<SeamlessUnlockCardProps> = ({
       className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
     >
       {busy ? (
-        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+        <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" />
       ) : (
         <Unlock className="w-4 h-4 shrink-0" />
       )}
@@ -353,9 +341,9 @@ export const GeneratedPasswordPreview: React.FC<GeneratedPasswordPreviewProps> =
         aria-label={t('vault.regenerate')}
         title={t('vault.regenerate')}
         onClick={onRegenerate}
-        className="btn-ghost w-5 h-5"
+        className="btn-ghost w-6 h-6 min-w-6 min-h-6"
       >
-        <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
+        {generating ? <RefreshCw className="w-3 h-3 animate-spin motion-reduce:animate-none" /> : <RefreshCw className="w-3 h-3" />}
       </button>
     </div>
     <div className="font-mono text-micro text-chrome break-all select-all bg-[var(--aether-tonal-surface)] rounded-ae-md px-2.5 py-1.5">
@@ -411,7 +399,7 @@ export const NeverSaveOriginsSection: React.FC<NeverSaveOriginsSectionProps> = (
                 aria-label={`${t('vault.neverSaveRemove')}: ${origin}`}
                 title={t('vault.neverSaveRemove')}
                 onClick={() => onRemove(origin)}
-                className="p-0.5 rounded-ae-xs text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>

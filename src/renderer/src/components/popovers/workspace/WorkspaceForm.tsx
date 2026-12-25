@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor, ThemeMode, WorkspaceRouteMode } from '@shared/types';
@@ -112,9 +112,18 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
   onSubmit,
   onCancel,
   t,
-}) => (
+}) => {
+  const [invalidHex, setInvalidHex] = useState(false);
+
+  return (
   <form
-    onSubmit={onSubmit}
+    onSubmit={(e) => {
+      if (invalidHex) {
+        e.preventDefault();
+        return;
+      }
+      onSubmit(e);
+    }}
     className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] space-y-2.5"
   >
     <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{heading}</div>
@@ -189,6 +198,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
       onThemeOverrideChange={onThemeOverrideChange}
       accentOverride={accentOverride}
       onAccentOverrideChange={onAccentOverrideChange}
+      onInvalidHexChange={setInvalidHex}
     />
     {mode === 'edit' && routeMode !== undefined && onRouteModeChange && (
       <label className="block space-y-1">
@@ -254,7 +264,8 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
     <div className="flex gap-1.5 pt-0.5">
       <button
         type="submit"
-        className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 ${
+        disabled={invalidHex}
+        className={`inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 disabled:opacity-45 ${
           mode === 'edit' ? 'text-micro' : 'text-caption'
         }`}
       >
@@ -272,4 +283,5 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
       </button>
     </div>
   </form>
-);
+  );
+};

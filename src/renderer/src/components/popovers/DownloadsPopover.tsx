@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { useApi, useDownloads, usePopoverState, useTabsActions, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { clipboardAutoClear } from '../../utils/clipboard';
+import {
+  copyDownloadUrlToClipboard,
+  formatEtaSeconds,
+  isCopyableDownloadUrl,
+} from '../../utils/downloadHelpers';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import {
@@ -34,47 +38,6 @@ import {
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 
-function isCopyableDownloadUrl(rawUrl?: string | null): rawUrl is string {
-  if (!rawUrl || !isSafeNavigationUrl(rawUrl)) return false;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-async function copyDownloadUrlToClipboard(url: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(url);
-      return true;
-    } catch {
-      // Fall back to native clipboard bridge
-    }
-  }
-  return clipboardAutoClear(url, 0);
-}
-
-function formatEtaSeconds(
-  remainingBytes: number,
-  speedBytesPerSec: number,
-  units: { sec: string; min: string; hour: string }
-): string | null {
-  if (remainingBytes <= 0 || speedBytesPerSec <= 0) return null;
-  const secs = Math.ceil(remainingBytes / speedBytesPerSec);
-  if (!Number.isFinite(secs) || secs <= 0) return null;
-  if (secs < 60) return `${secs}${units.sec}`;
-  const mins = Math.floor(secs / 60);
-  const remSecs = secs % 60;
-  if (mins < 60) {
-    return remSecs > 0 ? `${mins}${units.min} ${remSecs}${units.sec}` : `${mins}${units.min}`;
-  }
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hrs}${units.hour} ${remMins}${units.min}` : `${hrs}${units.hour}`;
-}
-
 export const DownloadsPopover: React.FC = () => {
   const api = useApi();
   const { downloads, clearUnreadDownload } = useDownloads();
@@ -88,6 +51,7 @@ export const DownloadsPopover: React.FC = () => {
   const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
   const [copiedUrlId, setCopiedUrlId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   const isOpen = activePopover === 'downloads';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -109,9 +73,12 @@ export const DownloadsPopover: React.FC = () => {
   }, [isOpen, clearUnreadDownload]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -133,17 +100,29 @@ export const DownloadsPopover: React.FC = () => {
   if (!isOpen) return null;
 
   const runAction = (action: () => Promise<unknown>) => {
-    action().catch(() => showToast(t('common.actionFailed'), 'error'));
+    action()
+      .then((res) => {
+        if (res === false && mountedRef.current) {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      })
+      .catch((err) => {
+        logIgnoredError('DownloadsPopover.runAction', err);
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+      });
   };
 
   const handleDelete = async (id: string) => {
     try {
       const ok = await api.downloads.delete(id);
+      if (!mountedRef.current) return;
       if (ok) {
         showToast(t('downloads.deletedToast'), 'info');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -155,9 +134,11 @@ export const DownloadsPopover: React.FC = () => {
       });
       if (!resumed && url && isSafeNavigationUrl(url)) {
         await api.tabs.create({ url, activate: false });
+      } else if (!resumed && mountedRef.current) {
+        showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -173,6 +154,7 @@ export const DownloadsPopover: React.FC = () => {
     if (!isCopyableDownloadUrl(url)) return;
     try {
       const ok = await copyDownloadUrlToClipboard(url.trim());
+      if (!mountedRef.current) return;
       if (!ok) {
         showToast(t('common.actionFailed'), 'error');
         return;
@@ -180,12 +162,12 @@ export const DownloadsPopover: React.FC = () => {
       setCopiedUrlId(id);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
-        setCopiedUrlId(null);
         copyTimerRef.current = null;
+        if (mountedRef.current) setCopiedUrlId(null);
       }, 1600);
       showToast(t('tabs.copiedUrl'), 'success');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 

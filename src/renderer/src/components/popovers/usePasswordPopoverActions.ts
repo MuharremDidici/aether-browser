@@ -5,6 +5,7 @@ import type {
   VaultPasswordPromptPayload,
   VaultProtectionMode,
 } from '@shared/security-types';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import {
@@ -68,7 +69,17 @@ export function usePasswordPopoverActions({
   const masterInputRef = useRef<HTMLInputElement>(null);
   const recoveryInputRef = useRef<HTMLInputElement>(null);
   const totpTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const activeTabIdRef = useLatestRef(activeTabId);
+  const passwordPromptRef = useLatestRef(passwordPrompt);
   const masterStrength = useMemo(() => scorePasswordStrength(masterPass), [masterPass]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (passwordPrompt) {
@@ -250,12 +261,15 @@ export function usePasswordPopoverActions({
   };
 
   const commitActivePrompt = async () => {
-    if (!passwordPrompt) return;
+    const prompt = passwordPromptRef.current;
+    if (!prompt) return;
+    const expectedTabId = activeTabIdRef.current;
     const res = await api.vault.commitPrompt(
-      passwordPrompt.id,
+      prompt.id,
       username.trim(),
-      passwordPrompt.title
+      prompt.title
     );
+    if (!mountedRef.current) return;
     setPasswordPrompt(null);
     setActivePopover('none');
     if (res.action === 'updated') {
@@ -267,43 +281,53 @@ export function usePasswordPopoverActions({
     } else if (!res.ok) {
       showToast(t('common.actionFailed'), 'error');
     }
-    if (activeTabId) {
-      const st = await api.vault.getAutofillState(activeTabId).catch((err) => {
+    const targetTabId = activeTabIdRef.current;
+    if (targetTabId && targetTabId === expectedTabId) {
+      const st = await api.vault.getAutofillState(targetTabId).catch((err) => {
         logIgnoredError('PasswordPopover.getAutofillState', err);
         return null;
       });
-      if (st) setAutofillState(st);
+      if (st && mountedRef.current && activeTabIdRef.current === targetTabId) {
+        setAutofillState(st);
+      }
     }
   };
 
   const handleInstantSave = async () => {
-    if (!passwordPrompt || busy || typeof api.vault.setupMode !== 'function') return;
+    const prompt = passwordPromptRef.current;
+    if (!prompt || busy || typeof api.vault.setupMode !== 'function') return;
     setErrorMsg('');
     setBusy(true);
     try {
       const setupRes = await api.vault.setupMode({ mode: 'device-seamless' });
+      if (!mountedRef.current) return;
       if (!setupRes.ok) {
         setErrorMsg(setupRes.error || t('common.actionFailed'));
         return;
       }
       setLiveProtectionMode('device-seamless');
-      setPasswordPrompt({
-        ...passwordPrompt,
-        vaultUnlocked: true,
-        vaultInitialized: true,
-        protectionMode: 'device-seamless',
-      });
+      if (passwordPromptRef.current?.id === prompt.id) {
+        setPasswordPrompt({
+          ...prompt,
+          vaultUnlocked: true,
+          vaultInitialized: true,
+          protectionMode: 'device-seamless',
+        });
+      }
       await commitActivePrompt();
     } catch (err) {
-      setErrorMsg(err instanceof Error && err.message ? err.message : t('common.actionFailed'));
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error && err.message ? err.message : t('common.actionFailed'));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleCommitPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passwordPrompt || busy) return;
+    const prompt = passwordPromptRef.current;
+    if (!prompt || busy) return;
     if (isSeamlessSaveDefault) {
       await handleInstantSave();
       return;
@@ -311,37 +335,46 @@ export function usePasswordPopoverActions({
     setErrorMsg('');
     setBusy(true);
     try {
-      if (!passwordPrompt.vaultUnlocked) {
-        const ok = await ensureVaultUnlocked(passwordPrompt.vaultInitialized);
-        if (!ok) return;
-        setPasswordPrompt({
-          ...passwordPrompt,
-          vaultUnlocked: true,
-          vaultInitialized: true,
-        });
+      if (!prompt.vaultUnlocked) {
+        const ok = await ensureVaultUnlocked(prompt.vaultInitialized);
+        if (!mountedRef.current || !ok) return;
+        if (passwordPromptRef.current?.id === prompt.id) {
+          setPasswordPrompt({
+            ...prompt,
+            vaultUnlocked: true,
+            vaultInitialized: true,
+          });
+        }
       }
       await commitActivePrompt();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const completeAutofillAfterUnlock = async () => {
-    if (passwordPrompt) {
+    if (!mountedRef.current) return;
+    const prompt = passwordPromptRef.current;
+    if (prompt) {
       setPasswordPrompt({
-        ...passwordPrompt,
+        ...prompt,
         vaultUnlocked: true,
         vaultInitialized: true,
       });
       return;
     }
-    const st = await api.vault.getAutofillState(activeTabId ?? undefined);
+    const targetTabId = activeTabIdRef.current;
+    const st = await api.vault.getAutofillState(targetTabId ?? undefined);
+    if (!mountedRef.current || activeTabIdRef.current !== targetTabId) return;
     setAutofillState(st);
     const firstEntry = st.entries[0];
-    if (st.entries.length === 1 && firstEntry && activeTabId) {
-      const res = await api.vault.fillTab(activeTabId, firstEntry.id);
+    if (st.entries.length === 1 && firstEntry && targetTabId) {
+      const res = await api.vault.fillTab(targetTabId, firstEntry.id);
+      if (!mountedRef.current || activeTabIdRef.current !== targetTabId) return;
       if (res.ok) {
         showToast(t('vault.autofilledToast'), 'shield');
         setActivePopover('none');
@@ -362,6 +395,7 @@ export function usePasswordPopoverActions({
         recoveryKey !== undefined
           ? await api.vault.unlockDevice(recoveryKey)
           : await api.vault.unlockDevice();
+      if (!mountedRef.current) return;
       if (!ok) {
         setErrorMsg(
           recoveryKey !== undefined ? t('vault.recoveryKeyInvalid') : t('common.actionFailed')
@@ -377,11 +411,13 @@ export function usePasswordPopoverActions({
       setConfirmPass('');
       await completeAutofillAfterUnlock();
     } catch {
-      setErrorMsg(
-        recoveryKey !== undefined ? t('vault.recoveryKeyInvalid') : t('common.actionFailed')
-      );
+      if (mountedRef.current) {
+        setErrorMsg(
+          recoveryKey !== undefined ? t('vault.recoveryKeyInvalid') : t('common.actionFailed')
+        );
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -391,6 +427,7 @@ export function usePasswordPopoverActions({
     setHelloBusy(true);
     try {
       const ok = await api.vault.unlockHello();
+      if (!mountedRef.current) return;
       if (!ok) {
         setErrorMsg(t('vault.helloFailedFallback'));
         masterInputRef.current?.focus();
@@ -400,24 +437,28 @@ export function usePasswordPopoverActions({
       setConfirmPass('');
       await completeAutofillAfterUnlock();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message ? err.message : t('vault.helloFailedFallback')
-      );
-      masterInputRef.current?.focus();
+      if (mountedRef.current) {
+        setErrorMsg(
+          err instanceof Error && err.message ? err.message : t('vault.helloFailedFallback')
+        );
+        masterInputRef.current?.focus();
+      }
     } finally {
-      setHelloBusy(false);
+      if (mountedRef.current) setHelloBusy(false);
     }
   };
 
   const handleDismissPrompt = async (neverForSite = false) => {
-    if (neverForSite && passwordPrompt?.origin) {
-      addNeverSaveOrigin(passwordPrompt.origin);
+    const prompt = passwordPromptRef.current;
+    if (neverForSite && prompt?.origin) {
+      addNeverSaveOrigin(prompt.origin);
     }
     try {
       await api.vault.dismissPrompt();
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
+    if (!mountedRef.current) return;
     setPasswordPrompt(null);
     setActivePopover('none');
   };
@@ -429,34 +470,25 @@ export function usePasswordPopoverActions({
     setBusy(true);
     try {
       const ok = await ensureVaultUnlocked(autofillState.initialized);
-      if (!ok) return;
+      if (!mountedRef.current || !ok) return;
       setMasterPass('');
       setConfirmPass('');
-      const st = await api.vault.getAutofillState(activeTabId ?? undefined);
-      setAutofillState(st);
-      const firstEntry = st.entries[0];
-      if (st.entries.length === 1 && firstEntry && activeTabId) {
-        const res = await api.vault.fillTab(activeTabId, firstEntry.id);
-        if (res.ok) {
-          showToast(t('vault.autofilledToast'), 'shield');
-          setActivePopover('none');
-        } else {
-          showToast(t('common.actionFailed'), 'error');
-        }
-      } else if (st.entries.length === 0) {
-        showToast(t('vault.noSiteLogins'), 'info');
-      }
+      await completeAutofillAfterUnlock();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleFillEntry = async (entryId: string) => {
-    if (!activeTabId) return;
+    const targetTabId = activeTabIdRef.current;
+    if (!targetTabId) return;
     try {
-      const res = await api.vault.fillTab(activeTabId, entryId);
+      const res = await api.vault.fillTab(targetTabId, entryId);
+      if (!mountedRef.current || activeTabIdRef.current !== targetTabId) return;
       if (res.ok) {
         showToast(t('vault.autofilledToast'), 'shield');
         setActivePopover('none');
@@ -464,18 +496,20 @@ export function usePasswordPopoverActions({
         showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
   const handleCopyTotp = async (entryId: string) => {
     try {
       const code = await api.vault.getTotp(entryId);
+      if (!mountedRef.current) return;
       if (!code) {
         showToast(t('common.actionFailed'), 'error');
         return;
       }
       const copied = await clipboardAutoClear(code.code, getClipboardTimeoutSecs() * 1000);
+      if (!mountedRef.current) return;
       if (!copied) {
         showToast(t('common.actionFailed'), 'error');
         return;
@@ -484,11 +518,11 @@ export function usePasswordPopoverActions({
       if (totpTimerRef.current !== null) window.clearTimeout(totpTimerRef.current);
       totpTimerRef.current = window.setTimeout(() => {
         totpTimerRef.current = null;
-        setCopiedTotpId(null);
+        if (mountedRef.current) setCopiedTotpId(null);
       }, 1800);
       showToast(t('vault.totpCopy'), 'shield');
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -504,35 +538,39 @@ export function usePasswordPopoverActions({
         symbols: true,
         excludeAmbiguous: true,
       });
+      if (!mountedRef.current) return;
       setGeneratedPreview(generated);
       const copied = await clipboardAutoClear(generated, getClipboardTimeoutSecs() * 1000);
+      if (!mountedRef.current) return;
       if (copied) {
         showToast(`${t('vault.generate')} · ${t('common.copied')}`, 'shield');
       } else {
         showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setGenerating(false);
+      if (mountedRef.current) setGenerating(false);
     }
   };
 
   const handleGenerateAndFill = async () => {
     if (fillingGenerated) return;
+    const targetTabId = activeTabIdRef.current;
     setFillingGenerated(true);
     const timeoutMs = getClipboardTimeoutSecs() * 1000;
     try {
       if (typeof api.vault.fillGeneratedPassword === 'function') {
         const res = await api.vault.fillGeneratedPassword({
-          tabId: activeTabId ?? undefined,
+          tabId: targetTabId ?? undefined,
         });
+        if (!mountedRef.current) return;
         if (res.ok) {
           if (res.password) {
             setGeneratedPreview(res.password);
             await clipboardAutoClear(res.password, timeoutMs);
           }
-          showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
+          if (mountedRef.current) showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
         } else {
           showToast(t('common.actionFailed'), 'error');
         }
@@ -546,17 +584,19 @@ export function usePasswordPopoverActions({
         symbols: true,
         excludeAmbiguous: true,
       });
+      if (!mountedRef.current) return;
       setGeneratedPreview(generated);
       const copied = await clipboardAutoClear(generated, timeoutMs);
+      if (!mountedRef.current) return;
       if (copied) {
         showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
       } else {
         showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setFillingGenerated(false);
+      if (mountedRef.current) setFillingGenerated(false);
     }
   };
 

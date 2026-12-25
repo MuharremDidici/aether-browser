@@ -20,6 +20,7 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useScreenshotState } from '../../store/providers/OverlayProviders';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 import {
@@ -57,16 +58,28 @@ export const ScreenshotPopover: React.FC = () => {
   const [capturing, setCapturing] = useState<'visible' | 'full' | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
-  const wasOpenRef = useRef(false);
+  const mountedRef = useRef(true);
+  const captureSeqRef = useRef(0);
   const result = lastScreenshot;
 
   const isOpen = activePopover === 'screenshot';
+  const isOpenRef = useLatestRef(isOpen);
+  const activeTabIdRef = useLatestRef(activeTabId);
 
   useEffect(() => {
-    if (wasOpenRef.current && !isOpen) {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      captureSeqRef.current += 1;
+      setCapturing(null);
+      setCopied(false);
       setLastScreenshot(null);
     }
-    wasOpenRef.current = isOpen;
   }, [isOpen, setLastScreenshot]);
   const anchorRect = usePopoverAnchorRect(isOpen, [
     popoverTriggerSelector('screenshot'),
@@ -90,18 +103,28 @@ export const ScreenshotPopover: React.FC = () => {
     }
     copyTimerRef.current = window.setTimeout(() => {
       copyTimerRef.current = null;
-      setCopied(false);
+      if (mountedRef.current) setCopied(false);
     }, 1800);
   };
 
   if (!isOpen) return null;
 
   const capture = async (mode: 'visible' | 'full') => {
-    if (!activeTabId) return;
+    const targetTabId = activeTabIdRef.current;
+    if (!targetTabId) return;
+    const seq = ++captureSeqRef.current;
     setCapturing(mode);
     setCopied(false);
     try {
-      const res = await api.tabs.captureScreenshot(activeTabId, mode);
+      const res = await api.tabs.captureScreenshot(targetTabId, mode);
+      if (
+        !mountedRef.current ||
+        !isOpenRef.current ||
+        captureSeqRef.current !== seq ||
+        activeTabIdRef.current !== targetTabId
+      ) {
+        return;
+      }
       if (res && res.ok) {
         setLastScreenshot(res);
         showToast(t('screenshot.savedToast'), 'success');
@@ -109,9 +132,13 @@ export const ScreenshotPopover: React.FC = () => {
         showToast(t('common.actionFailed'), 'error');
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current && isOpenRef.current && captureSeqRef.current === seq) {
+        showToast(t('common.actionFailed'), 'error');
+      }
     } finally {
-      setCapturing(null);
+      if (mountedRef.current && captureSeqRef.current === seq) {
+        setCapturing(null);
+      }
     }
   };
 
@@ -207,7 +234,7 @@ export const ScreenshotPopover: React.FC = () => {
             className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'visible' ? (
-              <Loader2 className="w-5 h-5 text-[var(--aether-tonal-indigo)] animate-spin" />
+              <Loader2 className="w-5 h-5 text-tonal-indigo animate-spin motion-reduce:animate-none" />
             ) : (
               <Camera className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
             )}
@@ -221,7 +248,7 @@ export const ScreenshotPopover: React.FC = () => {
             className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'full' ? (
-              <Loader2 className="w-5 h-5 text-[var(--aether-tonal-teal)] animate-spin" />
+              <Loader2 className="w-5 h-5 text-tonal-teal animate-spin motion-reduce:animate-none" />
             ) : (
               <Maximize className="w-5 h-5 text-[var(--aether-tonal-teal)]" />
             )}

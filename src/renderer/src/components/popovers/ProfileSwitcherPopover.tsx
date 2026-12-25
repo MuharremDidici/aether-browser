@@ -15,6 +15,7 @@ import { useI18n } from '../../i18n';
 import { ACCENT_PRESETS, getContrastTextColor } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { PageHeader } from '../ui/PageHeader';
+import { getProfileMonogram } from './profileHelpers';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
@@ -25,15 +26,6 @@ const DEFAULT_PROFILE_COLOR: string = ACCENT_PRESETS[0]!.hex;
 const PROFILE_COLOR_SWATCHES: readonly string[] = ACCENT_PRESETS.slice(0, 8).map((p) => p.hex);
 
 const PROFILE_BADGE_OPTIONS = ['', '💼', '🎮', '🧪', '🎨', '🛡️', '🚀', '📚'] as const;
-
-function getProfileMonogram(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase();
-  }
-  const word = parts[0] ?? '';
-  return word.slice(0, 2).toUpperCase();
-}
 
 interface ProfileFormFieldsProps {
   title: string;
@@ -137,7 +129,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
                 aria-label={hex}
                 aria-pressed={selected}
                 onClick={() => onAvatarColorChange(hex)}
-                className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
+                className={`w-6 h-6 min-w-6 min-h-6 rounded-full flex items-center justify-center transition-transform ${
                   selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
                 }`}
                 style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}

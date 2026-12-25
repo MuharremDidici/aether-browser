@@ -1,8 +1,7 @@
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { TunnelConfig } from '@shared/security-types';
-import { TunnelPopoverTorAdvanced } from '../TunnelPopoverTorAdvanced';
-import type { TunnelTranslateFn } from './types';
+import { TunnelPopoverTorAdvanced } from './TunnelPopoverTorAdvanced';
+import type { ExtendedTunnelConfig, TunnelTranslateFn } from './types';
 
 interface TunnelTorSectionProps {
   torPercent: number;
@@ -13,7 +12,7 @@ interface TunnelTorSectionProps {
   onNewCircuit: () => void;
   torAdvancedOpen: boolean;
   onToggleTorAdvanced: () => void;
-  tunnelConfig: TunnelConfig & { torBridges?: string[]; torEphemeralPrivate?: boolean };
+  tunnelConfig: ExtendedTunnelConfig;
   torEphemeralFallback?: boolean;
   onionSupported?: boolean;
   regionNames: Intl.DisplayNames | null;
@@ -93,7 +92,7 @@ export const TunnelTorSection: React.FC<TunnelTorSectionProps> = ({
       onClick={onNewCircuit}
       className="aether-btn-primary w-full py-1.5 px-2.5 rounded-ae-md text-caption"
     >
-      <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
+      <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin motion-reduce:animate-none' : ''}`} />
       {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
     </button>
 

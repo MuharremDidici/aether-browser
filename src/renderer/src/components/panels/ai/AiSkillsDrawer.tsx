@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
@@ -107,6 +107,15 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
     const [draft, setDraft] = useState<SkillDraft>(EMPTY_DRAFT);
     const [formError, setFormError] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const mountedRef = useRef(true);
+    const loadSeqRef = useRef(0);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
 
     const skillsList = api.pilot?.skillsList;
     const skillsUpsert = api.pilot?.skillsUpsert;
@@ -115,19 +124,22 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
     const loadSkills = useCallback(async () => {
       if (typeof skillsList !== 'function') {
-        setSkills([]);
+        if (mountedRef.current) setSkills([]);
         return;
       }
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       try {
         const res = await skillsList();
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
         const list = Array.isArray(res) ? res : (res?.skills ?? []);
         setSkills(Array.isArray(list) ? list : []);
       } catch {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSkills([]);
         showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
       } finally {
-        setLoading(false);
+        if (mountedRef.current && loadSeqRef.current === seq) setLoading(false);
       }
     }, [skillsList, showToast, tl]);
 
@@ -224,6 +236,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
       };
       try {
         const res = await skillsUpsert(manifest);
+        if (!mountedRef.current) return;
         if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
           setFormError(res.error || tl('skills.unavailable', 'Skills API is unavailable.'));
           return;
@@ -232,13 +245,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         resetForm();
         await loadSkills();
       } catch (saveErr) {
+        if (!mountedRef.current) return;
         setFormError(
           saveErr instanceof Error
             ? saveErr.message
             : tl('skills.unavailable', 'Skills API is unavailable.')
         );
       } finally {
-        setSaving(false);
+        if (mountedRef.current) setSaving(false);
       }
     };
 
@@ -249,6 +263,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
       }
       try {
         const res = await skillsDelete(id);
+        if (!mountedRef.current) return;
         const ok = typeof res === 'boolean' ? res : Boolean(res?.ok && res?.deleted !== false);
         if (!ok) {
           const errMsg = typeof res === 'object' && res?.error ? res.error : undefined;
@@ -259,7 +274,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         setSkills((prev) => prev.filter((s) => s.id !== id));
         showToast(tl('skills.deleted', 'Skill deleted.'), 'success');
       } catch {
-        showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
+        if (mountedRef.current) showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
       }
     };
 
@@ -280,12 +295,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
           goal,
           tabId: activeTabId ?? undefined,
         });
+        if (!mountedRef.current) return;
         if (!res?.ok) {
           showToast(res?.error || tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
           return;
         }
         onSkillExecuted(res);
       } catch (runErr) {
+        if (!mountedRef.current) return;
         showToast(
           runErr instanceof Error
             ? runErr.message
@@ -293,7 +310,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
           'error'
         );
       } finally {
-        setRunningSkillId(null);
+        if (mountedRef.current) setRunningSkillId(null);
       }
     };
 
@@ -307,7 +324,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             else onClose();
           }
         }}
-        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro"
+        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-caption"
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-caption font-semibold text-chrome truncate">
@@ -318,7 +335,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex items-center gap-0.5 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold transition-opacity"
+                className="inline-flex items-center gap-0.5 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-caption font-semibold transition-opacity"
               >
                 <Plus aria-hidden="true" className="w-3 h-3" />
                 <span>{tl('skills.newSkill', 'New Skill')}</span>
@@ -342,7 +359,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
           onChange={(e) => setGoalInput(e.target.value)}
           placeholder={tl('skills.goalPlaceholder', 'Optional goal for skill run…')}
           aria-label={tl('skills.goalPlaceholder', 'Optional goal for skill run…')}
-          className="w-full px-2 py-1 rounded-ae-sm bg-tonal-surface border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+          className="w-full px-2 py-1 rounded-ae-sm bg-tonal-surface border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
         />
 
         {formMode !== 'closed' && (
@@ -350,7 +367,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             onSubmit={(e) => void handleSave(e)}
             className="p-2 rounded-ae-md bg-tonal-surface border border-[var(--aether-border)] space-y-1.5"
           >
-            <div className="text-micro font-semibold text-chrome">
+            <div className="text-caption font-semibold text-chrome">
               {formMode === 'edit'
                 ? tl('skills.editSkill', 'Edit Skill')
                 : tl('skills.newSkill', 'New Skill')}
@@ -358,7 +375,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-0.5">
-                <span className="text-micro text-chrome-muted">{tl('skills.idLabel', 'Skill ID')}</span>
+                <span className="text-caption text-chrome-muted">{tl('skills.idLabel', 'Skill ID')}</span>
                 <input
                   type="text"
                   value={draft.id}
@@ -366,48 +383,48 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                   maxLength={64}
                   placeholder={tl('skills.idPlaceholder', 'e.g. my-research-skill')}
                   onChange={(e) => setDraft((p) => ({ ...p, id: e.target.value }))}
-                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none disabled:opacity-55"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none disabled:opacity-55"
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-micro text-chrome-muted">{tl('skills.versionLabel', 'Version')}</span>
+                <span className="text-caption text-chrome-muted">{tl('skills.versionLabel', 'Version')}</span>
                 <input
                   type="text"
                   value={draft.version}
                   maxLength={32}
                   onChange={(e) => setDraft((p) => ({ ...p, version: e.target.value }))}
-                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome focus-visible:outline-none"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-caption text-chrome focus-visible:outline-none"
                 />
               </label>
             </div>
 
             <label className="block space-y-0.5">
-              <span className="text-micro text-chrome-muted">{tl('skills.nameLabel', 'Name')}</span>
+              <span className="text-caption text-chrome-muted">{tl('skills.nameLabel', 'Name')}</span>
               <input
                 type="text"
                 value={draft.name}
                 maxLength={120}
                 placeholder={tl('skills.namePlaceholder', 'Skill display name')}
                 onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             <label className="block space-y-0.5">
-              <span className="text-micro text-chrome-muted">{tl('skills.descriptionLabel', 'Description')}</span>
+              <span className="text-caption text-chrome-muted">{tl('skills.descriptionLabel', 'Description')}</span>
               <input
                 type="text"
                 value={draft.description}
                 maxLength={500}
                 placeholder={tl('skills.descriptionPlaceholder', 'What does this skill do?')}
                 onChange={(e) => setDraft((p) => ({ ...p, description: e.target.value }))}
-                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             <div className="grid grid-cols-3 gap-1.5">
               <label className="space-y-0.5">
-                <span className="text-micro text-chrome-muted">{tl('skills.maxStepsLabel', 'Max Steps (1–12)')}</span>
+                <span className="text-caption text-chrome-muted">{tl('skills.maxStepsLabel', 'Max Steps (1–12)')}</span>
                 <input
                   type="number"
                   min={1}
@@ -416,11 +433,11 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, maxSteps: Number(e.target.value) }))
                   }
-                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono tabular-nums text-micro text-chrome focus-visible:outline-none"
+                  className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono tabular-nums text-caption text-chrome focus-visible:outline-none"
                 />
               </label>
               <label className="space-y-0.5">
-                <span className="text-micro text-chrome-muted">{tl('skills.postureLabel', 'Required Posture')}</span>
+                <span className="text-caption text-chrome-muted">{tl('skills.postureLabel', 'Required Posture')}</span>
                 <select
                   value={draft.requiredPosture}
                   onChange={(e) =>
@@ -429,14 +446,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       requiredPosture: e.target.value === 'pilot' ? 'pilot' : 'assist',
                     }))
                   }
-                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome focus-visible:outline-none"
+                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome focus-visible:outline-none"
                 >
                   <option value="assist">{tl('skills.postureAssist', 'Assist')}</option>
                   <option value="pilot">{tl('skills.posturePilot', 'Pilot')}</option>
                 </select>
               </label>
               <label className="space-y-0.5">
-                <span className="text-micro text-chrome-muted">{tl('skills.minTierLabel', 'Min Risk Tier')}</span>
+                <span className="text-caption text-chrome-muted">{tl('skills.minTierLabel', 'Min Risk Tier')}</span>
                 <select
                   value={draft.minTierOverride}
                   onChange={(e) =>
@@ -445,7 +462,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       minTierOverride: e.target.value as SkillDraft['minTierOverride'],
                     }))
                   }
-                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-micro text-chrome focus-visible:outline-none"
+                  className="w-full px-1.5 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent font-mono text-caption text-chrome focus-visible:outline-none"
                 >
                   <option value="">{tl('skills.minTierDefault', 'Default')}</option>
                   <option value="0">T0</option>
@@ -457,33 +474,33 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
             </div>
 
             <div className="space-y-1">
-              <span className="text-micro text-chrome-muted">{tl('skills.toolsLabel', 'Allowed Tools')}</span>
+              <span className="text-caption text-chrome-muted">{tl('skills.toolsLabel', 'Allowed Tools')}</span>
               <div className="grid grid-cols-2 gap-1">
                 {CANONICAL_SKILL_TOOLS.map((tool) => (
                   <Checkbox
                     key={tool}
                     checked={draft.allowedTools.includes(tool)}
                     onChange={(checked) => toggleTool(tool, checked)}
-                    label={<span className="font-mono text-micro text-chrome">{tool}</span>}
+                    label={<span className="font-mono text-caption text-chrome">{tool}</span>}
                   />
                 ))}
               </div>
             </div>
 
             <label className="block space-y-0.5">
-              <span className="text-micro text-chrome-muted">{tl('skills.templateLabel', 'Prompt Template')}</span>
+              <span className="text-caption text-chrome-muted">{tl('skills.templateLabel', 'Prompt Template')}</span>
               <textarea
                 rows={3}
                 value={draft.promptTemplate}
                 maxLength={4000}
                 placeholder={tl('skills.templatePlaceholder', 'Use {{goal}} to inject the user goal…')}
                 onChange={(e) => setDraft((p) => ({ ...p, promptTemplate: e.target.value }))}
-                className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+                className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
               />
             </label>
 
             {formError && (
-              <p role="alert" className="text-micro text-status-danger-fg font-medium">
+              <p role="alert" className="text-caption text-status-danger-fg font-medium">
                 {formError}
               </p>
             )}
@@ -492,16 +509,16 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
               <button
                 type="button"
                 onClick={resetForm}
-                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-caption font-medium"
               >
                 {tl('common.cancel', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold disabled:opacity-45"
               >
-                {saving && <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />}
+                {saving && <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />}
                 <span>{tl('skills.save', 'Save Skill')}</span>
               </button>
             </div>
@@ -510,10 +527,10 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
         {loading ? (
           <div className="py-3 flex items-center justify-center text-chrome-muted">
-            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           </div>
         ) : skills.length === 0 ? (
-          <p className="text-micro text-chrome-muted py-1">{tl('skills.empty', 'No skills available.')}</p>
+          <p className="text-caption text-chrome-muted py-1">{tl('skills.empty', 'No skills available.')}</p>
         ) : (
           <div className="max-h-52 overflow-y-auto space-y-1.5">
             {skills.map((skill) => {
@@ -558,7 +575,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         </span>
                       </div>
                       {skill.description && (
-                        <p className="text-micro text-chrome-secondary leading-snug break-words">
+                        <p className="text-caption text-chrome-secondary leading-snug break-words">
                           {skill.description}
                         </p>
                       )}
@@ -601,20 +618,20 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
 
                     {confirmDeleteId === skill.id ? (
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-micro text-status-danger-fg font-medium">
+                        <span className="text-caption text-status-danger-fg font-medium">
                           {tl('skills.deleteConfirm', 'Delete skill?')}
                         </span>
                         <button
                           type="button"
                           onClick={() => void handleDelete(skill.id)}
-                          className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-micro"
+                          className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-caption"
                         >
                           {tl('common.delete', 'Delete')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
+                          className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-caption"
                         >
                           {tl('common.cancel', 'Cancel')}
                         </button>
@@ -624,10 +641,10 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         type="button"
                         disabled={needsPilot || Boolean(runningSkillId)}
                         onClick={() => void handleRun(skill)}
-                        className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
+                        className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
                       >
                         {isRunning ? (
-                          <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin" />
+                          <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />
                         ) : (
                           <Play aria-hidden="true" className="w-3 h-3 fill-current" />
                         )}

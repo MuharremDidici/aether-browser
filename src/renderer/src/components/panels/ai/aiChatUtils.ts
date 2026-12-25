@@ -1,22 +1,18 @@
 import type { AiChatMessage, AiImageAttachment } from '@shared/types';
+export { AI_PROVIDER_DEFAULTS } from '../../../utils/aiDefaults';
+export {
+  AI_PENDING_CONTEXT_TABS_KEY,
+  AI_PENDING_PROMPT_KEY,
+  AI_SUBMIT_PROMPT_EVENT,
+  type AiSubmitPromptDetail,
+} from '../../../utils/aiPromptHandoff';
 
 export const AI_CHAT_STORAGE_KEY = 'aether:ai-chat-history:v1';
 export const LEGACY_AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
 export const AI_CHAT_MAX_MESSAGES = 80;
-export const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
-export const AI_PENDING_CONTEXT_TABS_KEY = 'aether.ai.pendingContextTabIds';
 export const AI_MAX_CONTEXT_TABS = 4;
-export const AI_SUBMIT_PROMPT_EVENT = 'aether:ai-submit-prompt';
 
 export type AiRewriteMode = 'improve' | 'shorter' | 'formal' | 'casual' | 'fix-grammar';
-
-export interface AiSubmitPromptDetail {
-  prompt?: string;
-  includeContext?: boolean;
-  contextTabIds?: string[];
-  mode?: 'ask' | 'rewrite';
-  rewriteText?: string;
-}
 
 export interface AiInlineActionPayload {
   action: 'ask' | 'rewrite';
@@ -47,15 +43,6 @@ interface AtMentionRange {
   end: number;
   query: string;
 }
-
-export const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
-  ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
-  lmstudio: { endpoint: 'http://127.0.0.1:1234/v1', model: 'local-model' },
-  llamacpp: { endpoint: 'http://127.0.0.1:8080/v1', model: 'local-model' },
-  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-latest' },
-  custom: { endpoint: '', model: '' },
-};
 
 export const QUICK_PROVIDER_MODELS: Record<string, string[]> = {
   openai: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],

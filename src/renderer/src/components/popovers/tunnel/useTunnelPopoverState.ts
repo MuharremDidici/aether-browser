@@ -11,6 +11,7 @@ import {
 } from '../../../store/useBrowserStore';
 import { tl, useI18n } from '../../../i18n';
 import { isInternalUrl, isValidCustomProxyUrl, resolveIntlLocale } from '../../../utils/format';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { logIgnoredError } from '../../../utils/logIgnoredError';
 import { isValidCustomDohUrl } from './types';
 import type { ExtendedTunnelStatus } from './types';
@@ -65,6 +66,29 @@ export function useTunnelPopoverState(isOpen: boolean) {
   const customProxyEditRevRef = useRef(0);
   const bridgesDirtyRef = useRef(false);
   const bridgesEditRevRef = useRef(0);
+  const mountedRef = useRef(true);
+  const lastNonOffModeRef = useRef<Exclude<TunnelMode, 'off'>>(
+    tunnelStatus.mode !== 'off'
+      ? tunnelStatus.mode
+      : effectiveTunnelConfig.mode !== 'off'
+        ? effectiveTunnelConfig.mode
+        : 'fast-dpi'
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tunnelStatus.mode !== 'off') {
+      lastNonOffModeRef.current = tunnelStatus.mode;
+    } else if (effectiveTunnelConfig.mode !== 'off') {
+      lastNonOffModeRef.current = effectiveTunnelConfig.mode;
+    }
+  }, [tunnelStatus.mode, effectiveTunnelConfig.mode]);
 
   const regionNames = useMemo(() => {
     try {
@@ -139,21 +163,23 @@ export function useTunnelPopoverState(isOpen: boolean) {
     try {
       await setTunnelMode(mode);
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setSwitchingMode(null);
+      if (mountedRef.current) setSwitchingMode(null);
     }
   };
 
   const handlePowerToggle = async () => {
     if (switchingMode !== null) return;
-    setSwitchingMode(tunnelStatus.mode !== 'off' ? 'off' : 'fast-dpi');
+    const nextTarget: TunnelMode =
+      tunnelStatus.mode !== 'off' ? 'off' : lastNonOffModeRef.current;
+    setSwitchingMode(nextTarget);
     try {
       await quickToggleTunnel();
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setSwitchingMode(null);
+      if (mountedRef.current) setSwitchingMode(null);
     }
   };
 
@@ -162,7 +188,7 @@ export function useTunnelPopoverState(isOpen: boolean) {
     setRotatingCircuit(true);
     try {
       const ok = await newTorCircuit();
-      if (ok) {
+      if (ok && mountedRef.current) {
         showToast(
           tl(
             t,
@@ -173,9 +199,9 @@ export function useTunnelPopoverState(isOpen: boolean) {
         );
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setRotatingCircuit(false);
+      if (mountedRef.current) setRotatingCircuit(false);
     }
   };
 
@@ -221,13 +247,14 @@ export function useTunnelPopoverState(isOpen: boolean) {
       if (customDohEditRevRef.current === saveRev) {
         customDohDirtyRef.current = false;
       }
-      showToast(t('tunnel.toastConfigSaved'), 'shield');
+      if (mountedRef.current) showToast(t('tunnel.toastConfigSaved'), 'shield');
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error && err.message ? err.message : t('privacy.invalidDohUrl');
       setCustomDohError(msg);
       showToast(msg, 'error');
     } finally {
-      setSavingCustomDoh(false);
+      if (mountedRef.current) setSavingCustomDoh(false);
     }
   };
 
@@ -254,15 +281,17 @@ export function useTunnelPopoverState(isOpen: boolean) {
         customProxyDirtyRef.current = false;
       }
       if (next && activeTab && !isInternalUrl(activeTab.url)) {
-        api.tabs.reload(activeTab.id, true).catch((err) => {
-          logIgnoredError('TunnelPopover.reloadAfterProxy', err);
+        fireAndForgetIpc(api.tabs.reload(activeTab.id, true), {
+          label: 'TunnelPopover.reloadAfterProxy',
         });
       }
     } catch {
-      setCustomProxyError(t('tunnel.invalidProxyUrl'));
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        setCustomProxyError(t('tunnel.invalidProxyUrl'));
+        showToast(t('common.actionFailed'), 'error');
+      }
     } finally {
-      setSavingCustomProxy(false);
+      if (mountedRef.current) setSavingCustomProxy(false);
     }
   };
 
@@ -286,9 +315,9 @@ export function useTunnelPopoverState(isOpen: boolean) {
         bridgesDirtyRef.current = false;
       }
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
     } finally {
-      setSavingBridges(false);
+      if (mountedRef.current) setSavingBridges(false);
     }
   };
 
@@ -296,18 +325,20 @@ export function useTunnelPopoverState(isOpen: boolean) {
     void updateTunnelConfig({ torExitCountry: next })
       .then((res) => {
         if (res && activeTab && !isInternalUrl(activeTab.url)) {
-          api.tabs.reload(activeTab.id, true).catch((err) => {
-            logIgnoredError('TunnelPopover.reloadAfterExitCountry', err);
+          fireAndForgetIpc(api.tabs.reload(activeTab.id, true), {
+            label: 'TunnelPopover.reloadAfterExitCountry',
           });
         }
       })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
+      .catch(() => {
+        if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+      });
   };
 
   const handleToggleEphemeralPrivate = (enabled: boolean) => {
-    void updateTunnelConfig({ torEphemeralPrivate: enabled }).catch(() =>
-      showToast(t('common.actionFailed'), 'error')
-    );
+    void updateTunnelConfig({ torEphemeralPrivate: enabled }).catch(() => {
+      if (mountedRef.current) showToast(t('common.actionFailed'), 'error');
+    });
   };
 
   return {

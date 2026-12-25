@@ -92,7 +92,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
           className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-micro font-medium text-accent shadow-ae-rest disabled:opacity-45 transition-colors"
         >
           {fillingGenerated ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
           ) : (
             <Wand2 className="w-3.5 h-3.5 shrink-0" />
           )}
@@ -112,7 +112,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
         className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
       >
         {fillingGenerated ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
         ) : (
           <Wand2 className="w-3.5 h-3.5 shrink-0" />
         )}
