@@ -223,7 +223,7 @@ pub fn start_single_instance_pipe_server(
             };
             // Ensure sa.lpSecurityDescriptor points to the moved `sd` field on stack.
             pipe_sec.sa.lpSecurityDescriptor =
-                (&mut pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
+                (&mut *pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
             let sa_ptr = Some(&pipe_sec.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
 
             // SAFETY: `pipe_h` is null-terminated UTF-16 and `sa_ptr` points to live `pipe_sec` security attributes.

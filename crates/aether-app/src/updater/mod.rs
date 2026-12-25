@@ -32,7 +32,6 @@ pub use authenticode::verify_authenticode_signature;
 #[cfg(test)]
 pub(crate) use authenticode::compare_signer_thumbprints;
 
-pub(crate) use network::Ipv4FirstResolver;
 #[cfg(test)]
 pub(crate) use network::{apply_proxy_to_builder, redact_url_userinfo};
 pub use network::{

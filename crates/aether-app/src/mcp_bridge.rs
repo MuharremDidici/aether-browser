@@ -292,9 +292,9 @@ where
 
 #[cfg(target_os = "windows")]
 pub(crate) struct CurrentUserPipeSecurity {
-    _user_buf: Vec<u8>,
-    _acl_buf: Vec<u8>,
-    pub(crate) sd: windows::Win32::Security::SECURITY_DESCRIPTOR,
+    _user_buf: Box<[u8]>,
+    _acl_buf: Box<[u8]>,
+    pub(crate) sd: Box<windows::Win32::Security::SECURITY_DESCRIPTOR>,
     pub(crate) sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
 }
 
@@ -356,8 +356,11 @@ pub(crate) fn current_user_sid_string() -> Option<String> {
         }
         let token_user = &*(user_buf.as_ptr().cast::<TOKEN_USER>());
         let user_sid: PSID = token_user.User.Sid;
+        if user_sid.0.is_null() {
+            return None;
+        }
         let sid_len = GetLengthSid(user_sid) as usize;
-        if sid_len == 0 || user_sid.0.is_null() {
+        if sid_len == 0 {
             return None;
         }
         let sid_slice = std::slice::from_raw_parts(user_sid.0.cast::<u8>(), sid_len);
@@ -406,8 +409,12 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
         }
         let _ = CloseHandle(token);
 
+        let user_buf = user_buf.into_boxed_slice();
         let token_user = &*(user_buf.as_ptr().cast::<TOKEN_USER>());
         let user_sid: PSID = token_user.User.Sid;
+        if user_sid.0.is_null() {
+            return None;
+        }
         let sid_len = GetLengthSid(user_sid) as usize;
         if sid_len == 0 {
             return None;
@@ -417,7 +424,7 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
             + sid_len
             + 3)
             & !3usize;
-        let mut acl_buf = vec![0u8; acl_size];
+        let mut acl_buf = vec![0u8; acl_size].into_boxed_slice();
         let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
         if InitializeAcl(acl_ptr, acl_size as u32, ACL_REVISION).is_err() {
             return None;
@@ -425,8 +432,9 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
         if AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS.0, user_sid).is_err() {
             return None;
         }
-        let mut sd = SECURITY_DESCRIPTOR::default();
-        let psd = PSECURITY_DESCRIPTOR((&mut sd as *mut SECURITY_DESCRIPTOR).cast());
+        let mut sd = Box::new(SECURITY_DESCRIPTOR::default());
+        let sd_ptr: *mut SECURITY_DESCRIPTOR = &mut *sd;
+        let psd = PSECURITY_DESCRIPTOR(sd_ptr.cast());
         if InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION).is_err() {
             return None;
         }
@@ -435,7 +443,7 @@ pub(crate) fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeS
         }
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
+            lpSecurityDescriptor: sd_ptr.cast(),
             bInheritHandle: false.into(),
         };
         Some(CurrentUserPipeSecurity {
@@ -482,7 +490,7 @@ where
                 return;
             };
             pipe_sec.sa.lpSecurityDescriptor =
-                (&mut pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
+                (&mut *pipe_sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
             let sa_ptr = Some(&pipe_sec.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
             let mut ready_tx = Some(ready_tx);
             let mut is_first_instance = true;

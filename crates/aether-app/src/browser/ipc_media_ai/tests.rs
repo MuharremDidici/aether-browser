@@ -787,16 +787,22 @@ fn pure_mode_rejects_chat_stream_summarize_and_rewrite_handlers() {
         }
     }
 
-    // ai:list-models remains enabled in Pure mode for Settings connection tests
+    // SEC-31: ai:list-models must also be rejected in Pure mode (zero outbound network sockets).
     let list_msg = IpcMessage {
         id: "pure-list-models".into(),
         channel: "ai:list-models".into(),
         args: vec![json!({ "endpoint": "http://127.0.0.1:11434" })],
     };
-    assert!(matches!(
-        engine.handle_ai_list_models_deferred(&list_msg),
-        IpcReply::Deferred
-    ));
+    match engine.handle_ai_list_models_deferred(&list_msg) {
+        IpcReply::Immediate(id, ok, payload) => {
+            assert_eq!(id, "pure-list-models");
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+            assert_eq!(payload["models"], json!([]));
+            assert_eq!(payload["error"], "AI Assistant is disabled in Pure mode");
+        }
+        IpcReply::Deferred => panic!("ai:list-models must not defer in Pure mode"),
+    }
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

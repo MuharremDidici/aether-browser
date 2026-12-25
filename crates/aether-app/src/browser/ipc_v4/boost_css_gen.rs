@@ -327,11 +327,18 @@ mod tests {
 
     #[test]
     fn sanitize_boost_css_dual_strips_image_src_and_handles_utf8() {
-        let out = sanitize_boost_css_dual(
+        // SEC-20: ipc_data::sanitize_boost_css rejects remote image()/src() fail-closed
+        // while still accepting safe UTF-8 comments and colors.
+        let err = sanitize_boost_css_dual(
             "body { /* ğüşöçıİ */ background: image(https://evil.example/a.png); border-image: src(https://evil.example/b.png); color: #ececf0; }",
         )
-        .expect("safe braces and no forbidden url()");
-        assert!(!out.contains("evil.example"));
-        assert!(out.contains("color: #ececf0"));
+        .expect_err("remote image()/src() must be rejected fail-closed");
+        assert!(format!("{err:?}").contains("evil.example"));
+
+        let safe = sanitize_boost_css_dual(
+            "body { /* ğüşöçıİ */ background: none; color: #ececf0; }",
+        )
+        .expect("safe UTF-8 CSS should pass dual sanitizer");
+        assert!(safe.contains("color: #ececf0"));
     }
 }

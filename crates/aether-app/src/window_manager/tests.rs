@@ -98,11 +98,12 @@ fn chrome_ipc_uri_guard_allows_chrome_and_drops_untrusted_uris() {
     assert!(should_dispatch_chrome_ipc(
         "https://aether-chrome.localhost/index.html"
     ));
-    assert!(should_dispatch_chrome_ipc(
+    // SEC-19: legacy unintercepted schemes and plaintext HTTP are rejected.
+    assert!(!should_dispatch_chrome_ipc(
         "http://aether-chrome.localhost/settings"
     ));
-    assert!(should_dispatch_chrome_ipc("aether://localhost/index.html"));
-    assert!(should_dispatch_chrome_ipc(
+    assert!(!should_dispatch_chrome_ipc("aether://localhost/index.html"));
+    assert!(!should_dispatch_chrome_ipc(
         "https://aether.localhost/index.html"
     ));
 
