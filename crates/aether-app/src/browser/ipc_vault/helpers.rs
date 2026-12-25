@@ -60,7 +60,7 @@ pub(super) fn generate_secret_from_args(
         .trim()
         .to_ascii_lowercase();
     if mode == "passphrase" {
-        let word_count = eff.get("wordCount").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+        let word_count = eff.get("wordCount").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
         let separator = eff.get("separator").and_then(|v| v.as_str()).unwrap_or("-");
         let capitalize = eff
             .get("capitalize")
@@ -236,29 +236,27 @@ pub(crate) fn should_apply_staged_unlock(
 }
 
 /// Returns `true` when autofill of `kind` is allowed on `raw_url`.
-/// Password and payment card autofill require `https://`, except loopback dev origins
+/// Password, payment card, and address autofill require `https://`, except loopback dev origins
 /// (`http://localhost`, `http://127.0.0.1`, `http://[::1]`).
 pub(crate) fn is_autofill_origin_allowed(raw_url: &str, kind: &str) -> bool {
+    if !matches!(kind, "password" | "card" | "address") {
+        return false;
+    }
     let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
         return false;
     };
     match parsed.scheme() {
         "https" => parsed.host_str().is_some_and(|h| !h.is_empty()),
-        "http" => {
-            if !matches!(kind, "password" | "card") {
-                return parsed.host_str().is_some_and(|h| !h.is_empty());
+        "http" => match parsed.host_str() {
+            Some(h) => {
+                let norm = h
+                    .trim_matches(['[', ']'])
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                matches!(norm.as_str(), "localhost" | "127.0.0.1" | "::1")
             }
-            match parsed.host_str() {
-                Some(h) => {
-                    let norm = h
-                        .trim_matches(['[', ']'])
-                        .trim_end_matches('.')
-                        .to_ascii_lowercase();
-                    matches!(norm.as_str(), "localhost" | "127.0.0.1" | "::1")
-                }
-                None => false,
-            }
-        }
+            None => false,
+        },
         _ => false,
     }
 }
@@ -281,7 +279,7 @@ pub(crate) fn validate_inline_autofill_request_context(
     }
     let tab_origin = extract_origin_strict(tab_url)?;
     let req_origin = extract_origin_strict(requested_origin)?;
-    aether_vault::origins_match(&tab_origin, &req_origin).then_some(tab_origin)
+    (tab_origin == req_origin).then_some(tab_origin)
 }
 
 pub(super) fn build_fill_card_script(card: &VaultCard, expected_origin: &str) -> String {
@@ -431,7 +429,7 @@ pub(super) fn build_fill_address_script(addr: &VaultAddress, expected_origin: &s
   for (const el of els) {{
     if (!isVisible(el)) continue;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
-    if (ac && MAP[ac]) {{
+    if (ac && Object.prototype.hasOwnProperty.call(MAP, ac) && MAP[ac]) {{
       setVal(el, MAP[ac]);
     }}
   }}
@@ -571,5 +569,15 @@ mod tests {
         assert!(addr_js.contains("const isVisible ="));
         assert!(addr_js.contains("(el.type || '').toLowerCase() === 'hidden'"));
         assert!(addr_js.contains("if (!isVisible(el)) continue;"));
+        assert!(addr_js.contains("Object.prototype.hasOwnProperty.call(MAP, ac)"));
+    }
+
+    #[test]
+    fn address_autofill_blocks_non_loopback_plaintext_http() {
+        assert!(is_autofill_origin_allowed("https://shop.example/checkout", "address"));
+        assert!(is_autofill_origin_allowed("http://localhost:3000/checkout", "address"));
+        assert!(is_autofill_origin_allowed("http://127.0.0.1:8080/checkout", "address"));
+        assert!(is_autofill_origin_allowed("http://[::1]:8080/checkout", "address"));
+        assert!(!is_autofill_origin_allowed("http://shop.example/checkout", "address"));
     }
 }

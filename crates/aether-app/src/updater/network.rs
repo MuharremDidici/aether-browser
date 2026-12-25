@@ -85,14 +85,92 @@ impl ureq::Resolver for Ipv4FirstResolver {
     }
 }
 
-fn apply_updater_proxy_and_tls(mut builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
-    builder = builder.redirects(0);
-    if let Some(raw_proxy) = crate::translator::active_proxy_url() {
-        if let Ok(proxy) = ureq::Proxy::new(&raw_proxy) {
-            return builder.proxy(proxy);
+/// Redacts `userinfo@` credentials from URL/proxy strings so secrets never leak into logs or errors.
+pub(crate) fn redact_url_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(scheme_sep) = rest.find("://") {
+        let prefix_end = scheme_sep + 3;
+        out.push_str(&rest[..prefix_end]);
+        let after_scheme = &rest[prefix_end..];
+        let auth_end = after_scheme
+            .find(['/', '?', '#', ' ', '\t', '\r', '\n', '\'', '"'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+        if let Some(at_idx) = authority.rfind('@') {
+            out.push_str("***@");
+            out.push_str(&authority[at_idx + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &after_scheme[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+struct FailClosedUpdaterProxyResolver(String);
+
+impl ureq::Resolver for FailClosedUpdaterProxyResolver {
+    fn resolve(&self, _netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Updater proxy configuration failed (fail-closed): {}", self.0),
+        ))
+    }
+}
+
+fn redact_proxy_error_message(raw_proxy: &str, err_msg: &str) -> String {
+    let redacted_proxy = redact_url_userinfo(raw_proxy);
+    let mut sanitized = err_msg.replace(raw_proxy, &redacted_proxy);
+    if let Ok(parsed) = url::Url::parse(raw_proxy) {
+        if let Some(pw) = parsed.password().filter(|s| !s.is_empty()) {
+            sanitized = sanitized.replace(pw, "***");
+        }
+        let user = parsed.username();
+        if !user.is_empty() {
+            sanitized = sanitized.replace(user, "***");
         }
     }
+    redact_url_userinfo(&sanitized)
+}
+
+pub(crate) fn apply_proxy_to_builder(
+    mut builder: ureq::AgentBuilder,
+    proxy_url: Option<&str>,
+) -> ureq::AgentBuilder {
+    builder = builder.redirects(0);
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = match url::Url::parse(raw_proxy) {
+            Ok(u) => u,
+            Err(err) => {
+                let reason = redact_proxy_error_message(raw_proxy, &err.to_string());
+                return builder.resolver(FailClosedUpdaterProxyResolver(format!(
+                    "invalid proxy URL ({reason})"
+                )));
+            }
+        };
+        if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+            || parsed.host_str().is_none_or(str::is_empty)
+        {
+            return builder.resolver(FailClosedUpdaterProxyResolver(format!(
+                "unsupported proxy URL '{}'",
+                redact_url_userinfo(raw_proxy)
+            )));
+        }
+        return match ureq::Proxy::new(raw_proxy) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(err) => {
+                let reason = redact_proxy_error_message(raw_proxy, &err.to_string());
+                builder.resolver(FailClosedUpdaterProxyResolver(reason))
+            }
+        };
+    }
     builder.resolver(Ipv4FirstResolver)
+}
+
+fn apply_updater_proxy_and_tls(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
+    apply_proxy_to_builder(builder, crate::translator::active_proxy_url().as_deref())
 }
 
 pub(super) fn build_metadata_agent() -> ureq::Agent {
@@ -459,7 +537,7 @@ fn check_for_updates_via_web_redirect(
         .set("Connection", "close")
         .set("Accept-Encoding", "identity")
         .call()
-        .map_err(|e| format!("Web release fallback failed: {e}"))?;
+        .map_err(|e| format!("Web release fallback failed: {}", redact_url_userinfo(&e.to_string())))?;
 
     let location = resp.header("Location").ok_or_else(|| {
         format!(
@@ -521,7 +599,10 @@ pub fn check_for_updates(current_version: &str) -> AppUpdateState {
                 break;
             }
             Err(e) => {
-                last_api_error = Some(format!("Update check failed: {e}"));
+                last_api_error = Some(format!(
+                    "Update check failed: {}",
+                    redact_url_userinfo(&e.to_string())
+                ));
                 should_fallback = true;
             }
         }

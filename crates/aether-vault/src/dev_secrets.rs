@@ -380,12 +380,14 @@ fn parse_openssh_private_key_pem(
         .find(END)
         .map(|off| body_start + off)
         .ok_or_else(|| "missing OPENSSH PRIVATE KEY footer".to_string())?;
-    let b64: String = pem[body_start..end_idx]
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
+    let b64: Zeroizing<String> = Zeroizing::new(
+        pem[body_start..end_idx]
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect(),
+    );
     let wire = Zeroizing::new(
-        B64.decode(b64)
+        B64.decode(b64.as_str())
             .map_err(|e| format!("invalid base64 in OpenSSH private key: {e}"))?,
     );
     const MAGIC: &[u8] = b"openssh-key-v1\0";

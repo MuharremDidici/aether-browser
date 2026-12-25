@@ -27,14 +27,14 @@ use std::sync::atomic::AtomicU8;
 #[cfg(test)]
 pub use device_key::{
     compute_device_key_entropy, device_key_file_path, parse_device_key_record,
-    read_device_key_record, seal_device_key, unseal_device_key_with_policy,
-    PROTECTION_MODE_NONE, VAULT_DEVICE_KEY_FILE,
+    read_device_key_record, seal_device_key, set_require_verify_on_reveal,
+    unseal_device_key_with_policy, PROTECTION_MODE_NONE, VAULT_DEVICE_KEY_FILE,
 };
 pub use device_key::{
-    is_device_key_enrolled, require_hardware_hello_for_vault, require_verify_on_reveal_for_vault,
-    seal_device_key_with_options, set_require_verify_on_reveal, unseal_device_key,
-    wipe_device_key_state, PROTECTION_MODE_DEVICE_HELLO, PROTECTION_MODE_DEVICE_SEAMLESS,
-    PROTECTION_MODE_MASTER_PASSWORD,
+    is_device_key_enrolled, read_device_key_policy, require_hardware_hello_for_vault,
+    require_verify_on_reveal_for_vault, seal_device_key_with_options, set_device_key_policy,
+    unseal_device_key, wipe_device_key_state, PROTECTION_MODE_DEVICE_HELLO,
+    PROTECTION_MODE_DEVICE_SEAMLESS, PROTECTION_MODE_MASTER_PASSWORD,
 };
 pub use enrollment::{
     build_hello_status, cached_os_availability, determine_protection_mode, enrich_vault_status,

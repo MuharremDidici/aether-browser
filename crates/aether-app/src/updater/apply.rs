@@ -5,16 +5,16 @@
 use super::authenticode::verify_authenticode_handle_matching_signer;
 #[cfg(any(target_os = "windows", test))]
 use super::authenticode::verify_authenticode_signature;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 use super::{
     active_release_signing_public_key, has_configured_release_signing_key,
-    is_current_exe_authenticode_signed, is_release_signing_required, read_bounded_file,
-    verify_signed_sums_sidecar, MAX_SHA_FILE_BYTES, MAX_SIG_FILE_BYTES,
+    is_release_signing_required, read_bounded_file, verify_signed_sums_sidecar,
+    MAX_SHA_FILE_BYTES, MAX_SIG_FILE_BYTES,
 };
 #[cfg(target_os = "windows")]
-use super::format_win32_cmdline_arg;
+use super::{format_win32_cmdline_arg, is_current_exe_authenticode_signed};
 use super::{
-    build_apply_update_cli_args, compute_binary_sha256_hex, sanitize_update_version,
+    build_apply_update_cli_args, compute_binary_sha256_hex, parse_semver, sanitize_update_version,
     sums_sidecar_paths, updates_dir, verify_open_staged_binary, verify_staged_binary,
     ApplyUpdateArgs,
 };
@@ -205,6 +205,109 @@ pub(crate) fn ensure_elevated_verification_satisfied(
         );
     }
     Ok(())
+}
+
+const VERSION_FLOOR_FILENAME: &str = ".version_floor";
+
+/// Extracts the release semver from canonical portable filenames such as
+/// `aether-browser-v4.6.2-windows-x64.exe`.
+pub(crate) fn extract_version_from_release_filename(name: &str) -> Option<(u64, u64, u64)> {
+    let lower = name.trim().to_ascii_lowercase();
+    let mid = lower
+        .strip_prefix("aether-browser-")?
+        .strip_suffix("-windows-x64.exe")?;
+    parse_semver(mid)
+}
+
+/// Reads an optional persisted monotonic version floor written after successful updates.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn read_persisted_version_floor(updates_root: &Path) -> Option<String> {
+    let raw = fs::read_to_string(updates_root.join(VERSION_FLOOR_FILENAME)).ok()?;
+    let trimmed = raw.trim();
+    parse_semver(trimmed)?;
+    Some(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn persist_version_floor(updates_root: &Path, version: &str) {
+    if parse_semver(version).is_none() {
+        return;
+    }
+    let path = updates_root.join(VERSION_FLOOR_FILENAME);
+    if let Err(err) = aether_core::storage::write_bytes_atomic(&path, version.as_bytes()) {
+        eprintln!("[aether-updater] warning: failed updating version floor: {err}");
+    }
+}
+
+/// Enforces a strict monotonic version floor (`candidate > max(current, floor)`) and verifies
+/// that canonical release filenames agree with `candidate_version` to block rollback/replay attacks.
+pub(crate) fn enforce_monotonic_version_floor(
+    current_version: &str,
+    candidate_version: Option<&str>,
+    floor_version: Option<&str>,
+    staged_filename: Option<&str>,
+) -> Result<(u64, u64, u64), String> {
+    let cur = parse_semver(current_version)
+        .ok_or_else(|| format!("Invalid running app version '{current_version}'"))?;
+    let effective_floor = match floor_version.and_then(parse_semver) {
+        Some(f) if f > cur => f,
+        _ => cur,
+    };
+    let cand_raw = candidate_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Update refused: missing version metadata required for rollback protection".to_string()
+        })?;
+    let cand = parse_semver(cand_raw)
+        .ok_or_else(|| format!("Update refused: invalid candidate version '{cand_raw}'"))?;
+    if cand <= effective_floor {
+        return Err(format!(
+            "Update refused (rollback/replay blocked): candidate version {}.{}.{} is not newer than floor {}.{}.{}",
+            cand.0, cand.1, cand.2, effective_floor.0, effective_floor.1, effective_floor.2
+        ));
+    }
+    if let Some(fname) = staged_filename {
+        if let Some(fname_ver) = extract_version_from_release_filename(fname) {
+            if fname_ver != cand {
+                return Err(format!(
+                    "Update refused: staged filename version {}.{}.{} does not match declared version {}.{}.{}",
+                    fname_ver.0, fname_ver.1, fname_ver.2, cand.0, cand.1, cand.2
+                ));
+            }
+        }
+    }
+    Ok(cand)
+}
+
+/// Verifies the detached Ed25519 `SHA256SUMS.txt.sig` sidecar for both elevated AND
+/// non-elevated updates whenever a release public key is configured or signing is mandatory.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn verify_staged_sidecar_policy(
+    staged_path: &Path,
+    expected_sha256: &str,
+    public_key: &[u8; 32],
+    signing_required: bool,
+) -> Result<bool, String> {
+    let key_configured = has_configured_release_signing_key(public_key);
+    if !key_configured && !signing_required {
+        return Ok(false);
+    }
+    let (sums_path, sig_path) = sums_sidecar_paths(staged_path);
+    let sums_bytes = read_bounded_file(&sums_path, MAX_SHA_FILE_BYTES)
+        .map_err(|e| format!("Missing or oversized signed SHA256SUMS.txt sidecar: {e}"))?;
+    let sig_bytes = read_bounded_file(&sig_path, MAX_SIG_FILE_BYTES)
+        .map_err(|e| format!("Missing or oversized signed SHA256SUMS.txt.sig sidecar: {e}"))?;
+    let staged_name = staged_path.file_name().and_then(|n| n.to_str());
+    verify_signed_sums_sidecar(
+        &sums_bytes,
+        &sig_bytes,
+        expected_sha256,
+        staged_name,
+        public_key,
+        signing_required,
+    )?;
+    Ok(key_configured)
 }
 
 #[cfg(target_os = "windows")]
@@ -512,16 +615,29 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
     harden_updater_dll_search_order();
 
     let runtime_data_dir = resolve_apply_update_data_dir(args.elevated, args.data_dir.as_deref());
+    let upd_dir = updates_dir(&runtime_data_dir);
     let (canon_staged, canon_target) = validate_native_apply_update_paths(
         &args.staged_exe,
         &args.target_exe,
-        &updates_dir(&runtime_data_dir),
+        &upd_dir,
         args.elevated,
     )?;
     let sha_trimmed = args.sha256.trim();
     if sha_trimmed.len() != 64 || !sha_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Post-elevation update requires a valid 64-char SHA-256 checksum".into());
     }
+    let persisted_floor = if args.elevated {
+        None
+    } else {
+        read_persisted_version_floor(&upd_dir)
+    };
+    let staged_name_opt = canon_staged.file_name().and_then(|n| n.to_str());
+    let verified_ver = enforce_monotonic_version_floor(
+        aether_core::models::APP_VERSION,
+        args.new_version.as_deref(),
+        persisted_floor.as_deref(),
+        staged_name_opt,
+    )?;
 
     // Close the 45-second TOCTOU window: copy `canon_staged` into a freshly created staging file
     // inside the canonical target directory, then perform a zero-gap downgrade to a read-only
@@ -581,30 +697,16 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
         return Err("Protected staging SHA-256 verification returned false".into());
     }
 
+    // Verify Ed25519 sidecar on BOTH elevated and non-elevated updates whenever configured or required.
+    let pubkey = active_release_signing_public_key();
+    let signing_required = is_release_signing_required();
+    let ed25519_verified =
+        verify_staged_sidecar_policy(&canon_staged, sha_trimmed, &pubkey, signing_required)?;
+
     if args.elevated {
         // NEVER instantiate StorageManager or read user-writable settings.json when elevated!
         let strict_sig = true;
-        let pubkey = active_release_signing_public_key();
-        let signing_required = is_release_signing_required();
-        let mut ed25519_verified = false;
         let mut authenticode_verified = false;
-        if has_configured_release_signing_key(&pubkey) || signing_required {
-            let (sums_path, sig_path) = sums_sidecar_paths(&canon_staged);
-            let sums_bytes = read_bounded_file(&sums_path, MAX_SHA_FILE_BYTES)
-                .map_err(|e| format!("Missing or oversized signed SHA256SUMS.txt sidecar: {e}"))?;
-            let sig_bytes = read_bounded_file(&sig_path, MAX_SIG_FILE_BYTES)
-                .map_err(|e| format!("Missing or oversized signed SHA256SUMS.txt.sig sidecar: {e}"))?;
-            let staged_name = canon_staged.file_name().and_then(|n| n.to_str());
-            verify_signed_sums_sidecar(
-                &sums_bytes,
-                &sig_bytes,
-                sha_trimmed,
-                staged_name,
-                &pubkey,
-                signing_required,
-            )?;
-            ed25519_verified = has_configured_release_signing_key(&pubkey);
-        }
         let has_pinned_thumbprint = option_env!("AETHER_RELEASE_CERT_THUMBPRINT")
             .is_some_and(|v| !v.trim().is_empty());
         if has_pinned_thumbprint
@@ -632,6 +734,13 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
         args.elevated,
     )?;
     drop(locked_ro);
+
+    if !args.elevated {
+        persist_version_floor(
+            &upd_dir,
+            &format!("{}.{}.{}", verified_ver.0, verified_ver.1, verified_ver.2),
+        );
+    }
 
     if let Some(ver) = sanitize_update_version(args.new_version.as_deref()) {
         update_uninstall_display_version(args.elevated, &ver);
@@ -706,6 +815,17 @@ pub fn spawn_windows_self_updater(
         strict_signature,
         is_current_exe_authenticode_signed(),
     )?;
+    let persisted_floor = read_persisted_version_floor(&upd_dir);
+    let staged_name_opt = canon_staged.file_name().and_then(|n| n.to_str());
+    enforce_monotonic_version_floor(
+        aether_core::models::APP_VERSION,
+        new_version,
+        persisted_floor.as_deref(),
+        staged_name_opt,
+    )?;
+    let pubkey = active_release_signing_public_key();
+    let signing_required = is_release_signing_required();
+    verify_staged_sidecar_policy(&canon_staged, &sha256, &pubkey, signing_required)?;
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed resolving current executable path: {e}"))?;

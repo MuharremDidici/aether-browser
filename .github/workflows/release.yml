@@ -15,25 +15,75 @@ permissions:
   contents: read
 
 jobs:
-  release-windows:
-    name: Build & Release (Windows x64)
+  # Isolated metadata job: only runs zero-dependency Node script to derive the public
+  # (non-secret) Ed25519 verification key so build/test jobs never receive the private seed.
+  prepare-release-key:
+    name: Prepare Release Verification Key
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ed25519_pubkey: ${{ steps.derive.outputs.ed25519_pubkey }}
+      has_ed25519_seed: ${{ steps.derive.outputs.has_ed25519_seed }}
+      cert_thumbprint: ${{ steps.derive.outputs.cert_thumbprint }}
+    steps:
+      - name: Checkout signing helper only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            scripts/sign-release-ed25519.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Derive public Ed25519 release key and signing metadata
+        id: derive
+        shell: bash
+        env:
+          AETHER_RELEASE_ED25519_SEED: ${{ secrets.AETHER_RELEASE_ED25519_SEED }}
+          AETHER_RELEASE_CERT_THUMBPRINT_VAR: ${{ vars.AETHER_RELEASE_CERT_THUMBPRINT }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${AETHER_RELEASE_ED25519_SEED:-}" ]]; then
+            pubkey="$(node scripts/sign-release-ed25519.mjs --pubkey-env | tr -d '\r\n')"
+            if [[ ! "$pubkey" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Failed deriving valid 64-hex Ed25519 public key" >&2
+              exit 1
+            fi
+            echo "ed25519_pubkey=$pubkey" >> "$GITHUB_OUTPUT"
+            echo "has_ed25519_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_REF}" == refs/tags/v* || -n "${INPUT_TAG:-}" ]]; then
+              echo "AETHER_RELEASE_ED25519_SEED secret is required for tagged releases (refusing to publish unsigned release)" >&2
+              exit 1
+            fi
+            echo "ed25519_pubkey=" >> "$GITHUB_OUTPUT"
+            echo "has_ed25519_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+          thumb="${AETHER_RELEASE_CERT_THUMBPRINT_VAR:-}"
+          thumb="$(printf '%s' "$thumb" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          if [[ -n "$thumb" && ! "$thumb" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "AETHER_RELEASE_CERT_THUMBPRINT variable must be a 64-char SHA-256 hex thumbprint" >&2
+            exit 1
+          fi
+          echo "cert_thumbprint=$thumb" >> "$GITHUB_OUTPUT"
+
+  # Build/test job receives ZERO signing secrets so compromised dependencies, build.rs,
+  # proc-macros, or tests cannot exfiltrate signing credentials.
+  build-windows:
+    name: Build & Test (Windows x64)
+    needs: prepare-release-key
     runs-on: windows-latest
     permissions:
       contents: read
     outputs:
-      tag_name: ${{ steps.package.outputs.tag_name }}
-      portable_name: ${{ steps.package.outputs.portable_name }}
-      setup_name: ${{ steps.package.outputs.setup_name }}
-    env:
-      WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
-      WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-      AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
-      AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
-      AETHER_RELEASE_ED25519_SEED: ${{ secrets.AETHER_RELEASE_ED25519_SEED }}
+      tag_name: ${{ steps.version.outputs.tag_name }}
+      portable_name: ${{ steps.version.outputs.portable_name }}
+      setup_name: ${{ steps.version.outputs.setup_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -63,6 +113,7 @@ jobs:
           tool: cargo-audit
 
       - name: Verify version parity across package.json, Cargo.toml, constants.ts, aether-setup.iss, metainfo.xml, and tag
+        id: version
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -107,7 +158,14 @@ jobs:
               throw "Tag version ($tagVer from $effectiveTag) does not match package version ($pkg)"
             }
           }
-          Write-Output "Version parity verified: v$pkg"
+          $tagName = if ($effectiveTag -ne "") { $effectiveTag } else { "v$pkg" }
+          $portableName = "aether-browser-$tagName-windows-x64.exe"
+          $setupName = "aether-browser-$tagName-windows-x64-setup.exe"
+
+          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "setup_name=$setupName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Version parity verified: v$pkg (tag=$tagName)"
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -140,28 +198,74 @@ jobs:
       - name: Run Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Require Ed25519 release signing seed for tagged releases
-        if: (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '') && env.AETHER_RELEASE_ED25519_SEED == ''
-        shell: pwsh
-        run: |
-          throw "AETHER_RELEASE_ED25519_SEED secret is required for tagged releases (refusing to publish unsigned release)"
-
-      - name: Derive Ed25519 release public key
-        if: env.AETHER_RELEASE_ED25519_SEED != ''
-        shell: pwsh
-        run: |
-          $pubkey = (node scripts/sign-release-ed25519.mjs --pubkey-env).Trim()
-          if ($LASTEXITCODE -ne 0 -or $pubkey -notmatch '^[0-9a-f]{64}$') {
-            throw "Failed deriving valid 64-hex Ed25519 release public key from AETHER_RELEASE_ED25519_SEED"
-          }
-          "AETHER_RELEASE_ED25519_PUBKEY=$pubkey" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Output "Embedded compile-time Ed25519 release public key: $pubkey"
-
       - name: Build native release binary
+        env:
+          AETHER_RELEASE_ED25519_PUBKEY: ${{ needs.prepare-release-key.outputs.ed25519_pubkey }}
+          AETHER_RELEASE_CERT_THUMBPRINT: ${{ needs.prepare-release-key.outputs.cert_thumbprint }}
         run: cargo build --release -p aether-app --features require-release-signing
 
+      - name: Upload unsigned release binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-aether-browser-${{ steps.version.outputs.tag_name }}-windows-x64
+          path: |
+            target/release/aether-browser.exe
+            target/release/WebView2Loader.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  # Dedicated signing job: runs ZERO third-party build/test steps; every secret is scoped
+  # strictly to the individual signing step that requires it (never job-level env).
+  sign-release:
+    name: Sign & Package Release (Windows x64)
+    needs: [prepare-release-key, build-windows]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ needs.build-windows.outputs.tag_name }}
+      portable_name: ${{ needs.build-windows.outputs.portable_name }}
+      setup_name: ${{ needs.build-windows.outputs.setup_name }}
+      cert_thumbprint: ${{ steps.verify_sig.outputs.cert_thumbprint }}
+    steps:
+      - name: Checkout installer and signing scripts only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            installer
+            scripts
+            assets
+          sparse-checkout-cone-mode: true
+
+      - name: Setup Node.js (zero-dependency Ed25519 signer)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Download unsigned release binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-aether-browser-${{ needs.build-windows.outputs.tag_name }}-windows-x64
+          path: target/release
+
+      - name: Detect configured Authenticode signing mode
+        id: sign_mode
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+        run: |
+          if ((-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT))) {
+            "mode=azure" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX)) {
+            "mode=pfx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "mode=none" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Azure Artifact Sign native binary (optional)
-        if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        if: steps.sign_mode.outputs.mode == 'azure'
         uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -177,33 +281,31 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Authenticode sign & verify native binary (optional legacy PFX fallback)
-        if: env.WINDOWS_SIGN_PFX != '' && (env.AZURE_TENANT_ID == '' || env.AZURE_TRUSTED_SIGNING_ENDPOINT == '')
+        if: steps.sign_mode.outputs.mode == 'pfx'
         shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
         run: |
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $signtool) {
-            $cmd = Get-Command signtool -ErrorAction SilentlyContinue
-            if ($cmd) { $signtool = Get-Item $cmd.Source }
-          }
-          if (-not $signtool) {
-            throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
-          }
-
           $exePath = (Resolve-Path "target/release/aether-browser.exe").Path
           $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
           try {
             $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
             [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-            $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
-            if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
-              $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
-            }
-            $signArgs += $exePath
-            & $signtool.FullName @signArgs
+            $env:AETHER_SIGN_PFX_PATH = $pfxPath
+            & pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "scripts/sign-pfx.ps1" -FilePath $exePath
             if ($LASTEXITCODE -ne 0) {
-              throw "signtool failed for aether-browser.exe with exit code $LASTEXITCODE"
+              throw "sign-pfx.ps1 failed for aether-browser.exe with exit code $LASTEXITCODE"
+            }
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) {
+              $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+              if ($cmd) { $signtool = Get-Item $cmd.Source }
+            }
+            if (-not $signtool) {
+              throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
             }
             & $signtool.FullName verify /pa /v $exePath
             if ($LASTEXITCODE -ne 0) {
@@ -212,29 +314,13 @@ jobs:
             Write-Output "Signed and verified native binary: target/release/aether-browser.exe"
           } finally {
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_SIGN_PFX_PATH -ErrorAction SilentlyContinue
           }
 
-      - name: Package release assets (Portable + Inno Setup Installer + SignedUninstaller)
-        id: package
+      - name: Install and verify Inno Setup (ISCC.exe)
+        id: iscc
         shell: pwsh
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version.Trim()
-          $tagName = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
-            $env:INPUT_TAG.Trim()
-          } elseif ($env:GITHUB_REF -like 'refs/tags/v*') {
-            $env:GITHUB_REF_NAME.Trim()
-          } else {
-            "v$pkg"
-          }
-          $versionNum = $tagName.TrimStart('v', 'V')
-
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $portableName = "aether-browser-$tagName-windows-x64.exe"
-          $portablePath = "release-assets/$portableName"
-          Copy-Item "target/release/aether-browser.exe" $portablePath -Force
-
           function Find-Iscc {
             $cmd = Get-Command iscc -ErrorAction SilentlyContinue
             if ($cmd) { return $cmd.Source }
@@ -249,114 +335,191 @@ jobs:
 
           $iscc = Find-Iscc
           if (-not $iscc) {
-            Write-Output "ISCC.exe not found; installing Inno Setup via Chocolatey..."
-            choco install innosetup --version=6.4.1 -y --no-progress
+            Write-Output "ISCC.exe not found; installing pinned Inno Setup 6.4.1 via Chocolatey with checksum enforcement..."
+            choco install innosetup --version=6.4.1 --exact --source=https://community.chocolatey.org/api/v2/ --requirechecksums -y --no-progress
             if ($LASTEXITCODE -ne 0) {
-              throw "Failed to install Inno Setup via Chocolatey (exit $LASTEXITCODE)"
+              throw "Failed to install pinned Inno Setup 6.4.1 via Chocolatey (exit $LASTEXITCODE)"
             }
             $iscc = Find-Iscc
           }
           if (-not $iscc) {
             throw "ISCC.exe could not be located even after Chocolatey install"
           }
+          $sig = Get-AuthenticodeSignature -LiteralPath $iscc
+          if ($sig.Status -ne 'Valid') {
+            throw "Refusing to execute ISCC.exe with invalid Authenticode signature (status=$($sig.Status)): $iscc"
+          }
+          "iscc_path=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "Verified Inno Setup compiler: $iscc (signer=$($sig.SignerCertificate.Subject))"
 
-          $setupBase = "aether-browser-$tagName-windows-x64-setup"
-          $setupPath = "release-assets/$setupBase.exe"
-          $isccArgs = @(
-            "/DAppVersion=$versionNum",
-            "/DOutputDirPath=..\release-assets",
-            "/DOutputBaseFilename=$setupBase"
-          )
+      - name: Package release assets (Portable + Inno Setup Installer + SignedUninstaller)
+        if: steps.sign_mode.outputs.mode == 'none'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ needs.build-windows.outputs.tag_name }}
+          PORTABLE_NAME: ${{ needs.build-windows.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.build-windows.outputs.setup_name }}
+          ISCC_PATH: ${{ steps.iscc.outputs.iscc_path }}
+        run: |
+          $versionNum = $env:TAG_NAME.TrimStart('v', 'V')
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $portablePath = "release-assets/$($env:PORTABLE_NAME)"
+          Copy-Item "target/release/aether-browser.exe" $portablePath -Force
 
-          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
+          $setupBase = [IO.Path]::GetFileNameWithoutExtension($env:SETUP_NAME)
+          $setupPath = "release-assets/$($env:SETUP_NAME)"
+          & $env:ISCC_PATH "/DAppVersion=$versionNum" "/DOutputDirPath=..\release-assets" "/DOutputBaseFilename=$setupBase" "installer\aether-setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
+          }
+          foreach ($artifact in @($portablePath, $setupPath)) {
+            if (-not (Test-Path $artifact)) { throw "Expected release artifact missing: $artifact" }
+            $size = (Get-Item $artifact).Length
+            if ($size -lt 1048576) { throw "Release artifact $artifact is unexpectedly small ($size bytes)" }
+            Write-Output "Verified artifact: $artifact ($size bytes)"
+          }
+
+      - name: Package signed release assets via Azure Trusted Signing
+        if: steps.sign_mode.outputs.mode == 'azure'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ needs.build-windows.outputs.tag_name }}
+          PORTABLE_NAME: ${{ needs.build-windows.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.build-windows.outputs.setup_name }}
+          ISCC_PATH: ${{ steps.iscc.outputs.iscc_path }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: |
+          $versionNum = $env:TAG_NAME.TrimStart('v', 'V')
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $portablePath = "release-assets/$($env:PORTABLE_NAME)"
+          Copy-Item "target/release/aether-browser.exe" $portablePath -Force
+
+          $setupBase = [IO.Path]::GetFileNameWithoutExtension($env:SETUP_NAME)
+          $setupPath = "release-assets/$($env:SETUP_NAME)"
           $azureMetaPath = Join-Path $env:RUNNER_TEMP "aether-azure-signing-metadata.json"
-          $useAzure = (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT))
-          $usePfx = (-not $useAzure) -and (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX))
           try {
-            if ($useAzure -or $usePfx) {
-              $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) {
+              $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+              if ($cmd) { $signtool = Get-Item $cmd.Source }
+            }
+            if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
+            $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
+
+            $dlibCandidates = @(
+              "$env:LOCALAPPDATA\Microsoft\MicrosoftTrustedSigningClientTools",
+              "$env:USERPROFILE\.nuget",
+              "$env:RUNNER_TEMP",
+              "$env:ProgramFiles\Microsoft"
+            ) | Where-Object { $_ -and (Test-Path $_) }
+            $dlib = $null
+            foreach ($root in $dlibCandidates) {
+              $dlib = Get-ChildItem -Path $root -Filter "Azure.CodeSigning.Dlib.dll" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\' } |
                 Sort-Object FullName -Descending |
                 Select-Object -First 1
-              if (-not $signtool) {
-                $cmd = Get-Command signtool -ErrorAction SilentlyContinue
-                if ($cmd) { $signtool = Get-Item $cmd.Source }
-              }
-              if (-not $signtool) {
-                throw "signtool.exe not found on runner while signing is configured"
-              }
-              $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
+              if ($dlib) { break }
             }
-
-            if ($useAzure) {
-              # Configure Inno SignTool via scripts/sign-azure.ps1 so SignedUninstaller=yes signs unins000.exe.
-              $dlibCandidates = @(
-                "$env:LOCALAPPDATA\Microsoft\MicrosoftTrustedSigningClientTools",
-                "$env:USERPROFILE\.nuget",
-                "$env:RUNNER_TEMP",
-                "$env:ProgramFiles\Microsoft"
-              ) | Where-Object { $_ -and (Test-Path $_) }
-              $dlib = $null
-              foreach ($root in $dlibCandidates) {
-                $dlib = Get-ChildItem -Path $root -Filter "Azure.CodeSigning.Dlib.dll" -Recurse -ErrorAction SilentlyContinue |
-                  Where-Object { $_.FullName -match '\\x64\\' } |
-                  Sort-Object FullName -Descending |
-                  Select-Object -First 1
-                if ($dlib) { break }
-              }
-              if (-not $dlib) {
-                throw "Azure.CodeSigning.Dlib.dll (x64) not found; cannot sign Inno Setup uninstaller via Azure Trusted Signing"
-              }
-              $meta = @{
-                Endpoint = $env:AZURE_TRUSTED_SIGNING_ENDPOINT
-                CodeSigningAccountName = $env:AZURE_TRUSTED_SIGNING_ACCOUNT
-                CertificateProfileName = $env:AZURE_TRUSTED_SIGNING_PROFILE
-              } | ConvertTo-Json
-              [IO.File]::WriteAllText($azureMetaPath, $meta, [Text.UTF8Encoding]::new($false))
-              $env:AETHER_AZURE_DLIB_PATH = $dlib.FullName
-              $env:AETHER_AZURE_METADATA_PATH = $azureMetaPath
-              $signScript = (Resolve-Path "scripts/sign-azure.ps1").Path
-              $isccArgs += "/DSignToolCmd=1"
-              $isccArgs += "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f"
-            } elseif ($usePfx) {
-              $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
-              [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-              $env:AETHER_SIGN_PFX_PATH = $pfxPath
-              $signScript = (Resolve-Path "scripts/sign-pfx.ps1").Path
-              $isccArgs += "/DSignToolCmd=1"
-              $isccArgs += "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f"
+            if (-not $dlib) {
+              throw "Azure.CodeSigning.Dlib.dll (x64) not found; cannot sign Inno Setup uninstaller via Azure Trusted Signing"
             }
+            $meta = @{
+              Endpoint = $env:AZURE_TRUSTED_SIGNING_ENDPOINT
+              CodeSigningAccountName = $env:AZURE_TRUSTED_SIGNING_ACCOUNT
+              CertificateProfileName = $env:AZURE_TRUSTED_SIGNING_PROFILE
+            } | ConvertTo-Json
+            [IO.File]::WriteAllText($azureMetaPath, $meta, [Text.UTF8Encoding]::new($false))
+            $env:AETHER_AZURE_DLIB_PATH = $dlib.FullName
+            $env:AETHER_AZURE_METADATA_PATH = $azureMetaPath
+            $signScript = (Resolve-Path "scripts/sign-azure.ps1").Path
+            & $env:ISCC_PATH `
+              "/DAppVersion=$versionNum" `
+              "/DOutputDirPath=..\release-assets" `
+              "/DOutputBaseFilename=$setupBase" `
+              "/DSignToolCmd=1" `
+              "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f" `
+              "installer\aether-setup.iss"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Remove-Item $azureMetaPath -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_AZURE_DLIB_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_AZURE_METADATA_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:AETHER_SIGNTOOL_PATH -ErrorAction SilentlyContinue
+          }
+          foreach ($artifact in @($portablePath, $setupPath)) {
+            if (-not (Test-Path $artifact)) { throw "Expected release artifact missing: $artifact" }
+            $size = (Get-Item $artifact).Length
+            if ($size -lt 1048576) { throw "Release artifact $artifact is unexpectedly small ($size bytes)" }
+            Write-Output "Verified artifact: $artifact ($size bytes)"
+          }
 
-            $isccArgs += "installer\aether-setup.iss"
-            & $iscc @isccArgs
+      - name: Package signed release assets via PFX
+        if: steps.sign_mode.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ needs.build-windows.outputs.tag_name }}
+          PORTABLE_NAME: ${{ needs.build-windows.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.build-windows.outputs.setup_name }}
+          ISCC_PATH: ${{ steps.iscc.outputs.iscc_path }}
+          WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+        run: |
+          $versionNum = $env:TAG_NAME.TrimStart('v', 'V')
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $portablePath = "release-assets/$($env:PORTABLE_NAME)"
+          Copy-Item "target/release/aether-browser.exe" $portablePath -Force
+
+          $setupBase = [IO.Path]::GetFileNameWithoutExtension($env:SETUP_NAME)
+          $setupPath = "release-assets/$($env:SETUP_NAME)"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
+          try {
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if (-not $signtool) {
+              $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+              if ($cmd) { $signtool = Get-Item $cmd.Source }
+            }
+            if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
+            $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
+
+            $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
+            [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+            $env:AETHER_SIGN_PFX_PATH = $pfxPath
+            $signScript = (Resolve-Path "scripts/sign-pfx.ps1").Path
+            & $env:ISCC_PATH `
+              "/DAppVersion=$versionNum" `
+              "/DOutputDirPath=..\release-assets" `
+              "/DOutputBaseFilename=$setupBase" `
+              "/DSignToolCmd=1" `
+              "/Saether_sign=pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `$f" `
+              "installer\aether-setup.iss"
             if ($LASTEXITCODE -ne 0) {
               throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
             }
           } finally {
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
-            Remove-Item $azureMetaPath -Force -ErrorAction SilentlyContinue
             Remove-Item Env:AETHER_SIGN_PFX_PATH -ErrorAction SilentlyContinue
-            Remove-Item Env:AETHER_AZURE_DLIB_PATH -ErrorAction SilentlyContinue
-            Remove-Item Env:AETHER_AZURE_METADATA_PATH -ErrorAction SilentlyContinue
             Remove-Item Env:AETHER_SIGNTOOL_PATH -ErrorAction SilentlyContinue
           }
-
           foreach ($artifact in @($portablePath, $setupPath)) {
-            if (-not (Test-Path $artifact)) {
-              throw "Expected release artifact missing: $artifact"
-            }
+            if (-not (Test-Path $artifact)) { throw "Expected release artifact missing: $artifact" }
             $size = (Get-Item $artifact).Length
-            if ($size -lt 1048576) {
-              throw "Release artifact $artifact is unexpectedly small ($size bytes)"
-            }
+            if ($size -lt 1048576) { throw "Release artifact $artifact is unexpectedly small ($size bytes)" }
             Write-Output "Verified artifact: $artifact ($size bytes)"
           }
 
-          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
       - name: Azure Artifact Sign release executables (optional)
-        if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        if: steps.sign_mode.outputs.mode == 'azure'
         uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -371,9 +534,14 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Verify Authenticode signatures on release executables (optional)
-        if: (env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != '') || env.WINDOWS_SIGN_PFX != ''
+      - name: Verify Authenticode signatures and signer thumbprint
+        id: verify_sig
+        if: steps.sign_mode.outputs.mode != 'none'
         shell: pwsh
+        env:
+          PORTABLE_NAME: ${{ needs.build-windows.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.build-windows.outputs.setup_name }}
+          EXPECTED_CERT_THUMBPRINT: ${{ needs.prepare-release-key.outputs.cert_thumbprint }}
         run: |
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending |
@@ -383,12 +551,11 @@ jobs:
             if ($cmd) { $signtool = Get-Item $cmd.Source }
           }
           if (-not $signtool) {
-            throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
+            throw "signtool.exe not found on runner while signing is configured"
           }
 
-          $portableName = "${{ steps.package.outputs.portable_name }}"
-          $setupName = "${{ steps.package.outputs.setup_name }}"
-          foreach ($name in @($portableName, $setupName)) {
+          $thumbprints = @()
+          foreach ($name in @($env:PORTABLE_NAME, $env:SETUP_NAME)) {
             if ([string]::IsNullOrWhiteSpace($name) -or -not (Test-Path "release-assets/$name")) {
               throw "Expected release asset missing for signature verification: $name"
             }
@@ -397,15 +564,29 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "signtool verify failed for $name with exit code $LASTEXITCODE"
             }
-            Write-Output "Verified Authenticode signature: $name"
+            $authSig = Get-AuthenticodeSignature -LiteralPath $assetPath
+            if ($authSig.Status -ne 'Valid' -or -not $authSig.SignerCertificate) {
+              throw "Get-AuthenticodeSignature returned invalid status ($($authSig.Status)) for $name"
+            }
+            $sha256Thumb = $authSig.SignerCertificate.GetCertHashString('SHA256').ToLowerInvariant()
+            $thumbprints += $sha256Thumb
+            if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_CERT_THUMBPRINT) -and $sha256Thumb -ne $env:EXPECTED_CERT_THUMBPRINT) {
+              throw "Signed artifact $name thumbprint ($sha256Thumb) does not match AETHER_RELEASE_CERT_THUMBPRINT ($($env:EXPECTED_CERT_THUMBPRINT))"
+            }
+            Write-Output "Verified Authenticode signature: $name (SHA-256 thumbprint: $sha256Thumb)"
           }
+          if ($thumbprints[0] -ne $thumbprints[1]) {
+            throw "Release artifacts were signed with mismatched certificates: $($thumbprints[0]) vs $($thumbprints[1])"
+          }
+          "cert_thumbprint=$($thumbprints[0])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Generate and verify SHA256SUMS.txt
         shell: pwsh
+        env:
+          PORTABLE_NAME: ${{ needs.build-windows.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.build-windows.outputs.setup_name }}
         run: |
-          $portableName = "${{ steps.package.outputs.portable_name }}"
-          $setupName = "${{ steps.package.outputs.setup_name }}"
-          foreach ($expected in @($portableName, $setupName)) {
+          foreach ($expected in @($env:PORTABLE_NAME, $env:SETUP_NAME)) {
             if ([string]::IsNullOrWhiteSpace($expected) -or -not (Test-Path "release-assets/$expected")) {
               throw "Expected release artifact missing for SHA256SUMS.txt: $expected"
             }
@@ -461,17 +642,19 @@ jobs:
           Write-Output "--- SHA256SUMS.txt (all digests re-hashed & verified) ---"
           Get-Content "release-assets/SHA256SUMS.txt" | Write-Output
 
-      - name: Sign & verify SHA256SUMS.txt with Ed25519 (optional)
-        if: env.AETHER_RELEASE_ED25519_SEED != ''
+      - name: Sign & verify SHA256SUMS.txt with Ed25519
+        if: needs.prepare-release-key.outputs.has_ed25519_seed == 'true'
         shell: pwsh
+        env:
+          AETHER_RELEASE_ED25519_SEED: ${{ secrets.AETHER_RELEASE_ED25519_SEED }}
+          AETHER_RELEASE_ED25519_PUBKEY: ${{ needs.prepare-release-key.outputs.ed25519_pubkey }}
         run: |
           $sigPath = "release-assets/SHA256SUMS.txt.sig"
           node scripts/sign-release-ed25519.mjs --sign "release-assets/SHA256SUMS.txt" $sigPath
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $sigPath)) {
             throw "Failed generating Ed25519 signature release-assets/SHA256SUMS.txt.sig"
           }
-          $pubkey = $env:AETHER_RELEASE_ED25519_PUBKEY
-          node scripts/sign-release-ed25519.mjs --verify "release-assets/SHA256SUMS.txt" $sigPath --pubkey $pubkey
+          node scripts/sign-release-ed25519.mjs --verify "release-assets/SHA256SUMS.txt" $sigPath --pubkey $env:AETHER_RELEASE_ED25519_PUBKEY
           if ($LASTEXITCODE -ne 0) {
             throw "Ed25519 self-verification failed for release-assets/SHA256SUMS.txt.sig"
           }
@@ -480,34 +663,106 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: aether-browser-${{ steps.package.outputs.tag_name }}-windows-x64
+          name: aether-browser-${{ needs.build-windows.outputs.tag_name }}-windows-x64
           path: release-assets/*
           retention-days: 14
 
   publish-release:
     name: Publish GitHub Release
-    needs: release-windows
+    needs: [prepare-release-key, sign-release]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Checkout verification helper only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            scripts/sign-release-ed25519.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
       - name: Download release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: aether-browser-${{ needs.release-windows.outputs.tag_name }}-windows-x64
+          name: aether-browser-${{ needs.sign-release.outputs.tag_name }}-windows-x64
           path: release-assets
+
+      - name: Re-verify SHA256SUMS.txt and Ed25519 signature before publishing
+        shell: bash
+        env:
+          PORTABLE_NAME: ${{ needs.sign-release.outputs.portable_name }}
+          SETUP_NAME: ${{ needs.sign-release.outputs.setup_name }}
+          HAS_ED25519_SEED: ${{ needs.prepare-release-key.outputs.has_ed25519_seed }}
+          ED25519_PUBKEY: ${{ needs.prepare-release-key.outputs.ed25519_pubkey }}
+        run: |
+          set -euo pipefail
+          sums="release-assets/SHA256SUMS.txt"
+          sig="release-assets/SHA256SUMS.txt.sig"
+          if [[ ! -f "$sums" ]]; then
+            echo "Missing release-assets/SHA256SUMS.txt" >&2
+            exit 1
+          fi
+          if [[ "$HAS_ED25519_SEED" != "true" || -z "$ED25519_PUBKEY" ]]; then
+            echo "Refusing to publish release without Ed25519 verification key" >&2
+            exit 1
+          fi
+          if [[ ! -f "$sig" ]]; then
+            echo "Missing detached signature release-assets/SHA256SUMS.txt.sig" >&2
+            exit 1
+          fi
+          node scripts/sign-release-ed25519.mjs --verify "$sums" "$sig" --pubkey "$ED25519_PUBKEY"
+          (
+            cd release-assets
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%$'\r'}"
+              [[ -z "$line" ]] && continue
+              if [[ ! "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?([^/\\]+)$ ]]; then
+                echo "Malformed or unsafe line in SHA256SUMS.txt: $line" >&2
+                exit 1
+              fi
+              fname="${BASH_REMATCH[2]}"
+              if [[ "$fname" == *".."* || ! -f "$fname" ]]; then
+                echo "Invalid or missing file in SHA256SUMS.txt: $fname" >&2
+                exit 1
+              fi
+            done < SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+            for req in "$PORTABLE_NAME" "$SETUP_NAME"; do
+              if [[ ! -f "$req" ]]; then
+                echo "Missing required release executable: $req" >&2
+                exit 1
+              fi
+              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${req//./\\.}$" SHA256SUMS.txt; then
+                echo "SHA256SUMS.txt is missing entry for $req" >&2
+                exit 1
+              fi
+            done
+            for exe in *.exe; do
+              if ! grep -Eiq "^[0-9a-f]{64}[[:space:]]+\*?${exe//./\\.}$" SHA256SUMS.txt; then
+                echo "SHA256SUMS.txt is missing entry for executable $exe" >&2
+                exit 1
+              fi
+            done
+          )
+          echo "Re-verified SHA256SUMS.txt and Ed25519 signature successfully."
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ needs.release-windows.outputs.tag_name }}
-          name: Aether Browser ${{ needs.release-windows.outputs.tag_name }}
+          tag_name: ${{ needs.sign-release.outputs.tag_name }}
+          name: Aether Browser ${{ needs.sign-release.outputs.tag_name }}
           generate_release_notes: true
           body: |
             ### Downloads (Windows 10 / 11 x64)
 
-            - **Windows Installer (Recommended):** `${{ needs.release-windows.outputs.setup_name }}` — Standard Setup wizard with Start Menu Search, Desktop shortcut, Installed Apps uninstaller, and Default Web Browser registration.
-            - **Portable Single-File Binary:** `${{ needs.release-windows.outputs.portable_name }}` — Zero-install single `.exe` (also supports `--install` and in-app **Settings → About → Install & Register on Windows**).
-            - **Checksums:** `SHA256SUMS.txt` (SHA-256 verification for both binaries, plus detached Ed25519 `SHA256SUMS.txt.sig` when release signing key is configured).
+            - **Windows Installer (Recommended):** `${{ needs.sign-release.outputs.setup_name }}` — Standard Setup wizard with Start Menu Search, Desktop shortcut, Installed Apps uninstaller, and Default Web Browser registration.
+            - **Portable Single-File Binary:** `${{ needs.sign-release.outputs.portable_name }}` — Zero-install single `.exe` (also supports `--install` and in-app **Settings → About → Install & Register on Windows**).
+            - **Checksums:** `SHA256SUMS.txt` (SHA-256 verification for both binaries, plus detached Ed25519 `SHA256SUMS.txt.sig`).
+            - **Authenticode Signer SHA-256 Thumbprint:** `${{ needs.sign-release.outputs.cert_thumbprint || 'unsigned' }}`
           files: release-assets/*

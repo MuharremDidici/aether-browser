@@ -719,3 +719,136 @@ fn ed25519_dalek_verify_strict_rejects_malleable_and_small_order_signatures() {
     .unwrap_err()
     .contains("404 Not Found"));
 }
+
+#[test]
+fn sec16_proxy_parse_failure_fails_closed_and_redacts_userinfo() {
+    assert_eq!(
+        redact_url_userinfo("http://alice:supersecret@127.0.0.1:8080/path"),
+        "http://***@127.0.0.1:8080/path"
+    );
+    assert_eq!(
+        redact_url_userinfo("socks5://user:p@ss:word@proxy.local:1080"),
+        "socks5://***@proxy.local:1080"
+    );
+    assert_eq!(
+        redact_url_userinfo("https://noauth.example.com:443/x"),
+        "https://noauth.example.com:443/x"
+    );
+
+    for bad_proxy in [
+        "ftp://alice:supersecret@127.0.0.1:8080",
+        "http://alice:supersecret@:badport",
+        "socks5://alice:supersecret@127.0.0.1:99999",
+        "not-a-valid-proxy-url",
+    ] {
+        let agent = apply_proxy_to_builder(ureq::AgentBuilder::new(), Some(bad_proxy)).build();
+        let err = agent
+            .get("https://api.github.com/repos/MuharremDidici/aether-browser/releases/latest")
+            .call()
+            .expect_err("invalid proxy MUST fail closed instead of falling back to clearnet");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("fail-closed"),
+            "expected fail-closed error for '{bad_proxy}', got: {msg}"
+        );
+        assert!(
+            !msg.contains("supersecret") && !msg.contains("alice"),
+            "error leaked proxy credentials for '{bad_proxy}': {msg}"
+        );
+    }
+}
+
+#[test]
+fn sec17_monotonic_version_floor_blocks_rollback_replay_and_filename_spoof() {
+    assert_eq!(
+        extract_version_from_release_filename("aether-browser-v4.6.2-windows-x64.exe"),
+        Some((4, 6, 2))
+    );
+    assert_eq!(
+        extract_version_from_release_filename("AETHER-BROWSER-4.10.0-WINDOWS-X64.EXE"),
+        Some((4, 10, 0))
+    );
+    assert_eq!(extract_version_from_release_filename("custom.exe"), None);
+
+    // Strictly newer version succeeds.
+    assert_eq!(
+        enforce_monotonic_version_floor(
+            "4.6.1",
+            Some("v4.6.2"),
+            None,
+            Some("aether-browser-v4.6.2-windows-x64.exe")
+        )
+        .unwrap(),
+        (4, 6, 2)
+    );
+    // Equal (replay) and older (rollback) versions are refused.
+    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.1"), None, None)
+        .unwrap_err()
+        .contains("rollback/replay"));
+    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.0"), None, None)
+        .unwrap_err()
+        .contains("rollback/replay"));
+    // Persisted high-water floor blocks rollback even if higher than running version.
+    assert!(enforce_monotonic_version_floor("4.6.1", Some("4.6.2"), Some("4.7.0"), None)
+        .unwrap_err()
+        .contains("rollback/replay"));
+    // Missing/invalid candidate version fails closed.
+    assert!(enforce_monotonic_version_floor("4.6.1", None, None, None).is_err());
+    assert!(enforce_monotonic_version_floor("4.6.1", Some("bogus"), None, None).is_err());
+    // Spoofed CLI version disagreeing with canonical signed filename is refused.
+    assert!(enforce_monotonic_version_floor(
+        "4.6.1",
+        Some("9.9.9"),
+        None,
+        Some("aether-browser-v4.0.0-windows-x64.exe")
+    )
+    .unwrap_err()
+    .contains("does not match declared version"));
+
+    let floor_dir = std::env::temp_dir().join(format!("aether-floor-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&floor_dir).unwrap();
+    assert_eq!(read_persisted_version_floor(&floor_dir), None);
+    fs::write(floor_dir.join(".version_floor"), "4.8.0\n").unwrap();
+    assert_eq!(
+        read_persisted_version_floor(&floor_dir).as_deref(),
+        Some("4.8.0")
+    );
+    fs::write(floor_dir.join(".version_floor"), "not-semver").unwrap();
+    assert_eq!(read_persisted_version_floor(&floor_dir), None);
+    let _ = fs::remove_dir_all(&floor_dir);
+}
+
+#[test]
+fn sec17_non_elevated_sidecar_policy_verifies_ed25519_when_key_configured() {
+    let tmp_dir = std::env::temp_dir().join(format!("aether-sec17-sidecar-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let staged = tmp_dir.join("aether-browser-v4.6.2-windows-x64.exe");
+    let payload = b"MZ\x90\x00test-update";
+    fs::write(&staged, payload).unwrap();
+    let sha = format!("{:x}", Sha256::digest(payload));
+
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x55; 32]);
+    let pk = sk.verifying_key().to_bytes();
+
+    // Unconfigured key + not required skips cleanly; required fails closed.
+    assert!(!verify_staged_sidecar_policy(&staged, &sha, &[0u8; 32], false).unwrap());
+    assert!(verify_staged_sidecar_policy(&staged, &sha, &[0u8; 32], true).is_err());
+
+    // Configured key MUST fail closed when sidecars are missing (even non-elevated!).
+    assert!(verify_staged_sidecar_policy(&staged, &sha, &pk, false).is_err());
+
+    let (sums_path, sig_path) = sums_sidecar_paths(&staged);
+    let sums = format!("{sha}  aether-browser-v4.6.2-windows-x64.exe\n");
+    let sig = ed25519_dalek::Signer::sign(&sk, sums.as_bytes()).to_bytes();
+    fs::write(&sums_path, sums.as_bytes()).unwrap();
+    fs::write(&sig_path, sig).unwrap();
+    assert!(verify_staged_sidecar_policy(&staged, &sha, &pk, false).unwrap());
+
+    // Tampered signature must fail.
+    let mut bad_sig = sig;
+    bad_sig[0] ^= 0xff;
+    fs::write(&sig_path, bad_sig).unwrap();
+    assert!(verify_staged_sidecar_policy(&staged, &sha, &pk, false).is_err());
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
