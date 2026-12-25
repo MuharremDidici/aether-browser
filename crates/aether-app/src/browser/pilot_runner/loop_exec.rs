@@ -78,6 +78,7 @@ struct PilotLoopWorkerConfig {
     memory_block: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     min_tier_override: Option<RiskTier>,
+    max_duration_secs: Option<u64>,
     cancel_flag: Arc<AtomicBool>,
     concurrency_guard: AiConcurrencyGuard<'static>,
 }
@@ -87,7 +88,11 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
         .name("aether-pilot-run".to_string())
         .spawn(move || {
             let _concurrency_guard = cfg.concurrency_guard;
-            let deadline = Instant::now() + PILOT_RUN_DEADLINE;
+            let max_dur = cfg
+                .max_duration_secs
+                .map(|s| std::time::Duration::from_secs(s.max(1)).min(PILOT_RUN_DEADLINE))
+                .unwrap_or(PILOT_RUN_DEADLINE);
+            let deadline = Instant::now() + max_dur;
             let tools = filter_allowed_pilot_tools(cfg.allowed_tools.as_ref());
 
             let (system_prompt, initial_spot_ok) = {
@@ -540,6 +545,27 @@ impl BrowserEngine {
         allowed_tools: Option<Vec<String>>,
         min_tier_override: Option<RiskTier>,
     ) -> Result<Value, String> {
+        self.start_pilot_run_with_bounds(
+            raw_goal,
+            requested_tab_id,
+            requested_steps,
+            allowed_tools,
+            min_tier_override,
+            None,
+        )
+    }
+
+    /// Starts a bounded Pilot run with explicit `allowed_tools`, `min_tier_override`, and
+    /// optional `max_duration_secs` wall-clock cap (clamped to `PILOT_RUN_DEADLINE`).
+    pub(crate) fn start_pilot_run_with_bounds(
+        &mut self,
+        raw_goal: &str,
+        requested_tab_id: Option<&str>,
+        requested_steps: u32,
+        allowed_tools: Option<Vec<String>>,
+        min_tier_override: Option<RiskTier>,
+        max_duration_secs: Option<u64>,
+    ) -> Result<Value, String> {
         let (is_dormant, posture) = self.pilot_dormant_and_posture();
         ensure_pilot_posture_allows_runner(is_dormant, posture)?;
 
@@ -637,6 +663,7 @@ impl BrowserEngine {
             memory_block,
             allowed_tools: normalized_tools,
             min_tier_override,
+            max_duration_secs,
             cancel_flag,
             concurrency_guard,
         }) {

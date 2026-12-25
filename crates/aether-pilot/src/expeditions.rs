@@ -331,6 +331,17 @@ fn escape_md_link_url(raw: &str) -> String {
         .replace(')', "%29")
 }
 
+fn is_safe_markdown_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    matches!(
+        Url::parse(trimmed),
+        Ok(u) if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some()
+    )
+}
+
 impl WorkCanvas {
     /// Renders the comparison matrix as GitHub-Flavored Markdown with clickable citation chips.
     pub fn to_markdown(&self) -> String {
@@ -352,7 +363,7 @@ impl WorkCanvas {
 
         for row in &self.rows {
             out.push_str("| ");
-            if let Some(url) = row.url.as_deref().filter(|u| !u.trim().is_empty()) {
+            if let Some(url) = row.url.as_deref().filter(|u| is_safe_markdown_url(u)) {
                 out.push_str(&format!(
                     "[{}]({})",
                     escape_md_link_text(&row.criterion),
@@ -369,11 +380,15 @@ impl WorkCanvas {
                     if row.url.as_deref() == Some(citation.url.as_str()) {
                         continue;
                     }
-                    out.push_str(&format!(
-                        " [{}]({})",
-                        escape_md_link_text(&citation.title),
-                        escape_md_link_url(&citation.url)
-                    ));
+                    if is_safe_markdown_url(&citation.url) {
+                        out.push_str(&format!(
+                            " [{}]({})",
+                            escape_md_link_text(&citation.title),
+                            escape_md_link_url(&citation.url)
+                        ));
+                    } else {
+                        out.push_str(&format!(" {}", escape_md_table_cell(&citation.title)));
+                    }
                 }
                 out.push_str(" |");
             }
@@ -599,5 +614,30 @@ mod tests {
         assert!(md.starts_with("# Line1 Line2\n\n"));
         assert!(md.contains("| Criterion | A \\| B C |"));
         assert!(md.contains("| Row \\| 1 Next | v1 \\| v2 v3 |"));
+    }
+
+    #[test]
+    fn work_canvas_to_markdown_rejects_non_http_url_schemes() {
+        let mut builder = WorkCanvasBuilder::new("Scheme Guard").unwrap();
+        builder.add_column("Col").unwrap();
+        builder
+            .add_row_with_url(
+                "Bad Row",
+                Some("javascript:alert(1)".to_string()),
+                vec![ComparisonCell {
+                    value: "v".into(),
+                    citations: vec![SourceCitation {
+                        tab_id: "t1".into(),
+                        url: "data:text/html,<script>1</script>".into(),
+                        title: "Unsafe".into(),
+                        excerpt: "".into(),
+                    }],
+                }],
+            )
+            .unwrap();
+        let md = builder.build().unwrap().to_markdown();
+        assert!(!md.contains("javascript:"));
+        assert!(!md.contains("data:text/html"));
+        assert!(md.contains("| Bad Row | v Unsafe |"));
     }
 }

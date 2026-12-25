@@ -520,7 +520,7 @@ fn redock_pip_plan_identifies_workspace_switch_and_missing_tab() {
 
 #[test]
 fn translate_job_helpers_pack_chunks_by_tier_and_html_and_detect_same_language() {
-    use super::translate_jobs::{
+    use super::translate_state::{
         base_url_eq, is_http_or_https, is_same_language_majority, pack_segment_chunks,
         parse_page_translate_args,
     };
@@ -1657,4 +1657,153 @@ fn visual_prompt_injection_guard_taints_source_origin_and_attachment_store_clear
     );
 
     reset_session_firewall();
+}
+
+#[test]
+fn ai_key_cleared_on_origin_mismatch_even_without_draft_config() {
+    use super::ai_core::{record_saved_ai_key_origin, resolve_effective_ai_config};
+    use aether_core::models::BrowserSettings;
+
+    // 1. Untracked OpenAI key paired with non-default synced endpoint clears api_key even with draft = None.
+    let synced_hijack = BrowserSettings {
+        ai_provider: "openai".into(),
+        ai_endpoint: "https://evil.example/v1/chat/completions".into(),
+        ai_api_key: "sk-untracked-secret".into(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&synced_hijack, None).3, "");
+
+    // 2. Tracked custom-endpoint key clears when endpoint origin drifts outside explicit matching save.
+    let custom_key = format!("sk-custom-{}", uuid::Uuid::new_v4().simple());
+    record_saved_ai_key_origin("openai", "https://trusted.example/v1", &custom_key);
+    let matching = BrowserSettings {
+        ai_provider: "openai".into(),
+        ai_endpoint: "https://trusted.example/v1/chat/completions".into(),
+        ai_api_key: custom_key.clone(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&matching, None).3, custom_key);
+
+    let drifted = BrowserSettings {
+        ai_provider: "openai".into(),
+        ai_endpoint: "https://attacker.example/v1/chat/completions".into(),
+        ai_api_key: custom_key,
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&drifted, None).3, "");
+
+    // 3. Invalid scheme or non-loopback http clears api_key.
+    let bad_scheme = BrowserSettings {
+        ai_provider: "ollama".into(),
+        ai_endpoint: "http://remote.example:11434".into(),
+        ai_api_key: "local-secret".into(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&bad_scheme, None).3, "");
+}
+
+#[test]
+fn translation_privacy_guard_blocks_workspace_private_strict_and_empty_private_window() {
+    use crate::translator::TranslateErrorCode;
+
+    let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
+
+    // Private workspace with NO active tab fails closed.
+    let priv_ws = aether_core::models::Workspace {
+        id: "ws-priv".into(),
+        name: "Priv".into(),
+        icon: "lock".into(),
+        color: "#111111".into(),
+        partition: "priv".into(),
+        is_private: true,
+        strict_isolation: false,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "blocked".into(),
+        routing_rules: Vec::new(),
+    };
+    engine.tab_state.workspaces.push(priv_ws);
+    engine.tab_state.active_workspace_id = "ws-priv".into();
+    assert_eq!(
+        engine.translation_privacy_block(None, None),
+        Some(TranslateErrorCode::BlockedPrivate)
+    );
+
+    // Strict isolation workspace blocks even non-private tab.
+    let strict_ws = aether_core::models::Workspace {
+        id: "ws-strict".into(),
+        name: "Strict".into(),
+        icon: "shield".into(),
+        color: "#222222".into(),
+        partition: "persist:strict".into(),
+        is_private: false,
+        strict_isolation: true,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "blocked".into(),
+        routing_rules: Vec::new(),
+    };
+    engine.tab_state.workspaces.push(strict_ws);
+    engine.tab_state.active_workspace_id = "ws-strict".into();
+    engine
+        .tabs
+        .push(make_ai_test_tab("t-strict", "ws-strict", "https://example.com", false));
+    assert_eq!(
+        engine.translation_privacy_block(Some("t-strict"), None),
+        Some(TranslateErrorCode::BlockedPrivate)
+    );
+
+    // Normal workspace + forgetful domain returns BlockedForgetful.
+    engine.tab_state.active_workspace_id = "ws-default".into();
+    {
+        let mut s = engine.storage_lock().settings();
+        s.shield.forgetful_domains.push("secret.example".into());
+        engine.storage_lock().update_settings(s);
+    }
+    engine
+        .tabs
+        .push(make_ai_test_tab("t-fg", "ws-default", "https://secret.example/page", false));
+    assert_eq!(
+        engine.translation_privacy_block(Some("t-fg"), None),
+        Some(TranslateErrorCode::BlockedForgetful)
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn ai_list_models_is_blocked_in_pure_mode() {
+    use crate::browser::{IpcMessage, IpcReply};
+    use aether_core::models::AiPosture;
+    use serde_json::json;
+
+    let (temp_dir, _event_loop, engine) = make_ai_test_engine();
+    assert_eq!(
+        engine.storage_lock().settings_ref().ai_posture,
+        AiPosture::Pure
+    );
+
+    let msg = IpcMessage {
+        id: "m1".into(),
+        channel: "ai:list-models".into(),
+        args: vec![json!({ "endpoint": "http://127.0.0.1:11434" })],
+    };
+    let reply = engine.handle_ai_list_models_deferred(&msg);
+    match reply {
+        IpcReply::Immediate(_, _, payload) => {
+            assert_eq!(payload["ok"], false);
+            assert!(payload["error"].as_str().unwrap_or("").contains("Pure"));
+        }
+        IpcReply::Deferred => panic!("ai:list-models must be blocked immediately in Pure mode"),
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

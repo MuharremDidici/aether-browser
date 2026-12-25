@@ -230,10 +230,25 @@ pub(super) fn format_desktop_entry(
     ))
 }
 
+fn short_app_id_suffix(app_id: &str) -> String {
+    let cleaned: String = app_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(24)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn pwa_shortcut_filename(app: &InstalledWebApp, ext: &str) -> String {
     let raw = app.short_name.as_deref().unwrap_or(&app.name);
     let stem = sanitize_shortcut_filename(raw);
-    format!("{stem}.{ext}")
+    let suffix = short_app_id_suffix(&app.app_id);
+    format!("{stem} ({suffix}).{ext}")
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -412,7 +427,14 @@ pub(super) fn remove_pwa_shortcut_at(
 /// Removes the native OS shortcut for an installed PWA if present.
 pub fn remove_pwa_shortcut(app: &InstalledWebApp) -> Result<(), String> {
     let expected_dir = resolve_pwa_shortcut_dir()?;
-    let shortcut_path = resolve_pwa_shortcut_path(app)?;
+    let shortcut_path = app
+        .shortcut_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.parent() == Some(expected_dir.as_path()))
+        .unwrap_or_else(|| {
+            resolve_pwa_shortcut_path(app).unwrap_or_else(|_| expected_dir.join(pwa_shortcut_filename(app, if cfg!(target_os = "windows") { "lnk" } else { "desktop" })))
+        });
     remove_pwa_shortcut_at(&expected_dir, &shortcut_path)
 }
 
@@ -454,6 +476,7 @@ mod tests {
             icons: Vec::new(),
             workspace_id: workspace_id.to_string(),
             installed_at: 0,
+            shortcut_path: None,
         }
     }
 
@@ -548,9 +571,15 @@ mod tests {
         let apps_dir = base.join(WINDOWS_APPS_DIR_NAME);
         std::fs::create_dir_all(&apps_dir).unwrap();
         let app = sample_app("Linear", "https://linear.app/", "pwa-1", "ws-work");
+        let app_clone = sample_app("Linear", "https://evil.example/", "pwa-2", "ws-work");
         let lnk = pwa_shortcut_path_in_base(&base, WINDOWS_APPS_DIR_NAME, &app, "lnk");
+        let lnk_clone = pwa_shortcut_path_in_base(&base, WINDOWS_APPS_DIR_NAME, &app_clone, "lnk");
         assert_eq!(lnk.parent(), Some(apps_dir.as_path()));
-        assert_eq!(lnk.file_name().and_then(|s| s.to_str()), Some("Linear.lnk"));
+        assert_eq!(
+            lnk.file_name().and_then(|s| s.to_str()),
+            Some("Linear (pwa-1).lnk")
+        );
+        assert_ne!(lnk, lnk_clone);
 
         std::fs::write(&lnk, b"dummy").unwrap();
         assert!(remove_pwa_shortcut_at(&apps_dir, &lnk).is_ok());

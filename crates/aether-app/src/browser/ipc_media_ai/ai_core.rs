@@ -905,6 +905,46 @@ pub(crate) fn parse_draft_ai_config(obj: &Value) -> Option<DraftAiConfig> {
     })
 }
 
+static SAVED_AI_KEY_ORIGINS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn ai_key_fingerprint(api_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("aether-ai-key-origin:v1:{api_key}").as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+pub(super) fn record_saved_ai_key_origin(provider: &str, endpoint: &str, api_key: &str) {
+    let trimmed_key = api_key.trim();
+    if trimmed_key.is_empty() {
+        return;
+    }
+    let Some(origin) = effective_ai_origin(provider, endpoint) else {
+        return;
+    };
+    let fp = ai_key_fingerprint(trimmed_key);
+    if let Ok(mut map) = SAVED_AI_KEY_ORIGINS.lock() {
+        if map.len() >= 32 && !map.contains_key(&fp) {
+            map.clear();
+        }
+        map.insert(fp, origin);
+    }
+}
+
+fn default_cloud_provider_origin(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some("https://api.openai.com"),
+        "anthropic" => Some("https://api.anthropic.com"),
+        _ => None,
+    }
+}
+
 fn effective_ai_origin(provider: &str, endpoint: &str) -> Option<String> {
     let ep = endpoint.trim();
     let candidate = if ep.is_empty() {
@@ -918,12 +958,44 @@ fn effective_ai_origin(provider: &str, endpoint: &str) -> Option<String> {
     } else {
         ep
     };
+    if candidate.chars().any(char::is_control) {
+        return None;
+    }
     let parsed = url::Url::parse(candidate).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let host_str = parsed.host_str()?.trim();
+    if host_str.is_empty() {
+        return None;
+    }
+    if scheme == "http" && !is_loopback_host(&parsed) {
+        return None;
+    }
     let origin = parsed.origin().ascii_serialization();
     if origin.is_empty() || origin == "null" {
         None
     } else {
         Some(origin)
+    }
+}
+
+fn is_loopback_host(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(dom)) => {
+            let d = dom.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        None => false,
     }
 }
 
@@ -935,6 +1007,34 @@ pub(crate) fn resolve_effective_ai_config(
     let mut endpoint = settings.ai_endpoint.clone();
     let mut model = settings.ai_model.clone();
     let mut api_key = settings.ai_api_key.clone();
+
+    let saved_origin = effective_ai_origin(&settings.ai_provider, &settings.ai_endpoint);
+    if !api_key.trim().is_empty() {
+        match saved_origin.as_deref() {
+            None => api_key.clear(),
+            Some(origin) => {
+                let fp = ai_key_fingerprint(api_key.trim());
+                let tracked_origin = SAVED_AI_KEY_ORIGINS
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&fp).cloned());
+                if let Some(expected_origin) = tracked_origin {
+                    if expected_origin != origin {
+                        api_key.clear();
+                    }
+                } else if let Some(default_origin) =
+                    default_cloud_provider_origin(&settings.ai_provider)
+                {
+                    // Even when draft is None (e.g. synced aiEndpoint swap), refuse to forward
+                    // an untracked OpenAI/Anthropic key to a non-default origin.
+                    if origin != default_origin {
+                        api_key.clear();
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(dc) = draft {
         if let Some(ref p) = dc.provider {
             provider = p.clone();
@@ -948,7 +1048,6 @@ pub(crate) fn resolve_effective_ai_config(
         if let Some(ref k) = dc.api_key {
             api_key = k.clone();
         } else {
-            let saved_origin = effective_ai_origin(&settings.ai_provider, &settings.ai_endpoint);
             let next_origin = effective_ai_origin(&provider, &endpoint);
             if saved_origin.is_none() || saved_origin != next_origin {
                 api_key.clear();

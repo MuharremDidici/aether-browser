@@ -153,16 +153,197 @@ fn css_comment_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").expect("valid css comment regex"))
 }
 
-fn css_url_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?is)\burl\s*\(\s*([^)]*)\s*\)"#).expect("valid css url regex"))
+/// Decodes CSS backslash escapes (`\hh..` up to 6 hex digits + optional trailing whitespace,
+/// or `\<char>`) so obfuscations like `\40import`, `\75rl(`, and `\65xpression(` are exposed.
+fn decode_css_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            let mut j = i + 1;
+            let mut hex = String::new();
+            while j < chars.len() && hex.len() < 6 && chars[j].is_ascii_hexdigit() {
+                hex.push(chars[j]);
+                j += 1;
+            }
+            if !hex.is_empty() {
+                if let Ok(cp) = u32::from_str_radix(&hex, 16) {
+                    if let Some(decoded) = char::from_u32(cp) {
+                        out.push(decoded);
+                    }
+                }
+                if j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+            let next = chars[i + 1];
+            if next != '\n' && next != '\r' {
+                out.push(next);
+            }
+            i += 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn validate_css_url_target(raw_arg: &str) -> Result<(), CssSanitizeError> {
+    let unquoted = decode_css_escapes(raw_arg)
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim()
+        .to_string();
+    let target_lower: String = unquoted
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    if target_lower.is_empty() || target_lower.starts_with('#') {
+        return Ok(());
+    }
+    if target_lower.starts_with("http://")
+        || target_lower.starts_with("https://")
+        || target_lower.starts_with("//")
+        || target_lower.starts_with("javascript:")
+        || target_lower.starts_with("vbscript:")
+        || target_lower.starts_with("data:text/html")
+        || target_lower.starts_with("data:image/svg+xml")
+    {
+        return Err(CssSanitizeError::ForbiddenUrl(unquoted));
+    }
+    // Allow only explicit safe inline data URIs; reject any other scheme-qualified target.
+    if target_lower.contains(':')
+        && !target_lower.starts_with("data:image/png")
+        && !target_lower.starts_with("data:image/jpeg")
+        && !target_lower.starts_with("data:image/webp")
+        && !target_lower.starts_with("data:image/gif")
+        && !target_lower.starts_with("data:font/woff2")
+    {
+        return Err(CssSanitizeError::ForbiddenUrl(unquoted));
+    }
+    Ok(())
+}
+
+fn scan_css_function_args<'a>(css: &'a str, fn_names: &[&'static str]) -> Vec<(&'static str, &'a str)> {
+    let mut found = Vec::new();
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'-' {
+            let start = i;
+            // Avoid matching inside a larger identifier (e.g. `background-image`).
+            let prev_ident = start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric()
+                    || bytes[start - 1] == b'-'
+                    || bytes[start - 1] == b'_');
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            if !prev_ident {
+                let name = &css[start..i];
+                if let Some(&matched) = fn_names.iter().find(|n| name.eq_ignore_ascii_case(n)) {
+                    let mut p = i;
+                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if bytes.get(p) == Some(&b'(') {
+                        if let Some((inner, _)) = scan_css_balanced_parens(css, p) {
+                            found.push((matched, inner));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+fn scan_css_balanced_parens(input: &str, open_idx: usize) -> Option<(&str, usize)> {
+    let bytes = input.as_bytes();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&input[open_idx + 1..i], i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_quoted_strings(input: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            let start = i + 1;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    break;
+                }
+                i += 1;
+            }
+            out.push(&input[start..i.min(bytes.len())]);
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Strict CSS AST/token sanitizer for Site Boosts v2.
 ///
-/// Strips comments, checks balanced braces, and rejects `@import`, external `url(http...)` /
-/// `url(//...)` / `javascript:`, `expression()`, `-moz-binding`, `behavior:`, and `<script>` /
-/// HTML tag breakouts.
+/// Strips comments, decodes CSS hex escapes, checks balanced braces, and rejects `@import`,
+/// `@charset`, external `url()`/`image-set()`/`-webkit-image-set()`/`image()`/`src()` targets,
+/// `expression()`, `-moz-binding`, `behavior:`, and `<script>` / HTML tag breakouts.
 pub fn sanitize_boost_css(raw_css: &str) -> Result<String, CssSanitizeError> {
     // Reject HTML/script tag breakouts before comment stripping (allow `>` for CSS child combinators).
     let lower_raw = raw_css.to_ascii_lowercase();
@@ -173,13 +354,11 @@ pub fn sanitize_boost_css(raw_css: &str) -> Result<String, CssSanitizeError> {
     let stripped_comments = css_comment_regex().replace_all(raw_css, " ").into_owned();
     let collapsed_comments = css_comment_regex().replace_all(raw_css, "").into_owned();
 
-    // Reject CSS escape & comment-concatenation obfuscation across critical keywords.
-    let deescaped: String = collapsed_comments
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|&c| c != '\\')
-        .collect();
-
+    // Decode CSS hex/char escapes & comment-concatenation obfuscation across critical keywords.
+    let deescaped = decode_css_escapes(&collapsed_comments).to_ascii_lowercase();
+    if deescaped.contains("<script") || deescaped.contains("</style") || deescaped.contains('<') {
+        return Err(CssSanitizeError::ForbiddenHtmlBreakout);
+    }
     if deescaped.contains("@import") {
         return Err(CssSanitizeError::ForbiddenAtRule("@import".to_string()));
     }
@@ -200,38 +379,34 @@ pub fn sanitize_boost_css(raw_css: &str) -> Result<String, CssSanitizeError> {
         ));
     }
 
-    for caps in css_url_regex().captures_iter(&stripped_comments) {
-        let raw_arg = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let unquoted = raw_arg
-            .trim()
-            .trim_matches(|c| c == '"' || c == '\'')
-            .trim();
-        let target_lower: String = unquoted
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '\\')
-            .collect::<String>()
-            .to_ascii_lowercase();
-
-        if target_lower.is_empty() || target_lower.starts_with('#') {
-            continue;
-        }
-        if target_lower.starts_with("http://")
-            || target_lower.starts_with("https://")
-            || target_lower.starts_with("//")
-            || target_lower.starts_with("javascript:")
-            || target_lower.starts_with("vbscript:")
-            || target_lower.starts_with("data:text/html")
-            || target_lower.starts_with("data:image/svg+xml")
-        {
-            return Err(CssSanitizeError::ForbiddenUrl(unquoted.to_string()));
-        }
-        // Reject any other scheme-qualified external URL in Boost CSS.
-        if target_lower.contains(':')
-            && !target_lower.starts_with("data:image/png")
-            && !target_lower.starts_with("data:image/webp")
-            && !target_lower.starts_with("data:font/woff2")
-        {
-            return Err(CssSanitizeError::ForbiddenUrl(unquoted.to_string()));
+    // Inspect decoded CSS across url(), image-set(), -webkit-image-set(), image(), and src().
+    let decoded_for_urls = decode_css_escapes(&stripped_comments);
+    for (fn_name, arg) in scan_css_function_args(
+        &decoded_for_urls,
+        &["url", "image-set", "-webkit-image-set", "image", "src"],
+    ) {
+        if fn_name.eq_ignore_ascii_case("url") || fn_name.eq_ignore_ascii_case("src") {
+            validate_css_url_target(arg)?;
+        } else {
+            // image-set()/image() may embed raw quoted strings or nested url(...) calls.
+            for q in extract_quoted_strings(arg) {
+                validate_css_url_target(q)?;
+            }
+            for (_, nested) in scan_css_function_args(arg, &["url", "src"]) {
+                validate_css_url_target(nested)?;
+            }
+            for part in arg.split(',') {
+                let first_tok = part.split_whitespace().next().unwrap_or("");
+                if !first_tok.is_empty()
+                    && !first_tok.starts_with('"')
+                    && !first_tok.starts_with('\'')
+                    && !first_tok.to_ascii_lowercase().starts_with("url(")
+                    && !first_tok.to_ascii_lowercase().starts_with("src(")
+                    && first_tok.contains(':')
+                {
+                    validate_css_url_target(first_tok)?;
+                }
+            }
         }
     }
 
@@ -302,6 +477,39 @@ mod tests {
             sanitize_boost_css("body { content: '<'; }"),
             Err(CssSanitizeError::ForbiddenHtmlBreakout)
         );
+    }
+
+    #[test]
+    fn sanitize_boost_css_decodes_hex_escapes_and_blocks_image_set_image_src() {
+        assert_eq!(
+            sanitize_boost_css(r"\40import url(https://evil.example/a.css);"),
+            Err(CssSanitizeError::ForbiddenAtRule("@import".to_string()))
+        );
+        assert_eq!(
+            sanitize_boost_css(r"div { width: \65xpression(alert(1)); }"),
+            Err(CssSanitizeError::ForbiddenExpression)
+        );
+        assert!(matches!(
+            sanitize_boost_css(r"div { background: \75rl(https://evil.example/x.png); }"),
+            Err(CssSanitizeError::ForbiddenUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_boost_css(r#"div { background-image: image-set("https://evil.example/a.png" 1x); }"#),
+            Err(CssSanitizeError::ForbiddenUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_boost_css(r#"div { background-image: -webkit-image-set(url("//evil.example/b.png") 2x); }"#),
+            Err(CssSanitizeError::ForbiddenUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_boost_css(r#"div { background-image: image("https://evil.example/c.png"); }"#),
+            Err(CssSanitizeError::ForbiddenUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_boost_css(r#"div { background-image: src("https://evil.example/d.png"); }"#),
+            Err(CssSanitizeError::ForbiddenUrl(_))
+        ));
+        assert!(sanitize_boost_css(r#"div { background-image: src("data:image/webp;base64,AA=="); }"#).is_ok());
     }
 
     #[test]

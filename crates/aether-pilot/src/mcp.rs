@@ -288,17 +288,65 @@ impl McpCommandRouter {
     }
 }
 
-/// Returns `true` if `raw_url` uses `http`/`https` and targets `localhost`, `127.0.0.1`, or `::1`.
+/// Returns `true` if `raw_url` uses `http`/`https`, contains no userinfo/control/backslash
+/// obfuscation, and strictly targets loopback (`127.0.0.1`, `::1`, or `localhost` resolving
+/// solely to loopback addresses).
 pub fn is_loopback_http_url(raw_url: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw_url) else {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('\\')
+    {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
         return false;
     };
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
-    };
-    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        Some(url::Host::Domain(domain)) => {
+            if !domain.eq_ignore_ascii_case("localhost") {
+                return false;
+            }
+            // Reject hosts-file poisoning where `localhost` resolves to a non-loopback address.
+            use std::net::ToSocketAddrs;
+            let port = parsed.port_or_known_default().unwrap_or(80);
+            let Ok(addrs) = (domain, port).to_socket_addrs() else {
+                return false;
+            };
+            let mut saw_any = false;
+            for addr in addrs {
+                saw_any = true;
+                if !addr.ip().is_loopback() {
+                    return false;
+                }
+            }
+            saw_any
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_http_url_rejects_userinfo_backslash_and_non_loopback() {
+        assert!(is_loopback_http_url("http://127.0.0.1:5173/app"));
+        assert!(is_loopback_http_url("https://[::1]:3000/"));
+        assert!(is_loopback_http_url("http://localhost:8080/api"));
+        assert!(!is_loopback_http_url("http://user:pass@127.0.0.1:5173/"));
+        assert!(!is_loopback_http_url("http://127.0.0.1\\@evil.example/"));
+        assert!(!is_loopback_http_url("http://localhost./"));
+        assert!(!is_loopback_http_url("http://127.0.0.2/"));
+        assert!(!is_loopback_http_url("ftp://127.0.0.1/file"));
+    }
 }

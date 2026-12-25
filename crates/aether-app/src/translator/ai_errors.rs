@@ -150,17 +150,16 @@ fn looks_like_html_body(trimmed: &str) -> bool {
 fn redact_sensitive_error_text(raw: &str) -> String {
     let mut out = raw.to_string();
 
-    // Redact Bearer tokens and explicit Authorization / x-api-key header echoes
+    // Redact Bearer tokens and explicit Authorization / Proxy-Authorization / x-api-key headers
+    // case-insensitively.
     for prefix in [
-        "Bearer ",
         "bearer ",
-        "Authorization:",
         "authorization:",
+        "proxy-authorization:",
         "x-api-key:",
-        "X-Api-Key:",
     ] {
         let mut search_from = 0usize;
-        while let Some(rel) = out[search_from..].find(prefix) {
+        while let Some(rel) = find_ascii_case_insensitive(&out[search_from..], prefix) {
             let start = search_from + rel + prefix.len();
             let rest = &out[start..];
             let trimmed_ws = rest.len() - rest.trim_start().len();
@@ -292,5 +291,38 @@ pub(super) fn format_ureq_error(url: &str, err: ureq::Error) -> String {
             let sanitized = redact_sensitive_error_text(&t.to_string());
             format!("AI request to {safe_url} failed: {sanitized}")
         }
+    }
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || haystack.len() < nb.len() {
+        return None;
+    }
+    let hb = haystack.as_bytes();
+    for i in 0..=(hb.len() - nb.len()) {
+        if hb[i..i + nb.len()].eq_ignore_ascii_case(nb)
+            && haystack.is_char_boundary(i)
+            && haystack.is_char_boundary(i + nb.len())
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_sensitive_error_text;
+
+    #[test]
+    fn redact_sensitive_error_text_matches_headers_case_insensitively() {
+        let input = "X-API-KEY: secret-123\nAUTHORIZATION: Basic abc\nBEARER tok-xyz\nPROXY-AUTHORIZATION: Basic p";
+        let redacted = redact_sensitive_error_text(input);
+        assert!(!redacted.contains("secret-123"));
+        assert!(!redacted.contains("Basic abc"));
+        assert!(!redacted.contains("tok-xyz"));
+        assert!(!redacted.contains("Basic p"));
+        assert_eq!(redacted.matches("[REDACTED]").count(), 4);
     }
 }
