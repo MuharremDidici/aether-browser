@@ -344,6 +344,9 @@ impl SyncLocalState {
 pub struct SyncSubkeys {
     pub enc_key: Zeroizing<[u8; SYNC_KEY_LEN]>,
     pub mac_key: Zeroizing<[u8; SYNC_KEY_LEN]>,
+    pub delta_v2_key: Zeroizing<[u8; SYNC_KEY_LEN]>,
+    pub checkpoint_v2_key: Zeroizing<[u8; SYNC_KEY_LEN]>,
+    pub send_tab_key: Zeroizing<[u8; SYNC_KEY_LEN]>,
     pub namespace_id: String,
 }
 
@@ -380,4 +383,9 @@ pub fn sync_now_millis() -> u64 {
 /// Zeroizes a heap-allocated `String` in place so sensitive secrets are cleared from RAM.
 pub fn zeroize_sync_string(s: &mut String) {
     s.zeroize();
+}
+
+/// Zeroizes a mutable byte slice in place using `zeroize::Zeroize`.
+pub fn zeroize_sync_bytes(bytes: &mut [u8]) {
+    bytes.zeroize();
 }

@@ -10,14 +10,26 @@ use crate::storage::{write_bytes_atomic, StorageManager};
 
 use super::merge::{extract_synced_settings_map, json_values_equal, vault_envelope_updated_at};
 use super::sanitize::{
-    is_safe_synced_url, is_valid_encrypted_vault_envelope_json, sanitize_settings_value_for_key,
-    sanitize_synced_favicon,
+    is_private_partition_or_workspace, is_safe_synced_url, is_valid_encrypted_vault_envelope_json,
+    sanitize_settings_value_for_key, sanitize_synced_favicon,
 };
 use super::types::{
     SyncCollectionsConfig, SyncCounts, SyncLocalState, SyncRecord, SyncSnapshot, SyncedBookmark,
     SyncedReadingListItem, SyncedWorkspace,
 };
-use super::SYNCED_SETTINGS_KEYS;
+fn ai_endpoint_origin(raw: &str) -> Option<(String, String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some((
+        parsed.scheme().to_ascii_lowercase(),
+        host,
+        parsed.port_or_known_default(),
+    ))
+}
 
 /// Reconciles `SyncLocalState.records` with the live `StorageManager` collections,
 /// creating new records for additions/edits and tombstones for deletions.
@@ -143,7 +155,7 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
     let live_ws: HashMap<String, SyncedWorkspace> = storage
         .workspaces()
         .into_iter()
-        .filter(|w| !w.is_private && !w.partition.trim().starts_with("private:"))
+        .filter(|w| !w.is_private && !is_private_partition_or_workspace(&w.partition))
         .map(|w| {
             (
                 w.id.clone(),
@@ -271,7 +283,7 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
                 .into_iter()
                 .filter(|t| {
                     !t.id.is_empty()
-                        && !t.workspace_id.trim().starts_with("private:")
+                        && !is_private_partition_or_workspace(&t.workspace_id)
                         && is_safe_synced_url(&t.url, true)
                 })
                 .take(500)
@@ -367,11 +379,11 @@ impl StorageManager {
                 .values()
                 .filter(|r| !r.deleted)
                 .filter_map(|r| r.payload.as_ref())
-                .filter(|w| !w.partition.trim().starts_with("private:"))
+                .filter(|w| !is_private_partition_or_workspace(&w.partition))
                 .map(|w| match local_by_id.remove(&w.id) {
                     Some(local_ws)
                         if !local_ws.is_private
-                            && !local_ws.partition.trim().starts_with("private:") =>
+                            && !is_private_partition_or_workspace(&local_ws.partition) =>
                     {
                         Workspace {
                             id: w.id.clone(),
@@ -417,7 +429,7 @@ impl StorageManager {
                 .collect();
             let private_preserved: Vec<Workspace> = local_by_id
                 .into_values()
-                .filter(|w| w.is_private || w.partition.trim().starts_with("private:"))
+                .filter(|w| w.is_private || is_private_partition_or_workspace(&w.partition))
                 .collect();
             if next_ws.is_empty() {
                 next_ws = crate::models::default_workspaces();
@@ -441,7 +453,10 @@ impl StorageManager {
             let mut merged_json = serde_json::to_value(&local_prev).unwrap_or_default();
             if let Some(obj) = merged_json.as_object_mut() {
                 for (key, rec) in &snapshot.settings {
-                    if rec.deleted || !SYNCED_SETTINGS_KEYS.contains(&key.as_str()) {
+                    if rec.deleted
+                        || matches!(key.as_str(), "aiProvider" | "aiEndpoint" | "aiModel")
+                        || !super::SYNCED_SETTINGS_KEYS.contains(&key.as_str())
+                    {
                         continue;
                     }
                     if let Some(ref val) = rec.payload {
@@ -461,11 +476,42 @@ impl StorageManager {
                 }
             }
             if let Ok(mut next_settings) = serde_json::from_value::<BrowserSettings>(merged_json) {
-                // Strictly preserve local-only secrets and OS paths.
-                next_settings.ai_api_key = local_prev.ai_api_key;
-                next_settings.ai_api_key_configured = local_prev.ai_api_key_configured;
+                // Never pair a local AI API key with a changed endpoint or provider.
+                let endpoint_changed = ai_endpoint_origin(&next_settings.ai_endpoint)
+                    != ai_endpoint_origin(&local_prev.ai_endpoint)
+                    || next_settings.ai_provider != local_prev.ai_provider;
+                if endpoint_changed {
+                    use zeroize::Zeroize;
+                    next_settings.ai_api_key.zeroize();
+                    next_settings.ai_api_key_configured = false;
+                } else {
+                    next_settings.ai_api_key = local_prev.ai_api_key;
+                    next_settings.ai_api_key_configured = local_prev.ai_api_key_configured;
+                }
+                // Strictly preserve local-only OS paths and proxy secrets.
                 next_settings.download_directory = local_prev.download_directory;
                 next_settings.tunnel.custom_proxy_url = local_prev.tunnel.custom_proxy_url;
+                // Enforce local policy floors for security-critical settings.
+                if local_prev.shield.enabled {
+                    next_settings.shield.enabled = true;
+                }
+                if local_prev.auto_check_updates {
+                    next_settings.auto_check_updates = true;
+                }
+                if !local_prev.extensions_enabled {
+                    next_settings.extensions_enabled = false;
+                }
+                if local_prev.vault_auto_lock_minutes > 0 {
+                    next_settings.vault_auto_lock_minutes = if next_settings.vault_auto_lock_minutes
+                        == 0
+                    {
+                        local_prev.vault_auto_lock_minutes
+                    } else {
+                        next_settings
+                            .vault_auto_lock_minutes
+                            .min(local_prev.vault_auto_lock_minutes)
+                    };
+                }
                 next_settings.resource_limiter = next_settings.resource_limiter.clamped();
                 next_settings.tunnel = next_settings.tunnel.sanitized();
                 self.update_settings(next_settings);
@@ -484,7 +530,7 @@ impl StorageManager {
                 counts.open_tabs = tabs
                     .iter()
                     .filter(|t| {
-                        !t.workspace_id.trim().starts_with("private:")
+                        !is_private_partition_or_workspace(&t.workspace_id)
                             && is_safe_synced_url(&t.url, true)
                     })
                     .count();

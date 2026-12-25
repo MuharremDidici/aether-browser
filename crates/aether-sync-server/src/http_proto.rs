@@ -11,6 +11,7 @@ use crate::SyncServerConfig;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
@@ -214,25 +215,35 @@ fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
 fn parse_request_line_bytes(
     raw_request_line: &[u8],
 ) -> Result<(Method, String, bool), HttpResponse> {
-    if !raw_request_line.ends_with(b"\n") {
+    if !raw_request_line.ends_with(b"\r\n") {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "incomplete HTTP request line",
+            "HTTP request line must end with CRLF",
         ));
     }
     let request_line = std::str::from_utf8(raw_request_line)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in request line"))?;
 
-    let trimmed_line = request_line.trim_end_matches(['\r', '\n']);
-    let mut parts = trimmed_line.split_whitespace();
+    let line = &request_line[..request_line.len() - 2];
+    if line.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\t') {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid control character in HTTP request line",
+        ));
+    }
+    // RFC 9112 strict single-SP delimiters: METHOD SP request-target SP HTTP-version CRLF.
+    let mut parts = line.split(' ');
     let method_str = parts
         .next()
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing HTTP method"))?;
     let target = parts
         .next()
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing request target"))?;
     let version = parts
         .next()
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing HTTP version"))?;
     if parts.next().is_some() || (version != "HTTP/1.0" && version != "HTTP/1.1") {
         return Err(json_error(
@@ -247,15 +258,21 @@ fn parse_request_line_bytes(
 }
 
 fn append_header_line(raw_line: &[u8], headers: &mut HeaderMap) -> Result<bool, HttpResponse> {
-    if !raw_line.ends_with(b"\n") {
+    if !raw_line.ends_with(b"\r\n") {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "incomplete HTTP header line",
+            "HTTP header line must end with CRLF",
         ));
     }
     let line = std::str::from_utf8(raw_line)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in headers"))?;
-    let clean = line.trim_end_matches(['\r', '\n']);
+    let clean = &line[..line.len() - 2];
+    if clean.bytes().any(|b| b == b'\r' || b == b'\n') {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid line ending in HTTP header",
+        ));
+    }
     if clean.is_empty() {
         return Ok(true);
     }
@@ -375,11 +392,24 @@ pub fn parse_http_head_for_fuzz(raw: &[u8]) -> Result<Option<(String, String, us
     )))
 }
 
+#[cfg(test)]
 pub(super) async fn read_http_request_head<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
 ) -> Result<Option<ParsedRequestHead>, HttpResponse> {
+    read_http_request_head_with_timeout(reader, false).await
+}
+
+pub(super) async fn read_http_request_head_with_timeout<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    is_keep_alive_idle: bool,
+) -> Result<Option<ParsedRequestHead>, HttpResponse> {
     // Enforce ONE total deadline across the entire request line + all headers to stop Slowloris.
-    let deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
+    let timeout = if is_keep_alive_idle {
+        KEEP_ALIVE_IDLE_TIMEOUT
+    } else {
+        HEAD_TIMEOUT
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
     let Some(raw_request_line) =
         read_bounded_line_until(reader, MAX_HEADER_BYTES, deadline).await?
     else {

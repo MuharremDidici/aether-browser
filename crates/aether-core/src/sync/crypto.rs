@@ -22,8 +22,11 @@ use super::{
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Derives a deterministic 32-byte pairing salt from `secret` (`SHA-256("aether-sync:v1:deterministic-salt:" || normalized_secret)`)
-/// so independent devices entering the same passphrase or recovery key derive the exact same `namespace_id` and `root_key`.
+/// **Legacy import compatibility only.** Derives a deterministic 32-byte pairing salt from
+/// `secret` (`SHA-256("aether-sync:v1:deterministic-salt:" || normalized_secret)`).
+/// New vault setups MUST use [`random_sync_salt`] / [`generate_random_sync_keys`] and transfer
+/// `(salt, kdf, root_key)` via X25519 pairing or recovery bundle so passphrase equality is never
+/// leaked and cross-user precomputation is prevented.
 pub fn derive_deterministic_sync_salt(secret: &str) -> [u8; SYNC_SALT_LEN] {
     let mut hasher = Sha256::new();
     hasher.update(b"aether-sync:v1:deterministic-salt:");
@@ -35,8 +38,22 @@ pub fn derive_deterministic_sync_salt(secret: &str) -> [u8; SYNC_SALT_LEN] {
     hasher.finalize().into()
 }
 
-/// Derives deterministic multi-device pairing material `(kdf, root_key, namespace_id)` from a
-/// passphrase or 256-bit recovery secret.
+/// Generates fresh per-vault random-salt sync material `(kdf, root_key, namespace_id)`.
+pub fn generate_random_sync_keys(
+    passphrase_or_secret: &str,
+    is_recovery_secret: bool,
+) -> Result<(SyncKdfMeta, Zeroizing<[u8; SYNC_KEY_LEN]>, String), String> {
+    let normalized = normalize_sync_secret(passphrase_or_secret, is_recovery_secret)?;
+    let salt = random_sync_salt();
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    Ok((kdf, root_key, subkeys.namespace_id))
+}
+
+/// **Legacy import compatibility only.** Derives deterministic multi-device pairing material
+/// `(kdf, root_key, namespace_id)` from a passphrase or 256-bit recovery secret.
+/// New setups must use [`generate_random_sync_keys`].
 pub fn derive_sync_pairing_keys(
     passphrase_or_secret: &str,
     is_recovery_secret: bool,
@@ -47,6 +64,23 @@ pub fn derive_sync_pairing_keys(
     let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
     let subkeys = derive_sync_subkeys(&root_key, &salt)?;
     Ok((kdf, root_key, subkeys.namespace_id))
+}
+
+/// Returns `true` if `candidate` weakens any `scrypt` cost parameter relative to `current`.
+pub fn is_kdf_downgrade(current: &SyncKdfMeta, candidate: &SyncKdfMeta) -> bool {
+    candidate.log_n < current.log_n || candidate.r < current.r || candidate.p < current.p
+}
+
+/// Derives a domain-separated 32-byte AES-256-GCM subkey for a specific Sync wire format
+/// (`delta-v2`, `checkpoint-v2`, `send-tab`) so distinct formats never share a nonce space.
+pub fn derive_sync_format_key(
+    base_key: &[u8; SYNC_KEY_LEN],
+    domain: &[u8],
+) -> Zeroizing<[u8; SYNC_KEY_LEN]> {
+    let prk = hkdf_sha256_extract(b"aether-sync:v2:format-subkey-salt", base_key);
+    let mut out = Zeroizing::new([0u8; SYNC_KEY_LEN]);
+    let _ = hkdf_sha256_expand(&prk, domain, &mut *out);
+    out
 }
 
 /// Generates a random 32-byte salt suitable for `scrypt`.
@@ -272,7 +306,9 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result
     Ok(())
 }
 
-/// Derives `enc_key`, `mac_key`, and opaque 32-hex `namespace_id` from `sync_root_key` + `sync_salt`.
+/// Derives `enc_key`, `mac_key`, per-format AES-256-GCM subkeys (`delta_v2_key`,
+/// `checkpoint_v2_key`, `send_tab_key`), and opaque 32-hex `namespace_id` from
+/// `sync_root_key` + `sync_salt`.
 pub fn derive_sync_subkeys(
     sync_root_key: &[u8; SYNC_KEY_LEN],
     sync_salt: &[u8],
@@ -288,6 +324,23 @@ pub fn derive_sync_subkeys(
     let mut mac_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
     hkdf_sha256_expand(&prk, b"aether-sync:v1:envelope-mac", &mut *mac_key)?;
 
+    let mut delta_v2_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
+    hkdf_sha256_expand(&prk, b"aether-sync:v2:delta-aes-256-gcm", &mut *delta_v2_key)?;
+
+    let mut checkpoint_v2_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
+    hkdf_sha256_expand(
+        &prk,
+        b"aether-sync:v2:checkpoint-aes-256-gcm",
+        &mut *checkpoint_v2_key,
+    )?;
+
+    let mut send_tab_key = Zeroizing::new([0u8; SYNC_KEY_LEN]);
+    hkdf_sha256_expand(
+        &prk,
+        b"aether-sync:v2:send-tab-aes-256-gcm",
+        &mut *send_tab_key,
+    )?;
+
     let mut ns_raw = [0u8; 16];
     hkdf_sha256_expand(&prk, b"aether-sync:v1:byos-namespace-id", &mut ns_raw)?;
     let mut namespace_id = String::with_capacity(32);
@@ -298,6 +351,9 @@ pub fn derive_sync_subkeys(
     Ok(SyncSubkeys {
         enc_key,
         mac_key,
+        delta_v2_key,
+        checkpoint_v2_key,
+        send_tab_key,
         namespace_id,
     })
 }
@@ -424,7 +480,7 @@ pub fn seal_snapshot_with_root_key(
 }
 
 /// Seals a `SyncSnapshot` directly from a passphrase or 256-bit recovery secret
-/// using deterministic multi-device salt derivation (fresh random AES-GCM nonce per push).
+/// using a fresh random per-bundle salt and fresh random AES-GCM nonce.
 pub fn seal_snapshot_with_passphrase(
     snapshot: &SyncSnapshot,
     passphrase_or_secret: &str,
@@ -434,7 +490,7 @@ pub fn seal_snapshot_with_passphrase(
     created_at_ms: u64,
 ) -> Result<SyncEnvelope, String> {
     let normalized = normalize_sync_secret(passphrase_or_secret, is_recovery_secret)?;
-    let salt = derive_deterministic_sync_salt(&normalized);
+    let salt = random_sync_salt();
     let kdf = SyncKdfMeta::new_scrypt(&salt);
     let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
     seal_snapshot_with_root_key(snapshot, &root_key, kdf, device_id, revision, created_at_ms)

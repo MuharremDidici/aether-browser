@@ -6,8 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aether_core::sync::random_sync_root_key;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -89,16 +89,9 @@ pub(super) fn load_or_init_pepper(data_dir: &Path) -> std::io::Result<[u8; 32]> 
             return Ok(key);
         }
     }
-    let mut key = [0u8; 32];
-    let mut rng_bytes = [0u8; 32];
-    let u1 = Uuid::new_v4();
-    let u2 = Uuid::new_v4();
-    rng_bytes[..16].copy_from_slice(u1.as_bytes());
-    rng_bytes[16..].copy_from_slice(u2.as_bytes());
-    let digest = Sha256::digest(rng_bytes);
-    key.copy_from_slice(&digest);
-    write_bytes_atomic_sync(&secret_path, &key)?;
-    Ok(key)
+    let key = random_sync_root_key();
+    write_bytes_atomic_sync(&secret_path, &*key)?;
+    Ok(*key)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

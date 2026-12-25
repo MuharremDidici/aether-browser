@@ -14,9 +14,9 @@ use zeroize::Zeroizing;
 
 use crate::models::Bookmark;
 
-use super::crypto::constant_time_eq;
+use super::crypto::{constant_time_eq, derive_sync_format_key};
 use super::persistence::hex_encode_bytes;
-use super::sanitize::{is_safe_synced_url, sanitize_synced_favicon};
+use super::sanitize::{is_safe_synced_url, sanitize_delta_v2_fields, sanitize_synced_favicon};
 use super::types::default_true;
 use super::{MAX_SYNC_BUNDLE_BYTES, SYNC_KEY_LEN, SYNC_NONCE_LEN};
 
@@ -559,6 +559,11 @@ pub fn seal_delta_v2(delta: &SyncDeltaV2, enc_key: &[u8; SYNC_KEY_LEN]) -> Resul
     normalized
         .bookmark_nodes
         .retain(|bn| sanitize_bookmark_node(bn.clone()).is_some());
+    sanitize_delta_v2_fields(
+        &mut normalized.notes,
+        &mut normalized.tasks,
+        &mut normalized.extensions,
+    );
     if let Some(ref patch) = normalized.snapshot_patch {
         normalized.snapshot_patch = Some(super::sanitize::sanitize_snapshot_for_export(patch));
     }
@@ -573,7 +578,8 @@ pub fn seal_delta_v2(delta: &SyncDeltaV2, enc_key: &[u8; SYNC_KEY_LEN]) -> Resul
     );
 
     let aad = build_delta_v2_aad(&normalized);
-    let cipher = Aes256Gcm::new_from_slice(enc_key)
+    let delta_key = derive_sync_format_key(enc_key, b"aether-sync:v2:delta-v2-key");
+    let cipher = Aes256Gcm::new_from_slice(&*delta_key)
         .map_err(|e| format!("Failed to init AES-256-GCM for delta v2: {e}"))?;
     let mut nonce_bytes = [0u8; SYNC_NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
@@ -616,7 +622,8 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
     let aad = &sealed[min_header..min_header + aad_len];
     let ciphertext = &sealed[min_header + aad_len..];
 
-    let cipher = Aes256Gcm::new_from_slice(enc_key)
+    let delta_key = derive_sync_format_key(enc_key, b"aether-sync:v2:delta-v2-key");
+    let cipher = Aes256Gcm::new_from_slice(&*delta_key)
         .map_err(|e| format!("Failed to init AES-256-GCM for delta v2: {e}"))?;
     let compressed = Zeroizing::new(
         cipher
@@ -653,6 +660,16 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
     if !constant_time_eq(aad, &expected_aad) {
         return Err("SyncDeltaV2 AAD metadata mismatch".to_string());
     }
+    delta
+        .send_tabs
+        .retain(|st| !st.id.is_empty() && is_safe_synced_url(&st.url, true));
+    let sanitized_nodes: Vec<BookmarkNode> = delta
+        .bookmark_nodes
+        .drain(..)
+        .filter_map(sanitize_bookmark_node)
+        .collect();
+    delta.bookmark_nodes = sanitized_nodes;
+    sanitize_delta_v2_fields(&mut delta.notes, &mut delta.tasks, &mut delta.extensions);
     if let Some(ref patch) = delta.snapshot_patch {
         delta.snapshot_patch = Some(super::sanitize::sanitize_snapshot_on_import(patch));
     }

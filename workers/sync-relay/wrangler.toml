@@ -19,7 +19,8 @@ bucket_name = "aether-sync-v2"
 [[d1_databases]]
 binding = "SYNC_DB"
 database_name = "aether-sync-db"
-# REQUIRED BEFORE DEPLOY: Replace this placeholder with the ID returned by `wrangler d1 create aether-sync-db`.
+# REQUIRED BEFORE DEPLOY: Replace this placeholder with the ID returned by `wrangler d1 create aether-sync-db`
+# (CI/deploy pipelines should fail if database_id is still 00000000-0000-0000-0000-000000000000).
 database_id = "00000000-0000-0000-0000-000000000000"
 
 # REQUIRED secret before deploying or serving requests (Worker fails closed with HTTP 500 if unset):
@@ -31,6 +32,12 @@ database_id = "00000000-0000-0000-0000-000000000000"
 # MAX_OPEN_NAMESPACES = "1000"
 # Optional idle TTL (seconds) before abandoned open-mode namespaces can be evicted (default: 2592000 = 30d):
 # OPEN_NAMESPACE_IDLE_TTL_SECS = "2592000"
+# Optional per-pull raw byte cap (default: 8388608 = 8 MiB) & per-namespace quotas/rate limits:
+# MAX_PULL_RAW_BYTES = "8388608"
+# MAX_NS_DELTAS = "10000"
+# MAX_NS_BYTES = "67108864"
+# NS_RATE_PER_IP_LIMIT = "300"
+# NS_RATE_WINDOW_SECS = "60"
 # Optional caps on unauthenticated POST /v2/pair/create:
 # MAX_ACTIVE_PAIR_ROOMS = "1000"
 # PAIR_CREATE_RATE_WINDOW_SECS = "60"

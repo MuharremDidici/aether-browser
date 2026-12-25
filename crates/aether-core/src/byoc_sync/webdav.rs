@@ -3,7 +3,7 @@ use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::protocol::{
     normalize_and_validate_rel_path, validate_segment, ByocSyncTransport, BYOC_CHECKPOINTS_DIR,
@@ -25,22 +25,32 @@ pub enum ByocWebDavAuth {
     Bearer(String),
 }
 
+impl Drop for ByocWebDavAuth {
+    fn drop(&mut self) {
+        match self {
+            Self::None => {}
+            Self::Basic { password, .. } => password.zeroize(),
+            Self::Bearer(tok) => tok.zeroize(),
+        }
+    }
+}
+
 impl ByocWebDavAuth {
-    fn header_value(&self) -> Option<String> {
+    fn header_value(&self) -> Option<Zeroizing<String>> {
         use base64::engine::general_purpose::STANDARD as B64;
         use base64::Engine;
         match self {
             Self::None => None,
             Self::Basic { username, password } => {
                 let raw = Zeroizing::new(format!("{username}:{password}"));
-                Some(format!("Basic {}", B64.encode(raw.as_bytes())))
+                Some(Zeroizing::new(format!("Basic {}", B64.encode(raw.as_bytes()))))
             }
             Self::Bearer(tok) => {
                 let trimmed = tok.trim();
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(format!("Bearer {trimmed}"))
+                    Some(Zeroizing::new(format!("Bearer {trimmed}")))
                 }
             }
         }
@@ -257,6 +267,10 @@ impl ByocWebDavTransport {
             return Err("WebDAV PROPFIND XML exceeded size limit".to_string());
         }
         let text = String::from_utf8_lossy(&xml);
+        let lower_xml = text.to_ascii_lowercase();
+        if lower_xml.contains("<!entity") || lower_xml.contains("<!doctype") {
+            return Err("WebDAV PROPFIND XML rejected due to disallowed DTD/ENTITY declaration".to_string());
+        }
         Ok(extract_webdav_hrefs(&text))
     }
 
@@ -294,6 +308,7 @@ impl ByocWebDavTransport {
         rel_path: &str,
         bytes: &[u8],
         if_none_match_star: bool,
+        if_match: Option<&str>,
     ) -> Result<(), String> {
         if bytes.len() > MAX_SYNC_BUNDLE_BYTES {
             return Err("WebDAV payload exceeds MAX_SYNC_BUNDLE_BYTES".to_string());
@@ -304,7 +319,9 @@ impl ByocWebDavTransport {
         let mut req = self
             .apply_headers(self.agent.put(&url))
             .set("Content-Type", "application/octet-stream");
-        if if_none_match_star {
+        if let Some(etag) = if_match.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.set("If-Match", etag);
+        } else if if_none_match_star {
             req = req.set("If-None-Match", "*");
         }
         match req.send_bytes(bytes) {
@@ -324,6 +341,17 @@ impl ByocWebDavTransport {
             Err(ureq::Error::Transport(t)) => Err(format!("WebDAV PUT {url} transport error: {t}")),
         }
     }
+
+    /// Uploads a checkpoint with explicit `If-Match` CAS when `etag` is supplied, or
+    /// `If-None-Match: *` append-only creation semantics otherwise.
+    pub fn put_checkpoint_bytes_if_match(
+        &self,
+        rel_path: &str,
+        bytes: &[u8],
+        if_match: Option<&str>,
+    ) -> Result<(), String> {
+        self.put_object_bytes(rel_path, bytes, true, if_match)
+    }
 }
 
 impl ByocSyncTransport for ByocWebDavTransport {
@@ -331,9 +359,11 @@ impl ByocSyncTransport for ByocWebDavTransport {
         let top_hrefs = self.propfind_hrefs(&format!("{BYOC_ROOT_DIR}/{BYOC_DELTAS_DIR}"))?;
         let mut device_dirs = BTreeSet::new();
         for href in top_hrefs {
-            if let Some(dev) =
-                extract_subsegment_after(&href, &format!("{BYOC_ROOT_DIR}/{BYOC_DELTAS_DIR}/"))
-            {
+            if let Some(dev) = extract_subsegment_after_for_base(
+                &href,
+                &format!("{BYOC_ROOT_DIR}/{BYOC_DELTAS_DIR}/"),
+                &self.base_url,
+            ) {
                 if validate_segment(&dev, "device_id").is_ok() {
                     device_dirs.insert(dev);
                 }
@@ -344,7 +374,11 @@ impl ByocSyncTransport for ByocWebDavTransport {
             let dir_rel = format!("{BYOC_ROOT_DIR}/{BYOC_DELTAS_DIR}/{dev}");
             let child_hrefs = self.propfind_hrefs(&dir_rel)?;
             for href in child_hrefs {
-                if let Some(fname) = extract_subsegment_after(&href, &format!("{dir_rel}/")) {
+                if let Some(fname) = extract_subsegment_after_for_base(
+                    &href,
+                    &format!("{dir_rel}/"),
+                    &self.base_url,
+                ) {
                     if !fname.starts_with('.')
                         && fname.ends_with(BYOC_DELTA_EXT)
                         && validate_segment(&fname, "delta_file").is_ok()
@@ -360,7 +394,7 @@ impl ByocSyncTransport for ByocWebDavTransport {
     }
 
     fn put_delta_bytes(&self, rel_path: &str, bytes: &[u8]) -> Result<(), String> {
-        self.put_object_bytes(rel_path, bytes, true)
+        self.put_object_bytes(rel_path, bytes, true, None)
     }
 
     fn get_delta_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
@@ -373,7 +407,9 @@ impl ByocSyncTransport for ByocWebDavTransport {
         let hrefs = self.propfind_hrefs(&ckpt_dir)?;
         let mut out = Vec::new();
         for href in hrefs {
-            if let Some(fname) = extract_subsegment_after(&href, &format!("{ckpt_dir}/")) {
+            if let Some(fname) =
+                extract_subsegment_after_for_base(&href, &format!("{ckpt_dir}/"), &self.base_url)
+            {
                 if !fname.starts_with('.')
                     && fname.ends_with(BYOC_CHECKPOINT_EXT)
                     && validate_segment(&fname, "checkpoint_file").is_ok()
@@ -388,7 +424,8 @@ impl ByocSyncTransport for ByocWebDavTransport {
     }
 
     fn put_checkpoint_bytes(&self, rel_path: &str, bytes: &[u8]) -> Result<(), String> {
-        self.put_object_bytes(rel_path, bytes, false)
+        // Append-only checkpoint naming prevents silent overwrites on concurrent compaction.
+        self.put_object_bytes(rel_path, bytes, true, None)
     }
 
     fn get_checkpoint_bytes(&self, rel_path: &str) -> Result<Vec<u8>, String> {
@@ -422,43 +459,150 @@ impl ByocSyncTransport for ByocWebDavTransport {
     }
 }
 
+fn strip_xml_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_basic_xml_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn is_href_tag_name(full_tag: &str) -> bool {
+    let local = full_tag
+        .rsplit_once(':')
+        .map_or(full_tag, |(_, local)| local);
+    local.eq_ignore_ascii_case("href")
+}
+
 pub fn extract_webdav_hrefs(xml: &str) -> Vec<String> {
+    let cleaned = strip_xml_comments(xml);
     let mut hrefs = Vec::new();
-    let lower = xml.to_ascii_lowercase();
+    let bytes = cleaned.as_bytes();
     let mut cursor = 0usize;
-    while let Some(open_rel) = lower[cursor..].find("href>") {
-        let tag_end = cursor + open_rel + "href>".len();
-        // Verify this is an opening tag (<href> or <d:href> etc.), not </href>
-        let prefix_start = lower[cursor..cursor + open_rel]
-            .rfind('<')
-            .map(|i| cursor + i);
-        let is_closing = prefix_start.is_some_and(|s| lower[s..].starts_with("</"));
-        if is_closing {
-            cursor = tag_end;
+
+    while let Some(lt_rel) = cleaned[cursor..].find('<') {
+        let lt = cursor + lt_rel;
+        if cleaned[lt..].starts_with("<?") || cleaned[lt..].starts_with("<!") || cleaned[lt..].starts_with("</") {
+            cursor = lt + 2;
             continue;
         }
-        if let Some(close_rel) = lower[tag_end..].find("</") {
-            let raw = xml[tag_end..tag_end + close_rel].trim();
-            if !raw.is_empty() {
-                hrefs.push(raw.to_string());
-            }
-            cursor = tag_end + close_rel + 2;
-        } else {
+        let Some(gt_rel) = cleaned[lt + 1..].find('>') else {
             break;
+        };
+        let gt = lt + 1 + gt_rel;
+        let tag_inner = cleaned[lt + 1..gt].trim();
+        if tag_inner.is_empty() || tag_inner.ends_with('/') {
+            cursor = gt + 1;
+            continue;
         }
+        let tag_name = tag_inner
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or("");
+        if !is_href_tag_name(tag_name) {
+            cursor = gt + 1;
+            continue;
+        }
+        // Find matching closing tag </tag_name> (case-insensitive)
+        let content_start = gt + 1;
+        let mut search = content_start;
+        let mut matched_end = None;
+        while search < bytes.len() {
+            let Some(close_rel) = cleaned[search..].find("</") else {
+                break;
+            };
+            let close_start = search + close_rel;
+            let Some(close_gt_rel) = cleaned[close_start + 2..].find('>') else {
+                break;
+            };
+            let close_gt = close_start + 2 + close_gt_rel;
+            let close_name = cleaned[close_start + 2..close_gt].trim();
+            if close_name.eq_ignore_ascii_case(tag_name) {
+                matched_end = Some((close_start, close_gt + 1));
+                break;
+            }
+            search = close_gt + 1;
+        }
+        let Some((content_end, next_cursor)) = matched_end else {
+            break;
+        };
+        let raw = decode_basic_xml_entities(cleaned[content_start..content_end].trim());
+        if !raw.is_empty() {
+            hrefs.push(raw);
+        }
+        cursor = next_cursor;
     }
     hrefs
 }
 
-fn extract_subsegment_after(href: &str, marker: &str) -> Option<String> {
+fn percent_decode_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex_str = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex_str, 16).ok()?;
+            if val == 0 || val == b'/' || val == b'\\' {
+                return None;
+            }
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    if decoded.contains('\\') || decoded.contains('\0') {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn extract_subsegment_after_for_base(href: &str, marker: &str, base_url: &str) -> Option<String> {
     let path_only = if let Ok(parsed) = url::Url::parse(href) {
-        parsed.path().to_string()
+        let base_parsed = url::Url::parse(base_url).ok()?;
+        if !same_origin(&parsed, &base_parsed) {
+            return None;
+        }
+        percent_decode_path(parsed.path())?
     } else {
-        href.to_string()
+        if href.starts_with("//") {
+            return None;
+        }
+        percent_decode_path(href)?
     };
     let idx = path_only.find(marker)?;
     let rest = path_only[idx + marker.len()..].trim_end_matches('/');
-    if rest.is_empty() || rest.contains('/') {
+    if rest.is_empty() || rest.contains('/') || rest == "." || rest == ".." {
         return None;
     }
     Some(rest.to_string())

@@ -10,8 +10,9 @@ use crate::events::UserEvent;
 use aether_core::models::{now_millis, SavedTab, Tab, Workspace};
 use aether_core::storage::{harden_sensitive_file, StorageManager};
 use aether_core::sync::{
-    derive_deterministic_sync_salt, derive_sync_root_key, derive_sync_subkeys, is_safe_synced_url,
-    load_sync_state, reconcile_local_storage, save_sync_state, sync_now_millis, sync_with_byos,
+    derive_deterministic_sync_salt, derive_sync_root_key, derive_sync_subkeys,
+    is_private_partition_or_workspace, is_safe_synced_url, load_sync_state, random_sync_salt,
+    reconcile_local_storage, save_sync_state, sync_now_millis, sync_with_byos,
     unseal_bearer_token_dpapi, unseal_root_key_dpapi, SyncCollectionsConfig, SyncCounts,
     SyncKdfMeta, SyncLocalState, SyncStatus,
 };
@@ -80,8 +81,8 @@ pub(super) fn canceled_operation_result(status: SyncStatus) -> SyncOperationResu
     }
 }
 
-/// Derives deterministic multi-device pairing material `(kdf, root_key, namespace_id)` from
-/// an already-normalized passphrase or recovery secret.
+/// **Legacy import compatibility only.** Derives deterministic multi-device pairing material
+/// `(kdf, root_key, namespace_id)` from an already-normalized passphrase or recovery secret.
 pub(crate) fn derive_deterministic_pairing_material(
     normalized_secret: &str,
 ) -> Result<
@@ -93,6 +94,24 @@ pub(crate) fn derive_deterministic_pairing_material(
     String,
 > {
     let salt = derive_deterministic_sync_salt(normalized_secret);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(normalized_secret, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    Ok((kdf, root_key, subkeys.namespace_id))
+}
+
+/// Derives per-vault random-salt sync material `(kdf, root_key, namespace_id)` for new setups.
+pub(crate) fn derive_random_sync_material(
+    normalized_secret: &str,
+) -> Result<
+    (
+        SyncKdfMeta,
+        impl std::ops::Deref<Target = [u8; aether_core::sync::SYNC_KEY_LEN]>,
+        String,
+    ),
+    String,
+> {
+    let salt = random_sync_salt();
     let kdf = SyncKdfMeta::new_scrypt(&salt);
     let root_key = derive_sync_root_key(normalized_secret, &salt, kdf.log_n, kdf.r, kdf.p)?;
     let subkeys = derive_sync_subkeys(&root_key, &salt)?;
@@ -130,7 +149,7 @@ pub(crate) fn merge_synced_open_tabs_into_tabs(
     let mut added = 0usize;
     for st in synced_tabs {
         if st.id.trim().is_empty()
-            || st.workspace_id.trim().starts_with("private:")
+            || is_private_partition_or_workspace(&st.workspace_id)
             || !is_safe_synced_url(&st.url, true)
             || super::super::forgetful::is_url_forgetful(&st.url, forgetful_domains)
         {

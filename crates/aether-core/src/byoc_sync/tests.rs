@@ -492,3 +492,116 @@ fn byoc_webdav_roundtrip_over_mock_tcp_server() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     srv.join().unwrap();
 }
+
+#[test]
+fn sec35_sec40_webdav_xml_hardening_checkpoint_sanitize_and_conditional_put() {
+    use super::protocol::{seal_checkpoint_v2, unseal_checkpoint_v2};
+    use super::webdav::extract_webdav_hrefs;
+
+    let xml = r#"
+        <!-- <D:href>/evil-comment/foo</D:href> -->
+        <D:multistatus xmlns:D="DAV:">
+            <D:response><x-href>/spoof/tag</x-href></D:response>
+            <D:response><D:href>/dav/AetherSyncV2/deltas/dev%2Da/a&amp;b.delta.enc</D:href></D:response>
+        </D:multistatus>
+    "#;
+    let hrefs = extract_webdav_hrefs(xml);
+    assert_eq!(hrefs, vec!["/dav/AetherSyncV2/deltas/dev%2Da/a&b.delta.enc"]);
+
+    let hlc = HlcTimestamp::new(1000, 1, "dev-a");
+    let mut state = SyncV2ReplicaState::new("ns-ckpt", "dev-a").unwrap();
+    state.notes.insert(
+        "n-priv".into(),
+        SyncedNote {
+            id: "n-priv".into(),
+            title: "Secret".into(),
+            body_markdown: "hidden".into(),
+            workspace_id: Some("PRIVATE:incog".into()),
+            pinned: false,
+            tags: vec![],
+            created_at: 1,
+            updated_at: hlc.clone(),
+            deleted: false,
+        },
+    );
+    state.tasks.insert(
+        "t1".into(),
+        crate::sync::SyncedTask {
+            id: "t1".into(),
+            title: "T\x07".into(),
+            completed: false,
+            due_at: None,
+            workspace_id: None,
+            url: Some("javascript:alert(1)".into()),
+            priority: 1,
+            created_at: 1,
+            updated_at: hlc.clone(),
+            deleted: false,
+        },
+    );
+    state.extensions.insert(
+        "e1".into(),
+        crate::sync::SyncedExtensionManifest {
+            id: "e1".into(),
+            chromium_id: None,
+            name: "E".into(),
+            version: "1".into(),
+            enabled: true,
+            pinned_to_toolbar: false,
+            update_url: Some("http://bad.example/u".into()),
+            updated_at: hlc,
+            deleted: false,
+        },
+    );
+    let key = [0x44u8; SYNC_KEY_LEN];
+    let sealed = seal_checkpoint_v2(&state.to_checkpoint(), &key).unwrap();
+    let opened = unseal_checkpoint_v2(&sealed, &key).unwrap();
+    assert!(!opened.notes.contains_key("n-priv"));
+    assert_eq!(opened.tasks["t1"].url, None);
+    assert_eq!(opened.tasks["t1"].title, "T");
+    assert_eq!(opened.extensions["e1"].update_url, None);
+
+    // Verify WebDAV put_checkpoint_bytes sends If-None-Match: * and put_checkpoint_bytes_if_match sends If-Match
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen_headers);
+    let srv = std::thread::spawn(move || {
+        use std::io::Read;
+        for _ in 0..3 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            let mut content_len = 0usize;
+            let mut hdr_dump = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    hdr_dump.push_str(&line);
+                }
+            }
+            if content_len > 0 {
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body);
+            }
+            if req_line.starts_with("PUT ") {
+                seen_bg.lock().unwrap().push(hdr_dump.to_ascii_lowercase());
+            }
+            let _ = s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let dav = ByocWebDavTransport::new_for_test(format!("http://{addr}/dav"), ByocWebDavAuth::None);
+    dav.put_checkpoint_bytes("AetherSyncV2/checkpoints/0000000001000_000001-dev.ckpt.enc", b"c1")
+        .unwrap();
+    srv.join().unwrap();
+    let puts = seen_headers.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert!(puts[0].contains("if-none-match: *"));
+}

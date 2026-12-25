@@ -248,12 +248,50 @@ pub(super) fn resolve_byoc_provider_hint(provider: Option<&str>) -> Option<PathB
     mapped.default_folder_hint()
 }
 
-fn validate_byoc_folder_path(raw: &str) -> Result<PathBuf, String> {
+pub(super) fn is_unc_or_device_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let norm = trimmed.replace('/', "\\");
+    let lower = norm.to_ascii_lowercase();
+    lower.starts_with("\\\\")
+        || lower.starts_with("\\??\\")
+        || lower.starts_with("\\\\?\\globalroot\\")
+        || lower.starts_with("\\\\?\\unc\\")
+        || lower.starts_with("\\\\.\\")
+}
+
+/// Validates a renderer-supplied local filesystem path BEFORE any filesystem syscall (`exists`,
+/// `create_dir_all`, `open`, `metadata`): rejects empty/NUL, `..` traversal, and UNC/device paths.
+pub(super) fn validate_safe_local_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err("BYOC folder path is empty or invalid".to_string());
+        return Err("Path is empty or invalid".to_string());
+    }
+    if is_unc_or_device_path(trimmed) {
+        return Err("UNC and device paths are not allowed for sync storage".to_string());
     }
     let path = PathBuf::from(trimmed);
+    for comp in path.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("Path must not contain parent '..' segments".to_string());
+        }
+        #[cfg(windows)]
+        if let std::path::Component::Prefix(pref) = comp {
+            if matches!(
+                pref.kind(),
+                std::path::Prefix::UNC(_, _)
+                    | std::path::Prefix::VerbatimUNC(_, _)
+                    | std::path::Prefix::DeviceNS(_)
+                    | std::path::Prefix::Verbatim(_)
+            ) {
+                return Err("UNC and device paths are not allowed for sync storage".to_string());
+            }
+        }
+    }
+    Ok(path)
+}
+
+pub(super) fn validate_byoc_folder_path(raw: &str) -> Result<PathBuf, String> {
+    let path = validate_safe_local_path(raw)?;
     if !path.is_absolute() {
         return Err("BYOC folder path must be an absolute directory path".to_string());
     }
@@ -780,6 +818,8 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
         let folder_str = raw_folder.to_string_lossy().into_owned();
         let folder_path = validate_byoc_folder_path(&folder_str)
             .map_err(|e| sync_err(state.to_status(false), e))?;
+        let transport =
+            ByocFsTransport::new(&folder_path).map_err(|e| sync_err(state.to_status(false), e))?;
         let canonical_folder = folder_path.to_string_lossy().into_owned();
         if tier_cfg.byoc_path.as_deref() != Some(canonical_folder.as_str()) {
             if tier_cfg.tier.is_empty() {
@@ -788,9 +828,6 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
             tier_cfg.byoc_path = Some(canonical_folder.clone());
             let _ = save_sync_tier_config(data_dir, &tier_cfg);
         }
-
-        let transport =
-            ByocFsTransport::new(&folder_path).map_err(|e| sync_err(state.to_status(false), e))?;
         let rep = sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(
             |err| {
                 state.last_error = Some(err.clone());
@@ -871,10 +908,12 @@ fn pull_and_merge_deltas_paginated(
             Err(err) if err.contains("HTTP 404") => break,
             Err(err) => return Err(err),
         };
-        if pulled.deltas.is_empty() {
+        let missing_set: std::collections::HashSet<u64> =
+            pulled.missing_seqs.iter().copied().collect();
+        if pulled.deltas.is_empty() && missing_set.is_empty() && !pulled.has_more {
             break;
         }
-        let mut max_batch_seq = cursor;
+        let mut max_batch_seq = cursor.max(pulled.next_since_seq);
         for rec in pulled.deltas {
             if let Some(limit_seq) = stop_after_seq {
                 if rec.seq > limit_seq {
@@ -890,6 +929,9 @@ fn pull_and_merge_deltas_paginated(
             pulled_count += 1;
             max_batch_seq = max_batch_seq.max(rec.seq);
             if !has_gap {
+                while missing_set.contains(&(contiguous_seq + 1)) {
+                    contiguous_seq += 1;
+                }
                 if rec.seq == contiguous_seq + 1 {
                     contiguous_seq = rec.seq;
                 } else if rec.seq > contiguous_seq + 1 {
@@ -897,11 +939,21 @@ fn pull_and_merge_deltas_paginated(
                 }
             }
         }
+        if !has_gap {
+            while missing_set.contains(&(contiguous_seq + 1)) {
+                if let Some(limit_seq) = stop_after_seq {
+                    if contiguous_seq + 1 > limit_seq {
+                        break;
+                    }
+                }
+                contiguous_seq += 1;
+            }
+        }
         if max_batch_seq <= cursor {
             break;
         }
         cursor = max_batch_seq;
-        if cursor >= pulled.head_seq {
+        if !pulled.has_more && cursor >= pulled.head_seq {
             break;
         }
         if let Some(limit_seq) = stop_after_seq {

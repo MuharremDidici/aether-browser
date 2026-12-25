@@ -3,13 +3,14 @@
 use super::super::BrowserEngine;
 use super::byoc::{enrich_sync_status_json, load_sync_tier_config, save_sync_tier_config};
 use super::scheduler::{
-    secure_wipe_file, set_auto_sync_configured_cache, update_auto_sync_cache_from_state,
-    AUTO_SYNC_SCHEDULER, SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
+    set_auto_sync_configured_cache, update_auto_sync_cache_from_state, AUTO_SYNC_SCHEDULER,
+    SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
 };
 use aether_core::byoc_sync::ByocWebDavTransport;
 use aether_core::sync::{
-    load_sync_state, save_sync_state, seal_bearer_token_dpapi, validate_relay_url_syntax,
-    validate_sync_endpoint_syntax, wipe_sync_state_file, zeroize_sync_string, SyncLocalState,
+    load_sync_state, save_sync_state, seal_bearer_token_dpapi, secure_wipe_file,
+    validate_relay_url_syntax, validate_sync_endpoint_syntax, wipe_sync_state_file,
+    zeroize_sync_string, SyncLocalState, SyncSnapshot,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -175,7 +176,9 @@ impl BrowserEngine {
                     state.last_sync_at = None;
                     state.last_error = None;
                     state.revision = 0;
+                    state.records = SyncSnapshot::default();
                     save_sync_state(&self.runtime.data_dir, &state)?;
+                    secure_wipe_file(&self.runtime.data_dir.join("sync_v2_byoc.json"));
                     let mut tier_cfg = load_sync_tier_config(&self.runtime.data_dir);
                     tier_cfg.pairing_room_id = None;
                     tier_cfg.pairing_mode = None;
@@ -318,14 +321,13 @@ impl BrowserEngine {
             match pw_val {
                 Value::Null => cfg.encrypted_webdav_password = None,
                 Value::String(raw) => {
-                    let mut secret = raw.clone();
-                    let trimmed = secret.trim();
+                    // Seal directly from borrowed IPC arg without creating an extra heap clone.
+                    let trimmed = raw.trim();
                     cfg.encrypted_webdav_password = if trimmed.is_empty() {
                         None
                     } else {
                         Some(seal_bearer_token_dpapi(trimmed)?)
                     };
-                    zeroize_sync_string(&mut secret);
                 }
                 _ => return Err("webdavPassword must be a string or null".to_string()),
             }
@@ -335,14 +337,13 @@ impl BrowserEngine {
             match tok_val {
                 Value::Null => cfg.encrypted_webdav_token = None,
                 Value::String(raw) => {
-                    let mut secret = raw.clone();
-                    let trimmed = secret.trim();
+                    // Seal directly from borrowed IPC arg without creating an extra heap clone.
+                    let trimmed = raw.trim();
                     cfg.encrypted_webdav_token = if trimmed.is_empty() {
                         None
                     } else {
                         Some(seal_bearer_token_dpapi(trimmed)?)
                     };
-                    zeroize_sync_string(&mut secret);
                 }
                 _ => return Err("webdavToken must be a string or null".to_string()),
             }

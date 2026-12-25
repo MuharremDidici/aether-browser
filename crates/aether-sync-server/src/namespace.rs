@@ -64,6 +64,23 @@ pub(super) async fn handle_push_delta(
     let res = tokio::task::spawn_blocking(move || {
         let mut meta = st.authorize_ns(&ns_owned, &bearer, true)?;
 
+        if meta.deltas.len() >= st.config.max_ns_deltas {
+            return Err(json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "namespace delta count quota exceeded",
+            ));
+        }
+        let used_bytes = meta
+            .deltas
+            .values()
+            .fold(meta.checkpoint_bytes, |acc, d| acc.saturating_add(d.bytes));
+        if used_bytes.saturating_add(delta_bytes.len()) > st.config.max_ns_bytes {
+            return Err(json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "namespace storage byte quota exceeded",
+            ));
+        }
+
         let now = st.now_ms();
         meta.head_seq = meta.head_seq.saturating_add(1);
         let seq = meta.head_seq;
@@ -135,19 +152,46 @@ pub(super) async fn handle_pull_deltas(
     let res = tokio::task::spawn_blocking(move || {
         let meta = st.authorize_ns(&ns_owned, &bearer, false)?;
 
+        let max_pull_raw = st.config.max_pull_raw_bytes.max(1);
         let mut deltas_out = Vec::new();
+        let mut missing_seqs = Vec::new();
+        let mut cumulative_bytes = 0usize;
+        let mut has_more = false;
+        let mut next_since_seq = since_seq;
+
         for (&seq, dmeta) in meta.deltas.range((since_seq.saturating_add(1))..) {
             if deltas_out.len() >= limit {
+                has_more = true;
                 break;
             }
-            if let Ok(bytes) = fs::read(st.ns_delta_path(&ns_owned, seq)) {
-                deltas_out.push(serde_json::json!({
-                    "seq": dmeta.seq,
-                    "bytes": dmeta.bytes,
-                    "sha256": dmeta.sha256,
-                    "createdAtMs": dmeta.created_at_ms,
-                    "payloadB64": B64.encode(bytes),
-                }));
+            if !deltas_out.is_empty()
+                && cumulative_bytes.saturating_add(dmeta.bytes) > max_pull_raw
+            {
+                has_more = true;
+                break;
+            }
+            match fs::read(st.ns_delta_path(&ns_owned, seq)) {
+                Ok(bytes) => {
+                    if !deltas_out.is_empty()
+                        && cumulative_bytes.saturating_add(bytes.len()) > max_pull_raw
+                    {
+                        has_more = true;
+                        break;
+                    }
+                    cumulative_bytes = cumulative_bytes.saturating_add(bytes.len());
+                    next_since_seq = next_since_seq.max(seq);
+                    deltas_out.push(serde_json::json!({
+                        "seq": dmeta.seq,
+                        "bytes": dmeta.bytes,
+                        "sha256": dmeta.sha256,
+                        "createdAtMs": dmeta.created_at_ms,
+                        "payloadB64": B64.encode(bytes),
+                    }));
+                }
+                Err(_) => {
+                    missing_seqs.push(seq);
+                    next_since_seq = next_since_seq.max(seq);
+                }
             }
         }
 
@@ -156,6 +200,9 @@ pub(super) async fn handle_pull_deltas(
             serde_json::json!({
                 "namespaceId": ns_owned,
                 "sinceSeq": since_seq,
+                "nextSinceSeq": next_since_seq,
+                "hasMore": has_more,
+                "missingSeqs": missing_seqs,
                 "headSeq": meta.head_seq,
                 "compactedBeforeSeq": meta.compacted_before_seq,
                 "deltas": deltas_out,
@@ -271,6 +318,37 @@ pub(super) async fn handle_put_checkpoint(
         return json_error(StatusCode::BAD_REQUEST, "empty checkpoint payload");
     }
 
+    let raw_through_opt = match req.headers.get("x-compacted-through-seq") {
+        Some(hv) => match hv.to_str() {
+            Ok(s) => Some(s.trim().to_string()),
+            Err(_) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid X-Compacted-Through-Seq header",
+                );
+            }
+        },
+        None => req.query.get("through_seq").map(|s| s.trim().to_string()),
+    };
+    let requested_through_seq = match raw_through_opt {
+        Some(s) => {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid X-Compacted-Through-Seq value",
+                );
+            }
+            let Ok(v) = s.parse::<u64>() else {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "X-Compacted-Through-Seq overflow",
+                );
+            };
+            Some(v)
+        }
+        None => None,
+    };
+
     let ns_lock = state.ns_mutex(ns).await;
     let _guard = ns_lock.lock().await;
 
@@ -281,15 +359,22 @@ pub(super) async fn handle_put_checkpoint(
 
         check_checkpoint_if_match(&req.headers, meta.checkpoint_etag.as_deref())?;
 
-        let through_seq = req
-            .headers
-            .get("x-compacted-through-seq")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| req.query.get("through_seq").map(String::as_str))
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(meta.head_seq)
+        // Default to compacted_before_seq (never head_seq) when header is omitted so unmerged deltas survive.
+        let through_seq = requested_through_seq
+            .unwrap_or(meta.compacted_before_seq)
             .min(meta.head_seq)
             .max(meta.compacted_before_seq);
+
+        let remaining_delta_bytes = meta
+            .deltas
+            .range((through_seq.saturating_add(1))..)
+            .fold(0usize, |acc, (_, d)| acc.saturating_add(d.bytes));
+        if remaining_delta_bytes.saturating_add(req.body.len()) > st.config.max_ns_bytes {
+            return Err(json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "namespace storage byte quota exceeded",
+            ));
+        }
 
         let now = st.now_ms();
         let digest_hex = hex_encode(&Sha256::digest(&req.body));

@@ -34,8 +34,9 @@ pub use byos::{
 
 pub use crypto::{
     build_sync_aad, compute_envelope_mac, constant_time_eq, derive_deterministic_sync_salt,
-    derive_sync_pairing_keys, derive_sync_root_key, derive_sync_subkeys, generate_recovery_secret,
-    hkdf_sha256_expand, hkdf_sha256_extract, normalize_sync_secret, open_envelope_with_passphrase,
+    derive_sync_format_key, derive_sync_pairing_keys, derive_sync_root_key, derive_sync_subkeys,
+    generate_random_sync_keys, generate_recovery_secret, hkdf_sha256_expand, hkdf_sha256_extract,
+    is_kdf_downgrade, normalize_sync_secret, open_envelope_with_passphrase,
     open_envelope_with_root_key, parse_and_normalize_recovery_secret,
     parse_and_validate_envelope_bytes, random_sync_salt, seal_snapshot_with_passphrase,
     seal_snapshot_with_root_key, validate_envelope_structure, validate_scrypt_params,
@@ -60,8 +61,8 @@ pub use merge::{
 
 pub use persistence::{
     load_sync_state, read_sync_bundle_file, save_sync_state, seal_bearer_token_dpapi,
-    seal_root_key_dpapi, unseal_bearer_token_dpapi, unseal_root_key_dpapi, wipe_sync_state_file,
-    write_sync_bundle_atomic,
+    seal_root_key_dpapi, secure_wipe_file, unseal_bearer_token_dpapi, unseal_root_key_dpapi,
+    wipe_sync_state_file, write_sync_bundle_atomic,
 };
 
 pub use reconcile::reconcile_local_storage;
@@ -81,13 +82,17 @@ pub use relay_v2::{
     SendTabUploadResponse, SyncRelayV2Client, X25519KeypairBytes, PAIRING_SECRET_CHARS,
 };
 
-pub use sanitize::is_safe_synced_url;
+pub use sanitize::{
+    is_private_partition_or_workspace, is_safe_ai_endpoint_url, is_safe_synced_url,
+    sanitize_delta_v2_fields, sanitize_snapshot_on_import, sanitize_sync_extension_update_url,
+    sanitize_sync_note_text, sanitize_sync_task_url,
+};
 
 pub use types::{
-    count_active_records, sync_now_millis, zeroize_sync_string, SyncCollectionsConfig, SyncCounts,
-    SyncEntitySelection, SyncEnvelope, SyncKdfMeta, SyncLocalState, SyncPayload, SyncRecord,
-    SyncSnapshot, SyncStatus, SyncSubkeys, SyncedBookmark, SyncedReadingListItem, SyncedWorkspace,
-    ValidatedSyncEndpoint,
+    count_active_records, sync_now_millis, zeroize_sync_bytes, zeroize_sync_string,
+    SyncCollectionsConfig, SyncCounts, SyncEntitySelection, SyncEnvelope, SyncKdfMeta,
+    SyncLocalState, SyncPayload, SyncRecord, SyncSnapshot, SyncStatus, SyncSubkeys, SyncedBookmark,
+    SyncedReadingListItem, SyncedWorkspace, ValidatedSyncEndpoint,
 };
 
 pub const SYNC_ENVELOPE_VERSION: u32 = 1;
@@ -145,9 +150,6 @@ pub(super) const SYNCED_SETTINGS_KEYS: &[&str] = &[
     "tunnel",
     "mouseGesturesEnabled",
     "autoTabIslands",
-    "aiProvider",
-    "aiEndpoint",
-    "aiModel",
     "sidebarApps",
     "ntpWidgets",
     "resourceLimiter",

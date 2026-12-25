@@ -22,7 +22,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use http::{Method, StatusCode};
@@ -30,11 +32,13 @@ use sha2::Sha256;
 use tokio::io::BufReader;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex, RwLock, Semaphore};
+use aether_core::sync::zeroize_sync_bytes;
 
 pub use http_proto::parse_http_head_for_fuzz;
 use http_proto::{
     extract_bearer_token, json_error, json_resp, max_body_limit_for_route, read_http_body,
-    read_http_request_head, write_http_response, HttpResponse, ParsedRequest, ParsedRequestHead,
+    read_http_request_head_with_timeout, write_http_response, HttpResponse, ParsedRequest,
+    ParsedRequestHead,
 };
 use namespace::{
     check_checkpoint_if_match, handle_get_checkpoint, handle_get_send_tab, handle_post_send_tab,
@@ -56,10 +60,17 @@ pub const DEFAULT_PAIR_CREATE_PER_IP_LIMIT: usize = 20;
 pub const DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS: u64 = 60;
 pub const DEFAULT_MAX_DELTA_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
+pub const DEFAULT_MAX_PULL_RAW_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_MAX_OPEN_NAMESPACES: usize = 1000;
+pub const DEFAULT_MAX_NS_DELTAS: usize = 10_000;
+pub const DEFAULT_MAX_NS_BYTES: usize = 64 * 1024 * 1024;
+pub const DEFAULT_NS_RATE_PER_IP_LIMIT: usize = 300;
+pub const DEFAULT_NS_RATE_WINDOW_SECS: u64 = 60;
 pub const DEFAULT_MAX_SEND_TAB_BYTES: usize = 64 * 1024;
 pub const DEFAULT_MAX_SEND_TAB_INBOX: usize = 100;
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
-const MAX_PAIR_RATE_ENTRIES: usize = 4096;
+pub const DEFAULT_MAX_CONNS_PER_IP: usize = 32;
+const MAX_RATE_ENTRIES: usize = 4096;
 
 /// Configuration for [`SyncServerState`] and [`spawn_server`].
 #[derive(Debug, Clone)]
@@ -74,11 +85,26 @@ pub struct SyncServerConfig {
     pub pair_create_rate_window_secs: u64,
     pub max_delta_bytes: usize,
     pub max_checkpoint_bytes: usize,
+    pub max_pull_raw_bytes: usize,
+    pub max_open_namespaces: usize,
+    pub max_ns_deltas: usize,
+    pub max_ns_bytes: usize,
+    pub ns_rate_per_ip_limit: usize,
+    pub ns_rate_window_secs: u64,
     pub max_send_tab_bytes: usize,
     pub max_send_tab_inbox: usize,
+    pub max_conns_per_ip: usize,
     /// Optional closed-instance capability secret. When `Some`, every `/v2/ns/{ns}/*` request
     /// must present `Bearer <hex(HMAC-SHA256(secret, "aether-sync:v2:cap:" || ns))>`.
     pub capability_secret: Option<Vec<u8>>,
+}
+
+impl Drop for SyncServerConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut secret) = self.capability_secret {
+            zeroize_sync_bytes(secret);
+        }
+    }
 }
 
 impl SyncServerConfig {
@@ -94,8 +120,15 @@ impl SyncServerConfig {
             pair_create_rate_window_secs: DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
             max_delta_bytes: DEFAULT_MAX_DELTA_BYTES,
             max_checkpoint_bytes: DEFAULT_MAX_CHECKPOINT_BYTES,
+            max_pull_raw_bytes: DEFAULT_MAX_PULL_RAW_BYTES,
+            max_open_namespaces: DEFAULT_MAX_OPEN_NAMESPACES,
+            max_ns_deltas: DEFAULT_MAX_NS_DELTAS,
+            max_ns_bytes: DEFAULT_MAX_NS_BYTES,
+            ns_rate_per_ip_limit: DEFAULT_NS_RATE_PER_IP_LIMIT,
+            ns_rate_window_secs: DEFAULT_NS_RATE_WINDOW_SECS,
             max_send_tab_bytes: DEFAULT_MAX_SEND_TAB_BYTES,
             max_send_tab_inbox: DEFAULT_MAX_SEND_TAB_INBOX,
+            max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
             capability_secret: None,
         }
     }
@@ -110,27 +143,154 @@ pub fn derive_capability_token(secret: &[u8], namespace_id: &str) -> String {
     hex_encode(&mac.finalize().into_bytes())
 }
 
+fn check_ip_rate_limit_table(
+    buckets: &std::sync::Mutex<HashMap<IpAddr, (u64, usize)>>,
+    peer_ip: IpAddr,
+    now_ms: u64,
+    window_secs: u64,
+    limit: usize,
+) -> Result<(), u64> {
+    let window_secs = window_secs.max(1);
+    let window_ms = window_secs.saturating_mul(1000);
+    let limit = limit.max(1);
+    let mut map = buckets.lock().unwrap_or_else(|e| e.into_inner());
+    if !map.contains_key(&peer_ip) && map.len() >= MAX_RATE_ENTRIES {
+        map.retain(|_, (ws, _)| now_ms >= *ws && now_ms.saturating_sub(*ws) < window_ms);
+        if map.len() >= MAX_RATE_ENTRIES {
+            // Fail-closed for new IPs when table is saturated so spoofed churn cannot reset active limits.
+            return Err(window_secs);
+        }
+    }
+    let entry = map.entry(peer_ip).or_insert((now_ms, 0));
+    if now_ms < entry.0 || now_ms.saturating_sub(entry.0) >= window_ms {
+        *entry = (now_ms, 1);
+        return Ok(());
+    }
+    if entry.1 >= limit {
+        let rem_ms = window_ms
+            .saturating_sub(now_ms.saturating_sub(entry.0))
+            .max(1000);
+        return Err(rem_ms.div_ceil(1000));
+    }
+    entry.1 += 1;
+    Ok(())
+}
+
+struct IpConnGuard {
+    map: Arc<std::sync::Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl Drop for IpConnGuard {
+    fn drop(&mut self) {
+        let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cnt) = guard.get_mut(&self.ip) {
+            *cnt = cnt.saturating_sub(1);
+            if *cnt == 0 {
+                guard.remove(&self.ip);
+            }
+        }
+    }
+}
+
+fn try_acquire_ip_conn(
+    map: &Arc<std::sync::Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+    max_per_ip: usize,
+) -> Option<IpConnGuard> {
+    let cap = max_per_ip.max(1);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let cur = guard.get(&ip).copied().unwrap_or(0);
+    if cur >= cap {
+        return None;
+    }
+    guard.insert(ip, cur + 1);
+    Some(IpConnGuard {
+        map: Arc::clone(map),
+        ip,
+    })
+}
+
+async fn send_503_and_drop(stream: TcpStream, reason: &str) {
+    let (_, mut write_half) = stream.into_split();
+    let mut resp = json_error(StatusCode::SERVICE_UNAVAILABLE, reason);
+    resp.headers.push(("Retry-After".to_string(), "5".to_string()));
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        write_http_response(&mut write_half, resp, false),
+    )
+    .await;
+}
+
 /// Shared, thread-safe server state backed atomically on `data_dir`.
 pub struct SyncServerState {
     config: SyncServerConfig,
     pepper: [u8; 32],
     pair_lock: Arc<Mutex<()>>,
+    pair_rooms: std::sync::Mutex<HashMap<String, u64>>,
     pair_rate_buckets: std::sync::Mutex<HashMap<IpAddr, (u64, usize)>>,
+    ns_rate_buckets: std::sync::Mutex<HashMap<IpAddr, (u64, usize)>>,
     ns_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+    ns_create_lock: std::sync::Mutex<()>,
+    open_ns_count: AtomicUsize,
     clock_override: std::sync::atomic::AtomicU64,
+}
+
+impl Drop for SyncServerState {
+    fn drop(&mut self) {
+        zeroize_sync_bytes(&mut self.pepper);
+    }
 }
 
 impl SyncServerState {
     pub fn new(config: SyncServerConfig) -> std::io::Result<Arc<Self>> {
-        fs::create_dir_all(config.data_dir.join("pairing"))?;
-        fs::create_dir_all(config.data_dir.join("namespaces"))?;
+        let pair_dir = config.data_dir.join("pairing");
+        let ns_dir = config.data_dir.join("namespaces");
+        fs::create_dir_all(&pair_dir)?;
+        fs::create_dir_all(&ns_dir)?;
         let pepper = load_or_init_pepper(&config.data_dir)?;
+
+        // Seed in-memory active pairing room expiries and open namespace count once at startup.
+        let now = now_millis_epoch();
+        let mut initial_rooms = HashMap::new();
+        if let Ok(entries) = fs::read_dir(&pair_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read(&p) {
+                    if let Ok(room) = serde_json::from_slice::<storage::PairingRoomRecord>(&raw) {
+                        if now > room.expires_at_ms {
+                            let _ = fs::remove_file(&p);
+                        } else {
+                            initial_rooms.insert(room.room_id, room.expires_at_ms);
+                        }
+                    } else {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+        let mut initial_ns_count = 0usize;
+        if let Ok(entries) = fs::read_dir(&ns_dir) {
+            for entry in entries.flatten() {
+                if entry.path().join("meta.json").is_file() {
+                    initial_ns_count = initial_ns_count.saturating_add(1);
+                }
+            }
+        }
+
         Ok(Arc::new(Self {
             config,
             pepper,
             pair_lock: Arc::new(Mutex::new(())),
+            pair_rooms: std::sync::Mutex::new(initial_rooms),
             pair_rate_buckets: std::sync::Mutex::new(HashMap::new()),
+            ns_rate_buckets: std::sync::Mutex::new(HashMap::new()),
             ns_locks: RwLock::new(HashMap::new()),
+            ns_create_lock: std::sync::Mutex::new(()),
+            open_ns_count: AtomicUsize::new(initial_ns_count),
             clock_override: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -140,36 +300,47 @@ impl SyncServerState {
         peer_ip: IpAddr,
         now_ms: u64,
     ) -> Result<(), u64> {
-        let window_secs = self.config.pair_create_rate_window_secs.max(1);
-        let window_ms = window_secs.saturating_mul(1000);
-        let limit = self.config.pair_create_per_ip_limit.max(1);
-        let mut buckets = self
-            .pair_rate_buckets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
-            buckets.retain(|_, (ws, _)| now_ms.saturating_sub(*ws) < window_ms && now_ms >= *ws);
-            if buckets.len() >= MAX_PAIR_RATE_ENTRIES {
-                if let Some(oldest) = buckets
-                    .iter()
-                    .min_by_key(|(_, (ws, _))| *ws)
-                    .map(|(&ip, _)| ip)
-                {
-                    buckets.remove(&oldest);
-                }
+        check_ip_rate_limit_table(
+            &self.pair_rate_buckets,
+            peer_ip,
+            now_ms,
+            self.config.pair_create_rate_window_secs,
+            self.config.pair_create_per_ip_limit,
+        )
+    }
+
+    pub(crate) fn check_ns_ip_rate_limit(&self, peer_ip: IpAddr, now_ms: u64) -> Result<(), u64> {
+        check_ip_rate_limit_table(
+            &self.ns_rate_buckets,
+            peer_ip,
+            now_ms,
+            self.config.ns_rate_window_secs,
+            self.config.ns_rate_per_ip_limit,
+        )
+    }
+
+    pub(crate) fn track_pair_room_created(&self, room_id: String, expires_at_ms: u64) {
+        let mut rooms = self.pair_rooms.lock().unwrap_or_else(|e| e.into_inner());
+        rooms.insert(room_id, expires_at_ms);
+    }
+
+    pub(crate) fn track_pair_room_removed(&self, room_id: &str) {
+        let mut rooms = self.pair_rooms.lock().unwrap_or_else(|e| e.into_inner());
+        rooms.remove(room_id);
+    }
+
+    pub(crate) fn sweep_expired_pair_rooms(&self, now_ms: u64) -> (usize, Vec<String>) {
+        let mut rooms = self.pair_rooms.lock().unwrap_or_else(|e| e.into_inner());
+        let mut expired = Vec::new();
+        rooms.retain(|id, &mut exp| {
+            if now_ms > exp {
+                expired.push(id.clone());
+                false
+            } else {
+                true
             }
-        }
-        let entry = buckets.entry(peer_ip).or_insert((now_ms, 0));
-        if now_ms < entry.0 || now_ms.saturating_sub(entry.0) >= window_ms {
-            *entry = (now_ms, 1);
-            return Ok(());
-        }
-        if entry.1 >= limit {
-            let rem_ms = window_ms.saturating_sub(now_ms.saturating_sub(entry.0)).max(1000);
-            return Err(rem_ms.div_ceil(1000));
-        }
-        entry.1 += 1;
-        Ok(())
+        });
+        (rooms.len(), expired)
     }
 
     /// Overrides the server clock for deterministic TTL expiration tests (`0` restores real wall clock).
@@ -352,6 +523,26 @@ impl SyncServerState {
             return Err(json_error(StatusCode::NOT_FOUND, "namespace not found"));
         }
 
+        let _create_guard = self.ns_create_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Re-check after acquiring creation lock to prevent concurrent double-counting.
+        if let Some(meta) = self.load_ns_meta(ns) {
+            if !ct_eq_bytes(presented_mac.as_bytes(), meta.auth_hmac.as_bytes()) {
+                return Err(json_error(
+                    StatusCode::FORBIDDEN,
+                    "invalid bearer credential",
+                ));
+            }
+            return Ok(meta);
+        }
+        if self.config.capability_secret.is_none()
+            && self.open_ns_count.load(Ordering::Acquire) >= self.config.max_open_namespaces
+        {
+            return Err(json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "open namespace limit reached; configure AETHER_SYNC_CAPABILITY_SECRET",
+            ));
+        }
+
         let meta = NamespaceMeta {
             namespace_id: ns.to_string(),
             auth_hmac: presented_mac,
@@ -364,6 +555,7 @@ impl SyncServerState {
             send_tab_inbox: Vec::new(),
         };
         self.save_ns_meta(ns, &meta)?;
+        self.open_ns_count.fetch_add(1, Ordering::AcqRel);
         Ok(meta)
     }
 }
@@ -416,15 +608,24 @@ pub async fn run_server(config: SyncServerConfig) -> Result<(), Box<dyn std::err
     let state = SyncServerState::new(config)?;
     let listener = TcpListener::bind(bind_addr).await?;
     let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+    let conns_by_ip = Arc::new(std::sync::Mutex::new(HashMap::<IpAddr, usize>::new()));
     loop {
         let (stream, peer_addr) = listener.accept().await?;
         let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
-            drop(stream);
+            tokio::spawn(send_503_and_drop(stream, "server connection limit reached"));
+            continue;
+        };
+        let Some(ip_guard) =
+            try_acquire_ip_conn(&conns_by_ip, peer_addr.ip(), state.config.max_conns_per_ip)
+        else {
+            drop(permit);
+            tokio::spawn(send_503_and_drop(stream, "per-IP connection limit reached"));
             continue;
         };
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             let _permit = permit;
+            let _ip_guard = ip_guard;
             let _ = handle_connection(stream, peer_addr.ip(), st).await;
         });
     }
@@ -441,6 +642,7 @@ pub async fn spawn_server_with_state(
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+    let conns_by_ip = Arc::new(std::sync::Mutex::new(HashMap::<IpAddr, usize>::new()));
 
     let join = tokio::spawn(async move {
         loop {
@@ -450,12 +652,22 @@ pub async fn spawn_server_with_state(
                     match accepted {
                         Ok((stream, peer_addr)) => {
                             let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
-                                drop(stream);
+                                tokio::spawn(send_503_and_drop(stream, "server connection limit reached"));
+                                continue;
+                            };
+                            let Some(ip_guard) = try_acquire_ip_conn(
+                                &conns_by_ip,
+                                peer_addr.ip(),
+                                state.config.max_conns_per_ip,
+                            ) else {
+                                drop(permit);
+                                tokio::spawn(send_503_and_drop(stream, "per-IP connection limit reached"));
                                 continue;
                             };
                             let st = Arc::clone(&state);
                             tokio::spawn(async move {
                                 let _permit = permit;
+                                let _ip_guard = ip_guard;
                                 let _ = handle_connection(stream, peer_addr.ip(), st).await;
                             });
                         }
@@ -484,6 +696,7 @@ fn method_not_allowed(allow: &str) -> HttpResponse {
 
 async fn prevalidate_request_head(
     head: &ParsedRequestHead,
+    peer_ip: IpAddr,
     state: &Arc<SyncServerState>,
 ) -> Result<(), HttpResponse> {
     if head.path == "/health" {
@@ -578,6 +791,15 @@ async fn prevalidate_request_head(
             if !validate_path_segment(ns) {
                 return Err(json_error(StatusCode::BAD_REQUEST, "invalid namespace_id"));
             }
+            if let Err(retry_secs) = state.check_ns_ip_rate_limit(peer_ip, state.now_ms()) {
+                let mut resp = json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "namespace API rate limit exceeded",
+                );
+                resp.headers
+                    .push(("Retry-After".to_string(), retry_secs.to_string()));
+                return Err(resp);
+            }
             let allow_create = match (resource, &head.method) {
                 ("deltas", &Method::POST)
                 | ("checkpoint", &Method::PUT)
@@ -630,10 +852,11 @@ async fn handle_connection(
 ) -> std::io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
+    let mut is_keep_alive_idle = false;
     loop {
-        match read_http_request_head(&mut reader).await {
+        match read_http_request_head_with_timeout(&mut reader, is_keep_alive_idle).await {
             Ok(Some(head)) => {
-                if let Err(err_resp) = prevalidate_request_head(&head, &state).await {
+                if let Err(err_resp) = prevalidate_request_head(&head, peer_ip, &state).await {
                     // Reject before reading/buffering body; close connection so unread body bytes
                     // cannot be interpreted as a subsequent request.
                     write_http_response(&mut write_half, err_resp, false).await?;
@@ -647,6 +870,7 @@ async fn handle_connection(
                         if !keep_alive {
                             break;
                         }
+                        is_keep_alive_idle = true;
                     }
                     Err(err_resp) => {
                         write_http_response(&mut write_half, err_resp, false).await?;
