@@ -600,8 +600,18 @@ impl BrowserEngine {
         if self.tab_state.tab_webviews.contains_key(&target_tab_id) {
             let resumed = self.resume_suspended_tab_if_needed(&target_tab_id);
             if let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) {
-                // SEC-09: `tab_origin` is verified via `extract_origin_strict` + `origins_match`.
-                webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
+                // SEC-09: `tab_origin` is verified in Rust and re-asserted inside JS IIFE.
+                if webview2_hooks::fill_credentials_in_tab_for_origin(
+                    wv,
+                    &entry.username,
+                    &entry.password,
+                    &tab_origin,
+                )
+                .is_err()
+                {
+                    zeroize_vault_entry(&mut entry);
+                    return json!({ "ok": false, "reason": "origin-invalid" });
+                }
             }
             zeroize_vault_entry(&mut entry);
             if !self
@@ -1022,9 +1032,18 @@ impl BrowserEngine {
                     zeroize_vault_entry(ent);
                     return json!({ "ok": false, "reason": "origin-mismatch" });
                 }
-                // SEC-09: `tab_origin` is verified via `validate_inline_autofill_request_context`
-                // and `origin_ok`.
-                webview2_hooks::fill_credentials_in_tab(wv, &ent.username, &ent.password);
+                // SEC-09: `tab_origin` is verified in Rust and re-asserted inside JS IIFE.
+                if webview2_hooks::fill_credentials_in_tab_for_origin(
+                    wv,
+                    &ent.username,
+                    &ent.password,
+                    &tab_origin,
+                )
+                .is_err()
+                {
+                    zeroize_vault_entry(ent);
+                    return json!({ "ok": false, "reason": "origin-invalid" });
+                }
                 let used_id = ent.id.clone();
                 zeroize_vault_entry(ent);
                 let _ = self.vault_lock().touch_last_used(&used_id, now_millis());

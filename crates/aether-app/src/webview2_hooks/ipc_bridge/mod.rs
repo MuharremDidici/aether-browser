@@ -267,17 +267,15 @@ pub use bridge::{cleanup_tab_bridge_token, post_chrome_json};
 pub use clipboard::{clear_clipboard_if_matches, paste_text_in_tab, write_text_to_clipboard};
 #[cfg(target_os = "windows")]
 pub use scripts::{
-    fill_credentials_in_tab, fill_credentials_in_tab_for_origin, fill_generated_password_in_tab,
-    fill_generated_password_in_tab_for_origin, send_selection_translation_result,
-    send_selection_translation_start, update_selection_toolbar_locale,
-    update_selection_toolbar_theme,
+    fill_credentials_in_tab_for_origin, fill_generated_password_in_tab_for_origin,
+    send_selection_translation_result, send_selection_translation_start,
+    update_selection_toolbar_locale, update_selection_toolbar_theme,
 };
 #[cfg(target_os = "windows")]
 pub(in crate::webview2_hooks) use scripts::build_webrtc_guard_js;
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
-    cleanup_tab_bridge_token, clear_clipboard_if_matches, fill_credentials_in_tab,
-    fill_credentials_in_tab_for_origin, fill_generated_password_in_tab,
+    cleanup_tab_bridge_token, clear_clipboard_if_matches, fill_credentials_in_tab_for_origin,
     fill_generated_password_in_tab_for_origin, paste_text_in_tab, post_chrome_json,
     send_selection_translation_result, send_selection_translation_start, start_element_zapper,
     stop_element_zapper, update_selection_toolbar_locale, update_selection_toolbar_theme,

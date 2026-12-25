@@ -127,6 +127,10 @@ describe('v2.9 Sync Onboarding UI, InternalPageRouter & i18n Parity', () => {
         timeout: 5000,
       })
     ).toBeTruthy();
+    expect(screen.queryByText(translateCached('en', 'sync.step2Title'))).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Tier 3/i }));
+    });
     expect(screen.getByText(translateCached('en', 'sync.step2Title'))).toBeTruthy();
   });
 
@@ -140,6 +144,10 @@ describe('v2.9 Sync Onboarding UI, InternalPageRouter & i18n Parity', () => {
     );
 
     expect(await screen.findByText(translateCached('en', 'sync.step1Title'))).toBeTruthy();
+    expect(screen.queryByText(translateCached('en', 'sync.step2Title'))).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Tier 3/i }));
+    });
     expect(screen.getByText(translateCached('en', 'sync.step2Title'))).toBeTruthy();
 
     const advToggle = screen.getByRole('button', {

@@ -486,17 +486,28 @@ fn prepare_local_replica_collections(
     }
 }
 
-fn apply_replica_collections_to_storage(
-    data_dir: &Path,
-    storage_arc: &Arc<Mutex<StorageManager>>,
-    vault_arc: Option<&Arc<Mutex<PasswordVault>>>,
-    vault_write_gen: Option<&Arc<AtomicU64>>,
-    active_ws_id: Option<&str>,
-    proxy: Option<&tao::event_loop::EventLoopProxy<UserEvent>>,
+struct ApplyCollectionsCtx<'a> {
+    data_dir: &'a Path,
+    storage_arc: &'a Arc<Mutex<StorageManager>>,
+    vault_arc: Option<&'a Arc<Mutex<PasswordVault>>>,
+    vault_write_gen: Option<&'a Arc<AtomicU64>>,
+    active_ws_id: Option<&'a str>,
+    proxy: Option<&'a tao::event_loop::EventLoopProxy<UserEvent>>,
     window_id: Option<WindowId>,
+}
+
+fn apply_replica_collections_to_storage(
+    ctx: &ApplyCollectionsCtx<'_>,
     state: &mut SyncLocalState,
     replica: &SyncV2ReplicaState,
 ) -> SyncCounts {
+    let data_dir = ctx.data_dir;
+    let storage_arc = ctx.storage_arc;
+    let vault_arc = ctx.vault_arc;
+    let vault_write_gen = ctx.vault_write_gen;
+    let active_ws_id = ctx.active_ws_id;
+    let proxy = ctx.proxy;
+    let window_id = ctx.window_id;
     let cols = state.collections.clone();
     let non_bm_cols = non_bookmark_collections(&cols);
     let has_non_bm = has_any_non_bookmark_collection(&cols);
@@ -595,6 +606,7 @@ pub(crate) fn run_byoc_folder_sync_core(
     run_byoc_sync_core(data_dir, storage_arc, folder_override, None)
 }
 
+#[cfg(test)]
 pub(crate) fn run_byoc_sync_core(
     data_dir: &Path,
     storage_arc: &Arc<Mutex<StorageManager>>,
@@ -779,13 +791,15 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
     };
 
     let merged_counts = apply_replica_collections_to_storage(
-        data_dir,
-        storage_arc,
-        vault_arc,
-        vault_write_gen,
-        active_ws_id,
-        proxy,
-        window_id,
+        &ApplyCollectionsCtx {
+            data_dir,
+            storage_arc,
+            vault_arc,
+            vault_write_gen,
+            active_ws_id,
+            proxy,
+            window_id,
+        },
         &mut state,
         &replica,
     );
@@ -809,16 +823,25 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
     })
 }
 
+struct DeltaPullCtx<'a> {
+    client: &'a SyncRelayV2Client,
+    namespace_id: &'a str,
+    bearer_token: &'a str,
+    enc_key: &'a [u8; aether_core::sync::SYNC_KEY_LEN],
+    now_ms: u64,
+}
+
 fn pull_and_merge_deltas_paginated(
-    client: &SyncRelayV2Client,
-    namespace_id: &str,
-    bearer_token: &str,
-    enc_key: &[u8; aether_core::sync::SYNC_KEY_LEN],
+    ctx: &DeltaPullCtx<'_>,
     replica: &mut SyncV2ReplicaState,
     start_since_seq: u64,
     stop_after_seq: Option<u64>,
-    now_ms: u64,
 ) -> Result<(u64, usize), String> {
+    let client = ctx.client;
+    let namespace_id = ctx.namespace_id;
+    let bearer_token = ctx.bearer_token;
+    let enc_key = ctx.enc_key;
+    let now_ms = ctx.now_ms;
     let mut cursor = start_since_seq;
     let mut contiguous_seq = start_since_seq;
     let mut has_gap = false;
@@ -983,21 +1006,21 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
     }
 
     // 2. Paginate pull_deltas until exhausted (tracking highest locally merged contiguous seq).
-    let (after_pull_seq, pulled_count) = pull_and_merge_deltas_paginated(
-        &client,
-        &namespace_id,
-        &bearer_token,
-        &subkeys.enc_key,
-        &mut replica,
-        contiguous_seq,
-        None,
+    let pull_ctx = DeltaPullCtx {
+        client: &client,
+        namespace_id: &namespace_id,
+        bearer_token: &bearer_token,
+        enc_key: &subkeys.enc_key,
         now_ms,
-    )
-    .map_err(|err| {
-        state.last_error = Some(err.clone());
-        let _ = save_sync_state(data_dir, &state);
-        sync_err(state.to_status(false), err)
-    })?;
+    };
+    let (after_pull_seq, pulled_count) =
+        pull_and_merge_deltas_paginated(&pull_ctx, &mut replica, contiguous_seq, None).map_err(
+            |err| {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(data_dir, &state);
+                sync_err(state.to_status(false), err)
+            },
+        )?;
     contiguous_seq = after_pull_seq;
     report.deltas_pulled += pulled_count;
 
@@ -1020,14 +1043,10 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
         } else {
             // Concurrent writer landed deltas in (prev_since_seq, pushed.seq): pull and merge them BEFORE advancing!
             let (re_seq, re_pulled) = pull_and_merge_deltas_paginated(
-                &client,
-                &namespace_id,
-                &bearer_token,
-                &subkeys.enc_key,
+                &pull_ctx,
                 &mut replica,
                 prev_since_seq,
                 Some(pushed.seq),
-                now_ms,
             )
             .map_err(|err| {
                 state.last_error = Some(err.clone());
@@ -1057,13 +1076,15 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
     }
 
     let merged_counts = apply_replica_collections_to_storage(
-        data_dir,
-        storage_arc,
-        vault_arc,
-        vault_write_gen,
-        active_ws_id,
-        proxy,
-        window_id,
+        &ApplyCollectionsCtx {
+            data_dir,
+            storage_arc,
+            vault_arc,
+            vault_write_gen,
+            active_ws_id,
+            proxy,
+            window_id,
+        },
         &mut state,
         &replica,
     );

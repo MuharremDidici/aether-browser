@@ -12,6 +12,11 @@ use std::sync::atomic::Ordering;
 pub(super) const VAULT_PW_CHANGE_BUSY_ERR: &str =
     "Master password change is in progress; please retry in a moment.";
 
+pub(super) struct HelloEnablePolicy {
+    pub(super) clear_on_lock: bool,
+    pub(super) require_hardware_hello: bool,
+}
+
 pub(super) fn run_vault_hello_enable_worker(
     vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
     kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
@@ -19,9 +24,12 @@ pub(super) fn run_vault_hello_enable_worker(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     ipc_id: String,
     master_password: &mut String,
-    clear_on_lock: bool,
-    require_hardware_hello: bool,
+    policy: HelloEnablePolicy,
 ) {
+    let HelloEnablePolicy {
+        clear_on_lock,
+        require_hardware_hello,
+    } = policy;
     let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
     let os = crate::vault_hello::refresh_os_availability();
     if !os.available {

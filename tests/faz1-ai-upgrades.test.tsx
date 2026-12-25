@@ -292,8 +292,10 @@ describe('Faz 1 AI upgrades', () => {
       });
     });
 
-    // Delete memory
+    // Delete memory (two-step inline confirmation)
     fireEvent.click(screen.getByRole('button', { name: `${en['pilot.memoryDelete']}: tone` }));
+    expect(onDeleteMemory).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: en['common.delete']! }));
     expect(onDeleteMemory).toHaveBeenCalledWith('mem-1');
   });
 });

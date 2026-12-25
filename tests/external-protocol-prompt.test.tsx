@@ -116,7 +116,7 @@ describe('PermissionPromptBanner external protocol prompts', () => {
 
     render(<Harness />);
 
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('region')).toBeNull();
 
     act(() => {
       promptCb?.({
@@ -130,7 +130,7 @@ describe('PermissionPromptBanner external protocol prompts', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      expect(screen.getByRole('region')).toBeTruthy();
     });
 
     expect(screen.getByText('Open Secret Server Protocol Handler')).toBeTruthy();

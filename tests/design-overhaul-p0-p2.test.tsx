@@ -365,7 +365,7 @@ describe('Design Overhaul P0-P2 Regression Suite', () => {
     const hairlineDivider = captionContainer.querySelector('span[aria-hidden="true"].w-px');
     const minimizeBtn = captionContainer.querySelector(`button[aria-label="${tEn('titlebar.minimize')}"]`);
 
-    expect(header?.className).toContain('grid-cols-[minmax(max-content,1fr)_minmax(160px,560px)_minmax(max-content,1fr)]');
+    expect(header?.className).toContain('grid-cols-[minmax(0,1fr)_minmax(160px,560px)_minmax(0,1fr)]');
     expect(captionContainer.querySelectorAll('[data-tab-overview-trigger="true"]').length).toBe(1);
     expect(overviewBtn).toBeTruthy();
     expect(controlCenterBtn).toBeTruthy();

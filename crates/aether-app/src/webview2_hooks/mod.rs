@@ -255,8 +255,8 @@ pub use extensions::{
 };
 #[allow(unused_imports)]
 pub use ipc_bridge::{
-    fill_credentials_in_tab, fill_credentials_in_tab_for_origin, fill_generated_password_in_tab,
-    fill_generated_password_in_tab_for_origin, format_ipc_response_json, paste_text_in_tab,
+    fill_credentials_in_tab_for_origin, fill_generated_password_in_tab_for_origin,
+    format_ipc_response_json, paste_text_in_tab,
     post_chrome_event, post_chrome_json, send_selection_translation_result,
     send_selection_translation_start, start_element_zapper, stop_element_zapper,
     update_selection_toolbar_locale, update_selection_toolbar_theme, write_text_to_clipboard,

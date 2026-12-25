@@ -1158,7 +1158,7 @@ impl BrowserEngine {
         if !is_autofill_origin_allowed(&tab.url, "password") {
             return json!({ "ok": false, "reason": "disallowed-origin" });
         }
-        let Some(_tab_origin) = extract_origin_strict(&tab.url) else {
+        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
             return json!({ "ok": false, "reason": "disallowed-origin" });
         };
         let mut password = {
@@ -1171,8 +1171,13 @@ impl BrowserEngine {
         }
         let resumed = self.resume_suspended_tab_if_needed(&target_tab_id);
         if let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) {
-            // SEC-09: `_tab_origin` is verified via `extract_origin_strict` + `is_autofill_origin_allowed`.
-            webview2_hooks::fill_generated_password_in_tab(wv, &password);
+            // SEC-09: `tab_origin` is verified in Rust and re-asserted inside JS IIFE.
+            if webview2_hooks::fill_generated_password_in_tab_for_origin(wv, &password, &tab_origin)
+                .is_err()
+            {
+                aether_vault::zeroize_string(&mut password);
+                return json!({ "ok": false, "reason": "origin-invalid" });
+            }
         }
         if resumed {
             self.emit_tabs_throttled();

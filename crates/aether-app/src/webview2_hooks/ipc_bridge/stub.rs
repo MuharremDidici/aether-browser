@@ -47,12 +47,6 @@ pub fn update_selection_toolbar_theme<W: AsWebViewRef + ?Sized>(
     _theme: &str,
 ) {
 }
-pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
-    _webview: &W,
-    _username: &str,
-    _password: &str,
-) {
-}
 #[allow(dead_code)]
 pub fn fill_credentials_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
     _webview: &W,
@@ -62,7 +56,6 @@ pub fn fill_credentials_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
 ) -> Result<(), String> {
     Err("Credential autofill is only supported on Windows".to_string())
 }
-pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W, _password: &str) {}
 #[allow(dead_code)]
 pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
     _webview: &W,

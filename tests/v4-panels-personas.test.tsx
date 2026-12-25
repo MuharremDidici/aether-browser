@@ -327,7 +327,7 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     // Aether Work comparison trigger present
     expect(screen.getByRole('button', { name: 'Aether Work' })).toBeTruthy();
 
-    // Local memory list & delete
+    // Local memory list & delete (two-step inline confirmation)
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'pilot.memoryTitle') }));
     });
@@ -337,6 +337,10 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
       fireEvent.click(
         screen.getByRole('button', { name: `${translateCached('en', 'pilot.memoryDelete')}: framework` })
       );
+    });
+    expect(memDelSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'common.delete') }));
     });
     expect(memDelSpy).toHaveBeenCalledWith('mem-1');
 
@@ -581,15 +585,21 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(createPairSpy).toHaveBeenCalled();
     expect((await screen.findByTestId('sync-pairing-code')).textContent).toContain('AE7H9R');
 
-    fireEvent.change(screen.getByLabelText(translateCached('en', 'sync.pairCodeLabel')), {
-      target: { value: 'XY92KZ' },
-    });
+    // Reject short 6-char offline pairing secret (SYNC-03) and accept >= 12-char secret
+    const pairInput = screen.getByLabelText(translateCached('en', 'sync.pairCodeLabel'));
+    const joinBtn = screen.getByRole('button', {
+      name: translateCached('en', 'sync.pairJoinBtn'),
+    }) as HTMLButtonElement;
+    fireEvent.change(pairInput, { target: { value: 'XY92KZ' } });
+    expect(joinBtn.disabled).toBe(true);
+    fireEvent.change(pairInput, { target: { value: 'AETHER-PAIR-SECRET-123' } });
+    expect(joinBtn.disabled).toBe(false);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'sync.pairJoinBtn') }));
+      fireEvent.click(joinBtn);
     });
-    expect(joinPairSpy).toHaveBeenCalledWith('XY92KZ');
+    expect(joinPairSpy).toHaveBeenCalledWith('AETHER-PAIR-SECRET-123');
 
-    // Tier 2 BYOC providers
+    // Tier 2 BYOC providers (S3 removed as unimplemented per SYNC-08)
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Your Own Cloud/i }));
     });
@@ -598,10 +608,13 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(screen.getByRole('button', { name: 'iCloud Drive' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Google Drive' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Dropbox' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'S3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'S3' })).toBeNull();
     expect(screen.getByRole('button', { name: 'WebDAV' })).toBeTruthy();
 
-    // Tier 3 BYOS remains wired
+    // Tier 3 BYOS endpoint card is shown when Tier 3 is selected
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Tier 3/i }));
+    });
     expect(screen.getByLabelText(translateCached('en', 'sync.endpointLabel'))).toBeTruthy();
   });
 
@@ -632,13 +645,19 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(await screen.findByText('Zen Calm')).toBeTruthy();
     expect(screen.getByText(translateCached('en', 'studio.title'))).toBeTruthy();
 
-    // Adjust OKLCH Hue slider -> updates studioPalette
+    // Adjust OKLCH Hue slider -> updates studioPalette (150ms debounced per UI-04)
     const hueSlider = screen.getByLabelText(translateCached('en', 'studio.hue'));
     fireEvent.change(hueSlider, { target: { value: '180' } });
-    expect(settingsUpdateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        studioPalette: expect.objectContaining({ customOklch: true, hue: 180 }),
-      })
+    expect(settingsUpdateSpy).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(settingsUpdateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            studioPalette: expect.objectContaining({ customOklch: true, hue: 180 }),
+          })
+        );
+      },
+      { timeout: 1000 }
     );
 
     // Toggle Aether Mod

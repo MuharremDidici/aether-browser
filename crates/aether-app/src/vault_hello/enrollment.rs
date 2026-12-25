@@ -163,6 +163,7 @@ fn unseal_hello_dpapi(
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn seal_hello_key(
     profile_dir: &Path,
     vault_salt: &[u8],
@@ -172,6 +173,7 @@ pub fn seal_hello_key(
     seal_hello_key_with_options(profile_dir, vault_salt, derived_key, clear_on_lock, false)
 }
 
+#[cfg(test)]
 pub fn seal_hello_key_with_options(
     profile_dir: &Path,
     vault_salt: &[u8],

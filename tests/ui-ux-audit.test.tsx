@@ -380,15 +380,15 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       path.join(ROOT, 'src/renderer/src/shell/SplitViewStage.tsx'),
       'utf8'
     );
-    expect(overlaysSrc).toContain('<PermissionPromptRegion isFullScreen={isFullScreen} />');
-    expect(overlaysSrc).toContain('<UpdateBannerRegion isFullScreen={isFullScreen} />');
+    expect(overlaysSrc).toContain('<PermissionPromptRegion isFullScreen={false} />');
+    expect(overlaysSrc).toContain('<UpdateBannerRegion isFullScreen={false} />');
     expect(regionsSrc).toMatch(
       /if\s*\(isFullScreen\s*\|\|\s*!currentPrompt\)\s*return null;\s*return\s*<PermissionPromptBanner\s*\/>/
     );
     expect(regionsSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
     expect(overlaysSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
     expect(overlaysSrc).toMatch(/\{!isFullScreen && \(\s*<StatusBarPill/);
-    expect(overlaysSrc).toContain('{!isFullScreen && <ToastContainer />}');
+    expect(overlaysSrc).toContain('{allowChromeOverlays && <ToastContainer />}');
 
     // OverlayCutoutSync clears cutouts cleanly when no visible web tab, blocking overlay, or zero cutouts
     expect(cutoutSyncSrc).toContain('setOverlayCutouts([], false, preserveChromeFocus)');

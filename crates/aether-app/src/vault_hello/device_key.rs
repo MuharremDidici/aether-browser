@@ -182,6 +182,7 @@ fn persist_device_key_record(
 /// salt/profile entropy.
 /// Payload layout (82B):
 /// `b"AETHER-DEVKEY-V2" (16B) || vault_salt_sha256 (32B) || vault_key (32B) || flags (1B) || reserved (1B)`.
+#[cfg(test)]
 pub fn seal_device_key(
     profile_dir: &Path,
     vault_salt: &[u8],

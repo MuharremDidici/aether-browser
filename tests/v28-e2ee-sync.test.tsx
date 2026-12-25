@@ -229,6 +229,10 @@ describe('v2.8 Zero-Knowledge E2EE Sync (SyncSection & SettingsPage)', () => {
     });
     expect(importSpy).toHaveBeenCalledWith('', undefined);
 
+    // Switch to Tier 3 BYOS to configure custom HTTPS endpoint
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Tier 3/i }));
+    });
     // Reject non-HTTPS BYOS endpoint client-side
     const epInput = screen.getByLabelText(translateCached('en', 'sync.endpointLabel'));
     fireEvent.change(epInput, { target: { value: 'http://insecure.example.com' } });

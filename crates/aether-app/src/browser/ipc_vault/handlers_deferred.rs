@@ -2,6 +2,7 @@ use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::hello_workers::{
     rotate_master_password_off_lock, run_vault_export_passwords_worker,
     run_vault_hello_enable_worker, run_vault_setup_mode_worker, run_vault_switch_mode_worker,
+    HelloEnablePolicy,
     run_vault_unlock_device_worker, run_vault_unlock_hello_worker, VaultSetupModeRequest,
     VaultSwitchModeRequest, VAULT_PW_CHANGE_BUSY_ERR,
 };
@@ -264,8 +265,10 @@ impl BrowserEngine {
                 &proxy,
                 ipc_id,
                 &mut master_password,
-                clear_on_lock,
-                require_hardware_hello,
+                HelloEnablePolicy {
+                    clear_on_lock,
+                    require_hardware_hello,
+                },
             );
             aether_vault::zeroize_string(&mut master_password);
         });

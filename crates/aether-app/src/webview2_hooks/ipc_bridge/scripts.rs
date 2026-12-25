@@ -169,19 +169,6 @@ pub fn fill_generated_password_in_tab_for_origin<W: AsWebViewRef + ?Sized>(
     webview.wv_eval(&script)
 }
 
-/// Injects saved credentials into the active page's visible login form (top frame only),
-/// using `HTMLInputElement.prototype` native value setter and resetting React `_valueTracker`
-/// so React/Vue/SPA controlled inputs pick up the values without triggering user-input tracking.
-pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
-    webview: &W,
-    username: &str,
-    password: &str,
-) {
-    if let Ok(script) = build_credentials_fill_script(username, password, None, false) {
-        let _ = webview.wv_eval(&script);
-    }
-}
-
 /// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
 #[allow(dead_code)]
 pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
@@ -328,15 +315,6 @@ pub(super) fn build_credentials_fill_script(
         pass_json_str = *pass_json,
     ));
     Ok(script)
-}
-
-/// Injects a freshly generated password into the active/new-password input(s) (and confirm-password
-/// input if present in the same form) using React-compatible native value setter + `_valueTracker`
-/// reset + `input`/`change` events.
-pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(webview: &W, password: &str) {
-    if let Ok(script) = build_generated_password_fill_script(password, None) {
-        let _ = webview.wv_eval(&script);
-    }
 }
 
 pub(super) fn build_generated_password_fill_script(
