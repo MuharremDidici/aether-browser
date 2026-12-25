@@ -65,7 +65,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
     displayError ? (
       <div
         role="alert"
-        className="flex items-start gap-2 px-2.5 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-micro leading-snug"
+        className="flex items-start gap-2 px-2.5 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption leading-snug"
       >
         <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
         <span>{displayError}</span>
@@ -92,7 +92,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 setShowRecovery(true);
                 onSwitchToPassword();
               }}
-              className="w-full h-8 px-3 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-medium text-chrome-secondary hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="w-full h-8 px-3 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               {t('vault.unlockRecoveryToggle')}
             </button>
@@ -101,7 +101,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           <button
             type="button"
             onClick={onSwitchToPassword}
-            className="w-full h-8 px-3 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-medium text-chrome-secondary hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="w-full h-8 px-3 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             {t('vault.inlineUseMasterPassword')}
           </button>
@@ -146,7 +146,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
 
         {Boolean(displayError) && onUnlockDevice && (
           <div className="space-y-2 pt-0.5">
-            <p className="text-micro text-chrome-muted leading-snug px-1">
+            <p className="text-caption text-chrome-muted leading-snug px-1">
               {t('vault.seamlessRecoveryHint')}
             </p>
             <button
@@ -156,7 +156,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 setShowRecovery((v) => !v);
                 setLocalValidationError('');
               }}
-              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <span>{t('vault.unlockRecoveryToggle')}</span>
               <ChevronDown
@@ -181,12 +181,12 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   }}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
                 />
                 <button
                   type="submit"
                   disabled={busy || !recoveryKey.trim()}
-                  className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 >
                   {busy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
@@ -250,7 +250,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 setLocalValidationError('');
                 onClearError();
               }}
-              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <span>{t('vault.unlockRecoveryToggle')}</span>
               <ChevronDown
@@ -276,12 +276,12 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   }}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
                 />
                 <button
                   type="submit"
                   disabled={busy || !recoveryKey.trim()}
-                  className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 >
                   {busy ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
@@ -357,7 +357,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             setLocalValidationError('');
             onClearError();
           }}
-          className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <span>{t('vault.saveProtectOption')}</span>
           <ChevronDown
@@ -419,7 +419,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             <button
               type="submit"
               disabled={busy}
-              className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="w-full h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               {busy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -495,7 +495,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
         <button
           type="submit"
           disabled={busy || (!isSetup && !masterPassword)}
-          className="flex-1 h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="flex-1 h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           {busy ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

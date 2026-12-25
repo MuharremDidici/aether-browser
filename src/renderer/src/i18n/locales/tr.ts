@@ -1412,7 +1412,6 @@ const tr: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "Sol ve sağ bölmeleri yan yana karşılaştır",
   "palette.aiSynthesizeTabs": "Açık sekmeleri özetle",
   "palette.aiSynthesizeTabsSubtitle": "Çalışma alanındaki açık sekmelerden brifing oluştur",
-  "palette.footerCycleFilter": "Tab ile filtre değiştir",
   "tabsBoard.title": "Sekme Yönetimi ve Gruplama",
   "tabsBoard.summary": "{total} açık sekme · {groups} çalışma grubu · {sleeping} uyku modunda",
   "tabsBoard.viewBoard": "Grup Panosu",

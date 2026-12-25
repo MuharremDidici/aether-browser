@@ -3,6 +3,7 @@ import { Minimize2, X } from 'lucide-react';
 import { useApi, useFindBarState, useOmniboxOverlay, useOverlayActions } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useLatestRef } from '../hooks/useLatestRef';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { UnifiedIslandBar } from '../components/UnifiedIslandBar';
 import { AuraCaptionBar, FindBar, Titlebar, Toolbar } from './lazyComponents';
 
@@ -133,7 +134,9 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     const handleExitFullscreen = useCallback(() => {
       setHintVisible(false);
       setChromeRevealed(false);
-      void api.window.toggleFullScreen();
+      fireAndForgetIpc(api.window.toggleFullScreen(), {
+        label: 'FullscreenChromeOverlay.toggleFullScreen',
+      });
     }, [api, setChromeRevealed]);
 
     if (!isFullScreen) return null;

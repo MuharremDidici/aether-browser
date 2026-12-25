@@ -172,7 +172,7 @@ export const StartupSessionsCard: React.FC = () => {
                       type="button"
                       aria-label={`${t('common.delete')} ${s.name}`}
                       onClick={() => setConfirmDeleteSessionId(s.id)}
-                      className="p-1 rounded-ae-xs hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

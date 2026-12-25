@@ -159,7 +159,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 </span>
               )}
             </div>
-            <div className="text-micro text-chrome-muted truncate">
+            <div className="text-caption text-chrome-muted truncate">
               {entry.username || entry.origin}
             </div>
           </div>
@@ -176,7 +176,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 e.stopPropagation();
                 onToggleFavorite(entry);
               }}
-              className={`p-1 rounded-ae-sm transition-opacity ${
+              className={`w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm transition-opacity ${
                 entry.favorite
                   ? 'opacity-100 text-status-warning-fg hover:bg-status-warning-bg'
                   : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-chrome-muted hover:text-status-warning-fg hover:bg-tonal-surface'
@@ -196,7 +196,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                   if (ok !== false) flashCopied('user');
                 });
               }}
-              className={`p-1 rounded-ae-sm text-micro font-medium transition-opacity ${
+              className={`w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm text-caption font-medium transition-opacity ${
                 copiedField === 'user'
                   ? 'opacity-100 bg-tonal-teal-soft text-tonal-on-teal-soft'
                   : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-tonal-surface text-chrome-secondary hover:text-chrome'
@@ -219,7 +219,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('pass');
               });
             }}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-medium transition-opacity ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-caption font-medium transition-opacity ${
               copiedField === 'pass'
                 ? 'opacity-100 bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-tonal-surface text-chrome-secondary hover:text-chrome'
@@ -273,12 +273,12 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             </span>
           )}
         </div>
-        <div className="text-micro text-chrome-muted truncate">
+        <div className="text-caption text-chrome-muted truncate">
           {entry.username}
           {entry.origin ? ` • ${entry.origin}` : ''}
         </div>
         {entry.notes && (
-          <div className="mt-1 flex items-center gap-1 text-micro text-chrome-muted truncate">
+          <div className="mt-1 flex items-center gap-1 text-caption text-chrome-muted truncate">
             <FileText className="w-3 h-3 shrink-0 opacity-70" />
             <span className="truncate">{entry.notes}</span>
           </div>
@@ -339,7 +339,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('user');
               });
             }}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md text-micro font-medium transition-colors shadow-ae-rest ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md text-caption font-medium transition-colors shadow-ae-rest ${
               copiedField === 'user'
                 ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : 'bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary hover:text-chrome'
@@ -356,7 +356,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('pass');
               });
             }}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md text-caption font-semibold transition-colors ${
               copiedField === 'pass'
                 ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : 'bg-tonal-indigo text-tonal-on-indigo hover:opacity-95'
@@ -393,14 +393,14 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => void onConfirmDelete(entry.id)}
-                className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                className="aether-btn-danger px-2 py-1 rounded-ae-md text-caption"
               >
                 {t('vault.confirmDelete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="aether-btn-secondary px-2 py-1 rounded-ae-md text-micro"
+                className="aether-btn-secondary px-2 py-1 rounded-ae-md text-caption"
               >
                 {t('common.cancel')}
               </button>
@@ -430,7 +430,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               size={26}
             />
             <div className="min-w-0">
-              <div className="text-micro font-medium text-tonal-teal leading-none mb-0.5">
+              <div className="text-caption font-medium text-tonal-teal leading-none mb-0.5">
                 {t('vault.totpCode')}
               </div>
               <div className="font-mono text-subhead font-bold tracking-[0.16em] text-tonal-indigo tabular-nums leading-tight">
@@ -445,7 +445,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('totp');
               });
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-caption font-semibold shrink-0"
           >
             {copiedField === 'totp' ? (
               <Check className="w-3 h-3" />

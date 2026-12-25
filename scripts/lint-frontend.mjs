@@ -19,8 +19,8 @@ const BASELINE_RULES = new Set([
   'no-raw-border-var',
 ]);
 const BASELINE_CAPS = {
-  'no-raw-tonal-var-bg': 677,
-  'no-raw-border-var': 102,
+  'no-raw-tonal-var-bg': 624,
+  'no-raw-border-var': 101,
 };
 
 function collectFiles(dir, out = []) {

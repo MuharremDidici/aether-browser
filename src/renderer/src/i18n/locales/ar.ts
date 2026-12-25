@@ -1412,7 +1412,6 @@ const ar: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "مقارنة الجزأين الأيسر والأيمن جنباً إلى جنب",
   "palette.aiSynthesizeTabs": "تركيب التبويبات المفتوحة",
   "palette.aiSynthesizeTabsSubtitle": "إنشاء موجز من التبويبات المفتوحة في مساحة العمل",
-  "palette.footerCycleFilter": "Tab لتبديل التصفية",
   "tabsBoard.title": "إدارة التبويبات وتجميعها",
   "tabsBoard.summary": "{total} تبويباً مفتوحاً · {groups} مجموعات عمل · {sleeping} في الإسبات",
   "tabsBoard.viewBoard": "لوحة المجموعات",

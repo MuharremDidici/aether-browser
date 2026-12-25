@@ -194,7 +194,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
       <section
         data-testid="pilot-run-timeline"
         aria-label={tl('pilot.runTimelineLabel', 'Pilot agent run timeline')}
-        className="rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest p-2.5 space-y-2 text-micro text-chrome"
+        className="rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest p-2.5 space-y-2 text-caption text-chrome"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-1.5 min-w-0 flex-1">
@@ -203,7 +203,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
               className="w-3.5 h-3.5 shrink-0 mt-0.5 text-tonal-indigo"
             />
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="font-semibold text-micro text-chrome truncate" title={run.goal}>
+              <div className="font-semibold text-caption text-chrome truncate" title={run.goal}>
                 {run.goal}
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -234,7 +234,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                 onClick={onCancel}
                 aria-label={stopLabel}
                 title={stopLabel}
-                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg hover:opacity-90 text-micro font-semibold transition-opacity"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg hover:opacity-90 text-caption font-semibold transition-opacity"
               >
                 <Square aria-hidden="true" className="w-3 h-3 fill-current" />
                 <span>{stopLabel}</span>
@@ -289,7 +289,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
           <div
             role="status"
             data-testid="pilot-checkpoint-banner"
-            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro font-medium"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-caption font-medium"
           >
             <ShieldAlert aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
@@ -301,7 +301,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         {run.status === 'budget-exhausted' && (
           <div
             role="status"
-            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-caption"
           >
             <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
@@ -313,7 +313,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         {run.status === 'failed' && run.error && (
           <div
             role="alert"
-            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro break-words"
+            className="flex items-start gap-1.5 px-2 py-1.5 rounded-ae-sm bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption break-words"
           >
             <XCircle aria-hidden="true" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{run.error}</span>
@@ -323,7 +323,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         {expanded && (
           <div id={stepsRegionId} className="pt-1 border-t border-[var(--aether-border)]">
             {run.steps.length === 0 ? (
-              <p className="text-micro text-chrome-muted py-0.5">
+              <p className="text-caption text-chrome-muted py-0.5">
                 {active
                   ? tl('pilot.runWaitingStep', 'Waiting for first step…')
                   : tl('pilot.runNoSteps', 'No steps recorded.')}
@@ -361,7 +361,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                             T{tier}
                           </span>
                         </div>
-                        <p className="text-micro text-chrome-secondary leading-snug break-words">
+                        <p className="text-caption text-chrome-secondary leading-snug break-words">
                           {step.summary}
                         </p>
                       </div>

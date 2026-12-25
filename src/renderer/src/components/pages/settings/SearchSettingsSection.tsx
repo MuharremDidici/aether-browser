@@ -147,7 +147,7 @@ export const SearchSettingsSection: React.FC<{
                       type="button"
                       aria-label={`${t('common.delete')} ${engine.name}`}
                       onClick={() => setConfirmDeleteEngineId(engine.id)}
-                      className="p-1 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

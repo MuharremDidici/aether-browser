@@ -132,7 +132,7 @@ export const TabTaskRow: React.FC<{
               aria-label={`${isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
               title={isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
               onClick={() => onToggleHibernate(tabId, isHibernated)}
-              className="p-1 rounded-ae-sm hover:bg-chrome-elevated text-status-warning-fg"
+              className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm hover:bg-chrome-elevated text-status-warning-fg"
             >
               {isHibernated ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
@@ -162,7 +162,7 @@ export const TabTaskRow: React.FC<{
                   aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
                   title={t('limiter.killTab')}
                   onClick={() => onRequestKill(tabId)}
-                  className="p-1 rounded-ae-sm hover:bg-status-warning-bg text-chrome-muted hover:text-status-warning-fg"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm hover:bg-status-warning-bg text-chrome-muted hover:text-status-warning-fg"
                 >
                   <Square className="w-3.5 h-3.5" />
                 </button>
@@ -173,7 +173,7 @@ export const TabTaskRow: React.FC<{
                 aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
                 title={t('tabs.closeTab')}
                 onClick={() => onCloseTab(tabId)}
-                className="p-1 rounded-ae-sm hover:bg-status-danger-bg text-status-danger-fg"
+                className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm hover:bg-status-danger-bg text-status-danger-fg"
               >
                 <XCircle className="w-3.5 h-3.5" />
               </button>

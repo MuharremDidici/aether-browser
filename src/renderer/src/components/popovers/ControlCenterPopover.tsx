@@ -22,8 +22,8 @@ import {
   usePopoverState,
   useSettingsCore,
   useShieldStats,
+  useSplitView,
   useTabsActions,
-  useTabsList,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
@@ -56,7 +56,7 @@ export const ControlCenterPopover: React.FC = () => {
   const { metrics } = useMetrics();
   const { tunnelStatus, quickToggleTunnel } = useTunnel();
   const { activeTab } = useActiveTab();
-  const { splitView } = useTabsList();
+  const splitView = useSplitView();
   const { toggleReaderMode, openInternalPage } = useTabsActions();
   const { activePopover, setActivePopover } = usePopoverState();
   const { readerContent, zenMode } = useModalOverlayState();

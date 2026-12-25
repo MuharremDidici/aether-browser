@@ -1412,7 +1412,6 @@ const he: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "השווה בין החלונית השמאלית לימנית זו לצד זו",
   "palette.aiSynthesizeTabs": "בצע סינתזה לכרטיסיות פתוחות",
   "palette.aiSynthesizeTabsSubtitle": "בנה תקציר מתוך הכרטיסיות הפתוחות בסביבת העבודה",
-  "palette.footerCycleFilter": "Tab להחלפת סינון",
   "tabsBoard.title": "ניהול וקיבוץ כרטיסיות",
   "tabsBoard.summary": "{total} כרטיסיות פתוחות · {groups} קבוצות עבודה · {sleeping} במצב שינה",
   "tabsBoard.viewBoard": "לוח קבוצות",

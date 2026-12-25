@@ -3,6 +3,7 @@ import type { TabGroup } from '@shared/types';
 import { getTabDragTransformStyle } from '../../../hooks/useTabDrag';
 import { useApi } from '../../../store/useBrowserStore';
 import { getGroupColorHex } from '../../../utils/theme';
+import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import {
   VERTICAL_ROW_CONTAINMENT,
   type VerticalTabRowSharedProps,
@@ -100,7 +101,10 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
                   verticalTabsCollapsed={verticalTabsCollapsed}
                   isDropTarget={isDropTarget}
                   onToggleCollapsed={() =>
-                    api.groups.update(group.id, { collapsed: !group.collapsed })
+                    fireAndForgetIpc(
+                      api.groups.update(group.id, { collapsed: !group.collapsed }),
+                      { label: 'VerticalUnpinnedList.toggleGroupCollapsed' }
+                    )
                   }
                   onContextMenu={(e) => {
                     e.preventDefault();

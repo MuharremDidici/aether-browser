@@ -1412,7 +1412,6 @@ const fa: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "مقایسه پنل‌های چپ و راست در کنار هم",
   "palette.aiSynthesizeTabs": "ترکیب برگه‌های باز",
   "palette.aiSynthesizeTabsSubtitle": "ساخت یک خلاصه از برگه‌های باز فضای کاری",
-  "palette.footerCycleFilter": "Tab برای تغییر فیلتر",
   "tabsBoard.title": "مدیریت و گروه‌بندی برگه‌ها",
   "tabsBoard.summary": "{total} برگه باز · {groups} گروه کاری · {sleeping} در خواب",
   "tabsBoard.viewBoard": "تخته گروه‌ها",

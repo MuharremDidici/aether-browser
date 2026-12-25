@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { Tab } from '@shared/types';
+import { useLatestRef } from '../../../hooks/useLatestRef';
 
 export interface VerticalHoverInfo {
   tabId: string;
@@ -23,8 +24,7 @@ export function useVerticalTabHover({
   const [hoverInfo, setHoverInfo] = useState<VerticalHoverInfo | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const lastHoverClosedAtRef = useRef<number>(0);
-  const suppressedRef = useRef(suppressed);
-  suppressedRef.current = suppressed;
+  const suppressedRef = useLatestRef(suppressed);
 
   const clearHoverTimer = useCallback(() => {
     if (hoverTimerRef.current !== null) {

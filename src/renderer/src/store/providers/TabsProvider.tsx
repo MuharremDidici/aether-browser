@@ -43,8 +43,10 @@ import {
   HostFaviconMapContext,
   SettingsCoreContext,
   SiteSecurityContext,
+  SplitViewContext,
   TabsActionsContext,
   TabsCoreContext,
+  TabsHealthContext,
   TabsListContext,
   TabsRefContext,
   TranslateStatesContext,
@@ -625,6 +627,10 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       bootstrapError,
     ]
   );
+  const tabsHealthValue = useMemo(
+    () => ({ uncleanShutdown, bootstrapError }),
+    [uncleanShutdown, bootstrapError]
+  );
   const coreValue = useMemo<TabsCoreContextValue>(
     () => ({ ...tabsListValue, ...activeTabValue, ...tabsActionsValue }),
     [tabsListValue, activeTabValue, tabsActionsValue]
@@ -640,21 +646,25 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
                 <TranslateStatesContext.Provider value={translateStatesValue}>
                   <TabsRefContext.Provider value={tabsRef}>
                     <TabsActionsContext.Provider value={tabsActionsValue}>
-                      <WorkspaceSummaryContext.Provider value={workspaceSummary}>
-                        <WorkspaceTabsCountContext.Provider value={workspaceTabs.length}>
-                          <HostFaviconMapContext.Provider value={hostFaviconMap}>
-                            <ActiveTabSummaryContext.Provider value={activeTabSummary}>
-                              <TabsListContext.Provider value={tabsListValue}>
-                                <ActiveTabContext.Provider value={activeTabValue}>
-                                  <TabsCoreContext.Provider value={coreValue}>
-                                    {children}
-                                  </TabsCoreContext.Provider>
-                                </ActiveTabContext.Provider>
-                              </TabsListContext.Provider>
-                            </ActiveTabSummaryContext.Provider>
-                          </HostFaviconMapContext.Provider>
-                        </WorkspaceTabsCountContext.Provider>
-                      </WorkspaceSummaryContext.Provider>
+                      <SplitViewContext.Provider value={splitView}>
+                        <TabsHealthContext.Provider value={tabsHealthValue}>
+                          <WorkspaceSummaryContext.Provider value={workspaceSummary}>
+                            <WorkspaceTabsCountContext.Provider value={workspaceTabs.length}>
+                              <HostFaviconMapContext.Provider value={hostFaviconMap}>
+                                <ActiveTabSummaryContext.Provider value={activeTabSummary}>
+                                  <TabsListContext.Provider value={tabsListValue}>
+                                    <ActiveTabContext.Provider value={activeTabValue}>
+                                      <TabsCoreContext.Provider value={coreValue}>
+                                        {children}
+                                      </TabsCoreContext.Provider>
+                                    </ActiveTabContext.Provider>
+                                  </TabsListContext.Provider>
+                                </ActiveTabSummaryContext.Provider>
+                              </HostFaviconMapContext.Provider>
+                            </WorkspaceTabsCountContext.Provider>
+                          </WorkspaceSummaryContext.Provider>
+                        </TabsHealthContext.Provider>
+                      </SplitViewContext.Provider>
                     </TabsActionsContext.Provider>
                   </TabsRefContext.Provider>
                 </TranslateStatesContext.Provider>
