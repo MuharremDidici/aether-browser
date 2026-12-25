@@ -207,6 +207,8 @@ fn extension_icon_cache() -> &'static Mutex<ByteLruCache<&'static str>> {
 
 fn is_valid_extension_asset_id(id: &str) -> bool {
     !id.is_empty()
+        && id != "."
+        && id != ".."
         && id.len() <= 128
         && id
             .bytes()
@@ -356,7 +358,8 @@ fn get_cached_favicon(hash: &str) -> Option<(String, Arc<[u8]>)> {
 }
 
 /// Validates that a URI belongs strictly to the embedded Aether Chrome UI origin.
-/// On Windows WebView2, `wry` v0.50 rewrites `aether://localhost/...` to `http(s)://aether.localhost/...`.
+/// Accepts only `aether-chrome://localhost/...` and the exact HTTPS custom-scheme origin
+/// `https://aether-chrome.localhost/...` (never `http://` or legacy `aether://` / `aether.localhost`).
 pub fn is_allowed_chrome_uri(uri: &str) -> bool {
     let Ok(parsed) = url::Url::parse(uri) else {
         return false;
@@ -365,16 +368,13 @@ pub fn is_allowed_chrome_uri(uri: &str) -> bool {
         return false;
     }
     match parsed.scheme() {
-        "aether" | "aether-chrome" => parsed
+        "aether-chrome" => parsed
             .host_str()
             .map(|h| h.eq_ignore_ascii_case("localhost"))
             .unwrap_or(false),
-        "http" | "https" => parsed
+        "https" => parsed
             .host_str()
-            .map(|h| {
-                h.eq_ignore_ascii_case("aether.localhost")
-                    || h.eq_ignore_ascii_case("aether-chrome.localhost")
-            })
+            .map(|h| h.eq_ignore_ascii_case("aether-chrome.localhost"))
             .unwrap_or(false),
         _ => false,
     }
@@ -438,7 +438,7 @@ fn compute_weak_etag(data: &[u8]) -> String {
     format!("W/\"{hex}\"")
 }
 
-/// Serves embedded React Chrome UI assets over the custom `aether://localhost/...` protocol.
+/// Serves embedded React Chrome UI assets over the custom `aether-chrome://localhost/...` protocol.
 pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [u8]>> {
     if !is_allowed_chrome_uri(uri) {
         return forbidden_response();
@@ -615,11 +615,20 @@ mod tests {
     use http::{header, StatusCode};
 
     #[test]
-    fn allows_aether_and_wry_rewritten_chrome_origins() {
-        assert!(is_allowed_chrome_uri("aether://localhost/index.html"));
-        assert!(is_allowed_chrome_uri("http://aether.localhost/index.html"));
+    fn allows_strict_aether_chrome_origins_only() {
         assert!(is_allowed_chrome_uri(
+            "aether-chrome://localhost/index.html"
+        ));
+        assert!(is_allowed_chrome_uri(
+            "https://aether-chrome.localhost/assets/index.js"
+        ));
+        assert!(!is_allowed_chrome_uri("aether://localhost/index.html"));
+        assert!(!is_allowed_chrome_uri("http://aether.localhost/index.html"));
+        assert!(!is_allowed_chrome_uri(
             "https://aether.localhost/assets/index.js"
+        ));
+        assert!(!is_allowed_chrome_uri(
+            "http://aether-chrome.localhost/index.html"
         ));
     }
 
@@ -653,7 +662,7 @@ mod tests {
         assert!(!is_vite_hashed_asset("assets/plain.js"));
         assert!(!is_vite_hashed_asset("assets/react-vendor.js"));
 
-        let index_resp = handle_aether_protocol("aether://localhost/index.html");
+        let index_resp = handle_aether_protocol("aether-chrome://localhost/index.html");
         assert_eq!(index_resp.status(), StatusCode::OK);
         assert_eq!(
             index_resp
@@ -670,7 +679,7 @@ mod tests {
         assert!(index_etag.starts_with("W/\""));
         assert!(index_etag.ends_with('"'));
 
-        let spa_resp = handle_aether_protocol("aether://localhost/settings");
+        let spa_resp = handle_aether_protocol("aether-chrome://localhost/settings");
         assert_eq!(spa_resp.status(), StatusCode::OK);
         assert_eq!(
             spa_resp
@@ -687,7 +696,8 @@ mod tests {
             Some(index_etag)
         );
 
-        let missing_asset = handle_aether_protocol("aether://localhost/assets/missing-Abc12345.js");
+        let missing_asset =
+            handle_aether_protocol("aether-chrome://localhost/assets/missing-Abc12345.js");
         assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             missing_asset
@@ -705,7 +715,7 @@ mod tests {
         // placeholder `out/renderer/index.html` without `assets/*` bundles; verify embedded
         // hashed bundles whenever present.
         for asset in hashed_assets {
-            let resp = handle_aether_protocol(&format!("https://aether.localhost/{asset}"));
+            let resp = handle_aether_protocol(&format!("https://aether-chrome.localhost/{asset}"));
             assert_eq!(resp.status(), StatusCode::OK);
             assert_eq!(
                 resp.headers()
@@ -718,16 +728,17 @@ mod tests {
     }
 
     #[test]
-    fn allows_aether_and_aether_chrome_uris_and_rejects_spoofs() {
-        assert!(is_allowed_chrome_uri("aether://localhost/index.html"));
+    fn allows_aether_chrome_uris_and_rejects_legacy_and_spoofs() {
         assert!(is_allowed_chrome_uri(
             "aether-chrome://localhost/index.html"
         ));
-        assert!(is_allowed_chrome_uri("https://aether.localhost/index.html"));
         assert!(is_allowed_chrome_uri(
             "https://aether-chrome.localhost/index.html"
         ));
-        assert!(is_allowed_chrome_uri(
+        assert!(!is_allowed_chrome_uri("aether://localhost/index.html"));
+        assert!(!is_allowed_chrome_uri("https://aether.localhost/index.html"));
+        assert!(!is_allowed_chrome_uri("http://aether.localhost/index.html"));
+        assert!(!is_allowed_chrome_uri(
             "http://aether-chrome.localhost/settings"
         ));
 
@@ -745,9 +756,17 @@ mod tests {
     }
 
     #[test]
+    fn extension_asset_id_rejects_dot_and_dotdot() {
+        assert!(!super::is_valid_extension_asset_id(""));
+        assert!(!super::is_valid_extension_asset_id("."));
+        assert!(!super::is_valid_extension_asset_id(".."));
+        assert!(super::is_valid_extension_asset_id("ext-abc_1.2"));
+    }
+
+    #[test]
     fn index_html_uses_revalidating_cache_and_deterministic_weak_etag() {
-        let first = handle_aether_protocol("aether://localhost/index.html");
-        let second = handle_aether_protocol("aether://localhost/");
+        let first = handle_aether_protocol("aether-chrome://localhost/index.html");
+        let second = handle_aether_protocol("aether-chrome://localhost/");
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(

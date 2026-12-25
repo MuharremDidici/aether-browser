@@ -62,4 +62,25 @@ fn find_in_page_script_supports_5000_matches_shadow_dom_and_same_origin_iframes(
     let stop_script = super::find::build_stop_find_script();
     assert!(!stop_script.contains("window.__aetherFind"));
     assert!(stop_script.contains("delete window[FIND_KEY]"));
+
+    // Ephemeral keys differ across calls (no process-wide static key).
+    let s1 = build_find_in_page_script("a", true, false, false);
+    let s2 = build_find_in_page_script("a", true, false, false);
+    assert_ne!(s1, s2);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn translate_extract_template_loads_and_substitutes_placeholders() {
+    let script = super::translate_reader::build_extract_segments_script(
+        "secret-nonce-42",
+        crate::translator::TranslateRenderMode::Bilingual,
+        true,
+    );
+    assert!(!script.contains("__AETHER_TRANSLATE_"));
+    assert!(script.contains("\"secret-nonce-42\""));
+    assert!(script.contains("\"bilingual\""));
+    assert!(script.contains("slot.extract(true)"));
+    assert!(!script.contains("innerHTML"));
+    assert!(!script.contains("DOMParser"));
 }

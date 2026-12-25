@@ -76,7 +76,20 @@ const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
     "proxy-bypass-list",
     "no-proxy-server",
     "disable-quic",
+    "enable-quic",
+    "allow-insecure-localhost",
+    "use-fake-ui-for-media-stream",
+    "ssl-key-log-file",
+    "log-net-log",
+    "net-log-capture-mode",
     "disable-site-isolation-trials",
+    "disable-site-isolation-for-policy",
+    "disable-isolate-origins",
+    "disable-win32k-lockdown",
+    "single-process",
+    "in-process-gpu",
+    "disable-popup-blocking",
+    "enable-blink-features",
     "allow-running-insecure-content",
     "allow-file-access-from-files",
     "allow-universal-access-from-files",
@@ -121,6 +134,11 @@ fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
             | "renderer-cmd-prefix"
             | "gpu-launcher"
             | "utility-cmd-prefix"
+            | "ssl-key-log-file"
+            | "log-net-log"
+            | "net-log-capture-mode"
+            | "disable-isolate-origins"
+            | "enable-blink-features"
     )
 }
 

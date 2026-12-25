@@ -239,6 +239,11 @@ fn password_autofill_pill_and_webmessage_security_checks() {
     assert!(
         js.contains("document.addEventListener('keydown', (e) => {\n    if (!e.isTrusted) return;")
     );
+    assert_eq!(
+        js.matches("if (e.isTrusted && el.value && el.value.trim()) lastUser = el.value.trim();")
+            .count(),
+        2
+    );
     assert!(js.contains("'password'"));
     assert!(js.contains("'card'"));
     assert!(js.contains("'address'"));
@@ -392,7 +397,11 @@ fn outbound_tab_bridge_payload_never_embeds_inbound_auth_token() {
 #[test]
 fn element_zapper_overlay_uses_closed_shadow_dom_symbol_and_zero_globals() {
     let js = build_element_zapper_js("tok-zapper-123", "stop-nonce-456");
-    assert!(js.contains("attachShadow({ mode: 'closed' })"));
+    assert!(js.contains("attachShadowFn.call(host, { mode: 'closed' })"));
+    assert!(js.contains("const jsonStringify = JSON.stringify;"));
+    assert!(js.contains("const objectCreate = Object.create;"));
+    assert!(js.contains("const CustomEventCtor = window.CustomEvent;"));
+    assert!(js.contains("const payload = objectCreate(null);"));
     assert!(js.contains("Symbol('aetherZapperHost')"));
     assert!(js.contains("__aetherZapper"));
     assert!(js.contains("tok-zapper-123"));
@@ -529,8 +538,14 @@ fn origin_scoped_autofill_scripts_validate_origin_and_reject_invalid_schemes() {
     }
 
     let webrtc_js = build_webrtc_guard_js();
-    assert!(webrtc_js.contains("iceTransportPolicy = 'relay'"));
-    assert!(webrtc_js.contains("iceServers = []"));
+    assert!(webrtc_js.contains("objectCreate(Orig.prototype)"));
+    assert!(webrtc_js.contains("objectCreate(null)"));
+    assert!(webrtc_js.contains("defineProperty(wrappedProto, 'constructor'"));
+    assert!(webrtc_js.contains("value: 'relay'"));
+    assert!(webrtc_js.contains("value: []"));
+    assert!(webrtc_js.contains("writable: false"));
+    assert!(webrtc_js.contains("configurable: false"));
+    assert!(!webrtc_js.contains("Wrapped.prototype = Orig.prototype"));
     assert!(webrtc_js.contains("RTCPeerConnection"));
     assert!(webrtc_js.contains("webkitRTCPeerConnection"));
     assert!(!webrtc_js.contains("__aether"));

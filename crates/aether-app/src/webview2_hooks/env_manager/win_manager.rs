@@ -43,12 +43,6 @@ impl EnvShutdownHandle {
     }
 }
 
-/// Waits for a single detached environment handle to exit cleanly outside any manager lock.
-#[allow(dead_code)]
-pub fn wait_for_env_shutdown(handle: EnvShutdownHandle, timeout: Duration) -> bool {
-    handle.wait_and_drop(timeout)
-}
-
 /// Waits sequentially for all detached environment handles to exit cleanly within a shared
 /// `timeout` budget, strictly outside any `Mutex<SharedTabEnvManager>`.
 pub fn wait_for_envs_shutdown(handles: Vec<EnvShutdownHandle>, timeout: Duration) {
@@ -321,19 +315,6 @@ impl SharedTabEnvManager {
         handles
     }
 
-    /// Releases the isolated Chrome UI WebView2 environment and, when no Chrome controllers
-    /// remain live on it, pumps Win32 messages until its browser process exits cleanly.
-    #[allow(dead_code)]
-    pub fn shutdown_chrome_env_and_wait(&mut self, timeout: Duration) -> bool {
-        if self.chrome_env.is_none() {
-            return true;
-        }
-        match self.take_chrome_env_for_shutdown() {
-            Some(handle) => handle.wait_and_drop(timeout),
-            None => false,
-        }
-    }
-
     /// Releases the Direct WebView2 environment and, when no controllers remain live on it,
     /// pumps Win32 messages until `msedgewebview2.exe` flushes cookies/storage and exits.
     #[allow(dead_code)]
@@ -404,7 +385,7 @@ impl SharedTabEnvManager {
     /// Runs in `chrome_ui_dir` (`<data_root>/chrome-ui`) and exclusively registers
     /// `aether-chrome://` custom schemes so privileged UI never shares a browser process
     /// or locks `primary_user_data_dir` across Direct <-> Tunneled tab migrations.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn ensure_chrome_env(&mut self) -> Result<ICoreWebView2Environment, String> {
         match self.prepare_chrome_env_plan() {
             Ok(env) => Ok(env),
@@ -500,6 +481,7 @@ impl SharedTabEnvManager {
     }
 
     /// Lazily initializes and returns the single shared Direct WebView2 environment.
+    #[cfg(test)]
     pub fn ensure_direct_env(&mut self) -> Result<ICoreWebView2Environment, String> {
         match self.prepare_direct_env_plan()? {
             Ok(env) => Ok(env),
@@ -518,6 +500,7 @@ impl SharedTabEnvManager {
     /// exited cleanly so toggling Fast-DPI/DoH/Proxy or restarting with `autoConnectOnStart: false`
     /// never logs the user out. If another window still holds the primary UDF open, falls back
     /// to a deterministic port-free `tunneled` directory (never `tunneled-{proxy_port}`).
+    #[cfg(test)]
     pub fn ensure_tunneled_env(
         &mut self,
         proxy_port: u16,
@@ -532,6 +515,7 @@ impl SharedTabEnvManager {
         }
     }
 
+    #[cfg(test)]
     fn ensure_env_for(
         &mut self,
         use_tunneled: bool,
@@ -578,116 +562,9 @@ impl SharedTabEnvManager {
         }
     }
 
-    /// Pre-warms a hidden `about:blank` spare `AetherWebView` if none is currently parked.
-    #[allow(dead_code)]
-    pub fn warm_spare_if_idle(
-        &mut self,
-        parent_hwnd: HWND,
-        workspace_id: &str,
-        is_private: bool,
-        use_tunneled_env: bool,
-        proxy_port: u16,
-    ) -> bool {
-        if self.spare.is_some() || parent_hwnd.is_invalid() {
-            return false;
-        }
-        if use_tunneled_env && proxy_port == 0 {
-            return false;
-        }
-        let profile_name = profile_name_for_tab(workspace_id, is_private);
-        let opt_profile_name = controller_profile_name_for_options(
-            &profile_name,
-            is_private,
-            self.storage_layout.default_ws_uses_default_profile,
-        );
-        let Ok(env) = self.ensure_env_for(use_tunneled_env, proxy_port) else {
-            return false;
-        };
-        let Ok(hwnd) = create_tab_container_hwnd(parent_hwnd, (0, 0, 1, 1), false, false) else {
-            return false;
-        };
-        let Ok(controller) =
-            create_controller_for_profile(hwnd, &env, opt_profile_name, is_private)
-        else {
-            // SAFETY: Cleans up the unattached container HWND created on the UI thread above.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            return false;
-        };
-        // SAFETY: Queries the `ICoreWebView2` belonging to `controller` on the UI STA thread.
-        let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
-            // SAFETY: Closes failed controller and destroys container HWND on the UI STA thread.
-            unsafe {
-                let _ = controller.Close();
-                let _ = DestroyWindow(hwnd);
-            }
-            return false;
-        };
-        self.note_controller_created_on_env(use_tunneled_env, &webview);
-        let controller_guard = self.acquire_controller_guard(use_tunneled_env);
-        // SAFETY: Hides the spare controller and primes it at `about:blank` on the UI STA thread.
-        unsafe {
-            let _ = controller.SetIsVisible(false);
-            let _ = webview.Navigate(w!("about:blank"));
-        }
-        let wv = AetherWebView {
-            id: String::new(),
-            parent: Cell::new(parent_hwnd),
-            hwnd,
-            controller,
-            webview,
-            env,
-            profile_name: profile_name.clone(),
-            is_private,
-            is_tunneled: use_tunneled_env,
-            closed: Cell::new(false),
-            controller_guard,
-        };
-        self.spare = Some(SpareTabEntry {
-            webview: wv,
-            profile_name,
-            is_private,
-            use_tunneled_env,
-            proxy_port,
-        });
-        true
-    }
-
-    /// Takes a matching pre-warmed spare tab if available (and finishes configuring its
-    /// init scripts, IPC, custom schemes, bounds, and navigation), or creates a new one.
-    #[allow(dead_code)]
-    pub fn take_or_create_tab_webview(
-        &mut self,
-        parent_hwnd: HWND,
-        spec: TabWebViewSpec,
-    ) -> Result<AetherWebView, String> {
-        let target_profile = profile_name_for_tab(&spec.workspace_id, spec.is_private);
-        let spare_matches = self.spare.as_ref().is_some_and(|s| {
-            !s.webview.is_closed()
-                && s.profile_name == target_profile
-                && s.is_private == spec.is_private
-                && s.use_tunneled_env == spec.use_tunneled_env
-                && (!spec.use_tunneled_env || s.proxy_port == spec.proxy_port)
-        });
-
-        if spare_matches {
-            if let Some(mut entry) = self.spare.take() {
-                if entry.webview.parent_hwnd() != parent_hwnd {
-                    entry.webview.reparent(parent_hwnd)?;
-                }
-                entry.webview.id = spec.tab_id.clone();
-                finalize_tab_webview(&entry.webview, &spec)?;
-                return Ok(entry.webview);
-            }
-        }
-
-        self.create_tab_webview(parent_hwnd, spec)
-    }
-
     /// Creates a fresh [`AetherWebView`] inside `parent_hwnd` using the shared Direct or
     /// lazy Tunneled WebView2 environment and workspace/private profile options.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn create_tab_webview(
         &mut self,
         parent_hwnd: HWND,
@@ -749,7 +626,7 @@ impl SharedTabEnvManager {
     /// Creates the privileged Chrome UI [`AetherWebView`] inside the isolated `chrome_env`
     /// using strict `ICoreWebView2Environment10` profile isolation (`SetProfileName("aether-chrome")`,
     /// never falling back to default profile and never prefixed with `"ws-"`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn create_chrome_webview(
         &mut self,
         parent_hwnd: HWND,

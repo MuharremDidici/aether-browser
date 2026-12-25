@@ -67,7 +67,14 @@ pub(super) fn require_obj<'a>(
         .ok_or_else(|| format!("Expected object argument '{name}' at index {idx}"))
 }
 
-fn merge_json_values_recursive(cur: &mut Value, patch: &Value) {
+const MAX_JSON_MERGE_DEPTH: usize = 64;
+
+fn merge_json_values_recursive(cur: &mut Value, patch: &Value, depth: usize) -> Result<(), String> {
+    if depth > MAX_JSON_MERGE_DEPTH {
+        return Err(format!(
+            "JSON patch nesting depth exceeds maximum ({MAX_JSON_MERGE_DEPTH})"
+        ));
+    }
     match (cur, patch) {
         (Value::Object(cur_map), Value::Object(patch_map)) => {
             for (k, v) in patch_map {
@@ -77,7 +84,7 @@ fn merge_json_values_recursive(cur: &mut Value, patch: &Value) {
                 }
                 match cur_map.get_mut(k) {
                     Some(existing) if existing.is_object() && v.is_object() => {
-                        merge_json_values_recursive(existing, v);
+                        merge_json_values_recursive(existing, v, depth + 1)?;
                     }
                     _ => {
                         cur_map.insert(k.clone(), v.clone());
@@ -87,6 +94,7 @@ fn merge_json_values_recursive(cur: &mut Value, patch: &Value) {
         }
         (dst, src) => *dst = src.clone(),
     }
+    Ok(())
 }
 
 pub fn merge_json_object_patch(
@@ -103,8 +111,7 @@ pub fn merge_json_object_patch(
     if !cur.is_object() {
         return Err(format!("Internal serialization failure for {label}"));
     }
-    merge_json_values_recursive(cur, arg);
-    Ok(())
+    merge_json_values_recursive(cur, arg, 0)
 }
 
 impl BrowserEngine {
@@ -368,5 +375,24 @@ mod tests {
         let parsed: aether_core::models::BrowserSettings =
             serde_json::from_value(settings_json).unwrap();
         assert!(parsed.feature_capabilities_override.is_none());
+    }
+
+    #[test]
+    fn merge_json_object_patch_caps_recursion_depth_at_64() {
+        let build_nested = |depth: usize| {
+            let mut v = json!({ "leaf": true });
+            for _ in 0..depth {
+                v = json!({ "n": v });
+            }
+            v
+        };
+        let mut cur_ok = build_nested(64);
+        let patch_ok = build_nested(64);
+        assert!(merge_json_object_patch(&mut cur_ok, Some(&patch_ok), "ok").is_ok());
+
+        let mut cur_deep = build_nested(66);
+        let patch_deep = build_nested(66);
+        let err = merge_json_object_patch(&mut cur_deep, Some(&patch_deep), "deep").unwrap_err();
+        assert!(err.contains("nesting depth"));
     }
 }

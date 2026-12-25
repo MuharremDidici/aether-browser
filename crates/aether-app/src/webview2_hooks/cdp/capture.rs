@@ -15,40 +15,7 @@ use webview2_com::{
     ExecuteScriptCompletedHandler, PrintToPdfCompletedHandler,
 };
 use windows::core::{w, Interface, HSTRING};
-use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
-use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-
-/// Reads the exact byte payload from an `IStream` using `IStream::Stat().cbSize`
-/// (prevents trailing uninitialized `GlobalSize` padding bytes in PNG/JPEG captures).
-fn read_exact_istream_bytes(stream: &IStream) -> Vec<u8> {
-    // SAFETY: `stream` is a live HGLOBAL-backed COM `IStream` returned by WebView2 `CapturePreview`.
-    unsafe {
-        let mut stat = STATSTG::default();
-        let exact_len = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
-            stat.cbSize as usize
-        } else {
-            0
-        };
-        let mut bytes = Vec::new();
-        if let Ok(hglobal) = GetHGlobalFromStream(stream) {
-            let alloc_size = GlobalSize(hglobal);
-            let copy_len = if exact_len > 0 {
-                exact_len.min(alloc_size)
-            } else {
-                alloc_size
-            };
-            if copy_len > 0 {
-                let ptr = GlobalLock(hglobal) as *const u8;
-                if !ptr.is_null() {
-                    bytes.extend_from_slice(std::slice::from_raw_parts(ptr, copy_len));
-                    let _ = GlobalUnlock(hglobal);
-                }
-            }
-        }
-        bytes
-    }
-}
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 
 fn capture_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(
     webview: &W,
@@ -335,13 +302,18 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
                 }
                 return Ok(());
             }
-            let bytes = read_exact_istream_bytes(&stream_clone);
-            if bytes.is_empty() {
-                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                    cb(Err("CapturePreview returned empty PNG stream".to_string()));
+            let bytes = match super::super::capture::read_bounded_istream_bytes(
+                &stream_clone,
+                super::super::capture::MAX_RAW_CAPTURE_PNG_BYTES,
+            ) {
+                Ok(b) => b,
+                Err(err) => {
+                    if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        cb(Err(err));
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
+            };
             let slot_bg = std::sync::Arc::clone(&cb_slot);
             std::thread::spawn(move || {
                 let file_path = if save_to_disk {
@@ -349,12 +321,22 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
                         .or_else(dirs::download_dir)
                         .unwrap_or_else(|| PathBuf::from("."))
                         .join("AetherBrowser");
-                    let _ = std::fs::create_dir_all(&dir);
+                    if let Err(err) = std::fs::create_dir_all(&dir) {
+                        if let Some(cb) = slot_bg.lock().ok().and_then(|mut g| g.take()) {
+                            cb(Err(format!("Failed to create screenshot directory: {err}")));
+                        }
+                        return;
+                    }
                     let path = dir.join(format!(
                         "aether-screenshot-{}.png",
                         aether_core::models::now_millis()
                     ));
-                    let _ = std::fs::write(&path, &bytes);
+                    if let Err(err) = std::fs::write(&path, &bytes) {
+                        if let Some(cb) = slot_bg.lock().ok().and_then(|mut g| g.take()) {
+                            cb(Err(format!("Failed to save screenshot file: {err}")));
+                        }
+                        return;
+                    }
                     path
                 } else {
                     PathBuf::new()
@@ -379,14 +361,6 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
             finish(&slot, Err(format!("CapturePreview COM call failed: {e}")));
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn capture_screenshot_with_done<W: AsWebViewRef + ?Sized, F>(webview: &W, on_done: F)
-where
-    F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
-{
-    capture_screenshot_with_done_opt(webview, true, on_done);
 }
 
 pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
@@ -425,13 +399,4 @@ pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
             });
         }
     });
-}
-
-#[allow(dead_code)]
-pub fn capture_screenshot_async<W: AsWebViewRef + ?Sized>(
-    webview: &W,
-    ipc_id: String,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    capture_screenshot_async_opt(webview, ipc_id, true, proxy);
 }

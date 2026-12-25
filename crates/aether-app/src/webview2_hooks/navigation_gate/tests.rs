@@ -171,6 +171,12 @@ fn is_chrome_scheme_uri_blocks_privileged_chrome_origins_and_wrappers() {
     assert!(is_chrome_scheme_uri(
         "view-source:aether-chrome://localhost/index.html"
     ));
+    assert!(is_chrome_scheme_uri(
+        "filesystem:aether-chrome://localhost/persistent/x"
+    ));
+    assert!(is_chrome_scheme_uri(
+        "filesystem:https://aether-chrome.localhost/persistent/x"
+    ));
 
     assert!(!is_chrome_scheme_uri("https://example.com/"));
     assert!(!is_chrome_scheme_uri(
@@ -530,6 +536,18 @@ fn subframe_scheme_blocker_rejects_local_chrome_and_wrapped_schemes() {
     ));
     assert!(super::policy::is_blocked_subframe_scheme(
         "view-source:aether://newtab"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "filesystem:file:///C:/secret.txt"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "filesystem:aether://settings"
+    ));
+    assert!(super::policy::is_blocked_subframe_scheme(
+        "filesystem:aether-chrome://localhost/index.html"
+    ));
+    assert!(!super::policy::is_blocked_subframe_scheme(
+        "filesystem:https://example.com/temporary/file.txt"
     ));
     assert!(!super::policy::is_blocked_subframe_scheme(
         "https://example.com/embed"

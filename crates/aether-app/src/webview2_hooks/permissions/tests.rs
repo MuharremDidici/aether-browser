@@ -166,9 +166,18 @@ fn external_uri_action_never_silently_allows_unknown_or_unprompted_requests() {
             &store,
             false,
             "https://app.example.com",
-            "vscode://file/C:/repo"
+            "slack://open"
         ),
         ExternalUriAction::Prompt("https://app.example.com".to_string())
+    );
+    assert_eq!(
+        resolve_external_uri_action(
+            &store,
+            false,
+            "https://app.example.com",
+            "vscode://file/C:/repo"
+        ),
+        ExternalUriAction::Deny
     );
 
     store.insert(
@@ -224,7 +233,6 @@ fn launchable_external_protocol_uri_enforces_strict_allowlist() {
         "slack://open",
         "discord://invite/abc",
         "spotify:track:123",
-        "vscode://file/path",
         "steam://run/440",
         "tg://resolve?domain=example",
         "whatsapp://send?text=hi",
@@ -237,6 +245,7 @@ fn launchable_external_protocol_uri_enforces_strict_allowlist() {
 
     for blocked in [
         "sslauncher://launch?token=abc",
+        "vscode://file/path",
         "thycotic.secretserver://open",
         "ms-word:ofe|u|https://example.com/doc.docx",
         "ms-excel:ofe|u|https://example.com/a.xlsx",
@@ -505,5 +514,83 @@ fn windows_protocol_app_lookup_detects_registered_and_rejects_unregistered_or_in
     assert_eq!(
         super::protocol::lookup_registered_protocol_app("../x"),
         None
+    );
+}
+
+#[test]
+fn external_uri_requires_user_gesture_and_sensitive_pregrant_checks_top_frame() {
+    use super::{
+        apply_top_frame_origin_guard, resolve_external_uri_action_with_gesture, ExternalUriAction,
+    };
+
+    let mut store = HashMap::new();
+    store.insert(
+        (
+            "https://app.example.com".to_string(),
+            super::open_external_permission_key("zoommtg"),
+        ),
+        "allow".to_string(),
+    );
+    // Without user gesture, even an allowed scheme with matching origin must be denied.
+    assert_eq!(
+        resolve_external_uri_action_with_gesture(
+            &store,
+            false,
+            false,
+            "https://app.example.com/meet",
+            "https://app.example.com/meet",
+            "zoommtg://zoom.us/join?confno=1",
+        ),
+        ExternalUriAction::Deny
+    );
+    // With user gesture, matching origin + granted scheme proceeds.
+    assert_eq!(
+        resolve_external_uri_action_with_gesture(
+            &store,
+            false,
+            true,
+            "https://app.example.com/meet",
+            "https://app.example.com/meet",
+            "zoommtg://zoom.us/join?confno=1",
+        ),
+        ExternalUriAction::Allow
+    );
+
+    // Pre-granted sensitive capability is allowed for matching top-frame origin only.
+    assert_eq!(
+        apply_top_frame_origin_guard(
+            Some("allow".to_string()),
+            true,
+            "https://cam.example.com",
+            "https://cam.example.com/call",
+        )
+        .as_deref(),
+        Some("allow")
+    );
+    assert_eq!(
+        apply_top_frame_origin_guard(
+            Some("allow".to_string()),
+            true,
+            "https://cam.example.com",
+            "https://host-site.example/embed",
+        )
+        .as_deref(),
+        Some("deny")
+    );
+    assert_eq!(
+        apply_top_frame_origin_guard(Some("allow".to_string()), true, "https://cam.example.com", "")
+            .as_deref(),
+        Some("deny")
+    );
+    // Non-sensitive permissions (e.g. autoplay media) keep their pre-grant decision.
+    assert_eq!(
+        apply_top_frame_origin_guard(
+            Some("allow".to_string()),
+            false,
+            "https://media.example.com",
+            "https://host-site.example/embed",
+        )
+        .as_deref(),
+        Some("allow")
     );
 }

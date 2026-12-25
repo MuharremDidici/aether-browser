@@ -90,9 +90,11 @@ pub(crate) struct LinkClickMessage {
     pub shift: bool,
 }
 
-/// Parses an injected `__aether_link_click` WebMessage payload for middle-click or Ctrl/Cmd+click.
-pub(crate) fn parse_link_click_web_message(raw: &str) -> Option<LinkClickMessage> {
-    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+/// Parses an already-authenticated `__aether_link_click` JSON value for middle-click or Ctrl/Cmd+click.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn parse_authenticated_link_click_value(
+    val: &serde_json::Value,
+) -> Option<LinkClickMessage> {
     if val.get("type").and_then(|v| v.as_str()) != Some("__aether_link_click") {
         return None;
     }
@@ -110,39 +112,63 @@ pub(crate) fn parse_link_click_web_message(raw: &str) -> Option<LinkClickMessage
     }
 }
 
+/// Parses an `__aether_link_click` WebMessage payload strictly after verifying the per-tab
+/// `inbound_auth` bridge token in constant time and matching `source_url` to `top_frame_url`.
+#[cfg(test)]
+pub(crate) fn parse_link_click_web_message(
+    raw: &str,
+    expected_token: &str,
+    source_url: &str,
+    top_frame_url: &str,
+) -> Option<LinkClickMessage> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let provided = val.get("__aetherToken").and_then(|v| v.as_str())?;
+    if !ipc_bridge::verify_webmessage_token(provided, expected_token) {
+        return None;
+    }
+    ipc_bridge::verify_webmessage_origin(source_url, top_frame_url)?;
+    parse_authenticated_link_click_value(&val)
+}
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn link_click_tracker_js() -> &'static str {
-    r#"(() => {
-  try {
+pub(crate) fn link_click_tracker_js(token: &str) -> String {
+    let token_literal =
+        serde_json::to_string(&format!("\"{token}\"")).unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+    format!(
+        r#"(() => {{
+  try {{
+    if (window !== window.top) return;
+    const TOKEN_JSON = {token_literal};
     const wv = window.chrome && window.chrome.webview;
     const postMsg = wv && typeof wv.postMessage === 'function' ? wv.postMessage.bind(wv) : null;
-    if (!postMsg) return;
-    const findLink = (e) => {
-      if (typeof e.composedPath === 'function') {
+    if (!postMsg || !TOKEN_JSON) return;
+    const findLink = (e) => {{
+      if (typeof e.composedPath === 'function') {{
         const path = e.composedPath();
-        for (let i = 0; i < path.length; i++) {
+        for (let i = 0; i < path.length; i++) {{
           const node = path[i];
-          if (node && node.nodeType === 1 && typeof node.matches === 'function' && node.matches('a[href], area[href]')) {
+          if (node && node.nodeType === 1 && typeof node.matches === 'function' && node.matches('a[href], area[href]')) {{
             return node;
-          }
-        }
-      }
+          }}
+        }}
+      }}
       let el = e.target;
       if (el && el.nodeType !== 1) el = el.parentElement;
       return el && typeof el.closest === 'function' ? el.closest('a[href], area[href]') : null;
-    };
-    const emit = (e) => {
+    }};
+    const emit = (e) => {{
       if (!e || e.isTrusted === false || !findLink(e)) return;
-      postMsg('{"type":"__aether_link_click","button":' + (e.button | 0) + ',"ctrl":' + ((e.ctrlKey || e.metaKey) ? 'true' : 'false') + ',"shift":' + (e.shiftKey ? 'true' : 'false') + '}');
-    };
-    window.addEventListener('mousedown', (e) => {
+      postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"type":"__aether_link_click","button":' + (e.button | 0) + ',"ctrl":' + ((e.ctrlKey || e.metaKey) ? 'true' : 'false') + ',"shift":' + (e.shiftKey ? 'true' : 'false') + '}}');
+    }};
+    window.addEventListener('mousedown', (e) => {{
       if (e.button === 1 || ((e.ctrlKey || e.metaKey) && e.button === 0)) emit(e);
-    }, { capture: true, passive: true });
-    window.addEventListener('auxclick', (e) => {
+    }}, {{ capture: true, passive: true }});
+    window.addEventListener('auxclick', (e) => {{
       if (e.button === 1) emit(e);
-    }, { capture: true, passive: true });
-  } catch (_) {}
-})();"#
+    }}, {{ capture: true, passive: true }});
+  }} catch (_) {{}}
+}})();"#
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -158,8 +184,8 @@ mod imp {
         ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
         FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, ProcessFailedEventHandler,
-        StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler,
-        WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
+        StatusBarTextChangedEventHandler, WindowCloseRequestedEventHandler,
+        ZoomFactorChangedEventHandler,
     };
     use windows::core::{Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
@@ -217,6 +243,7 @@ mod imp {
         theme_eco::cleanup_tab_eco_script(tab_id);
         permissions::unregister_tab_context(tab_id);
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        crate::webview2_hooks::cdp::cleanup_find_store_key(tab_id);
         ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
@@ -248,7 +275,9 @@ mod imp {
                 Ok(())
             }));
             let mut tok = 0i64;
-            let _ = controller.add_GotFocus(&focus_handler, &mut tok);
+            if let Err(err) = controller.add_GotFocus(&focus_handler, &mut tok) {
+                eprintln!("[aether-webview2] chrome add_GotFocus failed: {err}");
+            }
 
             if let Ok(core) = controller.CoreWebView2() {
                 let pf_proxy = proxy;
@@ -270,7 +299,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut pf_tok = 0i64;
-                let _ = core.add_ProcessFailed(&pf_handler, &mut pf_tok);
+                if let Err(err) = core.add_ProcessFailed(&pf_handler, &mut pf_tok) {
+                    eprintln!("[aether-webview2] chrome add_ProcessFailed failed: {err}");
+                }
             }
         }
     }
@@ -330,7 +361,9 @@ mod imp {
                     Ok(())
                 }));
                 let mut token = 0i64;
-                let _ = controller.add_GotFocus(&focus_handler, &mut token);
+                if let Err(err) = controller.add_GotFocus(&focus_handler, &mut token) {
+                    eprintln!("[aether-webview2] tab add_GotFocus failed: {err}");
+                }
             }
 
             {
@@ -350,7 +383,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut token = 0i64;
-                let _ = controller.add_ZoomFactorChanged(&zoom_handler, &mut token);
+                if let Err(err) = controller.add_ZoomFactorChanged(&zoom_handler, &mut token) {
+                    eprintln!("[aether-webview2] add_ZoomFactorChanged failed: {err}");
+                }
             }
 
             if let Ok(settings) = core.Settings() {
@@ -385,47 +420,15 @@ mod imp {
                 &core,
                 &tab_id,
                 window_id,
+                current_top_url.clone(),
                 &locale_snap,
                 proxy.clone(),
             );
             if proxy_port > 0 {
                 let webrtc_guard = HSTRING::from(ipc_bridge::build_webrtc_guard_js());
-                let _ = core.AddScriptToExecuteOnDocumentCreated(&webrtc_guard, None);
-            }
-
-            {
-                let js_h = HSTRING::from(link_click_tracker_js());
-                let _ = core.AddScriptToExecuteOnDocumentCreated(&js_h, None);
-
-                let tab_id_lc = tab_id.clone();
-                let link_msg_handler =
-                    WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
-                        let Some(args) = args else {
-                            return Ok(());
-                        };
-                        let mut raw = PWSTR::null();
-                        let raw_msg = if args.TryGetWebMessageAsString(&mut raw).is_ok() {
-                            Some(take_pwstr(raw))
-                        } else {
-                            let mut json_raw = PWSTR::null();
-                            if args.WebMessageAsJson(&mut json_raw).is_ok() {
-                                Some(take_pwstr(json_raw))
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(msg) = raw_msg {
-                            if let Some(click) = parse_link_click_web_message(&msg) {
-                                navigation_gate::record_recent_background_link_click(
-                                    &tab_id_lc,
-                                    click.shift,
-                                );
-                            }
-                        }
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                let _ = core.add_WebMessageReceived(&link_msg_handler, &mut token);
+                if let Err(err) = core.AddScriptToExecuteOnDocumentCreated(&webrtc_guard, None) {
+                    eprintln!("[aether-webview2] WebRTC guard script registration failed: {err}");
+                }
             }
 
             let proxy_auth_user = proxy_auth_username_for_workspace(&workspace_id);
@@ -492,7 +495,10 @@ mod imp {
                     },
                 ));
                 let mut token = 0i64;
-                let _ = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token);
+                if let Err(err) = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token)
+                {
+                    eprintln!("[aether-webview2] add_IsDocumentPlayingAudioChanged failed: {err}");
+                }
             }
 
             {
@@ -513,7 +519,12 @@ mod imp {
                     },
                 ));
                 let mut token = 0i64;
-                let _ = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token);
+                if let Err(err) = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token)
+                {
+                    eprintln!(
+                        "[aether-webview2] add_ContainsFullScreenElementChanged failed: {err}"
+                    );
+                }
             }
 
             {
@@ -535,7 +546,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut token = 0i64;
-                let _ = core.add_HistoryChanged(&hist_handler, &mut token);
+                if let Err(err) = core.add_HistoryChanged(&hist_handler, &mut token) {
+                    eprintln!("[aether-webview2] add_HistoryChanged failed: {err}");
+                }
             }
 
             if let Ok(core12) = core.cast::<ICoreWebView2_12>() {
@@ -559,7 +572,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut token = 0i64;
-                let _ = core12.add_StatusBarTextChanged(&status_handler, &mut token);
+                if let Err(err) = core12.add_StatusBarTextChanged(&status_handler, &mut token) {
+                    eprintln!("[aether-webview2] add_StatusBarTextChanged failed: {err}");
+                }
             }
 
             context_menu::attach_context_menu_handler(
@@ -615,7 +630,9 @@ mod imp {
                         },
                     ));
                     let mut token = 0i64;
-                    let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
+                    if let Err(err) = core15.add_FaviconChanged(&fav_handler, &mut token) {
+                        eprintln!("[aether-webview2] add_FaviconChanged failed: {err}");
+                    }
                 }
             }
 
@@ -629,7 +646,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut token = 0i64;
-                let _ = core.add_WindowCloseRequested(&close_handler, &mut token);
+                if let Err(err) = core.add_WindowCloseRequested(&close_handler, &mut token) {
+                    eprintln!("[aether-webview2] add_WindowCloseRequested failed: {err}");
+                }
             }
 
             {
@@ -651,7 +670,9 @@ mod imp {
                         Ok(())
                     }));
                 let mut token = 0i64;
-                let _ = core.add_ProcessFailed(&pf_handler, &mut token);
+                if let Err(err) = core.add_ProcessFailed(&pf_handler, &mut token) {
+                    eprintln!("[aether-webview2] tab add_ProcessFailed failed: {err}");
+                }
             }
 
             if let Some((auth_realm, auth_password)) = proxy_auth {
@@ -694,7 +715,13 @@ mod imp {
                         },
                     ));
                     let mut token = 0i64;
-                    let _ = core10.add_BasicAuthenticationRequested(&auth_handler, &mut token);
+                    if let Err(err) =
+                        core10.add_BasicAuthenticationRequested(&auth_handler, &mut token)
+                    {
+                        eprintln!(
+                            "[aether-webview2] add_BasicAuthenticationRequested failed: {err}"
+                        );
+                    }
                 }
             }
 
@@ -717,6 +744,7 @@ mod imp {
     pub fn cleanup_tab_hooks(tab_id: &str) {
         navigation_gate::clear_recent_background_link_click(tab_id);
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        crate::webview2_hooks::cdp::cleanup_find_store_key(tab_id);
         ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
@@ -834,10 +862,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_link_click_web_message_accepts_middle_and_ctrl_clicks_only() {
+    fn parse_link_click_web_message_requires_auth_token_and_top_frame_origin() {
+        let tok = "aether-link-token-secret";
+        let top = "https://example.com/page";
         assert_eq!(
             super::parse_link_click_web_message(
-                r#"{"type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#
+                r#"{"__aetherToken":"aether-link-token-secret","type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#,
+                tok,
+                "https://example.com/page?tab=1",
+                top,
             ),
             Some(super::LinkClickMessage {
                 button: 1,
@@ -847,7 +880,10 @@ mod tests {
         );
         assert_eq!(
             super::parse_link_click_web_message(
-                r#"{"type":"__aether_link_click","button":0,"ctrl":true,"shift":true}"#
+                r#"{"__aetherToken":"aether-link-token-secret","type":"__aether_link_click","button":0,"ctrl":true,"shift":true}"#,
+                tok,
+                top,
+                top,
             ),
             Some(super::LinkClickMessage {
                 button: 0,
@@ -855,20 +891,62 @@ mod tests {
                 shift: true,
             })
         );
-        // Normal left click without ctrl or unrelated message types are ignored.
+        // Missing token, wrong token, or cross-origin source MUST be rejected.
         assert_eq!(
             super::parse_link_click_web_message(
-                r#"{"type":"__aether_link_click","button":0,"ctrl":false,"shift":false}"#
+                r#"{"type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#,
+                tok,
+                top,
+                top,
             ),
             None
         );
         assert_eq!(
-            super::parse_link_click_web_message(r#"{"type":"other","button":1}"#),
+            super::parse_link_click_web_message(
+                r#"{"__aetherToken":"wrong-token","type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#,
+                tok,
+                top,
+                top,
+            ),
             None
         );
-        assert_eq!(super::parse_link_click_web_message("not json"), None);
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"__aetherToken":"aether-link-token-secret","type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#,
+                tok,
+                "https://evil-iframe.example/frame",
+                top,
+            ),
+            None
+        );
+        // Normal left click without ctrl or unrelated message types are ignored.
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"__aetherToken":"aether-link-token-secret","type":"__aether_link_click","button":0,"ctrl":false,"shift":false}"#,
+                tok,
+                top,
+                top,
+            ),
+            None
+        );
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"__aetherToken":"aether-link-token-secret","type":"other","button":1}"#,
+                tok,
+                top,
+                top,
+            ),
+            None
+        );
+        assert_eq!(
+            super::parse_link_click_web_message("not json", tok, top, top),
+            None
+        );
 
-        let js = super::link_click_tracker_js();
+        let js = super::link_click_tracker_js(tok);
+        assert!(js.contains("if (window !== window.top) return;"));
+        assert!(js.contains("__aetherToken"));
+        assert!(js.contains(tok));
         assert!(js.contains("__aether_link_click"));
         assert!(js.contains("composedPath"));
         assert!(js.contains("a[href], area[href]"));

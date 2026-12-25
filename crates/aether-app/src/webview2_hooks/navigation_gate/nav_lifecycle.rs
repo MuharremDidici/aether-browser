@@ -356,7 +356,9 @@ pub(super) unsafe fn attach_navigation_starting_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    let _ = core.add_NavigationStarting(&nav_handler, &mut token);
+    if let Err(err) = core.add_NavigationStarting(&nav_handler, &mut token) {
+        eprintln!("[aether-webview2] add_NavigationStarting failed: {err}");
+    }
 }
 
 /// Attaches the `FrameNavigationStarting` security gate enforcing scheme allowlists and
@@ -419,7 +421,9 @@ pub(super) unsafe fn attach_frame_navigation_starting_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    let _ = core.add_FrameNavigationStarting(&frame_handler, &mut token);
+    if let Err(err) = core.add_FrameNavigationStarting(&frame_handler, &mut token) {
+        eprintln!("[aether-webview2] add_FrameNavigationStarting failed: {err}");
+    }
 }
 
 fn is_emittable_failed_url(failed_url: &str) -> bool {
@@ -439,7 +443,7 @@ fn schedule_proxy_auth_fallback_timer(ctx: &NavigationCompletedCtx, expected_gen
     let proxy = ctx.proxy.clone();
     let tab_id = ctx.tab_id.clone();
 
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("aether-407-fallback".into())
         .spawn(move || {
             std::thread::sleep(LOCAL_PROXY_AUTH_FALLBACK_TIMEOUT);
@@ -484,7 +488,10 @@ fn schedule_proxy_auth_fallback_timer(ctx: &NavigationCompletedCtx, expected_gen
                     code: code.to_string(),
                 });
             }
-        });
+        })
+    {
+        eprintln!("[aether-webview2] failed to spawn aether-407-fallback thread: {err}");
+    }
 }
 
 /// Handles a failed `NavigationCompleted` event by emitting `TabNavigationError` when eligible.
@@ -636,5 +643,7 @@ pub(super) unsafe fn attach_navigation_completed_handler(
         },
     ));
     let mut token = 0i64;
-    let _ = core.add_NavigationCompleted(&nav_completed_handler, &mut token);
+    if let Err(err) = core.add_NavigationCompleted(&nav_completed_handler, &mut token) {
+        eprintln!("[aether-webview2] add_NavigationCompleted failed: {err}");
+    }
 }

@@ -142,6 +142,7 @@ pub fn find_in_page<W: AsWebViewRef + ?Sized>(
 ) {
 }
 pub fn stop_find<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+pub(crate) fn cleanup_find_store_key(_tab_id: &str) {}
 #[allow(dead_code)]
 pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
     _webview: &W,
@@ -154,13 +155,6 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
         "CapturePreview is only supported on Windows".to_string()
     ));
 }
-#[allow(dead_code)]
-pub fn capture_screenshot_with_done<W: AsWebViewRef + ?Sized, F>(_webview: &W, on_done: F)
-where
-    F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
-{
-    capture_screenshot_with_done_opt(_webview, true, on_done);
-}
 pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
     _webview: &W,
     ipc_id: String,
@@ -172,14 +166,6 @@ pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
         ok: false,
         payload: Value::String("CapturePreview is only supported on Windows".to_string()),
     });
-}
-#[allow(dead_code)]
-pub fn capture_screenshot_async<W: AsWebViewRef + ?Sized>(
-    _webview: &W,
-    ipc_id: String,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    capture_screenshot_async_opt(_webview, ipc_id, true, proxy);
 }
 pub fn extract_reader_content_async<W: AsWebViewRef + ?Sized>(
     _webview: &W,

@@ -69,17 +69,6 @@ mod imp {
         }
     }
 
-    /// Updates WebView2 Tracking Prevention level on a live WebView2 profile.
-    /// Uses `BALANCED` instead of `STRICT` when enabled so cross-domain OAuth/SSO & anti-bot
-    /// flows (e.g. X/Twitter, Arkose, Google Sign-In) are not broken while Shield enforces tracker rules.
-    #[allow(dead_code)]
-    pub fn update_tracking_prevention<W: AsWebViewRef + ?Sized>(
-        webview: &W,
-        block_third_party_cookies: bool,
-    ) {
-        update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
-    }
-
     pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(webview: &W, muted: bool) {
         // SAFETY: Toggles audio mute on a live `ICoreWebView2_8` on the UI STA thread.
         unsafe {
@@ -257,13 +246,6 @@ mod imp {
         _block_third_party_cookies: bool,
         _strict: bool,
     ) {
-    }
-    #[allow(dead_code)]
-    pub fn update_tracking_prevention<W: AsWebViewRef + ?Sized>(
-        webview: &W,
-        block_third_party_cookies: bool,
-    ) {
-        update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
     }
     pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(_webview: &W, _muted: bool) {}
     pub fn set_zoom_factor<W: AsWebViewRef + ?Sized>(_webview: &W, _factor: f64) {}

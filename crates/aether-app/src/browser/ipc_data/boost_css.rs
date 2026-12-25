@@ -160,13 +160,6 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
         let mut pos = 0usize;
         let mut changed = false;
         while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, pos);
-                out.push_str(&input[pos..end]);
-                pos = end;
-                continue;
-            }
             let rest_lower = &lower.as_bytes()[pos..];
             if rest_lower.starts_with(b"</style") || rest_lower.starts_with(b"<style") {
                 let tag_len = if rest_lower.starts_with(b"</style") {
@@ -274,10 +267,13 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
 
     fn is_dangerous_css_url(inner: &str) -> bool {
         let trimmed = inner.trim();
-        let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
-        {
-            &trimmed[1..trimmed.len() - 1]
+        let unquoted = if let Some(first) = trimmed.as_bytes().first().copied() {
+            if first == b'"' || first == b'\'' {
+                let rest = &trimmed[1..];
+                rest.strip_suffix(first as char).unwrap_or(rest)
+            } else {
+                trimmed
+            }
         } else {
             trimmed
         };
@@ -286,19 +282,17 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
             .trim()
             .chars()
             .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+            .map(|c| if c == '\\' { '/' } else { c })
             .collect::<String>()
             .to_ascii_lowercase();
         if compact.starts_with("data:") {
             return !is_safe_data_image_uri(&compact);
         }
-        compact.starts_with("http://")
-            || compact.starts_with("https://")
-            || compact.starts_with("//")
-            || compact.starts_with("javascript:")
-            || compact.starts_with("vbscript:")
-            || compact.starts_with("file:")
-            || compact.starts_with("blob:")
-            || compact.starts_with("ftp:")
+        if compact.starts_with("//") {
+            return true;
+        }
+        let before_delim = compact.split(['/', '?', '#']).next().unwrap_or(&compact);
+        before_delim.contains(':')
     }
 
     fn image_set_contains_dangerous_source(inner: &str) -> bool {
@@ -375,6 +369,22 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
                     continue;
                 }
             }
+            if !b.is_ascii_whitespace() && !matches!(b, b',' | b'(' | b')') {
+                let tok_start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b',' | b'"' | b'\'' | b'(' | b')')
+                {
+                    let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    i += ch_len;
+                }
+                if i > tok_start {
+                    if is_dangerous_css_url(&inner[tok_start..i]) {
+                        return true;
+                    }
+                    continue;
+                }
+            }
             let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
             i += ch_len;
         }
@@ -442,7 +452,7 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
                     } else {
                         cursor
                     };
-                    if is_dangerous_css_url(inner) || image_set_contains_dangerous_source(inner) {
+                    if image_set_contains_dangerous_source(inner) {
                         pos = end;
                         changed = true;
                         continue;
@@ -957,5 +967,52 @@ mod tests {
         assert!(sanitize_boost_selector("div\\2f*comment*\\2f").is_empty());
         assert!(sanitize_boost_selector("div\\00 a").is_empty());
         assert!(sanitize_boost_selector("div\\0a body").is_empty());
+    }
+
+    #[test]
+    fn sanitize_boost_css_blocks_scheme_normalization_and_eof_quote_bypasses() {
+        for bypass in [
+            "body { background: url(http:/evil.example/x.png); }",
+            "body { background: url(https:evil.example/x.png); }",
+            "body { background: url(https:\\\\evil.example/x.png); }",
+            "body { background: url(/\\evil.example/x.png); }",
+            "body { background: url(\\\\evil.example/x.png); }",
+            "body { background: url(//evil.example/x.png); }",
+            "body { background: url(filesystem:https://evil.example/temp/x.png); }",
+            "body { background: url(ws://evil.example/socket); }",
+            "body { background: url(wss:evil.example/socket); }",
+            "body { background: url(\"https://evil.example/unclosed.png",
+            "body { background: url('http:/evil.example/unclosed.png",
+            "body { background: image-set(https://evil.example/unquoted.png 1x); }",
+            "body { background: image-set(data:image/svg+xml,<svg>evil.example</svg> 1x); }",
+        ] {
+            let clean = sanitize_boost_css(bypass);
+            assert!(
+                !clean.contains("evil.example"),
+                "expected external URL bypass stripped for `{bypass}`, got `{clean}`"
+            );
+        }
+        // Safe fragment references and allowlisted data:image URIs survive.
+        assert!(sanitize_boost_css("svg { clip-path: url(#mask); }").contains("#mask"));
+        assert!(
+            sanitize_boost_css("body { background: url(data:image/jpeg;base64,AA==); }")
+                .contains("data:image/jpeg;base64,AA==")
+        );
+    }
+
+    #[test]
+    fn sanitize_boost_css_strips_style_tags_even_inside_quotes() {
+        let input = r#"a::before { content: "</style><script>alert(1)</script>"; }"#;
+        let clean = sanitize_boost_css(input);
+        assert!(
+            !clean.to_ascii_lowercase().contains("</style"),
+            "expected </style stripped even inside quotes, got `{clean}`"
+        );
+        let open_input = r#"a::before { content: "<style>.x{}"; }"#;
+        let clean_open = sanitize_boost_css(open_input);
+        assert!(
+            !clean_open.to_ascii_lowercase().contains("<style"),
+            "expected <style stripped even inside quotes, got `{clean_open}`"
+        );
     }
 }

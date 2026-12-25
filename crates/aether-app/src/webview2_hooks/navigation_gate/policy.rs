@@ -205,8 +205,8 @@ pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
 }
 
 /// Returns `true` when `uri` targets a privileged or local scheme (`file://`, `aether://`,
-/// `aether-chrome://`, or `blob:`/`view-source:` wrappers around them) that must ALWAYS
-/// be blocked inside subframes.
+/// `aether-chrome://`, or `blob:`/`view-source:`/`filesystem:` wrappers around them) that must
+/// ALWAYS be blocked inside subframes.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn is_blocked_subframe_scheme(uri: &str) -> bool {
     let trimmed = uri.trim();
@@ -223,6 +223,7 @@ pub(crate) fn is_blocked_subframe_scheme(uri: &str) -> bool {
     if let Some(inner) = lower
         .strip_prefix("blob:")
         .or_else(|| lower.strip_prefix("view-source:"))
+        .or_else(|| lower.strip_prefix("filesystem:"))
     {
         return is_blocked_subframe_scheme(inner);
     }
@@ -230,8 +231,8 @@ pub(crate) fn is_blocked_subframe_scheme(uri: &str) -> bool {
 }
 
 /// Returns `true` when `uri` targets the privileged `aether-chrome` scheme or its rewritten
-/// `aether-chrome.localhost` origin (including nested `blob:` / `view-source:` wrappers).
-/// Untrusted web tabs must ALWAYS reject these URIs regardless of Shield configuration.
+/// `aether-chrome.localhost` origin (including nested `blob:` / `view-source:` / `filesystem:`
+/// wrappers). Untrusted web tabs must ALWAYS reject these URIs regardless of Shield configuration.
 pub fn is_chrome_scheme_uri(uri: &str) -> bool {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
@@ -241,6 +242,7 @@ pub fn is_chrome_scheme_uri(uri: &str) -> bool {
     if lower.starts_with("aether-chrome:")
         || lower.starts_with("blob:aether-chrome:")
         || lower.starts_with("view-source:aether-chrome:")
+        || lower.starts_with("filesystem:aether-chrome:")
     {
         return true;
     }
@@ -255,15 +257,12 @@ pub fn is_chrome_scheme_uri(uri: &str) -> bool {
         {
             return true;
         }
-        if parsed.scheme() == "blob" {
-            if let Some(inner) = lower.strip_prefix("blob:") {
-                return is_chrome_scheme_uri(inner);
-            }
-        }
-        if parsed.scheme() == "view-source" {
-            if let Some(inner) = lower.strip_prefix("view-source:") {
-                return is_chrome_scheme_uri(inner);
-            }
+        if let Some(inner) = lower
+            .strip_prefix("blob:")
+            .or_else(|| lower.strip_prefix("view-source:"))
+            .or_else(|| lower.strip_prefix("filesystem:"))
+        {
+            return is_chrome_scheme_uri(inner);
         }
     }
     false

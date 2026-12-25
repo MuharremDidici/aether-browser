@@ -136,6 +136,8 @@ pub use control::{
     collect_garbage_cdp,
 };
 #[cfg(target_os = "windows")]
+pub(crate) use find::cleanup_find_store_key;
+#[cfg(target_os = "windows")]
 pub use find::{find_in_page, stop_find};
 #[cfg(target_os = "windows")]
 pub use translate_reader::{
@@ -144,6 +146,8 @@ pub use translate_reader::{
     set_page_translate_mode,
 };
 
+#[cfg(not(target_os = "windows"))]
+pub(crate) use stub::cleanup_find_store_key;
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
     apply_network_throttle_cdp, apply_translated_chunk, capture_fullpage_screenshot_raw_cdp,

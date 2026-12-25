@@ -194,7 +194,7 @@
         passEditedByUser = lastPass.length > 0;
       }
     } else if (isUsernameLike(el)) {
-      if (el.value && el.value.trim()) lastUser = el.value.trim();
+      if (e.isTrusted && el.value && el.value.trim()) lastUser = el.value.trim();
     }
   }, true);
 
@@ -207,7 +207,7 @@
         passEditedByUser = true;
       }
     } else if (isUsernameLike(el)) {
-      if (el.value && el.value.trim()) lastUser = el.value.trim();
+      if (e.isTrusted && el.value && el.value.trim()) lastUser = el.value.trim();
     }
   }, true);
 

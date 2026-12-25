@@ -4,6 +4,11 @@ use super::bridge::get_tab_bridge_tokens;
 /// Builds the zero-global closed-Shadow-DOM Element Zapper overlay script for a tab,
 /// using a dedicated `zapper_token` (scoped strictly to `__aetherZapper`, NEVER the full
 /// `inbound_auth` bridge token) and a separate `stop_nonce` for the teardown `CustomEvent`.
+///
+/// Captures DOM/JS intrinsics upfront and constructs outbound payloads with `Object.create(null)`
+/// as defense in depth against late page hooks. Note that because WebView2 `ExecuteScript` runs
+/// in the page's main JS world after page scripts execute, `zapper_token` remains strictly
+/// scoped to same-origin `__aetherZapper` messages only.
 pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> String {
     let token_literal = serde_json::to_string(zapper_token).unwrap_or_else(|_| "\"\"".into());
     let stop_literal = serde_json::to_string(stop_nonce).unwrap_or_else(|_| "\"\"".into());
@@ -13,39 +18,73 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
   const TOKEN = {token_literal};
   const STOP_EVENT = 'aether-zapper-stop-' + {stop_literal};
   const ZAP_SYM = Symbol('aetherZapperHost');
-  try {{ window.dispatchEvent(new CustomEvent(STOP_EVENT)); }} catch (_) {{}}
+  const jsonStringify = JSON.stringify;
+  const objectCreate = Object.create;
+  const defineProperty = Object.defineProperty;
+  const CustomEventCtor = window.CustomEvent;
+  const dispatchEventFn = window.EventTarget && EventTarget.prototype.dispatchEvent;
+  const addEventListenerFn = window.EventTarget && EventTarget.prototype.addEventListener;
+  const removeEventListenerFn = window.EventTarget && EventTarget.prototype.removeEventListener;
+  const attachShadowFn = window.Element && Element.prototype.attachShadow;
+  const createElementFn = document.createElement ? document.createElement.bind(document) : null;
+  const elementFromPointFn = document.elementFromPoint ? document.elementFromPoint.bind(document) : null;
+  const querySelectorAllFn = document.querySelectorAll ? document.querySelectorAll.bind(document) : null;
+  const appendChildFn = window.Node && Node.prototype.appendChild;
+  const removeChildFn = window.Node && Node.prototype.removeChild;
+  const getRectFn = window.Element && Element.prototype.getBoundingClientRect;
+  const cssEscapeFn = window.CSS && typeof window.CSS.escape === 'function' ? window.CSS.escape.bind(window.CSS) : null;
+  try {{
+    if (CustomEventCtor && dispatchEventFn) {{
+      dispatchEventFn.call(window, new CustomEventCtor(STOP_EVENT));
+    }}
+  }} catch (_) {{}}
 
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
     : null;
-  if (!postMsg || !document.documentElement) return;
+  if (!postMsg || !document.documentElement || !createElementFn || !attachShadowFn || !appendChildFn || !removeChildFn || !elementFromPointFn || !querySelectorAllFn || !getRectFn || !addEventListenerFn || !removeEventListenerFn || !jsonStringify) return;
 
-  const host = document.createElement('div');
+  const sendZapper = (action, selector, stopped) => {{
+    try {{
+      const inner = objectCreate(null);
+      defineProperty(inner, 'action', {{ value: action, enumerable: true }});
+      if (action === 'selected') {{
+        defineProperty(inner, 'selector', {{ value: selector, enumerable: true }});
+        defineProperty(inner, 'stopped', {{ value: Boolean(stopped), enumerable: true }});
+      }}
+      const payload = objectCreate(null);
+      defineProperty(payload, '__aetherToken', {{ value: TOKEN, enumerable: true }});
+      defineProperty(payload, '__aetherZapper', {{ value: inner, enumerable: true }});
+      postMsg(jsonStringify(payload));
+    }} catch (_) {{}}
+  }};
+
+  const host = createElementFn('div');
   host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;';
-  const shadow = host.attachShadow({{ mode: 'closed' }});
+  const shadow = attachShadowFn.call(host, {{ mode: 'closed' }});
 
-  const box = document.createElement('div');
+  const box = createElementFn('div');
   box.style.cssText = 'position:fixed;display:none;pointer-events:none;box-sizing:border-box;border:2px solid #818cf8;background:rgba(99,102,241,0.16);border-radius:4px;';
-  const label = document.createElement('div');
+  const label = createElementFn('div');
   label.style.cssText = 'position:fixed;display:none;pointer-events:none;background:#18181b;color:#f4f4f5;font:500 11px/1.35 system-ui,-apple-system,sans-serif;padding:3px 7px;border-radius:4px;border:1px solid rgba(129,140,248,0.55);max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 14px rgba(0,0,0,0.45);';
-  const hud = document.createElement('div');
+  const hud = createElementFn('div');
   hud.style.cssText = 'position:fixed;top:12px;right:12px;pointer-events:auto;background:rgba(24,24,27,0.94);color:#f4f4f5;font:500 12px/1.35 system-ui,-apple-system,sans-serif;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);display:flex;align-items:center;gap:8px;box-shadow:0 6px 20px rgba(0,0,0,0.45);';
-  const hudText = document.createElement('span');
+  const hudText = createElementFn('span');
   hudText.textContent = 'Element Zapper · click element to hide · Esc to exit';
-  const doneBtn = document.createElement('button');
+  const doneBtn = createElementFn('button');
   doneBtn.type = 'button';
   doneBtn.textContent = 'Done';
   doneBtn.style.cssText = 'cursor:pointer;background:#4f46e5;color:#fff;border:none;border-radius:5px;padding:3px 8px;font:600 11px/1.3 system-ui,sans-serif;';
-  hud.appendChild(hudText);
-  hud.appendChild(doneBtn);
-  shadow.appendChild(box);
-  shadow.appendChild(label);
-  shadow.appendChild(hud);
+  appendChildFn.call(hud, hudText);
+  appendChildFn.call(hud, doneBtn);
+  appendChildFn.call(shadow, box);
+  appendChildFn.call(shadow, label);
+  appendChildFn.call(shadow, hud);
   document.documentElement[ZAP_SYM] = host;
-  document.documentElement.appendChild(host);
+  appendChildFn.call(document.documentElement, host);
 
   const cssEsc = (s) => {{
-    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(s);
+    if (cssEscapeFn) return cssEscapeFn(s);
     return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
   }};
 
@@ -54,7 +93,7 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
     if (target.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(target.id)) {{
       const byId = '#' + cssEsc(target.id);
       try {{
-        if (document.querySelectorAll(byId).length === 1) return byId;
+        if (querySelectorAllFn(byId).length === 1) return byId;
       }} catch (_) {{}}
     }}
     const parts = [];
@@ -64,7 +103,7 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
       if (cur.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(cur.id)) {{
         const byId = '#' + cssEsc(cur.id);
         try {{
-          if (document.querySelectorAll(byId).length === 1) {{
+          if (querySelectorAllFn(byId).length === 1) {{
             parts.unshift(byId);
             break;
           }}
@@ -97,7 +136,7 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
       parts.unshift(seg);
       const cand = parts.join(' > ');
       try {{
-        if (document.querySelectorAll(cand).length === 1) return cand;
+        if (querySelectorAllFn(cand).length === 1) return cand;
       }} catch (_) {{}}
       cur = parent;
       depth++;
@@ -117,7 +156,7 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
       hideHighlight();
       return;
     }}
-    const r = el.getBoundingClientRect();
+    const r = getRectFn.call(el);
     if (r.width <= 0 || r.height <= 0) {{
       hideHighlight();
       return;
@@ -145,16 +184,14 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
   const cleanup = (notifyStopped) => {{
     if (cleaned) return;
     cleaned = true;
-    document.removeEventListener('mousemove', onMouseMove, true);
-    document.removeEventListener('click', onClick, true);
-    document.removeEventListener('keydown', onKeyDown, true);
-    window.removeEventListener(STOP_EVENT, onStopEvent);
-    try {{ if (host.parentNode) host.parentNode.removeChild(host); }} catch (_) {{}}
+    removeEventListenerFn.call(document, 'mousemove', onMouseMove, true);
+    removeEventListenerFn.call(document, 'click', onClick, true);
+    removeEventListenerFn.call(document, 'keydown', onKeyDown, true);
+    removeEventListenerFn.call(window, STOP_EVENT, onStopEvent);
+    try {{ if (host.parentNode) removeChildFn.call(host.parentNode, host); }} catch (_) {{}}
     try {{ delete document.documentElement[ZAP_SYM]; }} catch (_) {{}}
     if (notifyStopped) {{
-      try {{
-        postMsg(JSON.stringify({{ __aetherToken: TOKEN, __aetherZapper: {{ action: 'stopped' }} }}));
-      }} catch (_) {{}}
+      sendZapper('stopped', '', true);
     }}
   }};
 
@@ -162,7 +199,7 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
 
   const onMouseMove = (e) => {{
     if (e.target === host) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const el = elementFromPointFn(e.clientX, e.clientY);
     if (el && el !== hovered) highlightTarget(el);
   }};
 
@@ -170,17 +207,12 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
     if (e.target === host) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    const el = document.elementFromPoint(e.clientX, e.clientY) || e.target;
+    const el = elementFromPointFn(e.clientX, e.clientY) || e.target;
     if (!el || el === host || el === document.documentElement || el === document.body) return;
     const selector = computeSelector(el);
     if (!selector) return;
     hideHighlight();
-    try {{
-      postMsg(JSON.stringify({{
-        __aetherToken: TOKEN,
-        __aetherZapper: {{ action: 'selected', selector, stopped: false }}
-      }}));
-    }} catch (_) {{}}
+    sendZapper('selected', selector, false);
   }};
 
   const onKeyDown = (e) => {{
@@ -191,15 +223,15 @@ pub(super) fn build_element_zapper_js(zapper_token: &str, stop_nonce: &str) -> S
     }}
   }};
 
-  doneBtn.addEventListener('click', (e) => {{
+  addEventListenerFn.call(doneBtn, 'click', (e) => {{
     e.preventDefault();
     e.stopPropagation();
     cleanup(true);
   }});
-  window.addEventListener(STOP_EVENT, onStopEvent);
-  document.addEventListener('mousemove', onMouseMove, true);
-  document.addEventListener('click', onClick, true);
-  document.addEventListener('keydown', onKeyDown, true);
+  addEventListenerFn.call(window, STOP_EVENT, onStopEvent);
+  addEventListenerFn.call(document, 'mousemove', onMouseMove, true);
+  addEventListenerFn.call(document, 'click', onClick, true);
+  addEventListenerFn.call(document, 'keydown', onKeyDown, true);
 }})()"#
     )
 }
@@ -209,7 +241,13 @@ pub(super) fn build_stop_element_zapper_js(stop_nonce: &str) -> String {
     format!(
         r#"(() => {{
   if (window !== window.top) return;
-  try {{ window.dispatchEvent(new CustomEvent('aether-zapper-stop-' + {stop_literal})); }} catch (_) {{}}
+  try {{
+    const CustomEventCtor = window.CustomEvent;
+    const dispatchEventFn = window.EventTarget && EventTarget.prototype.dispatchEvent;
+    if (CustomEventCtor && dispatchEventFn) {{
+      dispatchEventFn.call(window, new CustomEventCtor('aether-zapper-stop-' + {stop_literal}));
+    }}
+  }} catch (_) {{}}
 }})()"#
     )
 }
