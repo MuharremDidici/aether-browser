@@ -41,7 +41,15 @@ impl BrowserEngine {
             }
             "vault:check-breaches" => Some(self.handle_vault_check_breaches_deferred(msg)),
             "vault:export-passwords" => Some(self.handle_vault_export_passwords_deferred(msg)),
+            "vault:get" => Some(self.handle_vault_get_deferred(msg)),
+            "vault:totp" => Some(self.handle_vault_totp_deferred(msg)),
+            "vault:ssh-sign" => Some(self.handle_vault_ssh_sign_deferred(msg)),
+            "vault:api-secrets-get" => Some(self.handle_vault_api_secrets_get_deferred(msg)),
+            "vault:api-secrets-export-env" => {
+                Some(self.handle_vault_api_secrets_export_env_deferred(msg))
+            }
             "vault:get-card" => Some(self.handle_vault_get_card_deferred(msg)),
+            "vault:autofill-inline" => Some(self.handle_vault_autofill_inline_deferred(msg)),
             _ => None,
         }
     }

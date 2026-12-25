@@ -81,6 +81,10 @@ impl KdfMeta {
             key_len: KEY_LEN,
         }
     }
+
+    pub fn salt_bytes(&self) -> Option<Vec<u8>> {
+        B64.decode(&self.salt).ok()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

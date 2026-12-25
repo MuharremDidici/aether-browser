@@ -241,6 +241,14 @@ impl TorEngine {
 
     pub fn invalidate_isolation_request(&self, _host: &str, _first_party: Option<&str>) {}
 
+    pub fn invalidate_isolation_request_for_workspace(
+        &self,
+        _host: &str,
+        _first_party: Option<&str>,
+        _workspace_key: Option<&str>,
+    ) {
+    }
+
     pub fn isolation_token_for(&self, _host: &str) -> IsolationToken {
         IsolationToken::new()
     }
@@ -249,6 +257,15 @@ impl TorEngine {
         &self,
         _host: &str,
         _first_party: Option<&str>,
+    ) -> IsolationToken {
+        IsolationToken::new()
+    }
+
+    pub fn isolation_token_for_request_in_workspace(
+        &self,
+        _host: &str,
+        _first_party: Option<&str>,
+        _workspace_key: Option<&str>,
     ) -> IsolationToken {
         IsolationToken::new()
     }
@@ -282,6 +299,18 @@ impl TorEngine {
         _port: u16,
         _block_lan_in_tor: bool,
         _first_party: Option<&str>,
+    ) -> Result<DataStream, TorConnectError> {
+        Err(TorConnectError::NotReady(TOR_DISABLED_MSG.into()))
+    }
+
+    pub async fn connect_with_first_party_and_workspace(
+        &self,
+        _host: &str,
+        _port: u16,
+        _block_lan_in_tor: bool,
+        _first_party: Option<&str>,
+        _workspace_key: Option<&str>,
+        _exit_country_override: Option<&str>,
     ) -> Result<DataStream, TorConnectError> {
         Err(TorConnectError::NotReady(TOR_DISABLED_MSG.into()))
     }
