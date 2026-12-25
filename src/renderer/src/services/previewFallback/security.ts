@@ -13,6 +13,7 @@ import type {
 } from '@shared/security-types';
 import {
   formatRedactedProxyDisplay,
+  logPreviewDebug,
   sanitizeTunnelConfig,
   type PreviewFallbackState,
 } from './state';
@@ -141,7 +142,8 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         try {
           await navigator.clipboard.writeText(text);
           return true;
-        } catch {
+        } catch (err) {
+          logPreviewDebug('clipboard', err);
           return false;
         }
       },
@@ -159,7 +161,8 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
           }
           await navigator.clipboard.writeText('');
           return true;
-        } catch {
+        } catch (err) {
+          logPreviewDebug('clipboard', err);
           return false;
         }
       },

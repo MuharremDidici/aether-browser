@@ -10,6 +10,7 @@ import {
   validateIpcEnvelope,
 } from '@shared/ipcValidation';
 import type { ScreenshotMode, ScreenshotResult } from '@shared/types';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { registerNativeClipboardBridge } from '../../utils/clipboard';
 import { hasUnsafeUrlScheme } from '../../utils/format';
 
@@ -111,9 +112,7 @@ export interface NativeTransportContext {
 }
 
 export function logTransportDebug(scope: string, err: unknown): void {
-  if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
-    console.debug('[nativeTransport]', scope, err);
-  }
+  logIgnoredError(`nativeTransport.${scope}`, err);
 }
 
 function getDefaultLocalStorage(): StorageSnapshotTarget | undefined {

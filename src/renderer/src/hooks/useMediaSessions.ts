@@ -2,6 +2,7 @@ import { use, useCallback, useContext, useEffect, useRef, useState } from 'react
 import type { MediaSessionInfo, Tab } from '@shared/types';
 import { TabsCoreContext, TabsRefContext, useApi } from '../store/useBrowserStore';
 import { buildLocalMediaSessions } from '../utils/media';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 const EMPTY_TABS: Tab[] = [];
 
@@ -43,8 +44,8 @@ export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
         setSessions(remote);
         return;
       }
-    } catch {
-      // fall back to live tab snapshot
+    } catch (err) {
+      logIgnoredError('useMediaSessions.loadSessions', err);
     }
     if (mountedRef.current && isOpenRef.current && reqSeqRef.current === seq) {
       setSessions(buildLocalMediaSessions(storeTabsRef?.current ?? tabsRef.current));

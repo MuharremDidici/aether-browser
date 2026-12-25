@@ -15,6 +15,7 @@ import type { ShieldStats, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
 import type { AetherAPI } from '@shared/ipc';
 import type {
+  ActiveTabContextValue,
   AppUpdateContextValue,
   AutofillOverlayContextValue,
   BookmarksActionsContextValue,
@@ -23,24 +24,33 @@ import type {
   CutoutVersionContextValue,
   DownloadsContextValue,
   ExtensionsContextValue,
+  FindBarStateContextValue,
   FindResultContextValue,
   FocusTimerContextValue,
+  FullscreenStateContextValue,
+  GlanceStateContextValue,
   MetricsContextValue,
+  ModalOverlayStateContextValue,
   OmniboxOverlayContextValue,
   OmniboxOverlayInternalDispatch,
+  OverlayActionsContextValue,
   OverlayContextValue,
   OverlayCoreContextValue,
   OverlayInternalDispatch,
   PermissionPromptContextValue,
+  PopoverStateContextValue,
   ProfilesContextValue,
   SettingsContextValue,
   SettingsCoreContextValue,
   SettingsInternalDispatch,
   ShieldStatsContextValue,
   SidebarAppContextValue,
+  SidebarStateContextValue,
   SiteSecurityContextValue,
   StatusBarContextValue,
+  TabsActionsContextValue,
   TabsCoreContextValue,
+  TabsListContextValue,
   TelemetryInternalDispatch,
   ToastActionsContextValue,
   ToastListContextValue,
@@ -159,6 +169,13 @@ export const OmniboxOverlayDispatchContext = createContext<OmniboxOverlayInterna
 export const CutoutVersionContext = createContext<CutoutVersionContextValue | null>(null);
 export const AutofillOverlayContext = createContext<AutofillOverlayContextValue | null>(null);
 export const OverlayCoreContext = createContext<OverlayCoreContextValue | null>(null);
+export const OverlayActionsContext = createContext<OverlayActionsContextValue | null>(null);
+export const PopoverStateContext = createContext<PopoverStateContextValue | null>(null);
+export const FindBarStateContext = createContext<FindBarStateContextValue | null>(null);
+export const SidebarStateContext = createContext<SidebarStateContextValue | null>(null);
+export const GlanceStateContext = createContext<GlanceStateContextValue | null>(null);
+export const ModalOverlayStateContext = createContext<ModalOverlayStateContextValue | null>(null);
+export const FullscreenStateContext = createContext<FullscreenStateContextValue | null>(null);
 export const OverlayContext = createContext<OverlayContextValue | null>(null);
 export const OverlayDispatchContext = createContext<OverlayInternalDispatch | null>(null);
 
@@ -177,6 +194,9 @@ export interface TabMetricEntry {
 export type TabMetricsMap = Record<string, TabMetricEntry>;
 
 export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
+export const TabsActionsContext = createContext<TabsActionsContextValue | null>(null);
+export const ActiveTabContext = createContext<ActiveTabContextValue | null>(null);
+export const TabsListContext = createContext<TabsListContextValue | null>(null);
 export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
 export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
 
@@ -297,6 +317,137 @@ export function useOverlayCore(): OverlayCoreContextValue {
   throw new Error('useOverlayCore must be used inside BrowserProvider');
 }
 
+export function useOverlayActions(): OverlayActionsContextValue {
+  const ctx = useContext(OverlayActionsContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy) {
+    return {
+      setSidebarPanel: legacy.setSidebarPanel,
+      toggleSidebarPanel: legacy.toggleSidebarPanel,
+      setVerticalTabsCollapsed: legacy.setVerticalTabsCollapsed,
+      setGlassDrawerOpen: legacy.setGlassDrawerOpen ?? (() => {}),
+      setActivePopover: legacy.setActivePopover,
+      focusOmnibox: legacy.focusOmnibox,
+      setCommandPaletteOpen: legacy.setCommandPaletteOpen,
+      setFindBarOpen: legacy.setFindBarOpen,
+      setClearDataModalOpen: legacy.setClearDataModalOpen,
+      setZenMode: legacy.setZenMode,
+      setVisualSwitcherOpen: legacy.setVisualSwitcherOpen,
+      setQrModalOpen: legacy.setQrModalOpen,
+      setRegionCaptureOpen: legacy.setRegionCaptureOpen,
+      setReaderContent: legacy.setReaderContent,
+      setTabContextMenu: legacy.setTabContextMenu,
+      closeAllOverlays: legacy.closeAllOverlays,
+      registerDismissHandler: legacy.registerDismissHandler ?? (() => () => {}),
+      invalidateCutouts: legacy.invalidateCutouts ?? (() => {}),
+      openGlance: legacy.openGlance ?? (async () => {}),
+      closeGlance: legacy.closeGlance ?? (async () => {}),
+      promoteGlanceToTab: legacy.promoteGlanceToTab ?? (async () => {}),
+      promoteGlanceToSplit: legacy.promoteGlanceToSplit ?? (async () => {}),
+    };
+  }
+  throw new Error('useOverlayActions must be used inside OverlayProvider');
+}
+
+export function usePopoverState(): PopoverStateContextValue {
+  const ctx = useContext(PopoverStateContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy) {
+    return { activePopover: legacy.activePopover, setActivePopover: legacy.setActivePopover };
+  }
+  throw new Error('usePopoverState must be used inside OverlayProvider');
+}
+
+export function useFindBarState(): FindBarStateContextValue {
+  const ctx = useContext(FindBarStateContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy) {
+    return { findBarOpen: legacy.findBarOpen, setFindBarOpen: legacy.setFindBarOpen };
+  }
+  throw new Error('useFindBarState must be used inside OverlayProvider');
+}
+
+export function useSidebarState(): SidebarStateContextValue {
+  const ctx = useContext(SidebarStateContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy) {
+    return {
+      sidebarPanel: legacy.sidebarPanel,
+      setSidebarPanel: legacy.setSidebarPanel,
+      toggleSidebarPanel: legacy.toggleSidebarPanel,
+      verticalTabsCollapsed: legacy.verticalTabsCollapsed,
+      setVerticalTabsCollapsed: legacy.setVerticalTabsCollapsed,
+      glassDrawerOpen: Boolean(legacy.glassDrawerOpen),
+      setGlassDrawerOpen: legacy.setGlassDrawerOpen ?? (() => {}),
+    };
+  }
+  throw new Error('useSidebarState must be used inside OverlayProvider');
+}
+
+export function useGlanceState(): GlanceStateContextValue {
+  const ctx = useContext(GlanceStateContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy?.glance) {
+    return {
+      glance: legacy.glance,
+      openGlance: legacy.openGlance ?? (async () => {}),
+      closeGlance: legacy.closeGlance ?? (async () => {}),
+      promoteGlanceToTab: legacy.promoteGlanceToTab ?? (async () => {}),
+      promoteGlanceToSplit: legacy.promoteGlanceToSplit ?? (async () => {}),
+    };
+  }
+  throw new Error('useGlanceState must be used inside OverlayProvider');
+}
+
+export function useModalOverlayState(): ModalOverlayStateContextValue {
+  const ctx = useContext(ModalOverlayStateContext);
+  if (ctx) return ctx;
+  const legacy = useContext(OverlayContext);
+  if (legacy) {
+    return {
+      commandPaletteOpen: legacy.commandPaletteOpen,
+      clearDataModalOpen: legacy.clearDataModalOpen,
+      zenMode: legacy.zenMode,
+      visualSwitcherOpen: legacy.visualSwitcherOpen,
+      qrModalOpen: legacy.qrModalOpen,
+      regionCaptureOpen: legacy.regionCaptureOpen,
+      readerContent: legacy.readerContent,
+      tabContextMenu: legacy.tabContextMenu,
+      hasOverlay: legacy.hasOverlay,
+    };
+  }
+  throw new Error('useModalOverlayState must be used inside OverlayProvider');
+}
+
+export function useFullscreenState(): FullscreenStateContextValue {
+  const ctx = useContext(FullscreenStateContext);
+  if (ctx) return ctx;
+  return { isFullscreen: false };
+}
+
+export function useSettingsDispatch(): SettingsInternalDispatch {
+  const ctx = useContext(SettingsDispatchContext);
+  if (!ctx) throw new Error('useSettingsDispatch must be used inside SettingsProvider');
+  return ctx;
+}
+
+export function useTelemetryDispatch(): TelemetryInternalDispatch {
+  const ctx = useContext(TelemetryDispatchContext);
+  if (!ctx) throw new Error('useTelemetryDispatch must be used inside TelemetryProvider');
+  return ctx;
+}
+
+export function useOverlayDispatch(): OverlayInternalDispatch {
+  const ctx = useContext(OverlayDispatchContext);
+  if (!ctx) throw new Error('useOverlayDispatch must be used inside OverlayProvider');
+  return ctx;
+}
+
 export function useDownloads(): DownloadsContextValue {
   const ctx = useContext(DownloadsContext);
   if (!ctx) throw new Error('useDownloads must be used inside BrowserProvider');
@@ -343,6 +494,60 @@ export function useTabsCore(): TabsCoreContextValue {
   const ctx = useContext(TabsCoreContext);
   if (!ctx) throw new Error('useTabsCore must be used inside BrowserProvider');
   return ctx;
+}
+
+export function useTabsActions(): TabsActionsContextValue {
+  const ctx = useContext(TabsActionsContext);
+  if (ctx) return ctx;
+  const core = useContext(TabsCoreContext);
+  if (core) {
+    return {
+      retryBootstrap: core.retryBootstrap ?? (() => {}),
+      dismissCrashBanner: core.dismissCrashBanner,
+      openInternalPage: core.openInternalPage,
+      toggleReaderMode: core.toggleReaderMode,
+      closeTabsToRight: core.closeTabsToRight,
+    };
+  }
+  throw new Error('useTabsActions must be used inside TabsProvider');
+}
+
+export function useActiveTab(): ActiveTabContextValue {
+  const ctx = useContext(ActiveTabContext);
+  if (ctx) return ctx;
+  const core = useContext(TabsCoreContext);
+  if (core) {
+    return { activeTabId: core.activeTabId, activeTab: core.activeTab };
+  }
+  throw new Error('useActiveTab must be used inside TabsProvider');
+}
+
+export function useTabsList(): TabsListContextValue {
+  const ctx = useContext(TabsListContext);
+  if (ctx) return ctx;
+  const core = useContext(TabsCoreContext);
+  if (core) {
+    return {
+      ready: core.ready,
+      tabs: core.tabs,
+      workspaceTabs: core.workspaceTabs,
+      visibleTabs: core.visibleTabs ?? core.workspaceTabs,
+      essentialsTabs: core.essentialsTabs ?? [],
+      workspacePinnedTabs: core.workspacePinnedTabs ?? [],
+      todayTabs: core.todayTabs ?? [],
+      tabFolders: core.tabFolders ?? [],
+      tabStripScope: core.tabStripScope ?? 'workspace',
+      lockedWorkspaceIds: core.lockedWorkspaceIds ?? [],
+      tabGroups: core.tabGroups,
+      workspaces: core.workspaces,
+      activeWorkspaceId: core.activeWorkspaceId,
+      activeWorkspace: core.activeWorkspace,
+      splitView: core.splitView,
+      uncleanShutdown: core.uncleanShutdown,
+      bootstrapError: core.bootstrapError ?? null,
+    };
+  }
+  throw new Error('useTabsList must be used inside TabsProvider');
 }
 
 export function useTabsRef(): React.RefObject<Tab[]> {

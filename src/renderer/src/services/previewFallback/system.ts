@@ -129,6 +129,7 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
             sidebar: { ...state.sidebarAppState },
             vaultStatus: state.getVaultStatusSnapshot(),
             installedPwas: [...state.installedPwas],
+            tabFolders: [...state.tabFolders],
           },
           tabFolders: [...state.tabFolders],
           glance: { ...state.glanceState },

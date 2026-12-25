@@ -1,6 +1,44 @@
 import type { Tab } from '@shared/types';
 import type { TabMetricsMap } from './contexts';
 
+// Compile-time completeness guard: fails `tsc` if a field is added to or removed from `Tab`.
+const TAB_SHALLOW_EQUAL_KEYS = [
+  'id',
+  'url',
+  'title',
+  'favicon',
+  'isLoading',
+  'canGoBack',
+  'canGoForward',
+  'isPinned',
+  'isMuted',
+  'isAudible',
+  'isHibernated',
+  'groupId',
+  'workspaceId',
+  'memoryKB',
+  'cpuPercent',
+  'lastActiveAt',
+  'isPrivate',
+  'zoomFactor',
+  'scrollY',
+  'blockedCount',
+  'parentTabId',
+  'islandId',
+  'isSuspended',
+  'mediaPaused',
+  'isPip',
+  'thumbnailUrl',
+  'pinTier',
+  'essentialContainerId',
+  'folderId',
+  'lastTouchedAt',
+] as const satisfies readonly (keyof Tab)[];
+
+type MissingTabShallowKey = Exclude<keyof Tab, (typeof TAB_SHALLOW_EQUAL_KEYS)[number]>;
+const assertAllTabKeysCovered: MissingTabShallowKey extends never ? true : never = true;
+void assertAllTabKeysCovered;
+
 /**
  * Shallow equality check across every `Tab` field so unchanged tabs retain
  * referential identity across `event:tabs-updated` payloads and `React.memo(TabItem)`

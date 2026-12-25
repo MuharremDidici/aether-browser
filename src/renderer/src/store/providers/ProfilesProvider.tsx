@@ -3,7 +3,7 @@ import type { AetherAPI } from '@shared/ipc';
 import type { BrowserProfile, ProfileSwitchResult, ProfilesManifest } from '@shared/types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
-import { useDeferredBootstrap } from './useDeferredBootstrap';
+import { useVersionedManifest } from './useVersionedManifest';
 import {
   DEFAULT_PROFILES_MANIFEST,
   ProfilesContext,
@@ -27,80 +27,40 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const [profilesManifest, setProfilesManifest] = useState<ProfilesManifest>(
     DEFAULT_PROFILES_MANIFEST
   );
-  const listSeqRef = useRef(0);
-  const mutSeqRef = useRef(0);
 
-  const mountedRef = useDeferredBootstrap({
+  const applyManifest = useCallback((manifest: ProfilesManifest) => {
+    if (manifest) {
+      setProfilesManifest(manifest);
+    }
+  }, []);
+
+  const fetchManifest = useCallback(() => api.profiles.list(), [api]);
+
+  const { runRefresh, beginMutation } = useVersionedManifest<ProfilesManifest>({
     api,
     hasExplicitApiProp: Boolean(apiProp),
-    subscribe: () =>
+    scope: 'ProfilesProvider',
+    subscribe: (applyPush) =>
       api.on.profilesUpdated((manifest) => {
-        if (!manifest) return;
-        mutSeqRef.current += 1;
-        listSeqRef.current += 1;
-        setProfilesManifest(manifest);
+        if (manifest) applyPush(manifest);
       }),
-    canHydrate: () => listSeqRef.current === 0 && mutSeqRef.current === 0,
-    hydrateFromSnapshot: (snapshot) => {
-      const bootProfiles = snapshot?.bootstrap?.profiles;
-      if (!bootProfiles) return false;
-      setProfilesManifest(bootProfiles);
-      return true;
-    },
-    loadFallback: () => {
-      const startListSeq = listSeqRef.current;
-      const startMutSeq = mutSeqRef.current;
-      api.profiles
-        .list()
-        .then((manifest) => {
-          if (
-            mountedRef.current &&
-            manifest &&
-            listSeqRef.current === startListSeq &&
-            mutSeqRef.current === startMutSeq
-          ) {
-            setProfilesManifest(manifest);
-          }
-        })
-        .catch(() => {});
-    },
+    extractFromSnapshot: (snapshot) => snapshot?.bootstrap?.profiles,
+    fetchManifest,
+    onApply: applyManifest,
   });
 
   const refreshProfiles = useCallback(async (): Promise<ProfilesManifest | null> => {
-    const reqListSeq = ++listSeqRef.current;
-    const startMutSeq = mutSeqRef.current;
-    try {
-      const manifest = await api.profiles.list();
-      if (
-        mountedRef.current &&
-        listSeqRef.current === reqListSeq &&
-        mutSeqRef.current === startMutSeq
-      ) {
-        setProfilesManifest(manifest);
-      }
-      return manifest;
-    } catch {
-      return null;
-    }
-  }, [api]);
+    return runRefresh();
+  }, [runRefresh]);
 
   const createProfile = useCallback(
     async (
       input: string | { name: string; avatarColor?: string; avatarEmoji?: string }
     ): Promise<BrowserProfile | null> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const created = await api.profiles.create(input);
-        const reqListSeq = ++listSeqRef.current;
-        const manifest = await api.profiles.list().catch(() => null);
-        if (
-          manifest &&
-          mountedRef.current &&
-          mutSeqRef.current === reqMutSeq &&
-          listSeqRef.current === reqListSeq
-        ) {
-          setProfilesManifest(manifest);
-        }
+        await mut.refetchAndCommit();
         return created;
       } catch (err) {
         const msg =
@@ -111,7 +71,7 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const updateProfile = useCallback(
@@ -122,18 +82,9 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
       avatarEmoji?: string;
     }): Promise<BrowserProfile | null> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const updated = await api.profiles.update(patch);
-        const reqListSeq = ++listSeqRef.current;
-        const manifest = await api.profiles.list().catch(() => null);
-        if (
-          manifest &&
-          mountedRef.current &&
-          mutSeqRef.current === reqMutSeq &&
-          listSeqRef.current === reqListSeq
-        ) {
-          setProfilesManifest(manifest);
-        }
+        await mut.refetchAndCommit();
         return updated;
       } catch (err) {
         const msg =
@@ -144,18 +95,15 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const deleteProfile = useCallback(
     async (id: string): Promise<boolean> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const manifest = await api.profiles.delete(id);
-        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setProfilesManifest(manifest);
-        }
+        mut.commit(manifest);
         return true;
       } catch (err) {
         const msg =
@@ -166,17 +114,16 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
         return false;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const switchProfile = useCallback(
     async (id: string): Promise<ProfileSwitchResult | null> => {
       try {
-        const reqMutSeq = ++mutSeqRef.current;
+        const mut = beginMutation();
         const res = await api.profiles.switch(id);
-        if (res?.manifest && mountedRef.current && mutSeqRef.current === reqMutSeq) {
-          listSeqRef.current += 1;
-          setProfilesManifest(res.manifest);
+        if (res?.manifest) {
+          mut.commit(res.manifest);
         }
         return res;
       } catch (err) {
@@ -188,7 +135,7 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, beginMutation, telemetryDispatch, langRef]
   );
 
   const profiles = profilesManifest.profiles;

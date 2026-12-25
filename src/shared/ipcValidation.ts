@@ -59,14 +59,6 @@ export function asOptionalNumber(value: unknown): number | undefined {
   return isFiniteNumber(value) ? value : undefined;
 }
 
-export function asArray(value: unknown): unknown[];
-export function asArray<T>(value: unknown, guard: (item: unknown) => item is T): T[];
-export function asArray<T>(value: unknown, guard?: (item: unknown) => item is T): T[] | unknown[] {
-  if (!Array.isArray(value)) return [];
-  if (!guard) return value;
-  return value.filter(guard);
-}
-
 export function asArrayOrEmpty<T>(value: T[] | null | undefined): T[] {
   return Array.isArray(value) ? value : [];
 }

@@ -493,8 +493,17 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         const found = state.vaultEntries.find((e) => e.id === id);
         if (!found?.totpSecret) return null;
         const period = 30;
-        const remainingSecs = period - (Math.floor(Date.now() / 1000) % period);
-        return { code: '000000', remainingSecs, period };
+        const nowSec = Math.floor(Date.now() / 1000);
+        const counter = Math.floor(nowSec / period);
+        const remainingSecs = period - (nowSec % period);
+        const seed = `${found.totpSecret.trim().toUpperCase()}:${counter}`;
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < seed.length; i += 1) {
+          hash ^= seed.charCodeAt(i);
+          hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        const numeric = (hash % 999_999) + 1;
+        return { code: numeric.toString().padStart(6, '0'), remainingSecs, period };
       },
       async commitPrompt(): Promise<VaultCommitPromptResult> {
         return { ok: true, action: 'saved' };
@@ -760,8 +769,13 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         }
         return { ok: true, kind: payload.kind };
       },
-      async passkeysList(_rpId?: string): Promise<VaultPasskeySummary[]> {
-        return [];
+      async passkeysList(rpId?: string): Promise<VaultPasskeySummary[]> {
+        if (!state.vaultUnlocked) return [];
+        const filter = rpId?.trim().toLowerCase() ?? '';
+        const list = Array.from(state.vaultPasskeys.values());
+        return filter
+          ? list.filter((p) => p.rpId.toLowerCase() === filter || p.rpId.toLowerCase().endsWith(`.${filter}`))
+          : list.map((p) => ({ ...p }));
       },
       async passkeysCreate(payload: {
         rpId: string;
@@ -769,24 +783,40 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         userHandle?: string;
         algorithm: PasskeyAlgorithm;
       }): Promise<VaultPasskeySummary> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
         const now = Date.now();
-        return {
-          id: state.nextId('pk'),
+        const id = state.nextId('pk');
+        const created: VaultPasskeySummary = {
+          id,
           credentialId: state.nextId('cred'),
-          rpId: payload.rpId,
-          userName: payload.userName,
-          userHandle: payload.userHandle ?? payload.userName,
+          rpId: payload.rpId.trim(),
+          userName: payload.userName.trim(),
+          userHandle: payload.userHandle?.trim() || payload.userName.trim(),
           algorithm: payload.algorithm,
           signCount: 0,
           createdAt: now,
-          publicKeyB64: '',
+          publicKeyB64: btoa(`preview-pk:${id}:${payload.algorithm}`),
         };
+        state.vaultPasskeys.set(id, created);
+        state.emitVaultStatus();
+        return { ...created };
       },
-      async passkeysDelete(_id: string): Promise<boolean> {
-        return false;
+      async passkeysDelete(id: string): Promise<boolean> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const deleted = state.vaultPasskeys.delete(id);
+        if (deleted) state.emitVaultStatus();
+        return deleted;
       },
-      async sshList(_workspaceId?: string): Promise<VaultSshKeySummary[]> {
-        return [];
+      async sshList(workspaceId?: string): Promise<VaultSshKeySummary[]> {
+        if (!state.vaultUnlocked) return [];
+        const filter = workspaceId?.trim() ?? '';
+        return Array.from(state.vaultSshKeys.values())
+          .filter((k) => !filter || !k.workspaceScope || k.workspaceScope === filter)
+          .map(({ privateKey: _priv, ...summary }) => ({ ...summary }));
       },
       async sshGenerate(payload: {
         label: string;
@@ -794,18 +824,28 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         comment?: string;
         workspaceScope?: string;
       }): Promise<VaultSshKeySummary> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
         const now = Date.now();
-        return {
-          id: state.nextId('ssh'),
-          label: payload.label,
+        const id = state.nextId('ssh');
+        const pubBody = btoa(`${payload.algorithm}:${id}:${payload.label}`).slice(0, 48);
+        const fingerprintSha256 = `SHA256:${btoa(`${id}:${now}`).replace(/=+$/, '').slice(0, 32)}`;
+        const stored = {
+          id,
+          label: payload.label.trim(),
           algorithm: payload.algorithm,
-          publicKeyOpenssh: '',
-          fingerprintSha256: '',
+          publicKeyOpenssh: `${payload.algorithm} ${pubBody} ${payload.comment ?? ''}`.trim(),
+          fingerprintSha256,
           comment: payload.comment ?? '',
           ...(payload.workspaceScope ? { workspaceScope: payload.workspaceScope } : {}),
           createdAt: now,
           updatedAt: now,
+          privateKey: `preview-private-${id}`,
         };
+        state.vaultSshKeys.set(id, stored);
+        const { privateKey: _priv, ...summary } = stored;
+        return { ...summary };
       },
       async sshImport(payload: {
         label: string;
@@ -814,32 +854,60 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         comment?: string;
         workspaceScope?: string;
       }): Promise<VaultSshKeySummary> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
         const now = Date.now();
-        return {
-          id: state.nextId('ssh'),
-          label: payload.label,
-          algorithm: payload.algorithm ?? 'ssh-ed25519',
-          publicKeyOpenssh: '',
-          fingerprintSha256: '',
+        const id = state.nextId('ssh');
+        const algorithm = payload.algorithm ?? 'ssh-ed25519';
+        const pubBody = btoa(`${algorithm}:imp:${id}:${payload.privateKey.length}`).slice(0, 48);
+        const fingerprintSha256 = `SHA256:${btoa(`imp:${id}:${payload.label}`).replace(/=+$/, '').slice(0, 32)}`;
+        const stored = {
+          id,
+          label: payload.label.trim(),
+          algorithm,
+          publicKeyOpenssh: `${algorithm} ${pubBody} ${payload.comment ?? ''}`.trim(),
+          fingerprintSha256,
           comment: payload.comment ?? '',
           ...(payload.workspaceScope ? { workspaceScope: payload.workspaceScope } : {}),
           createdAt: now,
           updatedAt: now,
+          privateKey: payload.privateKey,
         };
+        state.vaultSshKeys.set(id, stored);
+        const { privateKey: _priv, ...summary } = stored;
+        return { ...summary };
       },
-      async sshDelete(_id: string): Promise<boolean> {
-        return false;
+      async sshDelete(id: string): Promise<boolean> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        return state.vaultSshKeys.delete(id);
       },
       async sshSign(payload: { id: string; message?: string; dataB64?: string }) {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const found = state.vaultSshKeys.get(payload.id);
+        if (!found) {
+          throw new Error(`SSH key not found: ${payload.id}`);
+        }
+        const now = Date.now();
+        found.lastUsedAt = now;
+        const msg = payload.dataB64 ?? payload.message ?? '';
         return {
-          keyId: payload.id,
-          algorithm: 'ssh-ed25519' as SshKeyAlgorithm,
-          fingerprintSha256: '',
-          signatureB64: '',
+          keyId: found.id,
+          algorithm: found.algorithm,
+          fingerprintSha256: found.fingerprintSha256,
+          signatureB64: btoa(`sig:${found.id}:${msg.slice(0, 24)}`),
         };
       },
-      async apiSecretsList(_workspaceId?: string): Promise<VaultApiSecretSummary[]> {
-        return [];
+      async apiSecretsList(workspaceId?: string): Promise<VaultApiSecretSummary[]> {
+        if (!state.vaultUnlocked) return [];
+        const filter = workspaceId?.trim() ?? '';
+        return Array.from(state.vaultApiSecrets.values())
+          .filter((s) => !filter || s.workspaceId === filter)
+          .map(({ value: _v, notes: _n, ...summary }) => ({ ...summary }));
       },
       async apiSecretsSave(payload: {
         workspaceId: string;
@@ -849,25 +917,58 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         value: string;
         notes?: string;
       }): Promise<VaultApiSecretSummary> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
         const now = Date.now();
-        return {
-          id: state.nextId('sec'),
+        const existing = Array.from(state.vaultApiSecrets.values()).find(
+          (s) => s.workspaceId === payload.workspaceId && s.name === payload.name
+        );
+        const id = existing?.id ?? state.nextId('sec');
+        const stored = {
+          id,
           workspaceId: payload.workspaceId,
-          name: payload.name,
-          service: payload.service,
-          ...(payload.envVarName ? { envVarName: payload.envVarName } : {}),
-          createdAt: now,
+          name: payload.name.trim(),
+          service: payload.service.trim(),
+          ...(payload.envVarName ? { envVarName: payload.envVarName.trim() } : {}),
+          value: payload.value,
+          ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
+          createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         };
+        state.vaultApiSecrets.set(id, stored);
+        const { value: _v, notes: _n, ...summary } = stored;
+        return { ...summary };
       },
       async apiSecretsGet(payload: { id: string; workspaceId: string }) {
-        return { id: payload.id, workspaceId: payload.workspaceId, value: '' };
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const found = state.vaultApiSecrets.get(payload.id);
+        if (!found || found.workspaceId !== payload.workspaceId) {
+          throw new Error(`API secret not found: ${payload.id}`);
+        }
+        found.lastUsedAt = Date.now();
+        return { id: found.id, workspaceId: found.workspaceId, value: found.value };
       },
       async apiSecretsExportEnv(workspaceId: string) {
-        return { workspaceId, envText: '', count: 0 };
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const items = Array.from(state.vaultApiSecrets.values()).filter(
+          (s) => s.workspaceId === workspaceId
+        );
+        const lines = items.map((s) => {
+          const key = (s.envVarName || s.name).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+          return `${key}=${JSON.stringify(s.value)}`;
+        });
+        return { workspaceId, envText: lines.join('\n'), count: items.length };
       },
-      async apiSecretsDelete(_id: string): Promise<boolean> {
-        return false;
+      async apiSecretsDelete(id: string): Promise<boolean> {
+        if (!state.vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        return state.vaultApiSecrets.delete(id);
       },
     },
   };

@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   TunnelConfig,
@@ -7,6 +7,7 @@ import type {
   TunnelTestResult,
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import type { LanguageCode } from '../../i18n/types';
 import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
@@ -39,7 +40,9 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   const [lastTestResult, setLastTestResult] = useState<TunnelTestResult | null>(null);
   const lastNonOffModeRef = useRef<Exclude<TunnelMode, 'off'>>('fast-dpi');
   const tunnelModeRef = useRef<TunnelMode>(tunnelStatus.mode);
-  tunnelModeRef.current = tunnelStatus.mode;
+  useLayoutEffect(() => {
+    tunnelModeRef.current = tunnelStatus.mode;
+  }, [tunnelStatus.mode]);
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
 
@@ -140,7 +143,9 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
             applyStatus(status);
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          logIgnoredError('TunnelProvider.loadFallback', err);
+        });
     },
   });
 
@@ -206,7 +211,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
           );
         }
         return next;
-      } catch {
+      } catch (err) {
+        logIgnoredError('TunnelProvider.setModeOrConfig', err);
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'common.actionFailed'),
           'error'
@@ -295,7 +301,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
           'shield'
         );
         return next;
-      } catch {
+      } catch (err) {
+        logIgnoredError('TunnelProvider.setModeOrConfig', err);
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'common.actionFailed'),
           'error'
@@ -322,7 +329,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
         );
       }
       return ok;
-    } catch {
+    } catch (err) {
+      logIgnoredError('TunnelProvider.newTorCircuit', err);
       telemetryDispatch?.showToast(
         translateCached(langRef.current, 'common.actionFailed'),
         'error'
@@ -350,7 +358,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
         );
       }
       return res;
-    } catch {
+    } catch (err) {
+      logIgnoredError('TunnelProvider.testTunnelConnection', err);
       if (mountedRef.current) {
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'tunnel.toastTestFailed'),

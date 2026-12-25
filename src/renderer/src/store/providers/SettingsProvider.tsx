@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import {
   DEFAULT_SETTINGS,
@@ -27,6 +27,7 @@ import {
   shouldReduceMotionForEco,
 } from '../../utils/theme';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import type { LanguageCode } from '../../i18n/types';
 import {
   BoostsContext,
@@ -50,7 +51,8 @@ function getSavedGlobalTheme(): ThemeMode | null {
     if (typeof localStorage === 'undefined') return null;
     const stored = localStorage.getItem('aether.theme');
     return stored && VALID_THEMES.has(stored as ThemeMode) ? (stored as ThemeMode) : null;
-  } catch {
+  } catch (err) {
+    logIgnoredError('SettingsProvider.readSavedTheme', err);
     return null;
   }
 }
@@ -58,7 +60,8 @@ function getSavedGlobalTheme(): ThemeMode | null {
 function getSavedLangSafe(): string | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage.getItem('aether.language') : null;
-  } catch {
+  } catch (err) {
+    logIgnoredError('SettingsProvider.readSavedLang', err);
     return null;
   }
 }
@@ -87,16 +90,12 @@ export const SettingsProvider: React.FC<
     getSavedCustomAccentHex()
   );
   const settingsRef = useRef<BrowserSettings>(settings);
-  settingsRef.current = settings;
   const accentIdRef = useRef<string>(accentId);
-  accentIdRef.current = accentId;
   const customAccentHexRef = useRef<string>(customAccentHex);
-  customAccentHexRef.current = customAccentHex;
   const accentSeqRef = useRef(0);
   const customAccentSeqRef = useRef(0);
   const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
   const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
-  boostsRef.current = boosts;
   const boostsEpochRef = useRef(0);
   const MAX_BOOST_ORIGIN_SEQ_ENTRIES = 256;
   const boostOriginSeqRef = useRef<Map<string, number>>(new Map());
@@ -110,9 +109,17 @@ export const SettingsProvider: React.FC<
   }>({});
   const [privateModeOverride, setPrivateModeOverrideState] = useState(false);
   const [scheduleTick, setScheduleTick] = useState(0);
+  const [themeRefreshTick, setThemeRefreshTick] = useState(0);
   const langRef = useRef<LanguageCode>(normalizeLang(getSavedLangSafe() ?? settings.language));
   const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
+
+  useLayoutEffect(() => {
+    settingsRef.current = settings;
+    accentIdRef.current = accentId;
+    customAccentHexRef.current = customAccentHex;
+    boostsRef.current = boosts;
+    onErrorRef.current = onError;
+  }, [settings, accentId, customAccentHex, boosts, onError]);
 
   const markSettingsHydrated = useCallback(() => {
     setSettingsHydrated(true);
@@ -268,7 +275,8 @@ export const SettingsProvider: React.FC<
               ) {
                 setSettings(normalizeShellSettings(reverted));
               }
-            } catch {
+            } catch (rollbackErr) {
+              logIgnoredError('SettingsProvider.rollbackPersona', rollbackErr);
               if (
                 updatedSettings &&
                 settingsPushedSeqRef.current === postUpdateSeq &&
@@ -291,14 +299,25 @@ export const SettingsProvider: React.FC<
   );
 
   useEffect(() => {
-    return api.on.settingsUpdated((rawNext) => {
-      const next = normalizeShellSettings(rawNext);
-      settingsPushedSeqRef.current += 1;
-      langRef.current = normalizeLang(next.language);
-      setSettingsHydrated(true);
-      setSettings(next);
-      syncAccentFromSettings(next);
-    });
+    const unsubs = [
+      api.on.settingsUpdated((rawNext) => {
+        const next = normalizeShellSettings(rawNext);
+        settingsPushedSeqRef.current += 1;
+        langRef.current = normalizeLang(next.language);
+        setSettingsHydrated(true);
+        setSettings(next);
+        syncAccentFromSettings(next);
+      }),
+      ...(api.on.chromeThemeChanged
+        ? [
+            api.on.chromeThemeChanged(() => {
+              lastAppliedThemeSigRef.current = '';
+              setThemeRefreshTick((n) => n + 1);
+            }),
+          ]
+        : []),
+    ];
+    return () => unsubs.forEach((u) => u());
   }, [api, syncAccentFromSettings]);
 
   // Lightweight 60s schedule ticker ONLY when themeScheduleEnabled is true
@@ -329,6 +348,7 @@ export const SettingsProvider: React.FC<
   useEffect(() => {
     if (typeof document === 'undefined' || !settingsHydrated) return;
     void scheduleTick;
+    void themeRefreshTick;
     const ecoReduced = shouldReduceMotionForEco(settingEcoMode);
     const highContrast = Boolean(settingHighContrast);
     const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
@@ -393,8 +413,8 @@ export const SettingsProvider: React.FC<
             localStorage.removeItem('aether.studioPalette');
           }
         }
-      } catch {
-        // ignore storage errors
+      } catch (err) {
+        logIgnoredError('SettingsProvider.persistThemePrefs', err);
       }
     }
 
@@ -429,7 +449,10 @@ export const SettingsProvider: React.FC<
           applyThemeToDocument({
             theme: 'system',
             accentId: effectiveAccentId,
-            ecoReducedMotion: shouldReduceMotionForEco(settingEcoMode),
+            ecoReducedMotion: shouldReduceMotionForEco(
+              settingEcoMode,
+              Boolean(reducedMotionMql.matches)
+            ),
             customAccentHex: effectiveCustomHex,
             highContrast,
             workspaceTintHex,
@@ -467,6 +490,7 @@ export const SettingsProvider: React.FC<
     workspaceThemeOverride,
     privateModeOverride,
     scheduleTick,
+    themeRefreshTick,
     settingStudioPalette,
     settingAetherMods,
     settingSafeMode,

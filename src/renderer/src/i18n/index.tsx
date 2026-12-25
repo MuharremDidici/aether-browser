@@ -22,6 +22,7 @@ import {
   resetLocaleCache,
   translateCached,
 } from './localeCache';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import {
   SettingsContext,
   SettingsDispatchContext,
@@ -49,8 +50,8 @@ function getSavedLang(): LanguageCode {
   try {
     const stored = localStorage.getItem(LANG_STORAGE_KEY);
     if (stored) return normalizeLang(stored);
-  } catch {
-    // ignore
+  } catch (err) {
+    logIgnoredError('i18n.readSavedLang', err);
   }
   return detectBrowserLanguage();
 }
@@ -91,8 +92,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         localStorage.setItem(LANG_STORAGE_KEY, normalized);
-      } catch {
-        // ignore
+      } catch (err) {
+        logIgnoredError('i18n.persistSavedLang', err);
       }
       if (getCachedLocale(normalized)) {
         setLangState(normalized);
@@ -141,7 +142,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
             .then(() => {
               if (active) setLocaleRevision((v) => v + 1);
             })
-            .catch(() => {});
+            .catch((err) => {
+              logIgnoredError('i18n.fallbackLoadEn', err);
+            });
         }
       });
     return () => {
@@ -159,15 +162,17 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         localStorage.setItem(LANG_STORAGE_KEY, code);
-      } catch {
-        // ignore
+      } catch (err) {
+        logIgnoredError('i18n.persistSavedLang', err);
       }
       if (!getCachedLocale(code)) {
         try {
           await loadLocale(code);
         } catch {
           if (code !== 'en' && !getCachedLocale('en')) {
-            await loadLocale('en').catch(() => {});
+            await loadLocale('en').catch((err) => {
+              logIgnoredError('i18n.setLangFallbackEn', err);
+            });
           }
         }
       }
@@ -249,4 +254,8 @@ export function useI18n(): I18nContextValue {
   const ctx = useContext(I18nContext);
   if (!ctx) throw new Error('useI18n must be used inside I18nProvider');
   return ctx;
+}
+
+export function useOptionalI18n(): I18nContextValue | null {
+  return useContext(I18nContext);
 }

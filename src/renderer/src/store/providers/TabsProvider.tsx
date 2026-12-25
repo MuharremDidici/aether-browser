@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import { DEFAULT_WORKSPACES } from '@shared/constants';
 import type {
@@ -26,6 +26,7 @@ import {
   seedDownloadNotificationSets,
 } from '../../utils/downloads';
 import { isInternalUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import { reconcileTabsPreservingRefs } from '../tabSharing';
 import {
@@ -34,28 +35,34 @@ import {
 } from './tabsBootstrapHydration';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import {
+  ActiveTabContext,
   BookmarksActionsContext,
   BookmarksContext,
   DownloadsContext,
   FindResultContext,
-  OverlayDispatchContext,
   SettingsCoreContext,
-  SettingsDispatchContext,
   SiteSecurityContext,
+  TabsActionsContext,
   TabsCoreContext,
+  TabsListContext,
   TabsRefContext,
-  TelemetryDispatchContext,
   TranslateStatesContext,
   WindowStateContext,
   useApi,
+  useOverlayDispatch,
+  useSettingsDispatch,
+  useTelemetryDispatch,
 } from '../contexts';
 import type {
+  ActiveTabContextValue,
   BookmarksActionsContextValue,
   BookmarksContextValue,
   DownloadsContextValue,
   FindResultContextValue,
   SiteSecurityContextValue,
+  TabsActionsContextValue,
   TabsCoreContextValue,
+  TabsListContextValue,
   TranslateStatesContextValue,
   WindowStateContextValue,
 } from '../types';
@@ -78,9 +85,9 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const settingsDispatch = useContext(SettingsDispatchContext)!;
-  const telemetryDispatch = useContext(TelemetryDispatchContext)!;
-  const overlayDispatch = useContext(OverlayDispatchContext)!;
+  const settingsDispatch = useSettingsDispatch();
+  const telemetryDispatch = useTelemetryDispatch();
+  const overlayDispatch = useOverlayDispatch();
   const bootstrapCoordinator = useBootstrapCoordinator();
   const langRef = settingsDispatch.langRef;
 
@@ -120,13 +127,16 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
   const [uncleanShutdown, setUncleanShutdown] = useState(false);
 
   const tabsRef = useRef<Tab[]>(tabs);
-  tabsRef.current = tabs;
   const workspacesRef = useRef<Workspace[]>(workspaces);
-  workspacesRef.current = workspaces;
   const activeWorkspaceIdRef = useRef<string>(activeWorkspaceId);
-  activeWorkspaceIdRef.current = activeWorkspaceId;
   const activeTabIdRef = useRef<string | null>(activeTabId);
-  activeTabIdRef.current = activeTabId;
+
+  useLayoutEffect(() => {
+    tabsRef.current = tabs;
+    workspacesRef.current = workspaces;
+    activeWorkspaceIdRef.current = activeWorkspaceId;
+    activeTabIdRef.current = activeTabId;
+  }, [tabs, workspaces, activeWorkspaceId, activeTabId]);
 
   const syncWorkspaceAndPrivateTheme = useCallback(
     (
@@ -223,9 +233,12 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
   );
 
   const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
   const workspaceTabsRef = useRef(workspaceTabs);
-  workspaceTabsRef.current = workspaceTabs;
+
+  useLayoutEffect(() => {
+    activeTabRef.current = activeTab;
+    workspaceTabsRef.current = workspaceTabs;
+  }, [activeTab, workspaceTabs]);
 
   const activeTabIdForSec = activeTab?.id ?? null;
   const activeTabUrlForSec = activeTab?.url ?? null;
@@ -586,7 +599,9 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
           overlayDispatch.setAutofillState(st);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        logIgnoredError('TabsProvider.getAutofillState', err);
+      });
     return () => {
       active = false;
     };
@@ -632,7 +647,8 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       } else {
         telemetryDispatch.showToast(translateCached(langRef.current, 'reader.extractFailed'));
       }
-    } catch {
+    } catch (err) {
+      logIgnoredError('TabsProvider.toggleReaderMode', err);
       if (mountedRef.current && readerReqSeqRef.current === seq) {
         telemetryDispatch.showToast(translateCached(langRef.current, 'reader.unavailable'));
       }
@@ -715,7 +731,23 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     [translateStates]
   );
 
-  const coreValue = useMemo<TabsCoreContextValue>(
+  const tabsActionsValue = useMemo<TabsActionsContextValue>(
+    () => ({
+      retryBootstrap,
+      dismissCrashBanner,
+      openInternalPage,
+      toggleReaderMode,
+      closeTabsToRight,
+    }),
+    [retryBootstrap, dismissCrashBanner, openInternalPage, toggleReaderMode, closeTabsToRight]
+  );
+
+  const activeTabValue = useMemo<ActiveTabContextValue>(
+    () => ({ activeTabId, activeTab }),
+    [activeTabId, activeTab]
+  );
+
+  const tabsListValue = useMemo<TabsListContextValue>(
     () => ({
       ready,
       tabs,
@@ -727,8 +759,6 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       tabFolders,
       tabStripScope,
       lockedWorkspaceIds,
-      activeTabId,
-      activeTab,
       tabGroups,
       workspaces,
       activeWorkspaceId,
@@ -736,11 +766,6 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       splitView,
       uncleanShutdown,
       bootstrapError,
-      retryBootstrap,
-      dismissCrashBanner,
-      openInternalPage,
-      toggleReaderMode,
-      closeTabsToRight,
     }),
     [
       ready,
@@ -753,8 +778,6 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       tabFolders,
       tabStripScope,
       lockedWorkspaceIds,
-      activeTabId,
-      activeTab,
       tabGroups,
       workspaces,
       activeWorkspaceId,
@@ -762,12 +785,16 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       splitView,
       uncleanShutdown,
       bootstrapError,
-      retryBootstrap,
-      dismissCrashBanner,
-      openInternalPage,
-      toggleReaderMode,
-      closeTabsToRight,
     ]
+  );
+
+  const coreValue = useMemo<TabsCoreContextValue>(
+    () => ({
+      ...tabsListValue,
+      ...activeTabValue,
+      ...tabsActionsValue,
+    }),
+    [tabsListValue, activeTabValue, tabsActionsValue]
   );
 
   return (
@@ -779,7 +806,15 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
               <FindResultContext.Provider value={findResultValue}>
                 <TranslateStatesContext.Provider value={translateStatesValue}>
                   <TabsRefContext.Provider value={tabsRef}>
-                    <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
+                    <TabsActionsContext.Provider value={tabsActionsValue}>
+                      <TabsListContext.Provider value={tabsListValue}>
+                        <ActiveTabContext.Provider value={activeTabValue}>
+                          <TabsCoreContext.Provider value={coreValue}>
+                            {children}
+                          </TabsCoreContext.Provider>
+                        </ActiveTabContext.Provider>
+                      </TabsListContext.Provider>
+                    </TabsActionsContext.Provider>
                   </TabsRefContext.Provider>
                 </TranslateStatesContext.Provider>
               </FindResultContext.Provider>

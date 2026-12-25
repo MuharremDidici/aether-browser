@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { SiteSecurityInfo } from '@shared/security-types';
 import type { Tab, TranslateStatePayload } from '@shared/types';
 import { normalizeTranslateUrlForMatch } from '../../utils/translate';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 
 /**
  * Refreshes `SiteSecurityInfo` for the active tab/URL, clearing stale security state
@@ -44,7 +45,8 @@ export async function executeSiteSecurityRefresh(params: {
     if (isMounted() && getCurrentSeq() === seq) {
       setSiteSecurity(info);
     }
-  } catch {
+  } catch (err) {
+    logIgnoredError('TabsProvider.refreshSiteSecurity', err);
     if (isMounted() && getCurrentSeq() === seq) {
       if (targetChanged) {
         setSiteSecurity(null);

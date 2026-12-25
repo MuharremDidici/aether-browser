@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   InlineAutofillKind,
@@ -13,6 +13,7 @@ import type {
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
 import { getOriginFromUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { useDeferredBootstrap } from './useDeferredBootstrap';
 import {
   SettingsDispatchContext,
@@ -38,25 +39,13 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
   const [inlineAutofillPrompt, setInlineAutofillPrompt] = useState<InlineAutofillRequest | null>(
     null
   );
-  const inlinePromptRef = useRef<InlineAutofillRequest | null>(null);
-  inlinePromptRef.current = inlineAutofillPrompt;
+  const inlinePromptRef = useRef<InlineAutofillRequest | null>(inlineAutofillPrompt);
+  useLayoutEffect(() => {
+    inlinePromptRef.current = inlineAutofillPrompt;
+  }, [inlineAutofillPrompt]);
+
   const epochRef = useRef(0);
-  const mountedRef = useRef(true);
-  const refreshVaultCardsAndAddresses = useCallback(async () => {
-    const reqEpoch = ++epochRef.current;
-    try {
-      const [cards, addresses] = await Promise.all([
-        api.vault.getCards().catch(() => [] as VaultCardSummary[]),
-        api.vault.getAddresses().catch(() => [] as VaultAddress[]),
-      ]);
-      if (mountedRef.current && epochRef.current === reqEpoch) {
-        setVaultCards(Array.isArray(cards) ? cards : []);
-        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
-      }
-    } catch {
-      // ignore
-    }
-  }, [api]);
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
 
   const bootMountedRef = useDeferredBootstrap({
     api,
@@ -112,7 +101,7 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
             setVaultAddresses([]);
             setInlineAutofillPrompt(null);
           } else {
-            void refreshVaultCardsAndAddresses();
+            void refreshRef.current();
           }
         }),
       ];
@@ -123,7 +112,7 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       const bootVaultStatus = snapshot?.bootstrap?.vaultStatus;
       if (bootVaultStatus === undefined) return false;
       if (bootVaultStatus.unlocked) {
-        void refreshVaultCardsAndAddresses();
+        void refreshRef.current();
       }
       return true;
     },
@@ -132,20 +121,48 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       api.vault
         .getStatus()
         .then((status) => {
-          if (mountedRef.current && status?.unlocked && epochRef.current === startEpoch) {
-            void refreshVaultCardsAndAddresses();
+          if (bootMountedRef.current && status?.unlocked && epochRef.current === startEpoch) {
+            void refreshRef.current();
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          logIgnoredError('VaultAutofillProvider.loadFallback', err);
+        });
     },
   });
-  mountedRef.current = bootMountedRef.current;
+
+  const refreshVaultCardsAndAddresses = useCallback(async () => {
+    const reqEpoch = ++epochRef.current;
+    try {
+      const [cards, addresses] = await Promise.all([
+        api.vault.getCards().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.getCards', err);
+          return [] as VaultCardSummary[];
+        }),
+        api.vault.getAddresses().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.getAddresses', err);
+          return [] as VaultAddress[];
+        }),
+      ]);
+      if (bootMountedRef.current && epochRef.current === reqEpoch) {
+        setVaultCards(Array.isArray(cards) ? cards : []);
+        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
+      }
+    } catch (err) {
+      logIgnoredError('VaultAutofillProvider.refreshAll', err);
+    }
+  }, [api, bootMountedRef]);
+
+  useLayoutEffect(() => {
+    refreshRef.current = refreshVaultCardsAndAddresses;
+  }, [refreshVaultCardsAndAddresses]);
 
   const getVaultCard = useCallback(
     async (id: string): Promise<VaultCard | null> => {
       try {
         return await api.vault.getCard(id);
-      } catch {
+      } catch (err) {
+        logIgnoredError('VaultAutofillProvider.getCard', err);
         return null;
       }
     },
@@ -157,8 +174,11 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       try {
         const saved = await api.vault.saveCard(card);
         const reqEpoch = ++epochRef.current;
-        const list = await api.vault.getCards().catch(() => null);
-        if (list && mountedRef.current && epochRef.current === reqEpoch) {
+        const list = await api.vault.getCards().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.saveCard.refresh', err);
+          return null;
+        });
+        if (list && bootMountedRef.current && epochRef.current === reqEpoch) {
           setVaultCards(list);
         }
         return saved;
@@ -171,7 +191,7 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, bootMountedRef, telemetryDispatch, langRef]
   );
 
   const deleteVaultCard = useCallback(
@@ -179,17 +199,21 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       try {
         const ok = await api.vault.deleteCard(id);
         const reqEpoch = ++epochRef.current;
-        const list = await api.vault.getCards().catch(() => null);
-        if (list && mountedRef.current && epochRef.current === reqEpoch) {
+        const list = await api.vault.getCards().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.deleteCard.refresh', err);
+          return null;
+        });
+        if (list && bootMountedRef.current && epochRef.current === reqEpoch) {
           setVaultCards(list);
         }
         return ok;
-      } catch {
+      } catch (err) {
+        logIgnoredError('VaultAutofillProvider.deleteCard', err);
         telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
         return false;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, bootMountedRef, telemetryDispatch, langRef]
   );
 
   const saveVaultAddress = useCallback(
@@ -197,8 +221,11 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       try {
         const saved = await api.vault.saveAddress(address);
         const reqEpoch = ++epochRef.current;
-        const list = await api.vault.getAddresses().catch(() => null);
-        if (list && mountedRef.current && epochRef.current === reqEpoch) {
+        const list = await api.vault.getAddresses().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.saveAddress.refresh', err);
+          return null;
+        });
+        if (list && bootMountedRef.current && epochRef.current === reqEpoch) {
           setVaultAddresses(list);
         }
         return saved;
@@ -211,7 +238,7 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
         return null;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, bootMountedRef, telemetryDispatch, langRef]
   );
 
   const deleteVaultAddress = useCallback(
@@ -219,17 +246,21 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       try {
         const ok = await api.vault.deleteAddress(id);
         const reqEpoch = ++epochRef.current;
-        const list = await api.vault.getAddresses().catch(() => null);
-        if (list && mountedRef.current && epochRef.current === reqEpoch) {
+        const list = await api.vault.getAddresses().catch((err) => {
+          logIgnoredError('VaultAutofillProvider.deleteAddress.refresh', err);
+          return null;
+        });
+        if (list && bootMountedRef.current && epochRef.current === reqEpoch) {
           setVaultAddresses(list);
         }
         return ok;
-      } catch {
+      } catch (err) {
+        logIgnoredError('VaultAutofillProvider.deleteAddress', err);
         telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
         return false;
       }
     },
-    [api, telemetryDispatch, langRef]
+    [api, bootMountedRef, telemetryDispatch, langRef]
   );
 
   const triggerInlineAutofill = useCallback(
@@ -244,7 +275,8 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
           setInlineAutofillPrompt(null);
         }
         return res;
-      } catch {
+      } catch (err) {
+        logIgnoredError('VaultAutofillProvider.triggerInlineAutofill', err);
         return { ok: false, reason: 'ipc-error' };
       }
     },
