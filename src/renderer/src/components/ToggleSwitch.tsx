@@ -1,6 +1,6 @@
 import React from 'react';
 
-export interface ToggleSwitchProps {
+interface ToggleSwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
@@ -24,19 +24,19 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex items-center rounded-full border transition-[background-color,border-color,transform] duration-150 shrink-0 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] disabled:opacity-40 disabled:cursor-not-allowed ${
+      className={`relative inline-flex items-center rounded-full border transition-[background-color,border-color,transform] duration-ae-micro ease-ae-out shrink-0 active:scale-95 focus-visible:outline-none focus-visible:shadow-ae-focus disabled:opacity-40 disabled:cursor-not-allowed ${
         isSm ? 'w-8 h-[18px]' : 'w-10 h-[22px]'
       } ${
         checked
           ? 'bg-[var(--aether-tonal-indigo)] border-transparent [.high-contrast_&]:border-[var(--aether-border-strong)] shadow-ae-rest'
-          : 'bg-[var(--aether-switch-track-off,var(--aether-tonal-surface-highest))] border-[var(--aether-border-strong)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]'
+          : 'bg-[var(--aether-switch-track-off,var(--aether-tonal-surface-highest))] border-[var(--aether-border-strong)] shadow-inner'
       }`}
     >
       <span
-        className={`block rounded-full transition-transform duration-150 ${
+        className={`block rounded-full transition-transform duration-ae-micro ease-ae-out ${
           checked
-            ? 'bg-[var(--aether-tonal-on-indigo)] shadow-[0_1px_3px_rgba(0,0,0,0.28)]'
-            : 'bg-[var(--aether-switch-thumb-off,var(--aether-tonal-surface-lowest))] shadow-[0_1px_3px_rgba(0,0,0,0.24)]'
+            ? 'bg-[var(--aether-tonal-on-indigo)] shadow-ae-raised'
+            : 'bg-[var(--aether-switch-thumb-off,var(--aether-tonal-surface-lowest))] shadow-ae-rest'
         } ${
           isSm
             ? `w-3 h-3 ${

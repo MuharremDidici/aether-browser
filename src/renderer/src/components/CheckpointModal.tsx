@@ -4,6 +4,7 @@ import type { CheckpointChallenge } from '@shared/types';
 import { useApi, useCapabilities, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { ModalShell } from './ModalShell';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 export interface CheckpointModalProps {
   challenge?: CheckpointChallenge | null;
@@ -38,7 +39,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
           setIpcChallenge(status?.pendingCheckpoint ?? null);
         }
       })
-      .catch(() => {});
+      .catch((err) => logIgnoredError('CheckpointModal.getStatus', err));
     return () => {
       active = false;
       unsubCheckpoint?.();
@@ -86,6 +87,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
     <ModalShell
       isOpen={true}
       onClose={() => void handleReject()}
+      role="alertdialog"
       ariaLabel={t('pilot.checkpointTitle')}
       title={t('pilot.checkpointTitle')}
       subtitle={t('pilot.checkpointDesc')}

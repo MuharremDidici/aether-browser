@@ -41,7 +41,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
     <div
       className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
         active
-          ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
+          ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]'
           : 'hover:bg-[var(--aether-tonal-surface)]'
       }`}
     >

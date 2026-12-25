@@ -1,15 +1,446 @@
-import React from 'react';
-import { AlertCircle, ArrowLeftRight, Check, Copy, Loader2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeftRight,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  EyeOff,
+  Info,
+  Loader2,
+  RotateCcw,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import type { AetherAPI } from '@shared/ipc';
 import type { TranslateErrorCode } from '@shared/types';
 import {
   MAX_QUICK_TRANSLATE_CHARS,
+  clearQuickTranslateDraft,
+  createTranslateRequestId,
   formatTranslateError,
+  getQuickTranslateDraft,
   getTranslateLanguageDisplayName,
   isRtlTranslateLanguage,
+  setQuickTranslateDraft,
 } from '../utils/translate';
 import { TranslateLanguagePicker } from './TranslateLanguagePicker';
 
-export interface QuickTranslateBoxProps {
+interface UseQuickTranslateOptions {
+  api: AetherAPI;
+  activeTabId: string | null;
+  isOpen: boolean;
+  isBlockedByPolicy: boolean;
+  defaultTargetLang: string;
+  rememberTargetLang: (code: string) => void;
+  showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export function useQuickTranslate({
+  api,
+  activeTabId,
+  isOpen,
+  isBlockedByPolicy,
+  defaultTargetLang,
+  rememberTargetLang,
+  showToast,
+  t,
+}: UseQuickTranslateOptions) {
+  const initialDraft = isBlockedByPolicy ? null : getQuickTranslateDraft();
+  const [quickSourceLang, setQuickSourceLang] = useState<string>(
+    () => initialDraft?.sourceLang || 'auto'
+  );
+  const [quickTargetLang, setQuickTargetLang] = useState<string>(
+    () => initialDraft?.targetLang || defaultTargetLang
+  );
+  const [quickInput, setQuickInput] = useState(() => initialDraft?.input || '');
+  const [quickResult, setQuickResult] = useState(() => initialDraft?.result || '');
+  const [quickDetectedLang, setQuickDetectedLang] = useState(
+    () => initialDraft?.detectedSourceLang || ''
+  );
+  const [quickProvider, setQuickProvider] = useState(() => initialDraft?.provider || '');
+  const [quickCached, setQuickCached] = useState(false);
+  const [quickTruncated, setQuickTruncated] = useState(false);
+  const [quickError, setQuickError] = useState<{
+    errorCode?: TranslateErrorCode;
+    error?: string;
+  } | null>(() =>
+    initialDraft?.error || initialDraft?.errorCode
+      ? { errorCode: initialDraft.errorCode, error: initialDraft.error }
+      : null
+  );
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [copiedQuick, setCopiedQuick] = useState(false);
+
+  const copyTimerRef = useRef<number | null>(null);
+  const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const quickReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (isBlockedByPolicy) {
+      clearQuickTranslateDraft();
+    } else {
+      setQuickTranslateDraft({
+        input: quickInput,
+        sourceLang: quickSourceLang,
+        targetLang: quickTargetLang,
+        result: quickResult,
+        detectedSourceLang: quickDetectedLang,
+        provider: quickProvider,
+        error: quickError?.error ?? '',
+        errorCode: quickError?.errorCode,
+      });
+    }
+  }, [
+    isBlockedByPolicy,
+    quickInput,
+    quickSourceLang,
+    quickTargetLang,
+    quickResult,
+    quickDetectedLang,
+    quickProvider,
+    quickError,
+  ]);
+
+  useEffect(() => {
+    const el = quickTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [quickInput, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      quickReqSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runQuickTranslate = async () => {
+    const text = quickInput.trim();
+    if (!text || quickBusy || isBlockedByPolicy) return;
+    const seq = ++quickReqSeqRef.current;
+    const reqTarget = quickTargetLang;
+    const reqSource = quickSourceLang;
+    setQuickBusy(true);
+    setQuickError(null);
+    setCopiedQuick(false);
+    setQuickTruncated(false);
+    setQuickCached(false);
+    rememberTargetLang(reqTarget);
+
+    try {
+      const res = await api.tabs.translateText(text, reqTarget, {
+        sourceLang: reqSource,
+        tabId: activeTabId ?? undefined,
+        requestId: createTranslateRequestId('txt'),
+      });
+      if (quickReqSeqRef.current !== seq) return;
+      if (!res || res.ok === false || res.errorCode || (res.error && !res.translatedText)) {
+        const errCode = res?.errorCode ?? 'unknown';
+        setQuickError({ errorCode: errCode, error: res?.error });
+        setQuickResult('');
+        return;
+      }
+      setQuickResult(res.translatedText ?? '');
+      setQuickDetectedLang(res.detectedSourceLang ?? '');
+      setQuickProvider(res.provider ?? '');
+      setQuickCached(Boolean(res.cached));
+      setQuickTruncated(Boolean(res.truncated));
+    } catch (err) {
+      if (quickReqSeqRef.current !== seq) return;
+      const fallback = err instanceof Error ? err.message : undefined;
+      setQuickError({ errorCode: 'unknown', error: fallback });
+      setQuickResult('');
+    } finally {
+      if (quickReqSeqRef.current === seq) {
+        setQuickBusy(false);
+      }
+    }
+  };
+
+  const handleQuickSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runQuickTranslate();
+  };
+
+  const handleSwapQuickLanguages = () => {
+    const candidateSource =
+      quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang;
+    if (!candidateSource || candidateSource.toLowerCase() === quickTargetLang.toLowerCase()) {
+      return;
+    }
+    const prevTarget = quickTargetLang;
+    setQuickSourceLang(prevTarget);
+    setQuickTargetLang(candidateSource);
+    rememberTargetLang(candidateSource);
+    if (quickResult.trim()) {
+      setQuickInput(quickResult.slice(0, MAX_QUICK_TRANSLATE_CHARS));
+      setQuickResult('');
+      setQuickDetectedLang('');
+      setQuickError(null);
+      setQuickTruncated(false);
+      setQuickCached(false);
+    }
+  };
+
+  const handleCopyQuickResult = async () => {
+    if (!quickResult) return;
+    try {
+      await navigator.clipboard.writeText(quickResult);
+      setCopiedQuick(true);
+      showToast(t('common.copied'), 'success');
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedQuick(false);
+      }, 1500);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleClearQuick = () => {
+    quickReqSeqRef.current += 1;
+    setQuickBusy(false);
+    setQuickInput('');
+    setQuickResult('');
+    setQuickDetectedLang('');
+    setQuickProvider('');
+    setQuickCached(false);
+    setQuickTruncated(false);
+    setQuickError(null);
+    setCopiedQuick(false);
+    clearQuickTranslateDraft();
+  };
+
+  const canSwapQuick =
+    Boolean(quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang) &&
+    (quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang).toLowerCase() !==
+      quickTargetLang.toLowerCase();
+
+  return {
+    quickTextareaRef,
+    quickSourceLang,
+    setQuickSourceLang,
+    quickTargetLang,
+    setQuickTargetLang,
+    quickDetectedLang,
+    quickInput,
+    setQuickInput,
+    quickResult,
+    quickCached,
+    quickProvider,
+    quickTruncated,
+    quickBusy,
+    quickError,
+    copiedQuick,
+    canSwapQuick,
+    runQuickTranslate,
+    handleQuickSubmit,
+    handleSwapQuickLanguages,
+    handleCopyQuickResult,
+    handleClearQuick,
+  };
+}
+
+export const TranslateStatusBanners: React.FC<{
+  isPrivateMode: boolean;
+  matchedForgetfulDomain: string | null;
+  isBlockedByPolicy: boolean;
+  isWebPage: boolean;
+  isRemoteTranslating: boolean;
+  pageStatus: string;
+  progressCount: number;
+  progressTotal: number;
+  progressRatio: number;
+  detectedLangName: string;
+  activeTranslatedLangName: string;
+  provider?: string;
+  skippedCount?: number;
+  displayedError: { errorCode?: TranslateErrorCode; error?: string } | null;
+  canTranslatePage: boolean;
+  onRetry: () => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}> = ({
+  isPrivateMode,
+  matchedForgetfulDomain,
+  isBlockedByPolicy,
+  isWebPage,
+  isRemoteTranslating,
+  pageStatus,
+  progressCount,
+  progressTotal,
+  progressRatio,
+  detectedLangName,
+  activeTranslatedLangName,
+  provider,
+  skippedCount = 0,
+  displayedError,
+  canTranslatePage,
+  onRetry,
+  t,
+}) => (
+  <>
+    {isPrivateMode && (
+      <div
+        role="status"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-micro leading-snug"
+      >
+        <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>{t('translate.blockedPrivate')}</span>
+      </div>
+    )}
+
+    {!isPrivateMode && matchedForgetfulDomain && (
+      <div
+        role="status"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro leading-snug"
+      >
+        <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>
+          {t('translate.blockedForgetfulDomain', { domain: matchedForgetfulDomain })}
+        </span>
+      </div>
+    )}
+
+    {!isBlockedByPolicy && !isWebPage && (
+      <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+        <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0 mt-0.5" />
+        <span>{t('translate.unsupportedPage')}</span>
+      </div>
+    )}
+
+    {isRemoteTranslating && (
+      <div
+        role="status"
+        aria-live="polite"
+        className="p-3 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest space-y-2"
+      >
+        <div className="flex items-center justify-between gap-2 text-micro font-semibold">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span className="truncate tabular-nums">
+              {progressTotal > 0
+                ? t('translate.progress', { count: progressCount, total: progressTotal })
+                : t('translate.progressNoTotal', { count: progressCount })}
+            </span>
+          </span>
+          {detectedLangName && (
+            <span className="text-micro font-medium opacity-85 shrink-0">
+              {detectedLangName} → {activeTranslatedLangName}
+            </span>
+          )}
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-[color-mix(in_srgb,var(--aether-tonal-surface-high)_60%,transparent)] overflow-hidden">
+          <div
+            style={{
+              transform: `scaleX(${progressTotal > 0 ? progressRatio : 0.35})`,
+            }}
+            className={`h-full w-full origin-left rtl:origin-right rounded-full bg-[var(--aether-tonal-teal)] transition-transform duration-ae-micro ease-ae-out ${
+              progressTotal === 0 ? 'animate-pulse motion-reduce:animate-none' : ''
+            }`}
+          />
+        </div>
+      </div>
+    )}
+
+    {!isRemoteTranslating && (pageStatus === 'translated' || pageStatus === 'partial') && (
+      <div
+        role="status"
+        className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-micro space-y-1 ${
+          pageStatus === 'partial'
+            ? 'bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+            : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+        }`}
+      >
+        <div className="flex items-center gap-2 font-semibold">
+          {pageStatus === 'partial' ? (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="tabular-nums">
+            {pageStatus === 'partial'
+              ? t('translate.partialStatus', {
+                  count: progressCount,
+                  total: progressTotal || progressCount,
+                })
+              : t('translate.translatedStatus', {
+                  lang: activeTranslatedLangName,
+                  count: progressCount,
+                })}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-micro opacity-90">
+          {detectedLangName && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_55%,transparent)]">
+              <span>{detectedLangName}</span>
+              <ArrowRight className="w-2.5 h-2.5 rtl:rotate-180" />
+              <span>{activeTranslatedLangName}</span>
+            </span>
+          )}
+          {provider && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_55%,transparent)]">
+              {t('translate.providerLabel', { provider })}
+            </span>
+          )}
+          {skippedCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_55%,transparent)] tabular-nums">
+              {t('translate.skippedNote', { count: skippedCount })}
+            </span>
+          )}
+        </div>
+      </div>
+    )}
+
+    {!isRemoteTranslating && pageStatus === 'cancelled' && !displayedError && (
+      <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+        <Info className="w-3.5 h-3.5 shrink-0" />
+        <span>{t('translate.errCancelled')}</span>
+      </div>
+    )}
+
+    {!isRemoteTranslating && displayedError && (
+      <div
+        role="alert"
+        className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
+      >
+        <div className="flex items-start gap-2 text-micro leading-snug">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="font-semibold">{t('translate.errorTitle')}</div>
+            <div>
+              {formatTranslateError(displayedError.errorCode, displayedError.error, t)}
+            </div>
+          </div>
+        </div>
+        {canTranslatePage &&
+          displayedError.errorCode !== 'blocked-private' &&
+          displayedError.errorCode !== 'blocked-forgetful' &&
+          displayedError.errorCode !== 'unsupported-url' && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-micro font-semibold hover:opacity-90 transition-opacity"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{t('translate.retry')}</span>
+              </button>
+            </div>
+          )}
+      </div>
+    )}
+  </>
+);
+
+interface QuickTranslateBoxProps {
   quickTextareaRef: React.RefObject<HTMLTextAreaElement | null>;
   quickSourceLang: string;
   quickTargetLang: string;
@@ -125,7 +556,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
           aria-label={t('common.clear')}
           title={t('common.clear')}
           onClick={onClearQuick}
-          className="absolute top-1.5 end-1.5 p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+          className="absolute top-1 end-1 min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
         >
           <X className="w-3 h-3" />
         </button>
@@ -179,8 +610,8 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
     )}
 
     {quickResult && (
-      <div className="rounded-ae-md bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
-        <div className="flex items-center justify-between gap-1 px-2 py-1 border-b border-[var(--aether-border)]/60">
+      <div className="rounded-ae-md bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] overflow-hidden">
+        <div className="flex items-center justify-between gap-1 px-2 py-1 border-b border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
           <div className="flex items-center gap-1.5 min-w-0 text-micro text-chrome-muted">
             {quickDetectedLang && (
               <span className="truncate">
@@ -204,7 +635,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
               aria-label={t('common.copy')}
               title={t('common.copy')}
               onClick={onCopyQuickResult}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
+              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
             >
               {copiedQuick ? (
                 <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
@@ -218,7 +649,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onClick={onClearQuick}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
+              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
             >
               <X className="w-3 h-3" />
               <span>{t('common.clear')}</span>

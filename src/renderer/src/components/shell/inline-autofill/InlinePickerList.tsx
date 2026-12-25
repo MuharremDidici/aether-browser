@@ -14,7 +14,7 @@ import type {
   VaultEntrySummary,
 } from '@shared/security-types';
 
-export interface InlinePickerItem {
+interface InlinePickerItem {
   id: string;
   title: string;
   subtitle?: string;
@@ -137,7 +137,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
               onMouseEnter={() => onHoverIndex(idx)}
               className={`flex items-center gap-1.5 rounded-ae-lg px-2 py-1.5 transition-colors ${
                 isActive
-                  ? 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/45 shadow-ae-rest'
+                  ? 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_45%,transparent)] shadow-ae-rest'
                   : 'hover:bg-tonal-tile/80'
               }`}
             >
@@ -193,7 +193,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
           <button
             type="button"
             onClick={onGeneratePassword}
-            className="inline-flex items-center gap-1.5 text-micro font-medium text-accent hover:underline rounded-ae-sm px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="inline-flex items-center gap-1.5 min-w-6 min-h-6 text-micro font-medium text-accent hover:underline rounded-ae-sm px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <Wand2 className="w-3 h-3" aria-hidden="true" />
             <span>{t('vault.inlineGenerateAndFill')}</span>

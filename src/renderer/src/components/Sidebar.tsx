@@ -1,22 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BookMarked,
-  Bot,
-  ChevronRight,
-  ExternalLink,
-  Gamepad2,
-  Globe,
-  Headphones,
-  MessageCircle,
-  Pin,
-  PinOff,
-  RotateCw,
-  Send,
-  StickyNote,
-  Wand2,
-  X,
-} from 'lucide-react';
-import { PureAiDormantState, SidebarRailButton } from './SidebarUtilityParts';
+import { BookMarked, Bot, ChevronRight, StickyNote } from 'lucide-react';
 import type { AiPosture, SidebarApp } from '@shared/types';
 import {
   useApi,
@@ -29,6 +12,18 @@ import {
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
 import { createTl, useI18n } from '../i18n';
+import { logIgnoredError } from '../utils/logIgnoredError';
+import { ErrorBoundary } from './ErrorBoundary';
+import {
+  DockedSidebarAppPanel,
+  PureAiDormantState,
+  SidebarFallback,
+  SidebarPanelHeader,
+  SidebarRailButton,
+  renderSidebarAppIcon,
+  useCoalescedResizeIpc,
+  usePointerResize,
+} from './SidebarUtilityParts';
 
 const BookmarksPage = lazy(() =>
   import('./pages/BookmarksPage').then((m) => ({ default: m.BookmarksPage }))
@@ -65,6 +60,10 @@ const MAX_SIDEBAR_WIDTH = 560;
 const MIN_DOCKED_APP_WIDTH = 260;
 const MAX_DOCKED_APP_WIDTH = 640;
 
+function clampPanelWidth(width: number): number {
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+}
+
 function clampDockedAppWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
   return Math.max(MIN_DOCKED_APP_WIDTH, Math.min(MAX_DOCKED_APP_WIDTH, Math.round(width)));
@@ -75,13 +74,19 @@ function loadSidebarWidth(): number {
     const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
     if (!raw) return DEFAULT_SIDEBAR_WIDTH;
     const n = Number(raw);
-    if (Number.isFinite(n)) {
-      return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(n)));
-    }
-  } catch {
-    // ignore storage errors
+    if (Number.isFinite(n)) return clampPanelWidth(n);
+  } catch (err) {
+    logIgnoredError('Sidebar.loadSidebarWidth', err);
   }
   return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function saveSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+  } catch (err) {
+    logIgnoredError('Sidebar.saveSidebarWidth', err);
+  }
 }
 
 function loadBoolPref(key: string, fallback: boolean): boolean {
@@ -89,8 +94,8 @@ function loadBoolPref(key: string, fallback: boolean): boolean {
     const raw = localStorage.getItem(key);
     if (raw === 'true') return true;
     if (raw === 'false') return false;
-  } catch {
-    // ignore
+  } catch (err) {
+    logIgnoredError('Sidebar.loadBoolPref', err);
   }
   return fallback;
 }
@@ -98,42 +103,8 @@ function loadBoolPref(key: string, fallback: boolean): boolean {
 function saveBoolPref(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? 'true' : 'false');
-  } catch {
-    // ignore
-  }
-}
-
-const SidebarFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
-  <div
-    role="status"
-    aria-live="polite"
-    className="flex items-center justify-center w-full h-full"
-  >
-    <div
-      aria-hidden="true"
-      className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
-    />
-    <span className="sr-only">{label}</span>
-  </div>
-);
-
-function renderAppIcon(icon: string): React.ReactNode {
-  switch (icon) {
-    case 'message-circle':
-      return <MessageCircle className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
-    case 'send':
-      return <Send className="w-4 h-4 text-[var(--aether-info-fg)]" />;
-    case 'headphones':
-      return <Headphones className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
-    case 'gamepad':
-    case 'gamepad-2':
-      return <Gamepad2 className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
-    case 'sparkles':
-      return <Wand2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
-    case 'bot':
-      return <Bot className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
-    default:
-      return <Globe className="w-4 h-4 text-chrome-muted" />;
+  } catch (err) {
+    logIgnoredError('Sidebar.saveBoolPref', err);
   }
 }
 
@@ -162,13 +133,17 @@ export const Sidebar: React.FC = React.memo(() => {
   );
   const [panelWidth, setPanelWidth] = useState<number>(() => loadSidebarWidth());
   const [dockedDragWidth, setDockedDragWidth] = useState<number | null>(null);
+  const [pendingDockedCommit, setPendingDockedCommit] = useState<number | null>(null);
   const [dockedUrlInput, setDockedUrlInput] = useState<string>(sidebarAppState.url ?? '');
   const [enablingPosture, setEnablingPosture] = useState<Exclude<AiPosture, 'pure'> | null>(null);
   const sidebarContainerRef = useRef<HTMLDivElement>(null);
   const tablistRef = useRef<HTMLDivElement>(null);
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const isResizingRef = useRef(false);
   const hasSyncedCutoutsOnceRef = useRef(false);
+
+  const startPointerResize = usePointerResize(isResizingRef);
+  const { scheduleResize: scheduleDockedResize, commitResize: commitDockedResize } =
+    useCoalescedResizeIpc(resizeSidebarApp);
 
   const enabledApps = (settings.sidebarApps ?? []).filter((a) => a.enabled);
   const showRail = !railCollapsed && (railPinned || enabledApps.length > 0);
@@ -183,16 +158,19 @@ export const Sidebar: React.FC = React.memo(() => {
     setDockedUrlInput(sidebarAppState.url ?? '');
   }, [sidebarAppState.url]);
 
+  // Only clear dockedDragWidth once sidebarAppState.width catches up after commit (no snap-back).
+  useEffect(() => {
+    if (pendingDockedCommit === null) return;
+    if (clampedDockedWidth === pendingDockedCommit) {
+      setPendingDockedCommit(null);
+      setDockedDragWidth(null);
+    }
+  }, [clampedDockedWidth, pendingDockedCommit]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     window.dispatchEvent(new Event('aether:sync-insets'));
   }, [isDockedAppOpen, effectiveDockedWidth, sidebarAppState.appId, showRail]);
-
-  useEffect(() => {
-    return () => {
-      resizeCleanupRef.current?.();
-    };
-  }, []);
 
   // Keep ToastContainer right offset & WebView2 cutouts synchronized with sidebar dimensions
   useEffect(() => {
@@ -280,7 +258,9 @@ export const Sidebar: React.FC = React.memo(() => {
       showToast(t('settings.savedToast'), 'success');
     } catch {
       if (postureUpdated && api.pilot?.setPosture) {
-        await api.pilot.setPosture(prevPosture).catch(() => {});
+        await api.pilot
+          .setPosture(prevPosture)
+          .catch((err) => logIgnoredError('Sidebar.revertPosture', err));
       }
       showToast(t('common.actionFailed'), 'error');
     } finally {
@@ -306,139 +286,38 @@ export const Sidebar: React.FC = React.memo(() => {
   };
 
   const handleDockedResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !isDockedAppOpen) return;
-    e.preventDefault();
-    resizeCleanupRef.current?.();
-    isResizingRef.current = true;
-    const startX = e.clientX;
-    const startW = effectiveDockedWidth;
-    const targetEl = e.currentTarget;
-    const pointerId = e.pointerId;
-    try {
-      targetEl.setPointerCapture(pointerId);
-    } catch {
-      // ignore
-    }
-    let latestW = startW;
-    let lastSentW = startW;
-    let rafId: number | null = null;
-    const onMove = (ev: PointerEvent) => {
-      const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-      const delta = isRtl ? ev.clientX - startX : startX - ev.clientX;
-      const next = clampDockedAppWidth(startW + delta);
-      latestW = next;
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          setDockedDragWidth(latestW);
-          if (latestW !== lastSentW) {
-            lastSentW = latestW;
-            void resizeSidebarApp(latestW);
-          }
-        });
-      }
-    };
-    const cleanup = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      isResizingRef.current = false;
-      window.removeEventListener('pointermove', onMove, true);
-      window.removeEventListener('pointerup', onUp, true);
-      window.removeEventListener('pointercancel', onUp, true);
-      window.removeEventListener('blur', onUp);
-      try {
-        if (targetEl.hasPointerCapture?.(pointerId)) {
-          targetEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      if (resizeCleanupRef.current === cleanup) {
-        resizeCleanupRef.current = null;
-      }
-    };
-    const onUp = () => {
-      cleanup();
-      setDockedDragWidth(null);
-      void resizeSidebarApp(latestW);
-      invalidateCutouts?.();
-    };
-    resizeCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onMove, true);
-    window.addEventListener('pointerup', onUp, true);
-    window.addEventListener('pointercancel', onUp, true);
-    window.addEventListener('blur', onUp);
+    startPointerResize(e, {
+      enabled: isDockedAppOpen,
+      startWidth: effectiveDockedWidth,
+      clamp: clampDockedAppWidth,
+      onDragWidth: (nextW) => {
+        setPendingDockedCommit(null);
+        setDockedDragWidth(nextW);
+        scheduleDockedResize(nextW);
+      },
+      onCommit: async (finalW) => {
+        setDockedDragWidth(finalW);
+        setPendingDockedCommit(finalW);
+        await commitDockedResize(finalW);
+        setPendingDockedCommit((cur) => (cur === finalW ? null : cur));
+        setDockedDragWidth((cur) => (cur === finalW ? null : cur));
+        invalidateCutouts?.();
+      },
+    });
   };
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !isPanelOpen) return;
-    e.preventDefault();
-    resizeCleanupRef.current?.();
-    isResizingRef.current = true;
-    const startX = e.clientX;
-    const startW = panelWidth;
-    const targetEl = e.currentTarget;
-    const pointerId = e.pointerId;
-    try {
-      targetEl.setPointerCapture(pointerId);
-    } catch {
-      // ignore
-    }
-    let latestW = startW;
-    let rafId: number | null = null;
-    const onMove = (ev: PointerEvent) => {
-      const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-      const delta = isRtl ? ev.clientX - startX : startX - ev.clientX;
-      const next = Math.max(
-        MIN_SIDEBAR_WIDTH,
-        Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + delta))
-      );
-      latestW = next;
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          setPanelWidth(latestW);
-        });
-      }
-    };
-    const cleanup = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      isResizingRef.current = false;
-      window.removeEventListener('pointermove', onMove, true);
-      window.removeEventListener('pointerup', onUp, true);
-      window.removeEventListener('pointercancel', onUp, true);
-      window.removeEventListener('blur', onUp);
-      try {
-        if (targetEl.hasPointerCapture?.(pointerId)) {
-          targetEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      if (resizeCleanupRef.current === cleanup) {
-        resizeCleanupRef.current = null;
-      }
-    };
-    const onUp = () => {
-      cleanup();
-      setPanelWidth(latestW);
-      try {
-        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestW));
-      } catch {
-        // ignore
-      }
-      invalidateCutouts?.();
-    };
-    resizeCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onMove, true);
-    window.addEventListener('pointerup', onUp, true);
-    window.addEventListener('pointercancel', onUp, true);
-    window.addEventListener('blur', onUp);
+    startPointerResize(e, {
+      enabled: isPanelOpen,
+      startWidth: panelWidth,
+      clamp: clampPanelWidth,
+      onDragWidth: setPanelWidth,
+      onCommit: (finalW) => {
+        setPanelWidth(finalW);
+        saveSidebarWidth(finalW);
+        invalidateCutouts?.();
+      },
+    });
   };
 
   const panelTabs: {
@@ -453,7 +332,6 @@ export const Sidebar: React.FC = React.memo(() => {
 
   const framedCanvas = settings.framedCanvas ?? true;
 
-  // 0px width when expanded panel, docked sidebar app, and Sidebar Apps rail are all hidden
   if (!isPanelOpen && !isDockedAppOpen && !showRail) {
     return null;
   }
@@ -462,7 +340,6 @@ export const Sidebar: React.FC = React.memo(() => {
 
   return (
     <div ref={sidebarContainerRef} className={`flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}>
-      {/* Expanded Right Panel with Left-Edge Drag Resize */}
       {isPanelOpen && (
         <aside
           aria-label={t('toolbar.sidebar')}
@@ -489,113 +366,34 @@ export const Sidebar: React.FC = React.memo(() => {
               const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
               const delta = isRtl ? -16 : 16;
               let nextWidth: number | null = null;
-              if (e.key === 'ArrowLeft') {
-                nextWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, panelWidth + delta));
-              } else if (e.key === 'ArrowRight') {
-                nextWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, panelWidth - delta));
-              } else if (e.key === 'Home') nextWidth = MIN_SIDEBAR_WIDTH;
+              if (e.key === 'ArrowLeft') nextWidth = clampPanelWidth(panelWidth + delta);
+              else if (e.key === 'ArrowRight') nextWidth = clampPanelWidth(panelWidth - delta);
+              else if (e.key === 'Home') nextWidth = MIN_SIDEBAR_WIDTH;
               else if (e.key === 'End') nextWidth = MAX_SIDEBAR_WIDTH;
               if (nextWidth === null) return;
               e.preventDefault();
               setPanelWidth(nextWidth);
-              try {
-                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(nextWidth));
-              } catch {
-                // ignore
-              }
+              saveSidebarWidth(nextWidth);
             }}
             onDoubleClick={() => {
               setPanelWidth(DEFAULT_SIDEBAR_WIDTH);
-              try {
-                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
-              } catch {
-                // ignore
-              }
+              saveSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
             }}
             onPointerDown={handleResizePointerDown}
-            className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
+            className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-[2] hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
-          <div className="flex items-center justify-between px-2.5 h-11 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] shrink-0">
-            <div
-              ref={tablistRef}
-              role="tablist"
-              aria-label={t('toolbar.sidebar')}
-              onKeyDown={(e) => {
-                if (
-                  e.key !== 'ArrowLeft' &&
-                  e.key !== 'ArrowRight' &&
-                  e.key !== 'Home' &&
-                  e.key !== 'End'
-                ) {
-                  return;
-                }
-                const list = tablistRef.current;
-                if (!list) return;
-                const tabEls = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
-                if (tabEls.length === 0) return;
-                const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
-                const idx = current ? tabEls.indexOf(current) : -1;
-                if (idx === -1) return;
-                e.preventDefault();
-                const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-                const dirStep = isRtl ? -1 : 1;
-                let nextIdx = idx;
-                if (e.key === 'ArrowRight') nextIdx = (idx + dirStep + tabEls.length) % tabEls.length;
-                else if (e.key === 'ArrowLeft') nextIdx = (idx - dirStep + tabEls.length) % tabEls.length;
-                else if (e.key === 'Home') nextIdx = 0;
-                else if (e.key === 'End') nextIdx = tabEls.length - 1;
-                tabEls[nextIdx]?.focus();
-              }}
-              className="flex items-center gap-1 overflow-x-auto no-scrollbar"
-            >
-              {panelTabs.map((pt, idx) => (
-                <button
-                  key={pt.id}
-                  id={`aether-sidebar-tab-${pt.id}`}
-                  type="button"
-                  role="tab"
-                  tabIndex={sidebarPanel === pt.id || (!hasActivePanelTab && idx === 0) ? 0 : -1}
-                  aria-selected={sidebarPanel === pt.id}
-                  aria-controls="aether-sidebar-tabpanel"
-                  title={pt.label}
-                  aria-label={pt.label}
-                  onClick={() => setSidebarPanel(pt.id)}
-                  className={`p-1.5 rounded-ae-md transition-colors shrink-0 ${
-                    sidebarPanel === pt.id
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                      : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
-                  }`}
-                >
-                  {pt.icon}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                aria-label={t('sidebarApps.title')}
-                title={t('sidebarApps.title')}
-                aria-pressed={showRail}
-                onClick={toggleRailPin}
-                className={`p-1.5 rounded-ae-md transition-colors shrink-0 ${
-                  showRail
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
-                }`}
-              >
-                {showRail ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                aria-label={t('common.close')}
-                onClick={() => setSidebarPanel('none')}
-                className="p-1.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          <SidebarPanelHeader
+            tablistRef={tablistRef}
+            panelTabs={panelTabs}
+            activePanelId={sidebarPanel}
+            hasActivePanelTab={hasActivePanelTab}
+            showRail={showRail}
+            onSelectPanel={(id) => setSidebarPanel(id as ExtendedSidebarPanel)}
+            onToggleRailPin={toggleRailPin}
+            onClose={() => setSidebarPanel('none')}
+            t={t}
+          />
 
           <div
             id="aether-sidebar-tabpanel"
@@ -604,156 +402,79 @@ export const Sidebar: React.FC = React.memo(() => {
             aria-label={!hasActivePanelTab ? t('toolbar.sidebar') : undefined}
             className="flex-1 min-h-0 flex flex-col overflow-hidden"
           >
-            <Suspense fallback={<SidebarFallback label={t('common.loading')} />}>
-              {sidebarPanel === 'ai' &&
-                (capabilities.aiPosture === 'pure' ? (
-                  <PureAiDormantState
-                    tl={tl}
-                    busyPosture={enablingPosture}
-                    onEnablePosture={(mode) => void handleEnableAiPosture(mode)}
-                    onOpenSettings={() => void openInternalPage('settings')}
-                  />
-                ) : (
-                  <AiAssistantPanel />
-                ))}
-              {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
-              {sidebarPanel === 'reading-list' && <ReadingListPanel />}
-              {sidebarPanel === 'notes' && <QuickNotesPanel />}
-              {sidebarPanel === 'history' && <HistoryPage compact />}
-              {sidebarPanel === 'downloads' && <DownloadsPage compact />}
-              {sidebarPanel === 'performance' && <PerformancePage compact />}
-              {sidebarPanel === 'vault' && <VaultPage compact />}
-              {sidebarPanel === 'settings' && <SettingsPage compact />}
-            </Suspense>
+            <ErrorBoundary
+              key={sidebarPanel}
+              title={t('error.genericTitle')}
+              description={t('common.actionFailed')}
+              reloadLabel={t('error.retry')}
+              onReset={() => {}}
+            >
+              <Suspense fallback={<SidebarFallback label={t('common.loading')} />}>
+                {sidebarPanel === 'ai' &&
+                  (capabilities.aiPosture === 'pure' ? (
+                    <PureAiDormantState
+                      tl={tl}
+                      busyPosture={enablingPosture}
+                      onEnablePosture={(mode) => void handleEnableAiPosture(mode)}
+                      onOpenSettings={() => void openInternalPage('settings')}
+                    />
+                  ) : (
+                    <AiAssistantPanel />
+                  ))}
+                {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
+                {sidebarPanel === 'reading-list' && <ReadingListPanel />}
+                {sidebarPanel === 'notes' && <QuickNotesPanel />}
+                {sidebarPanel === 'history' && <HistoryPage compact />}
+                {sidebarPanel === 'downloads' && <DownloadsPage compact />}
+                {sidebarPanel === 'performance' && <PerformancePage compact />}
+                {sidebarPanel === 'vault' && <VaultPage compact />}
+                {sidebarPanel === 'settings' && <SettingsPage compact />}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </aside>
       )}
 
-      {/* Docked Right Sidebar Web App Panel (over/above real docked Rust AetherWebView) */}
       {isDockedAppOpen && (
-        <aside
-          data-aether-sidebar-app="true"
-          aria-label={activeDockedApp?.name || t('sidebarPanel.title')}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              void closeSidebarApp();
-            }
+        <DockedSidebarAppPanel
+          ariaLabel={activeDockedApp?.name || t('sidebarPanel.title')}
+          framedCanvas={framedCanvas}
+          effectiveWidth={effectiveDockedWidth}
+          minWidth={MIN_DOCKED_APP_WIDTH}
+          maxWidth={MAX_DOCKED_APP_WIDTH}
+          defaultWidth={DEFAULT_SIDEBAR_WIDTH}
+          icon={activeDockedApp?.icon ?? 'globe'}
+          url={sidebarAppState.url}
+          urlInput={dockedUrlInput}
+          onChangeUrlInput={setDockedUrlInput}
+          onSubmitUrl={(e) => void handleDockedUrlSubmit(e)}
+          onReload={() => {
+            if (sidebarAppState.url) void navigateSidebarApp(sidebarAppState.url);
           }}
-          style={{ width: `${effectiveDockedWidth}px`, maxWidth: '85vw' }}
-          className={`relative flex flex-col bg-[var(--aether-tonal-surface-lowest)] shrink-0 overflow-hidden ${
-            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-[var(--aether-border)]'
-          }`}
-        >
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label={t('sidebarPanel.resizeHint')}
-            aria-valuenow={effectiveDockedWidth}
-            aria-valuemin={MIN_DOCKED_APP_WIDTH}
-            aria-valuemax={MAX_DOCKED_APP_WIDTH}
-            title={t('sidebarPanel.resizeHint')}
-            onKeyDown={(e) => {
-              const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-              const delta = isRtl ? -16 : 16;
-              let nextWidth: number | null = null;
-              if (e.key === 'ArrowLeft') {
-                nextWidth = clampDockedAppWidth(effectiveDockedWidth + delta);
-              } else if (e.key === 'ArrowRight') {
-                nextWidth = clampDockedAppWidth(effectiveDockedWidth - delta);
-              } else if (e.key === 'Home') {
-                nextWidth = MIN_DOCKED_APP_WIDTH;
-              } else if (e.key === 'End') {
-                nextWidth = MAX_DOCKED_APP_WIDTH;
-              }
-              if (nextWidth === null) return;
-              e.preventDefault();
-              void resizeSidebarApp(nextWidth);
-            }}
-            onDoubleClick={() => void resizeSidebarApp(DEFAULT_SIDEBAR_WIDTH)}
-            onPointerDown={handleDockedResizePointerDown}
-            className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
-          />
-
-          <div className="relative z-10 flex items-center gap-1.5 px-2.5 h-11 border-b border-[var(--aether-border)] shrink-0 bg-[var(--aether-tonal-surface-low)]">
-            <span className="w-6 h-6 rounded-ae-md bg-tonal-tile shadow-ae-rest flex items-center justify-center shrink-0">
-              {renderAppIcon(activeDockedApp?.icon ?? 'globe')}
-            </span>
-
-            <form onSubmit={(e) => void handleDockedUrlSubmit(e)} className="flex-1 min-w-0">
-              <input
-                type="text"
-                aria-label={t('sidebarPanel.urlPlaceholder')}
-                value={dockedUrlInput}
-                onChange={(e) => setDockedUrlInput(e.target.value)}
-                placeholder={t('sidebarPanel.urlPlaceholder')}
-                className="w-full h-7 px-2.5 py-0.5 rounded-ae-md bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest"
-              />
-            </form>
-
-            <button
-              type="button"
-              aria-label={t('sidebarPanel.reload')}
-              title={t('sidebarPanel.reload')}
-              onClick={() => {
-                if (sidebarAppState.url) {
-                  void navigateSidebarApp(sidebarAppState.url);
-                }
-              }}
-              className="btn-ghost w-7 h-7 shrink-0"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('sidebarPanel.openExternal')}
-              title={t('sidebarPanel.openExternal')}
-              onClick={() => {
-                if (!sidebarAppState.url) return;
-                void api.tabs.create({
-                  url: sidebarAppState.url,
-                  workspaceId: activeWorkspaceId,
-                  isPrivate: Boolean(activeWorkspace?.isPrivate),
-                  activate: true,
-                });
-              }}
-              className="btn-ghost w-7 h-7 shrink-0"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('sidebarPanel.closeApp')}
-              title={t('sidebarPanel.closeApp')}
-              onClick={() => void closeSidebarApp()}
-              className="btn-ghost w-7 h-7 shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Clear canvas area where native Rust positions the docked AetherWebView */}
-          <div className="flex-1 min-h-0 flex ps-[5px] bg-transparent">
-            <div
-              data-aether-sidebar-app-stage="true"
-              className="flex-1 min-w-0 min-h-0 bg-transparent"
-            />
-          </div>
-        </aside>
+          onOpenExternal={() => {
+            if (!sidebarAppState.url) return;
+            void api.tabs.create({
+              url: sidebarAppState.url,
+              workspaceId: activeWorkspaceId,
+              isPrivate: Boolean(activeWorkspace?.isPrivate),
+              activate: true,
+            });
+          }}
+          onClose={() => void closeSidebarApp()}
+          onResizeWidth={(w) => void resizeSidebarApp(w)}
+          onResizePointerDown={handleDockedResizePointerDown}
+          clampWidth={clampDockedAppWidth}
+          t={t}
+        />
       )}
 
-      {/* Opera-grade Sidebar Utility Rail */}
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className={`relative z-10 w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
+          className={`relative z-[1] w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
             framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-[var(--aether-border)]'
           }`}
         >
-          {/* Aether AI Quick Launch */}
           <SidebarRailButton
             title={t('ai.title')}
             active={sidebarPanel === 'ai'}
@@ -766,7 +487,6 @@ export const Sidebar: React.FC = React.memo(() => {
           {enabledApps.length > 0 && (
             <>
               <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
-              {/* Pinned Web Apps (WhatsApp, Telegram, Discord, ChatGPT, Claude, etc.) */}
               {enabledApps.map((app) => {
                 const isActiveApp = Boolean(
                   sidebarAppState.open && sidebarAppState.appId === app.id
@@ -778,7 +498,7 @@ export const Sidebar: React.FC = React.memo(() => {
                     active={isActiveApp}
                     onClick={() => void openSidebarApp(app)}
                   >
-                    {renderAppIcon(app.icon)}
+                    {renderSidebarAppIcon(app.icon)}
                   </SidebarRailButton>
                 );
               })}
@@ -787,7 +507,6 @@ export const Sidebar: React.FC = React.memo(() => {
 
           <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
 
-          {/* Companion Side Panels */}
           <SidebarRailButton
             title={t('menu.readingList')}
             active={sidebarPanel === 'reading-list'}

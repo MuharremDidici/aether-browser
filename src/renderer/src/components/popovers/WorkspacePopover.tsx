@@ -1,21 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { Bot, Fingerprint, Layers, Network, Plus } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Layers, Plus } from 'lucide-react';
 import { createDefaultSpaceRoutingRule, normalizeWorkspaceRouteMode } from '@shared/constants';
 import type {
   ExternalAgentPolicy,
   SessionSnapshot,
-  SpaceRouteBehavior,
-  SpaceRouteMatchType,
-  SpaceRouteTestResult,
-  SpaceRoutingRule,
   TabGroupColor,
-  ThemeMode,
   Workspace,
   WorkspaceRouteMode,
   WorkspaceTunnelLane,
 } from '@shared/types';
 import {
-  CapabilityGate,
   useApi,
   useOverlayCore,
   useSettingsCore,
@@ -24,24 +18,19 @@ import {
 } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
 import { formatTime } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../utils/workspace';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { Checkbox } from '../Checkbox';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
+import { WorkspaceAdvancedSection } from './workspace/WorkspaceAdvancedSection';
 import { WorkspaceCardRow } from './workspace/WorkspaceCardRow';
-import {
-  BIOMETRIC_AUTO_LOCK_OPTIONS,
-  ROUTE_MODES,
-  WorkspaceForm,
-  formatBiometricAutoLockOption,
-  formatRouteModeLabel,
-} from './workspace/WorkspaceForm';
-import { WorkspaceRoutingSection } from './workspace/WorkspaceRoutingSection';
+import { WorkspaceForm } from './workspace/WorkspaceForm';
 import { WorkspaceSessionsSection } from './workspace/WorkspaceSessionsSection';
+import { useWorkspacePopoverState } from './workspace/useWorkspacePopoverState';
 
 export const WorkspacePopover: React.FC = () => {
   const api = useApi();
@@ -51,41 +40,20 @@ export const WorkspacePopover: React.FC = () => {
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
-  const [tabMode, setTabMode] = useState<'workspaces' | 'sessions'>('workspaces');
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [color, setColor] = useState<TabGroupColor>('cyan');
-  const [icon, setIcon] = useState<string>('layers');
-  const [isPrivate, setIsPrivate] = useState(false);
-  const [strictIsolation, setStrictIsolation] = useState(false);
-  const [themeOverride, setThemeOverride] = useState<ThemeMode | ''>('');
-  const [accentOverride, setAccentOverride] = useState('');
-
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editColor, setEditColor] = useState<TabGroupColor>('indigo');
-  const [editIcon, setEditIcon] = useState<string>('globe');
-  const [editIsPrivate, setEditIsPrivate] = useState(false);
-  const [editStrictIsolation, setEditStrictIsolation] = useState(false);
-  const [editThemeOverride, setEditThemeOverride] = useState<ThemeMode | ''>('');
-  const [editAccentOverride, setEditAccentOverride] = useState('');
-  const [editRouteMode, setEditRouteMode] = useState<WorkspaceRouteMode>('direct');
-  const [editBiometricLockOnBlur, setEditBiometricLockOnBlur] = useState(false);
-  const [editBiometricAutoLockMinutes, setEditBiometricAutoLockMinutes] = useState(0);
-
-  const [routerExpanded, setRouterExpanded] = useState(false);
-  const [ruleTargetWsId, setRuleTargetWsId] = useState<string>('');
-  const [ruleMatchType, setRuleMatchType] = useState<SpaceRouteMatchType>('domain');
-  const [rulePattern, setRulePattern] = useState('');
-  const [ruleBehavior, setRuleBehavior] = useState<SpaceRouteBehavior>('switch-and-open');
-  const [testRouteUrl, setTestRouteUrl] = useState('');
-  const [testRouteResult, setTestRouteResult] = useState<SpaceRouteTestResult | null>(null);
-
-  const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
-  const [workspaceLanes, setWorkspaceLanes] = useState<Record<string, WorkspaceTunnelLane>>({});
-  const [sessionName, setSessionName] = useState('');
-  const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
-  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [state, dispatch] = useWorkspacePopoverState();
+  const {
+    tabMode,
+    creating,
+    advancedOpen,
+    createDraft,
+    editDraft,
+    routing,
+    sessions,
+    workspaceLanes,
+    sessionName,
+    confirmDeleteWsId,
+    confirmDeleteSessionId,
+  } = state;
 
   const isOpen = activePopover === 'workspace';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -95,19 +63,17 @@ export const WorkspacePopover: React.FC = () => {
 
   useEffect(() => {
     if (!isOpen) {
-      setConfirmDeleteWsId(null);
-      setConfirmDeleteSessionId(null);
-      setCreating(false);
-      setEditingId(null);
+      dispatch({ type: 'resetOnClose' });
       return;
     }
     let active = true;
     api.sessions
       .list()
       .then((list) => {
-        if (active) setSessions(list);
+        if (active) dispatch({ type: 'setSessions', value: list });
       })
-      .catch(() => {
+      .catch((err) => {
+        logIgnoredError('WorkspacePopover.listSessions', err);
         if (active) showToast(t('common.actionFailed'), 'error');
       });
     if (typeof api.tunnel.getWorkspaceLanes === 'function') {
@@ -121,14 +87,16 @@ export const WorkspacePopover: React.FC = () => {
               map[lane.workspaceId] = lane;
             }
           }
-          setWorkspaceLanes(map);
+          dispatch({ type: 'setWorkspaceLanes', value: map });
         })
-        .catch(() => {});
+        .catch((err) => {
+          logIgnoredError('WorkspacePopover.getWorkspaceLanes', err);
+        });
     }
     return () => {
       active = false;
     };
-  }, [isOpen, api, showToast, t]);
+  }, [isOpen, api, showToast, t, dispatch]);
 
   if (!isOpen) return null;
 
@@ -171,11 +139,7 @@ export const WorkspacePopover: React.FC = () => {
     if (routeMode === 'wire-guard') return;
     if (routeMode === 'direct') {
       await api.tunnel.removeWorkspaceLane?.(workspaceId);
-      setWorkspaceLanes((prev) => {
-        const next = { ...prev };
-        delete next[workspaceId];
-        return next;
-      });
+      dispatch({ type: 'deleteWorkspaceLane', workspaceId });
     } else {
       const rawProxy =
         routeMode === 'custom-proxy' ? settings.tunnel?.customProxyUrl?.trim() : undefined;
@@ -186,53 +150,46 @@ export const WorkspacePopover: React.FC = () => {
         ...(customProxyUrl ? { customProxyUrl } : {}),
       });
       if (saved?.workspaceId) {
-        setWorkspaceLanes((prev) => ({ ...prev, [saved.workspaceId]: saved }));
+        dispatch({ type: 'upsertWorkspaceLane', lane: saved });
       }
     }
   };
 
   const startEdit = (ws: Workspace) => {
-    setCreating(false);
-    setConfirmDeleteWsId(null);
-    setEditingId(ws.id);
-    setEditName(getLocalizedWorkspaceName(ws, t));
-    setEditColor(ws.color);
-    setEditIcon(ws.icon);
-    setEditIsPrivate(ws.isPrivate);
-    setEditStrictIsolation(Boolean(ws.strictIsolation));
-    setEditThemeOverride(ws.themeOverride ?? '');
-    setEditAccentOverride(ws.accentOverride ?? '');
-    setEditRouteMode(resolveEffectiveRouteMode(ws));
-    setEditBiometricLockOnBlur(Boolean(ws.biometricLockOnBlur));
-    setEditBiometricAutoLockMinutes(ws.biometricAutoLockMinutes ?? 0);
+    dispatch({
+      type: 'startEdit',
+      ws,
+      localizedName: getLocalizedWorkspaceName(ws, t),
+      routeMode: resolveEffectiveRouteMode(ws),
+    });
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingId) return;
-    const trimmed = editName.trim();
+    if (!editDraft.id) return;
+    const trimmed = editDraft.name.trim();
     if (!trimmed) return;
     const nextRouteMode: WorkspaceRouteMode =
-      editRouteMode === 'wire-guard' ? 'direct' : editRouteMode;
+      editDraft.routeMode === 'wire-guard' ? 'direct' : editDraft.routeMode;
     if (nextRouteMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
       showCustomProxyMissingToast();
       return;
     }
     try {
-      await api.workspaces.update(editingId, {
+      await api.workspaces.update(editDraft.id, {
         name: trimmed,
-        color: editColor,
-        icon: editIcon,
-        ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
-        themeOverride: editThemeOverride,
-        accentOverride: editAccentOverride,
+        color: editDraft.color,
+        icon: editDraft.icon,
+        ...(editDraft.isPrivate ? {} : { strictIsolation: editDraft.strictIsolation }),
+        themeOverride: editDraft.themeOverride,
+        accentOverride: editDraft.accentOverride,
         routeMode: nextRouteMode,
-        biometricLockOnBlur: editBiometricLockOnBlur,
-        biometricAutoLockMinutes: editBiometricAutoLockMinutes,
+        biometricLockOnBlur: editDraft.biometricLockOnBlur,
+        biometricAutoLockMinutes: editDraft.biometricAutoLockMinutes,
       });
-      await syncWorkspaceLane(editingId, nextRouteMode);
-      setEditingId(null);
-      showToast(`${t('common.save')}: ${trimmed}`, 'success');
+      await syncWorkspaceLane(editDraft.id, nextRouteMode);
+      dispatch({ type: 'closeEdit' });
+      showToast(t('workspace.savedToast', { name: trimmed }), 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -240,24 +197,21 @@ export const WorkspacePopover: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const label = name.trim() || (isPrivate ? t('containers.private') : t('workspace.new'));
+    const label =
+      createDraft.name.trim() ||
+      (createDraft.isPrivate ? t('containers.private') : t('workspace.new'));
     try {
       const created = await api.workspaces.create(
         label,
-        isPrivate ? 'shield' : icon,
-        color,
-        isPrivate,
-        isPrivate ? false : strictIsolation,
-        themeOverride || undefined,
-        accentOverride || undefined
+        createDraft.isPrivate ? 'shield' : createDraft.icon,
+        createDraft.color,
+        createDraft.isPrivate,
+        createDraft.isPrivate ? false : createDraft.strictIsolation,
+        createDraft.themeOverride || undefined,
+        createDraft.accentOverride || undefined
       );
       await api.workspaces.switch(created.id);
-      setName('');
-      setCreating(false);
-      setIsPrivate(false);
-      setStrictIsolation(false);
-      setThemeOverride('');
-      setAccentOverride('');
+      dispatch({ type: 'resetCreate' });
       setActivePopover('none');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -276,7 +230,7 @@ export const WorkspacePopover: React.FC = () => {
   const handleDeleteWorkspace = async (workspaceId: string) => {
     try {
       await api.workspaces.delete(workspaceId);
-      setConfirmDeleteWsId(null);
+      dispatch({ type: 'setConfirmDeleteWsId', value: null });
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -288,11 +242,11 @@ export const WorkspacePopover: React.FC = () => {
       ? 'unified'
       : 'workspace';
   const effectiveRuleWsId =
-    ruleTargetWsId && workspaces.some((w) => w.id === ruleTargetWsId)
-      ? ruleTargetWsId
+    routing.targetWsId && workspaces.some((w) => w.id === routing.targetWsId)
+      ? routing.targetWsId
       : activeWorkspaceId;
-  const allRoutingRules: Array<{ workspace: Workspace; rule: SpaceRoutingRule }> = workspaces.flatMap(
-    (w) => (w.routingRules ?? []).map((rule) => ({ workspace: w, rule }))
+  const allRoutingRules = workspaces.flatMap((w) =>
+    (w.routingRules ?? []).map((rule) => ({ workspace: w, rule }))
   );
 
   const handleToggleBiometricLock = async (ws: Workspace) => {
@@ -306,21 +260,24 @@ export const WorkspacePopover: React.FC = () => {
 
   const handleAddRoutingRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    const pattern = rulePattern.trim();
+    const pattern = routing.pattern.trim();
     if (!pattern) return;
     const targetWs = workspaces.find((w) => w.id === effectiveRuleWsId);
     if (!targetWs) return;
     const newRule = createDefaultSpaceRoutingRule(
       targetWs.id,
       pattern,
-      ruleMatchType,
-      ruleBehavior
+      routing.matchType,
+      routing.behavior
     );
     const nextRules = [...(targetWs.routingRules ?? []), newRule];
     try {
-      if (api.workspaces.setRoutingRules) await api.workspaces.setRoutingRules(targetWs.id, nextRules);
-      else await api.workspaces.update(targetWs.id, { routingRules: nextRules });
-      setRulePattern('');
+      if (api.workspaces.setRoutingRules) {
+        await api.workspaces.setRoutingRules(targetWs.id, nextRules);
+      } else {
+        await api.workspaces.update(targetWs.id, { routingRules: nextRules });
+      }
+      dispatch({ type: 'patchRouting', patch: { pattern: '' } });
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -329,8 +286,11 @@ export const WorkspacePopover: React.FC = () => {
   const handleRemoveRoutingRule = async (ws: Workspace, ruleId: string) => {
     const nextRules = (ws.routingRules ?? []).filter((r) => r.id !== ruleId);
     try {
-      if (api.workspaces.setRoutingRules) await api.workspaces.setRoutingRules(ws.id, nextRules);
-      else await api.workspaces.update(ws.id, { routingRules: nextRules });
+      if (api.workspaces.setRoutingRules) {
+        await api.workspaces.setRoutingRules(ws.id, nextRules);
+      } else {
+        await api.workspaces.update(ws.id, { routingRules: nextRules });
+      }
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -338,12 +298,12 @@ export const WorkspacePopover: React.FC = () => {
 
   const handleTestRoute = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = testRouteUrl.trim();
+    const url = routing.testUrl.trim();
     if (!url) return;
     try {
       const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
       const res = await api.workspaces.testRoute?.(normalized, activeWorkspaceId);
-      setTestRouteResult(res ?? { action: 'no-match' });
+      dispatch({ type: 'patchRouting', patch: { testResult: res ?? { action: 'no-match' } } });
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -362,10 +322,10 @@ export const WorkspacePopover: React.FC = () => {
       .map((tab) => ({ url: tab.url, title: tab.title }));
     try {
       await api.sessions.save(label, fallbackTabs);
-      setSessionName('');
+      dispatch({ type: 'setSessionName', value: '' });
       showToast(`${t('sessions.savedToast')}: ${label}`, 'success');
       try {
-        setSessions(await api.sessions.list());
+        dispatch({ type: 'setSessions', value: await api.sessions.list() });
       } catch {
         showToast(t('common.actionFailed'), 'error');
       }
@@ -387,8 +347,7 @@ export const WorkspacePopover: React.FC = () => {
   const handleDeleteSession = async (sessionId: string) => {
     try {
       await api.sessions.delete(sessionId);
-      setSessions((prev) => prev.filter((x) => x.id !== sessionId));
-      setConfirmDeleteSessionId(null);
+      dispatch({ type: 'removeSession', id: sessionId });
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -410,13 +369,10 @@ export const WorkspacePopover: React.FC = () => {
       }
       title={t('workspace.title')}
       footer={
-        tabMode === 'workspaces' && !creating && !editingId ? (
+        tabMode === 'workspaces' && !creating && !editDraft.id ? (
           <button
             type="button"
-            onClick={() => {
-              setEditingId(null);
-              setCreating(true);
-            }}
+            onClick={() => dispatch({ type: 'openCreate' })}
             className="aether-btn-secondary w-full py-1.5 text-caption"
           >
             <Plus className="w-3.5 h-3.5 text-accent" />
@@ -442,7 +398,7 @@ export const WorkspacePopover: React.FC = () => {
                   : tabMode === 'workspaces'
                     ? 'sessions'
                     : 'workspaces';
-            setTabMode(nextMode);
+            dispatch({ type: 'setTabMode', value: nextMode });
             e.currentTarget.querySelector<HTMLButtonElement>(`#aether-ws-tab-${nextMode}`)?.focus();
           }}
           className="flex items-stretch gap-1 p-1 rounded-ae-lg bg-[var(--aether-tonal-surface-high)]"
@@ -454,7 +410,7 @@ export const WorkspacePopover: React.FC = () => {
             tabIndex={tabMode === 'workspaces' ? 0 : -1}
             aria-selected={tabMode === 'workspaces'}
             aria-controls="aether-ws-tabpanel-workspaces"
-            onClick={() => setTabMode('workspaces')}
+            onClick={() => dispatch({ type: 'setTabMode', value: 'workspaces' })}
             className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-ae-md text-micro font-semibold leading-tight text-center transition-colors ${
               tabMode === 'workspaces'
                 ? 'bg-tonal-tile text-chrome shadow-ae-rest'
@@ -473,7 +429,7 @@ export const WorkspacePopover: React.FC = () => {
             tabIndex={tabMode === 'sessions' ? 0 : -1}
             aria-selected={tabMode === 'sessions'}
             aria-controls="aether-ws-tabpanel-sessions"
-            onClick={() => setTabMode('sessions')}
+            onClick={() => dispatch({ type: 'setTabMode', value: 'sessions' })}
             className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-ae-md text-micro font-semibold leading-tight text-center transition-colors ${
               tabMode === 'sessions'
                 ? 'bg-tonal-tile text-chrome shadow-ae-rest'
@@ -499,35 +455,47 @@ export const WorkspacePopover: React.FC = () => {
                 const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
                 const active = ws.id === activeWorkspaceId;
 
-                if (editingId === ws.id) {
+                if (editDraft.id === ws.id) {
                   return (
                     <WorkspaceForm
                       key={ws.id}
                       mode="edit"
                       heading={t('containers.edit')}
-                      name={editName}
-                      color={editColor}
-                      icon={editIcon}
-                      isPrivate={editIsPrivate}
-                      strictIsolation={editStrictIsolation}
-                      themeOverride={editThemeOverride}
-                      accentOverride={editAccentOverride}
-                      routeMode={editRouteMode}
-                      biometricLockOnBlur={editBiometricLockOnBlur}
-                      biometricAutoLockMinutes={editBiometricAutoLockMinutes}
+                      name={editDraft.name}
+                      color={editDraft.color}
+                      icon={editDraft.icon}
+                      isPrivate={editDraft.isPrivate}
+                      strictIsolation={editDraft.strictIsolation}
+                      themeOverride={editDraft.themeOverride}
+                      accentOverride={editDraft.accentOverride}
+                      routeMode={editDraft.routeMode}
+                      biometricLockOnBlur={editDraft.biometricLockOnBlur}
+                      biometricAutoLockMinutes={editDraft.biometricAutoLockMinutes}
                       submitLabel={t('common.save')}
                       getColorLabel={getColorLabel}
-                      onNameChange={setEditName}
-                      onColorChange={setEditColor}
-                      onIconChange={setEditIcon}
-                      onStrictIsolationChange={setEditStrictIsolation}
-                      onThemeOverrideChange={setEditThemeOverride}
-                      onAccentOverrideChange={setEditAccentOverride}
-                      onRouteModeChange={setEditRouteMode}
-                      onBiometricLockOnBlurChange={setEditBiometricLockOnBlur}
-                      onBiometricAutoLockMinutesChange={setEditBiometricAutoLockMinutes}
+                      onNameChange={(value) => dispatch({ type: 'patchEdit', patch: { name: value } })}
+                      onColorChange={(value) => dispatch({ type: 'patchEdit', patch: { color: value } })}
+                      onIconChange={(value) => dispatch({ type: 'patchEdit', patch: { icon: value } })}
+                      onStrictIsolationChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { strictIsolation: value } })
+                      }
+                      onThemeOverrideChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { themeOverride: value } })
+                      }
+                      onAccentOverrideChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { accentOverride: value } })
+                      }
+                      onRouteModeChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { routeMode: value } })
+                      }
+                      onBiometricLockOnBlurChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { biometricLockOnBlur: value } })
+                      }
+                      onBiometricAutoLockMinutesChange={(value) =>
+                        dispatch({ type: 'patchEdit', patch: { biometricAutoLockMinutes: value } })
+                      }
                       onSubmit={(e) => void handleSaveEdit(e)}
-                      onCancel={() => setEditingId(null)}
+                      onCancel={() => dispatch({ type: 'closeEdit' })}
                       t={t}
                     />
                   );
@@ -544,9 +512,11 @@ export const WorkspacePopover: React.FC = () => {
                     onSwitch={() => void handleSwitchWorkspace(ws.id)}
                     onToggleBiometricLock={() => void handleToggleBiometricLock(ws)}
                     onStartEdit={() => startEdit(ws)}
-                    onRequestDelete={() => setConfirmDeleteWsId(ws.id)}
+                    onRequestDelete={() =>
+                      dispatch({ type: 'setConfirmDeleteWsId', value: ws.id })
+                    }
                     onConfirmDelete={() => void handleDeleteWorkspace(ws.id)}
-                    onCancelDelete={() => setConfirmDeleteWsId(null)}
+                    onCancelDelete={() => dispatch({ type: 'setConfirmDeleteWsId', value: null })}
                     t={t}
                   />
                 );
@@ -557,31 +527,41 @@ export const WorkspacePopover: React.FC = () => {
               <WorkspaceForm
                 mode="create"
                 heading={t('workspace.new')}
-                name={name}
-                color={color}
-                icon={icon}
-                isPrivate={isPrivate}
-                strictIsolation={strictIsolation}
-                themeOverride={themeOverride}
-                accentOverride={accentOverride}
+                name={createDraft.name}
+                color={createDraft.color}
+                icon={createDraft.icon}
+                isPrivate={createDraft.isPrivate}
+                strictIsolation={createDraft.strictIsolation}
+                themeOverride={createDraft.themeOverride}
+                accentOverride={createDraft.accentOverride}
                 submitLabel={t('workspace.create')}
                 getColorLabel={getColorLabel}
-                onNameChange={setName}
-                onColorChange={setColor}
-                onIconChange={setIcon}
-                onIsPrivateChange={setIsPrivate}
-                onStrictIsolationChange={setStrictIsolation}
-                onThemeOverrideChange={setThemeOverride}
-                onAccentOverrideChange={setAccentOverride}
+                onNameChange={(value) => dispatch({ type: 'patchCreate', patch: { name: value } })}
+                onColorChange={(value) => dispatch({ type: 'patchCreate', patch: { color: value } })}
+                onIconChange={(value) => dispatch({ type: 'patchCreate', patch: { icon: value } })}
+                onIsPrivateChange={(value) =>
+                  dispatch({ type: 'patchCreate', patch: { isPrivate: value } })
+                }
+                onStrictIsolationChange={(value) =>
+                  dispatch({ type: 'patchCreate', patch: { strictIsolation: value } })
+                }
+                onThemeOverrideChange={(value) =>
+                  dispatch({ type: 'patchCreate', patch: { themeOverride: value } })
+                }
+                onAccentOverrideChange={(value) =>
+                  dispatch({ type: 'patchCreate', patch: { accentOverride: value } })
+                }
                 onSubmit={(e) => void handleCreate(e)}
-                onCancel={() => setCreating(false)}
+                onCancel={() => dispatch({ type: 'setCreating', value: false })}
                 t={t}
               />
             )}
 
             <div className="p-2.5 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-micro font-semibold text-chrome">{t('spaces.stripScopeLabel')}</span>
+                <span className="text-micro font-semibold text-chrome">
+                  {t('spaces.stripScopeLabel')}
+                </span>
                 <div
                   role="group"
                   aria-label={t('spaces.stripScopeLabel')}
@@ -613,167 +593,81 @@ export const WorkspacePopover: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <p className="text-micro text-chrome-muted leading-snug">{t('spaces.unifiedPrivacyNote')}</p>
+              <p className="text-micro text-chrome-muted leading-snug">
+                {t('spaces.unifiedPrivacyNote')}
+              </p>
             </div>
 
-            {activeWorkspace && (
-              <div className="p-2.5 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome">
-                    <Network className="w-3.5 h-3.5 text-accent shrink-0" />
-                    <span>{t('spaces.routeModeLabel')}</span>
-                  </span>
-                  <select
-                    aria-label={t('spaces.routeModeLabel')}
-                    value={resolveEffectiveRouteMode(activeWorkspace)}
-                    onChange={(e) => {
-                      const nextMode = e.target.value as WorkspaceRouteMode;
-                      if (nextMode === 'wire-guard') return;
-                      if (nextMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
-                        showCustomProxyMissingToast();
-                        return;
-                      }
-                      void (async () => {
-                        try {
-                          await api.workspaces.update(activeWorkspace.id, {
-                            routeMode: nextMode,
-                          });
-                          await syncWorkspaceLane(activeWorkspace.id, nextMode);
-                        } catch {
-                          showToast(t('common.actionFailed'), 'error');
-                        }
-                      })();
-                    }}
-                    className="aether-input px-2 py-1 text-micro"
-                  >
-                    {ROUTE_MODES.map((rm) => (
-                      <option key={rm.id} value={rm.id} disabled={rm.disabled}>
-                        {formatRouteModeLabel(rm, t)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-                  <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome min-w-0">
-                    <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
-                    <span className="truncate">
-                      {tl(t, 'pilot.externalAgentPolicy', 'External Agent Access')}
-                    </span>
-                  </span>
-                  <select
-                    aria-label={tl(t, 'pilot.externalAgentPolicy', 'External Agent Access')}
-                    disabled={activeWorkspace.isPrivate}
-                    value={
-                      activeWorkspace.isPrivate
-                        ? 'blocked'
-                        : (activeWorkspace.externalAgentPolicy ?? 'read-only')
-                    }
-                    onChange={(e) =>
-                      void api.workspaces
-                        .update(activeWorkspace.id, {
-                          externalAgentPolicy: e.target.value as ExternalAgentPolicy,
-                        })
-                        .catch(() => showToast(t('common.actionFailed'), 'error'))
-                    }
-                    className="aether-input px-2 py-1 text-micro disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
-                  >
-                    {agentPolicies.map((pol) => (
-                      <option key={pol.id} value={pol.id}>
-                        {pol.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-                  <button
-                    type="button"
-                    aria-pressed={Boolean(activeWorkspace.lockedByBiometric)}
-                    onClick={() => void handleToggleBiometricLock(activeWorkspace)}
-                    className="inline-flex items-center gap-1.5 text-micro font-medium text-chrome hover:text-accent"
-                  >
-                    <Fingerprint className="w-3.5 h-3.5 text-accent shrink-0" />
-                    <span>
-                      {activeWorkspace.lockedByBiometric
-                        ? t('spaces.biometricUnlock')
-                        : t('spaces.biometricLock')}
-                    </span>
-                  </button>
-                </div>
-                <Checkbox
-                  checked={Boolean(activeWorkspace.biometricLockOnBlur)}
-                  onChange={(checked) =>
-                    void api.workspaces
-                      .update(activeWorkspace.id, {
-                        biometricLockOnBlur: checked,
-                      })
-                      .catch(() => showToast(t('common.actionFailed'), 'error'))
+            <WorkspaceAdvancedSection
+              expanded={advancedOpen}
+              onToggleExpanded={() => dispatch({ type: 'toggleAdvanced' })}
+              activeWorkspace={activeWorkspace}
+              workspaces={workspaces}
+              agentPolicies={agentPolicies}
+              effectiveRouteMode={activeWorkspace ? resolveEffectiveRouteMode(activeWorkspace) : 'direct'}
+              allRoutingRules={allRoutingRules}
+              routerExpanded={routing.expanded}
+              effectiveRuleWsId={effectiveRuleWsId}
+              ruleMatchType={routing.matchType}
+              rulePattern={routing.pattern}
+              ruleBehavior={routing.behavior}
+              testRouteUrl={routing.testUrl}
+              testRouteResult={routing.testResult}
+              onChangeRouteMode={(nextMode) => {
+                if (!activeWorkspace || nextMode === 'wire-guard') return;
+                if (nextMode === 'custom-proxy' && !hasConfiguredCustomProxy()) {
+                  showCustomProxyMissingToast();
+                  return;
+                }
+                void (async () => {
+                  try {
+                    await api.workspaces.update(activeWorkspace.id, { routeMode: nextMode });
+                    await syncWorkspaceLane(activeWorkspace.id, nextMode);
+                  } catch {
+                    showToast(t('common.actionFailed'), 'error');
                   }
-                  label={t('spaces.lockOnBlur')}
-                />
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-                  <span className="text-micro font-medium text-chrome-muted min-w-0 truncate">
-                    {tl(
-                      t,
-                      'workspaces.biometricAutoLockMinutes',
-                      'Auto-lock after inactivity (minutes)'
-                    )}
-                  </span>
-                  <select
-                    aria-label={tl(
-                      t,
-                      'workspaces.biometricAutoLockMinutes',
-                      'Auto-lock after inactivity (minutes)'
-                    )}
-                    value={activeWorkspace.biometricAutoLockMinutes ?? 0}
-                    onChange={(e) =>
-                      void api.workspaces
-                        .update(activeWorkspace.id, {
-                          biometricAutoLockMinutes: Number(e.target.value),
-                        })
-                        .catch(() => showToast(t('common.actionFailed'), 'error'))
-                    }
-                    className="aether-input px-2 py-1 text-micro shrink-0"
-                  >
-                    {Array.from(
-                      new Set<number>([
-                        ...BIOMETRIC_AUTO_LOCK_OPTIONS,
-                        Math.max(0, activeWorkspace.biometricAutoLockMinutes ?? 0),
-                      ])
-                    )
-                      .sort((a, b) => a - b)
-                      .map((mins) => (
-                        <option key={mins} value={mins}>
-                          {formatBiometricAutoLockOption(mins, t)}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-            )}
-
-            <CapabilityGate feature="spaceRouterEnabled">
-              <WorkspaceRoutingSection
-                workspaces={workspaces}
-                allRoutingRules={allRoutingRules}
-                routerExpanded={routerExpanded}
-                effectiveRuleWsId={effectiveRuleWsId}
-                ruleMatchType={ruleMatchType}
-                rulePattern={rulePattern}
-                ruleBehavior={ruleBehavior}
-                testRouteUrl={testRouteUrl}
-                testRouteResult={testRouteResult}
-                onToggleExpanded={() => setRouterExpanded((v) => !v)}
-                onRuleTargetWsChange={setRuleTargetWsId}
-                onRuleMatchTypeChange={setRuleMatchType}
-                onRulePatternChange={setRulePattern}
-                onRuleBehaviorChange={setRuleBehavior}
-                onTestRouteUrlChange={setTestRouteUrl}
-                onAddRoutingRule={(e) => void handleAddRoutingRule(e)}
-                onRemoveRoutingRule={(ws, ruleId) => void handleRemoveRoutingRule(ws, ruleId)}
-                onTestRoute={(e) => void handleTestRoute(e)}
-                t={t}
-              />
-            </CapabilityGate>
+                })();
+              }}
+              onChangeAgentPolicy={(policy) => {
+                if (!activeWorkspace) return;
+                void api.workspaces
+                  .update(activeWorkspace.id, { externalAgentPolicy: policy })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
+              onToggleBiometricLock={(ws) => void handleToggleBiometricLock(ws)}
+              onChangeLockOnBlur={(checked) => {
+                if (!activeWorkspace) return;
+                void api.workspaces
+                  .update(activeWorkspace.id, { biometricLockOnBlur: checked })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
+              onChangeAutoLockMinutes={(mins) => {
+                if (!activeWorkspace) return;
+                void api.workspaces
+                  .update(activeWorkspace.id, { biometricAutoLockMinutes: mins })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
+              onToggleRouterExpanded={() => dispatch({ type: 'toggleRouterExpanded' })}
+              onRuleTargetWsChange={(id) =>
+                dispatch({ type: 'patchRouting', patch: { targetWsId: id } })
+              }
+              onRuleMatchTypeChange={(matchType) =>
+                dispatch({ type: 'patchRouting', patch: { matchType } })
+              }
+              onRulePatternChange={(pattern) =>
+                dispatch({ type: 'patchRouting', patch: { pattern } })
+              }
+              onRuleBehaviorChange={(behavior) =>
+                dispatch({ type: 'patchRouting', patch: { behavior } })
+              }
+              onTestRouteUrlChange={(testUrl) =>
+                dispatch({ type: 'patchRouting', patch: { testUrl } })
+              }
+              onAddRoutingRule={(e) => void handleAddRoutingRule(e)}
+              onRemoveRoutingRule={(ws, ruleId) => void handleRemoveRoutingRule(ws, ruleId)}
+              onTestRoute={(e) => void handleTestRoute(e)}
+              t={t}
+            />
           </div>
         ) : (
           <WorkspaceSessionsSection
@@ -782,10 +676,12 @@ export const WorkspacePopover: React.FC = () => {
             isPrivateWorkspace={Boolean(activeWorkspace?.isPrivate)}
             confirmDeleteSessionId={confirmDeleteSessionId}
             lang={lang}
-            onSessionNameChange={setSessionName}
+            onSessionNameChange={(value) => dispatch({ type: 'setSessionName', value })}
             onSaveSession={(e) => void handleSaveSession(e)}
             onRestoreSession={(s) => void handleRestoreSession(s)}
-            onRequestDeleteSession={setConfirmDeleteSessionId}
+            onRequestDeleteSession={(value) =>
+              dispatch({ type: 'setConfirmDeleteSessionId', value })
+            }
             onConfirmDeleteSession={(id) => void handleDeleteSession(id)}
             t={t}
           />

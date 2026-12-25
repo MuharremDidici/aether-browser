@@ -17,7 +17,7 @@ export type ReaderBlock =
   | { tag: 'pre'; plainText: string }
   | { tag: 'img'; src: string; alt: string; plainText: string };
 
-export interface ReaderPrefs {
+interface ReaderPrefs {
   fontSize?: number;
   lineHeight?: number;
   columnWidth?: ColumnWidth;

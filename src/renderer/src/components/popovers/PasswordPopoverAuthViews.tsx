@@ -344,7 +344,7 @@ export const GeneratedPasswordPreview: React.FC<GeneratedPasswordPreviewProps> =
   onRegenerate,
   t,
 }) => (
-  <div className="p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[var(--aether-tonal-teal)]/45 space-y-1.5">
+  <div className="p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_45%,transparent)] space-y-1.5">
     <div className="flex items-center justify-between gap-2 text-micro font-semibold text-[var(--aether-tonal-teal)]">
       <span>{t('vault.generatedPreview')}</span>
       <button
@@ -381,7 +381,7 @@ export const NeverSaveOriginsSection: React.FC<NeverSaveOriginsSectionProps> = (
 }) => {
   if (origins.length === 0) return null;
   return (
-    <div className="pt-1 border-t border-[var(--aether-border)]/60 space-y-1.5">
+    <div className="pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] space-y-1.5">
       <button
         type="button"
         aria-expanded={expanded}

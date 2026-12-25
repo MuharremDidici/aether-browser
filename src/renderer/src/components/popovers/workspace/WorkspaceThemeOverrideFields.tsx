@@ -42,7 +42,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
   const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
 
   return (
-    <div className="rounded-ae-lg bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+    <div className="rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] overflow-hidden">
       <button
         type="button"
         aria-expanded={expanded}
@@ -122,7 +122,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                     }`}
                     style={{ backgroundColor: p.hex, color: getContrastTextColor(p.hex) }}
                   >
-                    {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    {selected && <Check className="w-3 h-3 stroke-[3]" />}
                   </button>
                 );
               })}

@@ -200,7 +200,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             aria-label={t('common.close')}
             onClick={dismissBanner}
-            className="btn-ghost p-1 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
+            className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -217,7 +217,7 @@ export const UpdateBanner: React.FC = () => {
           className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
         >
           <div
-            className="h-full w-full origin-left rtl:origin-right bg-[var(--aether-tonal-indigo)] transition-transform duration-200"
+            className="h-full w-full origin-left rtl:origin-right bg-[var(--aether-tonal-indigo)] transition-transform duration-ae-state ease-ae-out"
             style={{ transform: `scaleX(${percent / 100})` }}
           />
         </div>

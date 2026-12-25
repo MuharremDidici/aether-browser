@@ -232,7 +232,7 @@ export const ReaderOverlay: React.FC = () => {
       aria-modal="true"
       aria-label={t('reader.title')}
       style={readerThemeVars[theme]}
-      className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-[var(--reader-bg)] text-[var(--reader-fg)]"
+      className="absolute inset-0 z-chromeOverlay flex flex-col overflow-hidden bg-[var(--reader-bg)] text-[var(--reader-fg)]"
     >
       <ReaderToolbar
         readingTimeMinutes={readerContent.readingTimeMinutes}
@@ -271,7 +271,7 @@ export const ReaderOverlay: React.FC = () => {
         className="h-[3px] w-full bg-[var(--reader-pill)] shrink-0"
       >
         <div
-          className="h-full w-full origin-left rtl:origin-right bg-accent transition-transform duration-150"
+          className="h-full w-full origin-left rtl:origin-right bg-accent transition-transform duration-ae-micro ease-ae-out"
           style={{ transform: `scaleX(${readProgress / 100})` }}
         />
       </div>

@@ -15,6 +15,7 @@ import {
 import { useApi, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import {
   createEmptyNote,
   createNotesSaveController,
@@ -143,7 +144,7 @@ export const QuickNotesPanel: React.FC = () => {
           setActiveId(parsed.activeId);
           setNotesLoaded(true);
         })
-        .catch(() => {});
+        .catch((err) => logIgnoredError('QuickNotesPanel.syncReload', err));
     };
 
     window.addEventListener('aether:notes-updated', onNotesUpdated);
@@ -385,14 +386,14 @@ export const QuickNotesPanel: React.FC = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('common.search')}
               aria-label={t('common.search')}
-              className="flex-1 min-w-0 bg-transparent text-caption outline-none placeholder:text-chrome-muted"
+              className="flex-1 min-w-0 bg-transparent text-caption focus-visible:outline-none placeholder:text-chrome-muted"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label={t('common.clear')}
                 onClick={() => setSearchQuery('')}
-                className="p-0.5 rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
+                className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -458,7 +459,7 @@ export const QuickNotesPanel: React.FC = () => {
                           e.stopPropagation();
                           handleDeleteNote(note.id);
                         }}
-                        className="p-0.5 rounded-ae-xs bg-status-danger-bg text-status-danger-fg"
+                        className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs bg-status-danger-bg text-status-danger-fg"
                       >
                         <Check className="w-3 h-3" />
                       </button>
@@ -470,7 +471,7 @@ export const QuickNotesPanel: React.FC = () => {
                           e.stopPropagation();
                           setConfirmDeleteId(null);
                         }}
-                        className="p-0.5 rounded-ae-xs opacity-75 hover:opacity-100"
+                        className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs opacity-75 hover:opacity-100"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -484,7 +485,7 @@ export const QuickNotesPanel: React.FC = () => {
                         e.stopPropagation();
                         setConfirmDeleteId(note.id);
                       }}
-                      className={`p-0.5 rounded-ae-xs shrink-0 ${
+                      className={`min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-xs shrink-0 ${
                         isSelected
                           ? 'opacity-75 hover:opacity-100'
                           : 'text-chrome-muted hover:text-status-danger-fg'

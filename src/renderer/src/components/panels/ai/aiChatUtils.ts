@@ -24,13 +24,6 @@ export interface AiInlineActionPayload {
   tabId?: string;
 }
 
-export interface AiRewriteRequestOptions {
-  text: string;
-  mode: AiRewriteMode;
-  tabId?: string;
-  lang?: string;
-}
-
 export interface AiRewriteResponse {
   ok: boolean;
   message?: string;
@@ -49,7 +42,7 @@ export interface ExtendedAiRequestOptions {
   attachments?: AiImageAttachment[];
 }
 
-export interface AtMentionRange {
+interface AtMentionRange {
   start: number;
   end: number;
   query: string;
@@ -223,7 +216,7 @@ export function normalizeChatHistoryForApi(history: PanelChatMessage[]): AiChatM
   return out;
 }
 
-export function parseStoredMessages(raw: string | null): PanelChatMessage[] {
+function parseStoredMessages(raw: string | null): PanelChatMessage[] {
   if (!raw) return [];
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) return [];

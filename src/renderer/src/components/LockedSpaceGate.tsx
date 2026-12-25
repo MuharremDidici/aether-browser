@@ -7,6 +7,8 @@ import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
+import { logIgnoredError } from '../utils/logIgnoredError';
+
 export interface LockedSpaceGateProps {
   workspace?: Workspace | null;
   onUnlocked?: () => void;
@@ -29,8 +31,9 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
     ws && (ws.lockedByBiometric || lockedWorkspaceIds?.includes(ws.id))
   );
 
+  const trapActive = Boolean(ws && isLocked && sidebarPanel !== 'settings');
   // Relax focus trap only while the user opened the Settings sidebar escape hatch.
-  useFocusTrap(Boolean(ws && isLocked && sidebarPanel !== 'settings'), dialogRef);
+  useFocusTrap(trapActive, dialogRef);
 
   const handleUnlock = useCallback(async () => {
     if (!ws || unlocking) return;
@@ -40,10 +43,20 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
       if (res?.ok && !res.locked) {
         onUnlocked?.();
       } else {
-        showToast(t('common.actionFailed'), 'error');
+        const outcome = (res?.outcome ?? '').toLowerCase();
+        const messageKey =
+          outcome === 'cancelled' || outcome === 'canceled'
+            ? 'spaces.unlockCancelled'
+            : outcome === 'locked-out' || outcome === 'locked_out' || outcome === 'lockout'
+              ? 'spaces.unlockLockedOut'
+              : outcome === 'unavailable' || outcome === 'vault-password-unavailable'
+                ? 'spaces.unlockUnavailable'
+                : 'common.actionFailed';
+        showToast(t(messageKey), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      logIgnoredError('LockedSpaceGate.unlock', err);
+      showToast(t('spaces.unlockUnavailable'), 'error');
     } finally {
       setUnlocking(false);
     }
@@ -64,12 +77,12 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
     <div
       ref={dialogRef}
       role="dialog"
-      aria-modal="true"
+      aria-modal={trapActive ? true : false}
       aria-label={t('spaces.lockedTitle')}
       tabIndex={-1}
       data-aether-cutout="true"
       data-cutout-interactive="true"
-      className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
+      className="absolute inset-0 z-chromeOverlay flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
     >
       <div className="w-full max-w-sm rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-ae-modal p-6 text-center space-y-4">
         <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
@@ -86,7 +99,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             <ShieldCheck className="w-3 h-3 text-accent" />
             <span>{displayName}</span>
           </div>
-          <h2 className="text-[16px] font-semibold text-chrome">{t('spaces.lockedTitle')}</h2>
+          <h2 className="text-title font-semibold text-chrome">{t('spaces.lockedTitle')}</h2>
           <p className="text-caption text-chrome-muted leading-relaxed">
             {t('spaces.lockedDesc')}
           </p>

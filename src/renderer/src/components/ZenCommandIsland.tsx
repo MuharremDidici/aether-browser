@@ -179,7 +179,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       onMouseDown={handleIslandMouseDown}
       role="region"
       aria-label={t('newtab.onboardingZen')}
-      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-popover rounded-full bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)] select-none transition-[opacity,transform,background-color] duration-150 ${
+      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-popover rounded-full bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)] select-none transition-[opacity,transform,background-color] duration-ae-micro ease-ae-out ${
         isExpanded
           ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar'
           : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'
@@ -295,7 +295,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 aria-label={t('tabs.previousTab')}
                 title={t('tabs.previousTab')}
                 onClick={() => switchRelativeTab(-1)}
-                className="btn-ghost w-5 h-5"
+                className="btn-ghost min-w-6 min-h-6 w-6 h-6"
               >
                 <ChevronLeft className="w-3 h-3 rtl:rotate-180" />
               </button>
@@ -307,7 +307,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 aria-label={t('tabs.nextTab')}
                 title={t('tabs.nextTab')}
                 onClick={() => switchRelativeTab(1)}
-                className="btn-ghost w-5 h-5"
+                className="btn-ghost min-w-6 min-h-6 w-6 h-6"
               >
                 <ChevronRight className="w-3 h-3 rtl:rotate-180" />
               </button>

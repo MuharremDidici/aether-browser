@@ -259,7 +259,7 @@ export const GlanceOverlay: React.FC = () => {
           >
             {safeUrl ? <Eye className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
           </div>
-          <p className="text-[14px] font-semibold text-chrome max-w-md truncate">
+          <p className="text-subhead font-semibold text-chrome max-w-md truncate">
             {safeUrl ? view.title || host || t('glance.title') : t('common.actionFailed')}
           </p>
           <p className="text-caption text-chrome-muted mt-1 max-w-md break-all">

@@ -52,7 +52,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
   onTestRoute,
   t,
 }) => (
-  <div className="rounded-ae-lg bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+  <div className="rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] overflow-hidden">
     <button
       type="button"
       aria-expanded={routerExpanded}
@@ -161,7 +161,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
           </button>
         </form>
 
-        <form onSubmit={onTestRoute} className="pt-1.5 border-t border-chrome/60 space-y-1.5">
+        <form onSubmit={onTestRoute} className="pt-1.5 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] space-y-1.5">
           <div className="flex gap-1.5">
             <input
               aria-label={t('router.testUrl')}

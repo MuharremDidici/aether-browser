@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { isSplitViewShowingForTab } from '../utils/splitView';
 import { useApi, useFindResult, useOverlayCore, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 const FIND_MARK_ATTR = 'data-aether-find-mark';
 const FIND_HIGHLIGHT_KEY = 'aether-find';
@@ -256,13 +257,24 @@ function findActiveInternalRoot(splitView?: {
   if (explicit) return explicit;
   if (splitView.activePane === 'right') {
     return (
-      roots.find((r) => Boolean(r.style.left) || r.classList.contains('right-0')) ??
+      roots.find(
+        (r) =>
+          Boolean(r.style.insetInlineStart) ||
+          Boolean(r.style.left) ||
+          r.classList.contains('end-0') ||
+          r.classList.contains('right-0')
+      ) ??
       roots[roots.length - 1] ??
       null
     );
   }
   return (
-    roots.find((r) => Boolean(r.style.width) || r.classList.contains('left-0')) ??
+    roots.find(
+      (r) =>
+        Boolean(r.style.width) ||
+        r.classList.contains('start-0') ||
+        r.classList.contains('left-0')
+    ) ??
     roots[0] ??
     null
   );
@@ -432,7 +444,7 @@ export const FindBar: React.FC = () => {
       setIsSearching(true);
       api.tabs
         .findInPage(activeTabId, query, { forward, matchCase, findNext: true })
-        .catch(() => {})
+        .catch((err) => logIgnoredError('FindBar.findInPage', err))
         .finally(() => {
           if (searchSeqRef.current === seq) {
             setIsSearching(false);
@@ -463,7 +475,9 @@ export const FindBar: React.FC = () => {
     if (!findBarOpen) return;
     if (isInternal) {
       setIsSearching(false);
-      if (activeTabId) api.tabs.stopFind(activeTabId).catch(() => {});
+      if (activeTabId) {
+        api.tabs.stopFind(activeTabId).catch((err) => logIgnoredError('FindBar.stopFind', err));
+      }
       const timer = window.setTimeout(() => {
         if (!query) {
           clearInternalHighlights();
@@ -499,7 +513,7 @@ export const FindBar: React.FC = () => {
     }
     if (!query) {
       setIsSearching(false);
-      api.tabs.stopFind(activeTabId).catch(() => {});
+      api.tabs.stopFind(activeTabId).catch((err) => logIgnoredError('FindBar.stopFind', err));
       return;
     }
     const seq = ++searchSeqRef.current;
@@ -507,7 +521,7 @@ export const FindBar: React.FC = () => {
     const timer = window.setTimeout(() => {
       api.tabs
         .findInPage(activeTabId, query, { forward: true, matchCase, findNext: false })
-        .catch(() => {})
+        .catch((err) => logIgnoredError('FindBar.findInPage', err))
         .finally(() => {
           if (searchSeqRef.current === seq) {
             setIsSearching(false);
@@ -537,7 +551,9 @@ export const FindBar: React.FC = () => {
     internalMatchesRef.current = [];
     setIsSearching(false);
     setFindBarOpen(false);
-    if (activeTabId) api.tabs.stopFind(activeTabId).catch(() => {});
+    if (activeTabId) {
+      api.tabs.stopFind(activeTabId).catch((err) => logIgnoredError('FindBar.stopFind', err));
+    }
   };
 
   const hasNoMatches = isInternal
@@ -602,7 +618,7 @@ export const FindBar: React.FC = () => {
           }}
           placeholder={t('find.placeholder')}
           aria-label={t('find.placeholder')}
-          className="w-36 sm:w-56 min-w-0 bg-transparent text-caption text-chrome outline-none placeholder:text-chrome-muted"
+          className="w-36 sm:w-56 min-w-0 bg-transparent text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
         />
         <span
           aria-live="polite"

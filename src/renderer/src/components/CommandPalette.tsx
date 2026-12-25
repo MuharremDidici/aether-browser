@@ -354,7 +354,7 @@ export const CommandPalette: React.FC = () => {
           id: `bang-${b.bang}`,
           label: searchQuery ? `${b.name}: ${searchQuery}` : `${b.bang} · ${b.name}`,
           subtitle: targetUrl,
-          category: 'Bang Search',
+          category: t('palette.catBangSearch'),
           kind: 'actions',
           icon: <Search className="w-4 h-4 text-accent" />,
           run: () =>
@@ -373,7 +373,7 @@ export const CommandPalette: React.FC = () => {
               id: 'bang-fallback-search',
               label: `${defaultEngine.name}: ${trimmed}`,
               subtitle: url,
-              category: 'Search',
+              category: t('palette.catSearch'),
               kind: 'actions',
               icon: <Search className="w-4 h-4 text-accent" />,
               run: () =>
@@ -562,16 +562,6 @@ export const CommandPalette: React.FC = () => {
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setSelectedIdx((i) => Math.max(i - 1, 0));
-              } else if (e.key === 'Tab') {
-                e.preventDefault();
-                const order: PaletteFilterKind[] = aiEnabled
-                  ? ['all', 'ai', 'tabs', 'actions']
-                  : ['all', 'tabs', 'actions'];
-                const step = e.shiftKey ? -1 : 1;
-                const next =
-                  order[(order.indexOf(effectiveFilter) + step + order.length) % order.length] ??
-                  'all';
-                setActiveFilter(next);
               } else if (e.key === 'Enter') {
                 const selectedAction = actions[selectedIdx];
                 if (selectedAction) {
@@ -581,7 +571,7 @@ export const CommandPalette: React.FC = () => {
               }
             }}
             placeholder={t('palette.placeholder')}
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-subhead text-chrome focus-visible:outline-none placeholder:text-chrome-muted"
           />
           {activeScope && (
             <span

@@ -35,6 +35,7 @@ import { useI18n } from '../i18n';
 import { AnchoredPopover } from './AnchoredPopover';
 import { ToggleSwitch } from './ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
+import { logIgnoredError } from '../utils/logIgnoredError';
 
 const BOOST_FONT_OPTIONS: ReadonlyArray<{ value: string; label?: string; labelKey?: string }> = [
   { value: '', labelKey: 'boost.fontDefault' },
@@ -110,7 +111,7 @@ export const BoostPopover: React.FC = () => {
               },
               activeTabId
             )
-            .catch(() => {});
+            .catch((err) => logIgnoredError('BoostPopover.zapperSelected', err));
         }
       }
     });
@@ -143,7 +144,9 @@ export const BoostPopover: React.FC = () => {
       if (pendingCssRef.current) {
         const pending = pendingCssRef.current;
         pendingCssRef.current = null;
-        void updateSiteBoostRef.current(pending.origin, pending.config, pending.tabId).catch(() => {});
+        void updateSiteBoostRef
+          .current(pending.origin, pending.config, pending.tabId)
+          .catch((err) => logIgnoredError('BoostPopover.flushPendingCss', err));
       }
     };
   }, []);
@@ -160,7 +163,7 @@ export const BoostPopover: React.FC = () => {
     }
     pendingCssRef.current = null;
     void updateSiteBoost(origin, { ...current, customCss: cssDraft, ...patch }, activeTabId).catch(
-      () => {}
+      (err) => logIgnoredError('BoostPopover.patchBoost', err)
     );
   };
 
@@ -184,7 +187,9 @@ export const BoostPopover: React.FC = () => {
     cssTimerRef.current = window.setTimeout(() => {
       cssTimerRef.current = null;
       pendingCssRef.current = null;
-      void updateSiteBoost(origin, nextConfig, activeTabId).catch(() => {});
+      void updateSiteBoost(origin, nextConfig, activeTabId).catch((err) =>
+        logIgnoredError('BoostPopover.updateCssDraft', err)
+      );
     }, 200);
   };
 
@@ -217,7 +222,9 @@ export const BoostPopover: React.FC = () => {
         showToast(t('common.actionFailed'), 'error');
       });
     } else {
-      void api.boosts.stopZapper?.(activeTabId ?? undefined).catch(() => {});
+      void api.boosts
+        .stopZapper?.(activeTabId ?? undefined)
+        .catch((err) => logIgnoredError('BoostPopover.stopZapper', err));
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
@@ -593,7 +600,7 @@ export const BoostPopover: React.FC = () => {
                       type="button"
                       aria-label={`${t('common.undo')}: ${sel}`}
                       onClick={() => handleRemoveHiddenSelector(sel)}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome font-medium shrink-0"
+                      className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome font-medium shrink-0"
                     >
                       <Undo2 className="w-3 h-3" />
                       <span>{t('common.undo')}</span>

@@ -1,17 +1,13 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { POPOVER_WIDTHS } from '@shared/generatedTokens';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useI18n } from '../i18n';
+import { useOptionalI18n } from '../i18n';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 
 function useOptionalCloseLabel(): string {
-  try {
-    const { t } = useI18n();
-    return t('common.close');
-  } catch {
-    return 'Close';
-  }
+  const i18n = useOptionalI18n();
+  return i18n ? i18n.t('common.close') : 'Close';
 }
 
 export interface AnchorRectLike {
@@ -23,9 +19,9 @@ export interface AnchorRectLike {
   height: number;
 }
 
-export type PopoverSize = keyof typeof POPOVER_WIDTHS;
+type PopoverSize = keyof typeof POPOVER_WIDTHS;
 
-export interface AnchoredPopoverProps {
+interface AnchoredPopoverProps {
   isOpen: boolean;
   onClose: () => void;
   ariaLabel: string;
@@ -88,7 +84,7 @@ function computeInitialCoords(params: {
   });
 }
 
-export function computeAnchoredPosition(params: {
+function computeAnchoredPosition(params: {
   anchor: AnchorRectLike;
   panelWidth: number;
   panelHeight: number;
@@ -183,6 +179,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   const resolvedWidthClassName = widthClassName ?? POPOVER_SIZE_WIDTH_CLASS[size];
   const defaultCloseLabel = useOptionalCloseLabel();
   const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
+  const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const lastCoordsRef = useRef<{ top: number; left: number; maxHeight: number } | null>(null);
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
@@ -372,6 +369,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
+        aria-labelledby={title !== undefined ? titleId : undefined}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
@@ -386,13 +384,13 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
             : {
                 position: 'fixed',
                 top: `${fallbackTop}px`,
-                right: `${fallbackRight}px`,
+                insetInlineEnd: `${fallbackRight}px`,
                 maxHeight: 'calc(100vh - 16px)',
                 opacity: 0,
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-flyout focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${resolvedWidthClassName} ${className}`}
+        className={`aether-pop-in aether-glass-popover flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-flyout focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${resolvedWidthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
@@ -402,7 +400,10 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
               )}
               <div className="min-w-0">
                 {title !== undefined && (
-                  <div className="text-subhead font-semibold leading-tight tracking-[-0.01em] text-chrome truncate">
+                  <div
+                    id={titleId}
+                    className="text-subhead font-semibold leading-tight tracking-[-0.01em] text-chrome truncate"
+                  >
                     {title}
                   </div>
                 )}

@@ -4,7 +4,7 @@ import { QUICK_PROVIDER_MODELS } from './aiChatUtils';
 
 export type AiProviderId = 'ollama' | 'lmstudio' | 'llamacpp' | 'openai' | 'anthropic' | 'custom';
 
-export interface AiModelSwitcherProps {
+interface AiModelSwitcherProps {
   switcherRef: React.RefObject<HTMLDivElement | null>;
   switcherOpen: boolean;
   onToggleOpen: () => void;
@@ -117,7 +117,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                     aria-label={tl('ai.refreshModels', 'Refresh models')}
                     title={tl('ai.refreshModels', 'Refresh models')}
                     onClick={onRefreshModels}
-                    className="p-1 rounded-ae-sm hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-45"
+                    className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-sm hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-45"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
                   </button>

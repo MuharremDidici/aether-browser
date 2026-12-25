@@ -29,7 +29,7 @@ export const ToastContainer: React.FC = React.memo(() => {
         tItem.tone === 'error'
           ? 'ring-1 ring-[var(--aether-danger-border)]'
           : tItem.tone === 'success' || tItem.tone === 'shield'
-            ? 'ring-1 ring-[var(--aether-tonal-teal)]/30'
+            ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_30%,transparent)]'
             : ''
       }`}
     >
@@ -42,7 +42,7 @@ export const ToastContainer: React.FC = React.memo(() => {
           e.stopPropagation();
           dismissToast(tItem.id);
         }}
-        className="p-0.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+        className="min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors shrink-0"
       >
         <X className="w-3 h-3" />
       </button>

@@ -62,13 +62,13 @@ export const PermissionPromptBanner: React.FC = () => {
   const { currentPrompt, pendingCount, respondPermissionPrompt } = usePermissionPrompt();
   const { activePopover } = useOverlayCore();
   const { t } = useI18n();
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const titleId = useId();
   const descId = useId();
 
   useEffect(() => {
-    setRemember(true);
+    setRemember(false);
     setBusy(false);
   }, [currentPrompt?.requestId]);
 
@@ -144,7 +144,7 @@ export const PermissionPromptBanner: React.FC = () => {
           disabled={busy}
           aria-label={t('permissions.deny')}
           onClick={() => void handleRespond('deny', false)}
-          className="btn-ghost p-1 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0 disabled:opacity-45"
+          className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0 disabled:opacity-45"
         >
           <X className="w-3.5 h-3.5" />
         </button>

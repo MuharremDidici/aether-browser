@@ -188,11 +188,11 @@ export const FocusTimerPopover: React.FC = () => {
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={strokeDashoffset}
-                className="transition-[stroke-dashoffset] duration-300"
+                className="transition-[stroke-dashoffset] duration-ae-state ease-ae-out"
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="font-mono text-[26px] font-bold tracking-tight tabular-nums text-[var(--aether-tonal-indigo)] leading-none">
+              <span className="font-mono text-heading font-bold tracking-tight tabular-nums text-[var(--aether-tonal-indigo)] leading-none">
                 {formatCountdown(focusTimer.secondsLeft)}
               </span>
               <span className="text-micro font-mono text-chrome-muted tabular-nums mt-1">

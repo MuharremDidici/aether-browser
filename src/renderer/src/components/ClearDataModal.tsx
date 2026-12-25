@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Loader2, Trash2 } from 'lucide-react';
+import { Loader2, AlertTriangle, Trash2 } from 'lucide-react';
 import { useApi, useOverlayCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Checkbox } from './Checkbox';
@@ -104,6 +104,26 @@ export const ClearDataModal: React.FC = () => {
               label={t('tabs.recentlyClosed')}
             />
           </div>
+
+          {(clearCookies || range === 'all') && (
+            <div
+              role="note"
+              className="space-y-1.5 rounded-ae-lg border border-[var(--aether-warning-border)] bg-[var(--aether-warning-bg)] p-3 text-micro text-[var(--aether-warning-fg)]"
+            >
+              {clearCookies && (
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{t('clearData.cookiesWarning')}</span>
+                </div>
+              )}
+              {range === 'all' && (
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{t('clearData.allTimeWarning')}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-1">

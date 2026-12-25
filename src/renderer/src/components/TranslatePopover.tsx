@@ -1,16 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
   ArrowLeftRight,
-  ArrowRight,
-  CheckCircle2,
-  EyeOff,
   Info,
   Languages,
   Loader2,
   RotateCcw,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import type { TranslateErrorCode, TranslateRenderMode } from '@shared/types';
@@ -24,13 +18,10 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import {
-  MAX_QUICK_TRANSLATE_CHARS,
-  clearQuickTranslateDraft,
   createTranslateRequestId,
   deriveTranslateMode,
   deriveTranslateStatus,
   formatTranslateError,
-  getQuickTranslateDraft,
   getTranslateLanguageDisplayName,
   isTranslatableWebUrl,
   loadPreferredTranslateLang,
@@ -38,10 +29,13 @@ import {
   matchForgetfulDomain,
   recordRecentTranslateLang,
   savePreferredTranslateLang,
-  setQuickTranslateDraft,
 } from '../utils/translate';
 import { AnchoredPopover } from './AnchoredPopover';
-import { QuickTranslateBox } from './QuickTranslateBox';
+import {
+  QuickTranslateBox,
+  TranslateStatusBanners,
+  useQuickTranslate,
+} from './QuickTranslateBox';
 import { TranslateLanguagePicker } from './TranslateLanguagePicker';
 import {
   ariaLabelButtonSelector,
@@ -100,37 +94,25 @@ export const TranslatePopover: React.FC = () => {
     error?: string;
   } | null>(null);
   const [modeBusy, setModeBusy] = useState(false);
-
-  const initialDraft = isBlockedByPolicy ? null : getQuickTranslateDraft();
-  const [quickSourceLang, setQuickSourceLang] = useState<string>(
-    () => initialDraft?.sourceLang || 'auto'
-  );
-  const [quickTargetLang, setQuickTargetLang] = useState<string>(
-    () => initialDraft?.targetLang || loadPreferredTranslateLang(lang)
-  );
-  const [quickInput, setQuickInput] = useState(() => initialDraft?.input || '');
-  const [quickResult, setQuickResult] = useState(() => initialDraft?.result || '');
-  const [quickDetectedLang, setQuickDetectedLang] = useState(
-    () => initialDraft?.detectedSourceLang || ''
-  );
-  const [quickProvider, setQuickProvider] = useState(() => initialDraft?.provider || '');
-  const [quickCached, setQuickCached] = useState(false);
-  const [quickTruncated, setQuickTruncated] = useState(false);
-  const [quickError, setQuickError] = useState<{
-    errorCode?: TranslateErrorCode;
-    error?: string;
-  } | null>(() =>
-    initialDraft?.error || initialDraft?.errorCode
-      ? { errorCode: initialDraft.errorCode, error: initialDraft.error }
-      : null
-  );
-  const [quickBusy, setQuickBusy] = useState(false);
-  const [copiedQuick, setCopiedQuick] = useState(false);
-
-  const copyTimerRef = useRef<number | null>(null);
-  const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const quickReqSeqRef = useRef(0);
   const lastTabIdRef = useRef<string | null>(activeTabId);
+
+  const rememberTargetLang = (code: string) => {
+    savePreferredTranslateLang(code, isBlockedByPolicy);
+    if (!isBlockedByPolicy) {
+      setRecentLangs(recordRecentTranslateLang(code, false));
+    }
+  };
+
+  const quick = useQuickTranslate({
+    api,
+    activeTabId,
+    isOpen,
+    isBlockedByPolicy,
+    defaultTargetLang: loadPreferredTranslateLang(lang),
+    rememberTargetLang,
+    showToast,
+    t,
+  });
 
   // Only reset selected page language/mode when switching tabs — never clobber mid-edit on progress ticks.
   useEffect(() => {
@@ -152,48 +134,6 @@ export const TranslatePopover: React.FC = () => {
       setRenderMode(tabState.mode);
     }
   }, [tabState?.mode]);
-
-  useEffect(() => {
-    if (isBlockedByPolicy) {
-      clearQuickTranslateDraft();
-    } else {
-      setQuickTranslateDraft({
-        input: quickInput,
-        sourceLang: quickSourceLang,
-        targetLang: quickTargetLang,
-        result: quickResult,
-        detectedSourceLang: quickDetectedLang,
-        provider: quickProvider,
-        error: quickError?.error ?? '',
-        errorCode: quickError?.errorCode,
-      });
-    }
-  }, [
-    isBlockedByPolicy,
-    quickInput,
-    quickSourceLang,
-    quickTargetLang,
-    quickResult,
-    quickDetectedLang,
-    quickProvider,
-    quickError,
-  ]);
-
-  useEffect(() => {
-    const el = quickTextareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
-  }, [quickInput, isOpen]);
-
-  useEffect(() => {
-    return () => {
-      quickReqSeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
 
   if (!isOpen) return null;
 
@@ -220,13 +160,6 @@ export const TranslatePopover: React.FC = () => {
     (pageStatus === 'error'
       ? { errorCode: tabState?.errorCode, error: tabState?.error }
       : null);
-
-  const rememberTargetLang = (code: string) => {
-    savePreferredTranslateLang(code, isBlockedByPolicy);
-    if (!isBlockedByPolicy) {
-      setRecentLangs(recordRecentTranslateLang(code, false));
-    }
-  };
 
   const handleSelectTargetLang = (code: string) => {
     setTargetLang(code);
@@ -357,113 +290,10 @@ export const TranslatePopover: React.FC = () => {
     }
   };
 
-  const runQuickTranslate = async () => {
-    const text = quickInput.trim();
-    if (!text || quickBusy || isBlockedByPolicy) return;
-    const seq = ++quickReqSeqRef.current;
-    const reqTarget = quickTargetLang;
-    const reqSource = quickSourceLang;
-    setQuickBusy(true);
-    setQuickError(null);
-    setCopiedQuick(false);
-    setQuickTruncated(false);
-    setQuickCached(false);
-    rememberTargetLang(reqTarget);
-
-    try {
-      const res = await api.tabs.translateText(text, reqTarget, {
-        sourceLang: reqSource,
-        tabId: activeTabId ?? undefined,
-        requestId: createTranslateRequestId('txt'),
-      });
-      if (quickReqSeqRef.current !== seq) return;
-      if (!res || res.ok === false || res.errorCode || (res.error && !res.translatedText)) {
-        const errCode = res?.errorCode ?? 'unknown';
-        setQuickError({ errorCode: errCode, error: res?.error });
-        setQuickResult('');
-        return;
-      }
-      setQuickResult(res.translatedText ?? '');
-      setQuickDetectedLang(res.detectedSourceLang ?? '');
-      setQuickProvider(res.provider ?? '');
-      setQuickCached(Boolean(res.cached));
-      setQuickTruncated(Boolean(res.truncated));
-    } catch (err) {
-      if (quickReqSeqRef.current !== seq) return;
-      const fallback = err instanceof Error ? err.message : undefined;
-      setQuickError({ errorCode: 'unknown', error: fallback });
-      setQuickResult('');
-    } finally {
-      if (quickReqSeqRef.current === seq) {
-        setQuickBusy(false);
-      }
-    }
-  };
-
-  const handleQuickSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    void runQuickTranslate();
-  };
-
-  const handleSwapQuickLanguages = () => {
-    const candidateSource =
-      quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang;
-    if (!candidateSource || candidateSource.toLowerCase() === quickTargetLang.toLowerCase()) {
-      return;
-    }
-    const prevTarget = quickTargetLang;
-    setQuickSourceLang(prevTarget);
-    setQuickTargetLang(candidateSource);
-    rememberTargetLang(candidateSource);
-    if (quickResult.trim()) {
-      setQuickInput(quickResult.slice(0, MAX_QUICK_TRANSLATE_CHARS));
-      setQuickResult('');
-      setQuickDetectedLang('');
-      setQuickError(null);
-      setQuickTruncated(false);
-      setQuickCached(false);
-    }
-  };
-
-  const handleCopyQuickResult = async () => {
-    if (!quickResult) return;
-    try {
-      await navigator.clipboard.writeText(quickResult);
-      setCopiedQuick(true);
-      showToast(t('common.copied'), 'success');
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedQuick(false);
-      }, 1500);
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const handleClearQuick = () => {
-    quickReqSeqRef.current += 1;
-    setQuickBusy(false);
-    setQuickInput('');
-    setQuickResult('');
-    setQuickDetectedLang('');
-    setQuickProvider('');
-    setQuickCached(false);
-    setQuickTruncated(false);
-    setQuickError(null);
-    setCopiedQuick(false);
-    clearQuickTranslateDraft();
-  };
-
   const canSwapPage =
     Boolean(sourceLang !== 'auto' ? sourceLang : effectiveDetectedLang) &&
     (sourceLang !== 'auto' ? sourceLang : effectiveDetectedLang).toLowerCase() !==
       targetLang.toLowerCase();
-
-  const canSwapQuick =
-    Boolean(quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang) &&
-    (quickSourceLang !== 'auto' ? quickSourceLang : quickDetectedLang).toLowerCase() !==
-      quickTargetLang.toLowerCase();
 
   return (
     <AnchoredPopover
@@ -482,161 +312,25 @@ export const TranslatePopover: React.FC = () => {
       title={t('translate.title')}
     >
       <div className="p-3.5 space-y-3">
-        {/* Proactive Privacy / Unsupported Page Banners */}
-        {isPrivateMode && (
-          <div
-            role="status"
-            className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-micro leading-snug"
-          >
-            <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{t('translate.blockedPrivate')}</span>
-          </div>
-        )}
-
-        {!isPrivateMode && matchedForgetfulDomain && (
-          <div
-            role="status"
-            className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro leading-snug"
-          >
-            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              {t('translate.blockedForgetfulDomain', { domain: matchedForgetfulDomain })}
-            </span>
-          </div>
-        )}
-
-        {!isBlockedByPolicy && !isWebPage && (
-          <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
-            <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0 mt-0.5" />
-            <span>{t('translate.unsupportedPage')}</span>
-          </div>
-        )}
-
-        {/* Live Progress Card */}
-        {isRemoteTranslating && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="p-3 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest space-y-2"
-          >
-            <div className="flex items-center justify-between gap-2 text-micro font-semibold">
-              <span className="flex items-center gap-1.5 min-w-0">
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span className="truncate tabular-nums">
-                  {progressTotal > 0
-                    ? t('translate.progress', { count: progressCount, total: progressTotal })
-                    : t('translate.progressNoTotal', { count: progressCount })}
-                </span>
-              </span>
-              {detectedLangName && (
-                <span className="text-micro font-medium opacity-85 shrink-0">
-                  {detectedLangName} → {activeTranslatedLangName}
-                </span>
-              )}
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-[var(--aether-tonal-surface-high)]/60 overflow-hidden">
-              <div
-                style={{
-                  transform: `scaleX(${progressTotal > 0 ? progressRatio : 0.35})`,
-                }}
-                className={`h-full w-full origin-left rtl:origin-right rounded-full bg-[var(--aether-tonal-teal)] transition-transform duration-150 ${
-                  progressTotal === 0 ? 'animate-pulse motion-reduce:animate-none' : ''
-                }`}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Translated / Partial Status Card */}
-        {!isRemoteTranslating && (pageStatus === 'translated' || pageStatus === 'partial') && (
-          <div
-            role="status"
-            className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-micro space-y-1 ${
-              pageStatus === 'partial'
-                ? 'bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
-                : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-            }`}
-          >
-            <div className="flex items-center gap-2 font-semibold">
-              {pageStatus === 'partial' ? (
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span className="tabular-nums">
-                {pageStatus === 'partial'
-                  ? t('translate.partialStatus', {
-                      count: progressCount,
-                      total: progressTotal || progressCount,
-                    })
-                  : t('translate.translatedStatus', {
-                      lang: activeTranslatedLangName,
-                      count: progressCount,
-                    })}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-micro opacity-90">
-              {detectedLangName && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]/55">
-                  <span>{detectedLangName}</span>
-                  <ArrowRight className="w-2.5 h-2.5 rtl:rotate-180" />
-                  <span>{activeTranslatedLangName}</span>
-                </span>
-              )}
-              {tabState?.provider && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]/55">
-                  {t('translate.providerLabel', { provider: tabState.provider })}
-                </span>
-              )}
-              {(tabState?.skippedCount ?? 0) > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)]/55 tabular-nums">
-                  {t('translate.skippedNote', { count: tabState?.skippedCount ?? 0 })}
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Cancelled Notice */}
-        {!isRemoteTranslating && pageStatus === 'cancelled' && !displayedError && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
-            <Info className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('translate.errCancelled')}</span>
-          </div>
-        )}
-
-        {/* Error Card with Retry */}
-        {!isRemoteTranslating && displayedError && (
-          <div
-            role="alert"
-            className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
-          >
-            <div className="flex items-start gap-2 text-micro leading-snug">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="font-semibold">{t('translate.errorTitle')}</div>
-                <div>
-                  {formatTranslateError(displayedError.errorCode, displayedError.error, t)}
-                </div>
-              </div>
-            </div>
-            {canTranslatePage &&
-              displayedError.errorCode !== 'blocked-private' &&
-              displayedError.errorCode !== 'blocked-forgetful' &&
-              displayedError.errorCode !== 'unsupported-url' && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => void handleTranslatePage()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-micro font-semibold hover:opacity-90 transition-opacity"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>{t('translate.retry')}</span>
-                  </button>
-                </div>
-              )}
-          </div>
-        )}
+        <TranslateStatusBanners
+          isPrivateMode={isPrivateMode}
+          matchedForgetfulDomain={matchedForgetfulDomain}
+          isBlockedByPolicy={isBlockedByPolicy}
+          isWebPage={isWebPage}
+          isRemoteTranslating={isRemoteTranslating}
+          pageStatus={pageStatus}
+          progressCount={progressCount}
+          progressTotal={progressTotal}
+          progressRatio={progressRatio}
+          detectedLangName={detectedLangName}
+          activeTranslatedLangName={activeTranslatedLangName}
+          provider={tabState?.provider}
+          skippedCount={tabState?.skippedCount}
+          displayedError={displayedError}
+          canTranslatePage={canTranslatePage}
+          onRetry={() => void handleTranslatePage()}
+          t={t}
+        />
 
         {/* Language Pair & Mode Selector */}
         <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5">
@@ -780,32 +474,32 @@ export const TranslatePopover: React.FC = () => {
         </div>
 
         <QuickTranslateBox
-          quickTextareaRef={quickTextareaRef}
-          quickSourceLang={quickSourceLang}
-          quickTargetLang={quickTargetLang}
-          quickDetectedLang={quickDetectedLang}
-          quickInput={quickInput}
-          quickResult={quickResult}
-          quickCached={quickCached}
-          quickProvider={quickProvider}
-          quickTruncated={quickTruncated}
-          quickBusy={quickBusy}
-          quickError={quickError}
-          copiedQuick={copiedQuick}
+          quickTextareaRef={quick.quickTextareaRef}
+          quickSourceLang={quick.quickSourceLang}
+          quickTargetLang={quick.quickTargetLang}
+          quickDetectedLang={quick.quickDetectedLang}
+          quickInput={quick.quickInput}
+          quickResult={quick.quickResult}
+          quickCached={quick.quickCached}
+          quickProvider={quick.quickProvider}
+          quickTruncated={quick.quickTruncated}
+          quickBusy={quick.quickBusy}
+          quickError={quick.quickError}
+          copiedQuick={quick.copiedQuick}
           isBlockedByPolicy={isBlockedByPolicy}
-          canSwapQuick={canSwapQuick}
+          canSwapQuick={quick.canSwapQuick}
           recentLangs={recentLangs}
-          onSubmit={handleQuickSubmit}
-          onChangeSourceLang={setQuickSourceLang}
-          onSwapLanguages={handleSwapQuickLanguages}
+          onSubmit={quick.handleQuickSubmit}
+          onChangeSourceLang={quick.setQuickSourceLang}
+          onSwapLanguages={quick.handleSwapQuickLanguages}
           onChangeTargetLang={(code) => {
-            setQuickTargetLang(code);
+            quick.setQuickTargetLang(code);
             rememberTargetLang(code);
           }}
-          onChangeInput={setQuickInput}
-          onRunQuickTranslate={() => void runQuickTranslate()}
-          onClearQuick={handleClearQuick}
-          onCopyQuickResult={() => void handleCopyQuickResult()}
+          onChangeInput={quick.setQuickInput}
+          onRunQuickTranslate={() => void quick.runQuickTranslate()}
+          onClearQuick={quick.handleClearQuick}
+          onCopyQuickResult={() => void quick.handleCopyQuickResult()}
           t={t}
         />
 

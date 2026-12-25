@@ -21,7 +21,7 @@ function isPilotRunState(value: unknown): value is PilotRunState {
   );
 }
 
-export interface UseAiControlsOptions {
+interface UseAiControlsOptions {
   api: AetherAPI;
   settings: BrowserSettings;
   activeWorkspace: Workspace | null;
@@ -365,6 +365,11 @@ export function useAiControls({
     setPilotRun(null);
   }, []);
 
+  const rehydratePilotRun = useCallback((state: PilotRunState) => {
+    if (!isPilotRunState(state)) return;
+    setPilotRun((prev) => prev ?? state);
+  }, []);
+
   return {
     switcherRef,
     switcherOpen,
@@ -396,5 +401,6 @@ export function useAiControls({
     startPilotRun,
     cancelPilotRun,
     dismissPilotRun,
+    rehydratePilotRun,
   };
 }

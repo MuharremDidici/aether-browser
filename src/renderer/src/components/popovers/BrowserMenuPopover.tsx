@@ -7,16 +7,10 @@ import {
   Bookmark,
   Bot,
   Camera,
-  ChevronDown,
   ChevronRight,
   Command,
-  Copy,
   Download,
-  ExternalLink,
   EyeOff,
-  FileDown,
-  Globe,
-  Headphones,
   History,
   KeyRound,
   Languages,
@@ -25,15 +19,12 @@ import {
   LogOut,
   Maximize2,
   Minus,
-  PictureInPicture2,
   Plus,
   Printer,
-  QrCode,
   Search,
   Settings,
   StickyNote,
   Terminal,
-  Timer,
   Trash2,
   VenetianMask,
   Wand2,
@@ -55,6 +46,12 @@ import { isInternalUrl } from '../../utils/format';
 import { ACCENT_PRESETS, getContrastTextColor } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 import {
+  BrowserMenuMoreTools,
+  BrowserMenuPwaSection,
+  MenuBtn,
+  MenuSection,
+} from './BrowserMenuSections';
+import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
@@ -75,7 +72,8 @@ export const BrowserMenuPopover: React.FC = () => {
   const profilesCtx = useContext(ProfilesContext);
   const translateStatesCtx = useContext(TranslateStatesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
-  const { activeTab, activeTabId, activeWorkspaceId, openInternalPage, toggleReaderMode } = useTabsCore();
+  const { activeTab, activeTabId, activeWorkspaceId, openInternalPage, toggleReaderMode } =
+    useTabsCore();
   const installedPwas = useInstalledPwas();
   const {
     activePopover,
@@ -120,6 +118,36 @@ export const BrowserMenuPopover: React.FC = () => {
   const zoom = activeTab?.zoomFactor ?? 1;
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
   const isHttpPage = Boolean(activeTab && /^https?:\/\//i.test(activeTab.url));
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.key === 'Process') return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const activeEl = document.activeElement as HTMLElement | null;
+    const currentIdx = activeEl ? items.indexOf(activeEl as HTMLButtonElement) : -1;
+    let nextIdx = 0;
+    if (e.key === 'ArrowDown') {
+      nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = items.length - 1;
+    }
+    items[nextIdx]?.focus();
+  };
+
   const handleInstallPwa = async () => {
     if (!activeTab || !isHttpPage || !api.pwa?.installApp) return;
     close();
@@ -168,6 +196,7 @@ export const BrowserMenuPopover: React.FC = () => {
       );
     }
   };
+
   const handleLaunchPwa = async (appId: string) => {
     if (!api.pwa?.launchApp) return;
     close();
@@ -180,6 +209,7 @@ export const BrowserMenuPopover: React.FC = () => {
       showToast(tl(t, 'pwa.launchFailed', 'Failed to launch app'), 'error');
     }
   };
+
   const handleRemovePwa = async (appId: string, name: string) => {
     if (!api.pwa?.removeApp) return;
     try {
@@ -189,14 +219,12 @@ export const BrowserMenuPopover: React.FC = () => {
         showToast(t('common.actionFailed'), 'error');
         return;
       }
-      showToast(
-        tl(t, 'pwa.removedToast', `Removed "${name}"`, { name }),
-        'info'
-      );
+      showToast(tl(t, 'pwa.removedToast', `Removed "${name}"`, { name }), 'info');
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
   };
+
   const activeTranslateState = activeTabId
     ? translateStatesCtx?.translateStates[activeTabId] ?? null
     : null;
@@ -281,13 +309,18 @@ export const BrowserMenuPopover: React.FC = () => {
             title={t('menu.exit')}
             className="aether-btn-danger py-1.5 px-3 text-micro"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5 rtl:scale-x-[-1]" />
             <span>{t('common.exit')}</span>
           </button>
         </div>
       }
     >
-      <div className="p-3 space-y-2 text-caption">
+      <div
+        role="menu"
+        aria-label={menuLabel}
+        onKeyDown={handleMenuKeyDown}
+        className="p-3 space-y-2 text-caption"
+      >
         {/* Compact Profile Strip */}
         <button
           type="button"
@@ -401,7 +434,9 @@ export const BrowserMenuPopover: React.FC = () => {
               }}
             />
             <MenuBtn
-              icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
+              icon={
+                <VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />
+              }
               label={t('private.newWindow')}
               shortcut={shortcuts['privacy.privateTab']}
               onClick={async () => {
@@ -414,7 +449,9 @@ export const BrowserMenuPopover: React.FC = () => {
               }}
             />
             <MenuBtn
-              icon={<EyeOff className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
+              icon={
+                <EyeOff className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />
+              }
               label={t('private.newPrivateTab')}
               onClick={async () => {
                 close();
@@ -602,204 +639,100 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Collapsible More Tools */}
-        <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setMoreToolsOpen((v) => !v)}
-            aria-expanded={moreToolsOpen}
-            className="w-full flex items-center justify-between px-3.5 py-2.5 text-micro font-semibold text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
-          >
-            <span>{t('menu.moreTools')}</span>
-            {moreToolsOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-chrome-muted rtl:rotate-180" />
-            )}
-          </button>
+        <BrowserMenuMoreTools
+          open={moreToolsOpen}
+          onToggle={() => setMoreToolsOpen((v) => !v)}
+          isWebPage={isWebPage}
+          hasActiveTab={Boolean(activeTabId && activeTab)}
+          copyCleanShortcut={shortcuts['nav.copy-clean-url']}
+          lang={lang}
+          languages={languages}
+          onSetLang={(code) => setLang(code as typeof lang)}
+          onOpenMedia={() => setActivePopover('media')}
+          onOpenTimer={() => setActivePopover('focus-timer')}
+          onCopyCleanUrl={async () => {
+            close();
+            if (!activeTab || !activeTabId) return;
+            try {
+              await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
+              showToast(t('qr.copiedClean'), 'success');
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+          onOpenQr={() => {
+            close();
+            setQrModalOpen(true);
+          }}
+          onSaveReadingList={async () => {
+            close();
+            if (!activeTab) return;
+            try {
+              await api.readingList.add({
+                url: activeTab.url,
+                title: activeTab.title || activeTab.url,
+                favicon: activeTab.favicon,
+              });
+              window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
+              showToast(t('readingList.savedToast'), 'success');
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+          onTogglePip={async () => {
+            close();
+            if (!activeTabId) return;
+            try {
+              const res = await api.tabs.togglePip(activeTabId);
+              if (res.ok) {
+                showToast(t('media.pipActive'), 'info');
+              } else {
+                showToast(res.error || t('common.actionFailed'), 'error');
+              }
+            } catch (err) {
+              showToast(
+                err instanceof Error && err.message ? err.message : t('common.actionFailed'),
+                'error'
+              );
+            }
+          }}
+          onPrintToPdf={async () => {
+            close();
+            if (!activeTabId) return;
+            try {
+              const res = await api.tabs.printToPdf(activeTabId);
+              if (res.ok) {
+                showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), 'success');
+              } else {
+                showToast(t('common.actionFailed'), 'error');
+              }
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+          t={t}
+        />
 
-          {moreToolsOpen && (
-            <div className="p-1.5 border-t border-[var(--aether-border)]/60 space-y-0.5 bg-[var(--aether-tonal-surface)]/40">
-              <MenuBtn
-                icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-                label={t('media.title')}
-                onClick={() => setActivePopover('media')}
-              />
-              <MenuBtn
-                icon={<Timer className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
-                label={t('timer.title')}
-                onClick={() => setActivePopover('focus-timer')}
-              />
-              <MenuBtn
-                icon={<Copy className="w-4 h-4" />}
-                label={t('qr.copyClean')}
-                shortcut={shortcuts['nav.copy-clean-url']}
-                disabled={!isWebPage || !activeTabId}
-                onClick={async () => {
-                  close();
-                  if (!activeTab || !activeTabId) return;
-                  try {
-                    await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
-                    showToast(t('qr.copiedClean'), 'success');
-                  } catch {
-                    showToast(t('common.actionFailed'), 'error');
-                  }
-                }}
-              />
-              <MenuBtn
-                icon={<QrCode className="w-4 h-4" />}
-                label={t('qr.title')}
-                disabled={!isWebPage || !activeTabId}
-                onClick={() => {
-                  close();
-                  setQrModalOpen(true);
-                }}
-              />
-              <MenuBtn
-                icon={<BookMarked className="w-4 h-4" />}
-                label={t('toolbar.saveReadingList')}
-                disabled={!isWebPage || !activeTab}
-                onClick={async () => {
-                  close();
-                  if (!activeTab) return;
-                  try {
-                    await api.readingList.add({
-                      url: activeTab.url,
-                      title: activeTab.title || activeTab.url,
-                      favicon: activeTab.favicon,
-                    });
-                    window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
-                    showToast(t('readingList.savedToast'), 'success');
-                  } catch {
-                    showToast(t('common.actionFailed'), 'error');
-                  }
-                }}
-              />
-              <MenuBtn
-                icon={<PictureInPicture2 className="w-4 h-4" />}
-                label={t('menu.pip')}
-                disabled={!isWebPage || !activeTabId}
-                onClick={async () => {
-                  close();
-                  if (!activeTabId) return;
-                  try {
-                    const res = await api.tabs.togglePip(activeTabId);
-                    if (res.ok) {
-                      showToast(t('media.pipActive'), 'info');
-                    } else {
-                      showToast(res.error || t('common.actionFailed'), 'error');
-                    }
-                  } catch (err) {
-                    showToast(
-                      err instanceof Error && err.message ? err.message : t('common.actionFailed'),
-                      'error'
-                    );
-                  }
-                }}
-              />
-              <MenuBtn
-                icon={<FileDown className="w-4 h-4" />}
-                label={t('menu.savePdf')}
-                disabled={!isWebPage || !activeTabId}
-                onClick={async () => {
-                  close();
-                  if (!activeTabId) return;
-                  try {
-                    const res = await api.tabs.printToPdf(activeTabId);
-                    if (res.ok) {
-                      showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), 'success');
-                    } else {
-                      showToast(t('common.actionFailed'), 'error');
-                    }
-                  } catch {
-                    showToast(t('common.actionFailed'), 'error');
-                  }
-                }}
-              />
-
-              {/* Quick Language Switcher */}
-              <div className="px-2.5 pt-2 pb-1 space-y-1.5 border-t border-[var(--aether-border)]/60 mt-1">
-                <div className="flex items-center gap-1.5 text-micro text-chrome-muted">
-                  <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
-                  <span>{t('common.language')}</span>
-                </div>
-                <div className="grid grid-cols-4 gap-1">
-                  {languages.map((l) => (
-                    <button
-                      key={l.code}
-                      type="button"
-                      aria-label={l.nativeName}
-                      aria-pressed={lang === l.code}
-                      onClick={() => setLang(l.code)}
-                      className={`py-1 rounded-ae-md text-micro font-semibold transition-colors ${
-                        lang === l.code
-                          ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                          : 'bg-tonal-tile text-chrome-muted hover:text-chrome shadow-ae-rest'
-                      }`}
-                      title={l.nativeName}
-                    >
-                      {l.flag}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        {/* Installed PWAs */}
+        {installedPwas.length > 0 && Boolean(api.pwa?.launchApp) && (
+          <BrowserMenuPwaSection
+            installedPwas={installedPwas}
+            canRemove={Boolean(api.pwa?.removeApp)}
+            confirmRemovePwaId={confirmRemovePwaId}
+            onLaunch={(appId) => void handleLaunchPwa(appId)}
+            onRequestRemove={setConfirmRemovePwaId}
+            onConfirmRemove={(appId, name) => void handleRemovePwa(appId, name)}
+            t={t}
+          />
+        )}
 
         {/* Privacy & Chrome Toggles */}
-        {installedPwas.length > 0 && Boolean(api.pwa?.launchApp) && (
-          <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-            <MenuSection label={tl(t, 'pwa.installedAppsTitle', 'Installed Apps')}>
-              {installedPwas.map((app) => (
-                <div key={app.appId} className="flex items-center gap-1">
-                  <div className="flex-1 min-w-0">
-                    <MenuBtn
-                      icon={<ExternalLink className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
-                      label={app.name}
-                      badge={t('pwa.installedBadge')}
-                      onClick={() => void handleLaunchPwa(app.appId)}
-                    />
-                  </div>
-                  {Boolean(api.pwa?.removeApp) &&
-                    (confirmRemovePwaId === app.appId ? (
-                      <div className="inline-flex items-center gap-1 shrink-0 pe-1">
-                        <button
-                          type="button"
-                          aria-label={`${tl(t, 'pwa.removeApp', 'Remove app')}: ${app.name}`}
-                          onClick={() => void handleRemovePwa(app.appId, app.name)}
-                          className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
-                        >
-                          {t('common.delete')}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={t('common.cancel')}
-                          onClick={() => setConfirmRemovePwaId(null)}
-                          className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome-muted hover:text-chrome"
-                        >
-                          {t('common.cancel')}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={`${tl(t, 'pwa.removeApp', 'Remove app')}: ${app.name}`}
-                        title={tl(t, 'pwa.removeApp', 'Remove app')}
-                        onClick={() => setConfirmRemovePwaId(app.appId)}
-                        className="p-1.5 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    ))}
-                </div>
-              ))}
-            </MenuSection>
-          </div>
-        )}
         <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-0.5">
           <MenuBtn
             icon={<Bookmark className="w-4 h-4" />}
-            label={settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')}
+            label={
+              settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')
+            }
             shortcut={shortcuts['view.bookmarksBar']}
             onClick={async () => {
               close();
@@ -824,38 +757,3 @@ export const BrowserMenuPopover: React.FC = () => {
     </AnchoredPopover>
   );
 };
-
-const MenuSection: React.FC<{ label: string; children: React.ReactNode }> = ({
-  label,
-  children,
-}) => (
-  <div className="space-y-0.5">
-    <div className="aether-section-label px-2.5 pt-1 pb-0.5">{label}</div>
-    {children}
-  </div>
-);
-
-const MenuBtn: React.FC<{
-  icon: React.ReactNode;
-  label: string;
-  badge?: string;
-  shortcut?: string;
-  disabled?: boolean;
-  onClick: () => void;
-}> = ({ icon, label, badge, shortcut, disabled, onClick }) => (
-  <button
-    type="button"
-    disabled={disabled}
-    onClick={onClick}
-    className="aether-menu-item"
-  >
-    <span className="text-chrome-muted shrink-0">{icon}</span>
-    <span className="flex-1 truncate text-caption">{label}</span>
-    {badge && (
-      <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold shrink-0 max-w-[96px] truncate">
-        {badge}
-      </span>
-    )}
-    {shortcut && <kbd className="aether-kbd shrink-0">{shortcut}</kbd>}
-  </button>
-);
