@@ -285,7 +285,7 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
       path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs')
     );
     expect(themeEcoProd).toContain(
-      '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'
+      '--proxy-bypass-list=aether-chrome.localhost;<-loopback>'
     );
 
     const proxySrc = readSourceOrDir(

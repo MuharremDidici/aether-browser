@@ -789,7 +789,7 @@ impl BrowserEngine {
         let err_proxy = self.proxy.clone();
         let err_data_dir = self.runtime.data_dir.clone();
         let err_ipc_id = msg.id.clone();
-        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+        if let Err(pool_err) = crate::browser::bg_pool::shared_pairing_pool().submit(move || {
             let payload = match join_pairing_core_inner(
                 &data_dir,
                 &raw_code,

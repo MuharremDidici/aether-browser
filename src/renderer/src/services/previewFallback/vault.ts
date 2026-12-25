@@ -518,8 +518,23 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         if (!tab || tab.isPrivate) {
           return { ok: false };
         }
-        if (entryId && !state.vaultEntries.some((e) => e.id === entryId)) {
+        if (!entryId) {
           return { ok: false };
+        }
+        const entry = state.vaultEntries.find((e) => e.id === entryId);
+        if (!entry) {
+          return { ok: false };
+        }
+        if (entry.origin && tab.url) {
+          try {
+            const tabOrigin = new URL(tab.url).origin;
+            const entryOrigin = new URL(entry.origin).origin;
+            if (tabOrigin === 'null' || entryOrigin === 'null' || tabOrigin !== entryOrigin) {
+              return { ok: false };
+            }
+          } catch {
+            return { ok: false };
+          }
         }
         return { ok: true };
       },

@@ -738,7 +738,7 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
     const prod = stripTestModuleAndComments(readProdSourceOrDir(themeEcoPath));
     expect(prod).toContain('--proxy-server=http://127.0.0.1:{proxy_port}');
     expect(prod).toContain(
-      '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'
+      '--proxy-bypass-list=aether-chrome.localhost;<-loopback>'
     );
     expect(prod).not.toContain('127.0.0.1;[::1]');
     expect(prod).toContain('EncryptedClientHello');
