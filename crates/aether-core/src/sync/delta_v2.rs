@@ -497,8 +497,13 @@ pub struct SyncDeltaV2 {
     pub extensions: Vec<SyncedExtensionManifest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub send_tabs: Vec<SendTabPayload>,
+    /// Optional merged v1 `SyncSnapshot` patch carrying enabled non-bookmark collections
+    /// (settings, workspaces, reading list, history, open tabs, encrypted vault envelope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_patch: Option<super::types::SyncSnapshot>,
 }
 
+#[cfg(test)]
 fn validate_safe_path_segment(seg: &str, label: &str) -> Result<(), String> {
     let trimmed = seg.trim();
     if trimmed.is_empty()
@@ -517,6 +522,7 @@ fn validate_safe_path_segment(seg: &str, label: &str) -> Result<(), String> {
 
 /// Builds the canonical append-only relative object path for a Tier-2 BYOC Sync v2 delta:
 /// `namespaces/<namespace_id>/deltas/<device_id>/<seq:012>-<physical_ms:013>-<logical:06>.aetherdelta`.
+#[cfg(test)]
 pub fn byoc_delta_rel_path(
     namespace_id: &str,
     device_id: &str,
@@ -553,6 +559,9 @@ pub fn seal_delta_v2(delta: &SyncDeltaV2, enc_key: &[u8; SYNC_KEY_LEN]) -> Resul
     normalized
         .bookmark_nodes
         .retain(|bn| sanitize_bookmark_node(bn.clone()).is_some());
+    if let Some(ref patch) = normalized.snapshot_patch {
+        normalized.snapshot_patch = Some(super::sanitize::sanitize_snapshot_for_export(patch));
+    }
 
     let json = Zeroizing::new(
         serde_json::to_vec(&normalized)
@@ -632,7 +641,7 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
         return Err("SyncDeltaV2 decompressed payload exceeds maximum size".to_string());
     }
 
-    let delta: SyncDeltaV2 = serde_json::from_slice(&decompressed)
+    let mut delta: SyncDeltaV2 = serde_json::from_slice(&decompressed)
         .map_err(|e| format!("Failed to deserialize SyncDeltaV2: {e}"))?;
     if delta.version != SYNC_DELTA_V2_VERSION {
         return Err(format!(
@@ -643,6 +652,9 @@ pub fn unseal_delta_v2(sealed: &[u8], enc_key: &[u8; SYNC_KEY_LEN]) -> Result<Sy
     let expected_aad = build_delta_v2_aad(&delta);
     if !constant_time_eq(aad, &expected_aad) {
         return Err("SyncDeltaV2 AAD metadata mismatch".to_string());
+    }
+    if let Some(ref patch) = delta.snapshot_patch {
+        delta.snapshot_patch = Some(super::sanitize::sanitize_snapshot_on_import(patch));
     }
     Ok(delta)
 }

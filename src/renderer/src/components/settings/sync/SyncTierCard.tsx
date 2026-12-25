@@ -1,33 +1,57 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { Check, Cloud, FolderOpen, Link2, RefreshCw, Send } from 'lucide-react';
 import type { ByocProvider, SyncTier } from '@shared/types';
 import { useI18n } from '../../../i18n';
-import { useApi, useToast } from '../../../store/useBrowserStore';
 import { Checkbox } from '../../Checkbox';
 import { SettingCard } from '../SettingsPrimitives';
-import {
-  BYOC_PROVIDERS,
-  type ExtendedSyncBridge,
-  type ExtendedSyncStatus,
-  type RelaySendTabItem,
-} from './syncConstants';
+import { BYOC_PROVIDERS, type RelaySendTabItem } from './syncConstants';
 
 export const SyncTierCard: React.FC<{
   compact: boolean;
   selectedTier: SyncTier;
   busyAction: string | null;
   syncing: boolean;
+  relayUrl: string;
+  relayAllowLoopback: boolean;
   pairingCode: string | null;
+  pairingRoomId: string | null;
+  pairingRoomToken: string | null;
+  pairingMode: string | null;
   pairingExpiresAt: number | null;
   joinCodeInput: string;
+  joinRoomIdInput: string;
+  joinRoomTokenInput: string;
+  sendTabUrl: string;
+  sendTabTitle: string;
+  sentTabs: RelaySendTabItem[];
   byocProvider: ByocProvider;
   byocPath: string;
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  webdavToken: string;
+  hasWebdavPassword: boolean;
+  hasWebdavToken: boolean;
   onSelectTier: (tier: SyncTier) => void;
+  onRelayUrlChange: (value: string) => void;
+  onRelayAllowLoopbackChange: (value: boolean) => void;
+  onSaveRelay: () => void;
   onCreatePairing: () => void;
+  onRelaySyncNow: () => void;
   onJoinCodeChange: (value: string) => void;
+  onJoinRoomIdChange: (value: string) => void;
+  onJoinRoomTokenChange: (value: string) => void;
   onJoinPairing: (e: React.FormEvent) => void;
+  onSendTabUrlChange: (value: string) => void;
+  onSendTabTitleChange: (value: string) => void;
+  onSendTab: (e: React.FormEvent) => void;
+  onPollSentTabs: () => void;
   onByocProviderChange: (provider: ByocProvider) => void;
   onByocPathChange: (path: string) => void;
+  onWebdavUrlChange: (value: string) => void;
+  onWebdavUsernameChange: (value: string) => void;
+  onWebdavPasswordChange: (value: string) => void;
+  onWebdavTokenChange: (value: string) => void;
   onPickByocFolder: () => void;
   onApplyByoc: () => void;
   onByocSyncNow: () => void;
@@ -36,253 +60,53 @@ export const SyncTierCard: React.FC<{
   selectedTier,
   busyAction,
   syncing,
+  relayUrl,
+  relayAllowLoopback,
   pairingCode,
+  pairingRoomId,
+  pairingRoomToken,
+  pairingMode,
   pairingExpiresAt,
   joinCodeInput,
+  joinRoomIdInput,
+  joinRoomTokenInput,
+  sendTabUrl,
+  sendTabTitle,
+  sentTabs,
   byocProvider,
   byocPath,
+  webdavUrl,
+  webdavUsername,
+  webdavPassword,
+  webdavToken,
+  hasWebdavPassword,
+  hasWebdavToken,
   onSelectTier,
+  onRelayUrlChange,
+  onRelayAllowLoopbackChange,
+  onSaveRelay,
   onCreatePairing,
+  onRelaySyncNow,
   onJoinCodeChange,
+  onJoinRoomIdChange,
+  onJoinRoomTokenChange,
   onJoinPairing,
+  onSendTabUrlChange,
+  onSendTabTitleChange,
+  onSendTab,
+  onPollSentTabs,
   onByocProviderChange,
   onByocPathChange,
+  onWebdavUrlChange,
+  onWebdavUsernameChange,
+  onWebdavPasswordChange,
+  onWebdavTokenChange,
   onPickByocFolder,
   onApplyByoc,
   onByocSyncNow,
 }) => {
   const { t } = useI18n();
-  const api = useApi();
-  const { showToast } = useToast();
-  const bridge = api.sync as ExtendedSyncBridge;
-
-  // Local self-contained state for Tier 1 Relay v2 & Tier 2 WebDAV controls
-  // so SyncSection.tsx remains compatible without Wave 2 prop changes.
-  const [relayUrl, setRelayUrl] = useState('');
-  const [allowLoopback, setAllowLoopback] = useState(false);
-  const [localPairingCode, setLocalPairingCode] = useState<string | null>(null);
-  const [localPairingRoomId, setLocalPairingRoomId] = useState<string | null>(null);
-  const [localPairingMode, setLocalPairingMode] = useState<string | null>(null);
-  const [localPairingExpiresAt, setLocalPairingExpiresAt] = useState<number | null>(null);
-  const [joinRoomId, setJoinRoomId] = useState('');
-  const [sendTabUrl, setSendTabUrl] = useState('');
-  const [sendTabTitle, setSendTabTitle] = useState('');
-  const [sentTabs, setSentTabs] = useState<RelaySendTabItem[]>([]);
-  const [webdavUrl, setWebdavUrl] = useState('');
-  const [webdavUsername, setWebdavUsername] = useState('');
-  const [webdavPassword, setWebdavPassword] = useState('');
-  const [webdavToken, setWebdavToken] = useState('');
-  const [hasWebdavPassword, setHasWebdavPassword] = useState(false);
-  const [hasWebdavToken, setHasWebdavToken] = useState(false);
-  const [cardBusy, setCardBusy] = useState<string | null>(null);
-
-  const applyStatusMeta = (next: ExtendedSyncStatus) => {
-    if (typeof next.relayUrl === 'string') setRelayUrl(next.relayUrl);
-    if (typeof next.relayAllowLoopbackHttp === 'boolean') {
-      setAllowLoopback(next.relayAllowLoopbackHttp);
-    }
-    if (typeof next.pairingRoomId === 'string') setLocalPairingRoomId(next.pairingRoomId);
-    if (typeof next.pairingMode === 'string') setLocalPairingMode(next.pairingMode);
-    if (typeof next.webdavUrl === 'string') {
-      setWebdavUrl(next.webdavUrl);
-      if (byocProvider === 'webdav' && !byocPath) onByocPathChange(next.webdavUrl);
-    }
-    if (typeof next.webdavUsername === 'string') setWebdavUsername(next.webdavUsername);
-    if (typeof next.hasWebdavPassword === 'boolean') setHasWebdavPassword(next.hasWebdavPassword);
-    if (typeof next.hasWebdavToken === 'boolean') setHasWebdavToken(next.hasWebdavToken);
-  };
-
-  useEffect(() => {
-    let active = true;
-    void api.sync
-      .getStatus()
-      .then((s) => {
-        if (active) applyStatusMeta(s as ExtendedSyncStatus);
-      })
-      .catch(() => {});
-    const unsub = api.on.syncStatusUpdated((s) => {
-      if (active) applyStatusMeta(s as ExtendedSyncStatus);
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api]);
-
-  const effectiveBusy = busyAction !== null || cardBusy !== null;
-  const displayedCode = localPairingCode ?? pairingCode;
-  const displayedExpiry = localPairingExpiresAt ?? pairingExpiresAt;
-
-  const handleSaveRelay = async () => {
-    if (effectiveBusy || typeof bridge.setTier !== 'function') return;
-    setCardBusy('relay-save');
-    try {
-      const next = await bridge.setTier('tier1-spake2', {
-        relayUrl: relayUrl.trim() || null,
-        relayAllowLoopbackHttp: allowLoopback,
-      });
-      applyStatusMeta(next);
-      showToast(t('settings.savedToast'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handleCreateRelayPairing = async () => {
-    if (effectiveBusy) return;
-    if (!relayUrl.trim()) {
-      onCreatePairing();
-      return;
-    }
-    if (typeof bridge.createPairing !== 'function') return;
-    setCardBusy('pair-create');
-    try {
-      const res = await bridge.createPairing({
-        relayUrl: relayUrl.trim(),
-        allowLoopbackHttp: allowLoopback,
-      });
-      const code = res.code ?? res.pairingCode;
-      if (res.ok && code) {
-        setLocalPairingCode(code);
-        setLocalPairingRoomId(res.roomId ?? null);
-        setLocalPairingMode(res.mode ?? null);
-        setLocalPairingExpiresAt(res.expiresAt ?? res.expiresAtMs ?? null);
-        if (res.status) applyStatusMeta(res.status);
-      } else {
-        showToast(res.error ?? t('common.actionFailed'), 'error');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handleJoinRelayPairing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (effectiveBusy) return;
-    const cleanCode = joinCodeInput.trim().toUpperCase();
-    if (cleanCode.length < 6) return;
-    if (!relayUrl.trim() && !joinRoomId.trim()) {
-      onJoinPairing(e);
-      return;
-    }
-    if (typeof bridge.joinPairing !== 'function') return;
-    setCardBusy('pair-join');
-    try {
-      const res = await bridge.joinPairing({
-        code: cleanCode,
-        ...(joinRoomId.trim() ? { roomId: joinRoomId.trim() } : {}),
-        ...(relayUrl.trim()
-          ? { relayUrl: relayUrl.trim(), allowLoopbackHttp: allowLoopback }
-          : {}),
-      });
-      if (res.status) applyStatusMeta(res.status);
-      if (res.ok) {
-        onJoinCodeChange('');
-        setJoinRoomId('');
-        setLocalPairingCode(null);
-        setLocalPairingRoomId(res.roomId ?? null);
-        setLocalPairingMode(res.mode ?? null);
-        showToast(t('sync.pairSuccessToast'), 'success');
-      } else {
-        showToast(res.error ?? t('common.actionFailed'), 'error');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handleRelaySyncNow = async () => {
-    if (effectiveBusy) return;
-    setCardBusy('relay-sync');
-    try {
-      const res = await api.sync.runNow();
-      if (res.ok) {
-        showToast(t('sync.syncSuccessToast', { rev: res.revision }), 'success');
-      } else {
-        showToast(res.error ?? t('common.actionFailed'), 'error');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handleSendTab = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (effectiveBusy || !sendTabUrl.trim()) return;
-    if (typeof bridge.sendTab !== 'function') {
-      showToast(t('sync.sendTabUnavailable'), 'error');
-      return;
-    }
-    setCardBusy('send-tab');
-    try {
-      const res = await bridge.sendTab({
-        url: sendTabUrl.trim(),
-        title: sendTabTitle.trim() || undefined,
-      });
-      if (res.ok) {
-        setSendTabUrl('');
-        setSendTabTitle('');
-        showToast(t('sync.sendTabSuccess'), 'success');
-      } else {
-        showToast(res.error ?? t('common.actionFailed'), 'error');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handlePollSentTabs = async () => {
-    if (effectiveBusy) return;
-    if (typeof bridge.pollSentTabs !== 'function') {
-      showToast(t('sync.sendTabUnavailable'), 'error');
-      return;
-    }
-    setCardBusy('poll-tabs');
-    try {
-      const res = await bridge.pollSentTabs({ consume: false, openInTabs: false });
-      if (res.ok) {
-        setSentTabs(res.items ?? []);
-      } else {
-        showToast(res.error ?? t('common.actionFailed'), 'error');
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
-
-  const handleSaveWebDav = async () => {
-    if (effectiveBusy || typeof bridge.setTier !== 'function') return;
-    setCardBusy('webdav-save');
-    try {
-      const next = await bridge.setTier('tier2-byoc', {
-        byocProvider: 'webdav',
-        webdavUrl: (webdavUrl.trim() || byocPath.trim()) || null,
-        webdavUsername: webdavUsername.trim() || null,
-        ...(webdavPassword.trim() ? { webdavPassword: webdavPassword.trim() } : {}),
-        ...(webdavToken.trim() ? { webdavToken: webdavToken.trim() } : {}),
-      });
-      applyStatusMeta(next);
-      setWebdavPassword('');
-      setWebdavToken('');
-      showToast(t('settings.savedToast'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    } finally {
-      setCardBusy(null);
-    }
-  };
+  const effectiveBusy = busyAction !== null;
 
   const tierOptions = [
     {
@@ -352,7 +176,7 @@ export const SyncTierCard: React.FC<{
                 <input
                   type="url"
                   value={relayUrl}
-                  onChange={(e) => setRelayUrl(e.target.value)}
+                  onChange={(e) => onRelayUrlChange(e.target.value)}
                   placeholder="https://relay.example.com (or http://127.0.0.1:8787)"
                   aria-label={t('sync.relayUrlAria')}
                   className="aether-input flex-1 text-caption font-mono"
@@ -360,7 +184,7 @@ export const SyncTierCard: React.FC<{
                 <button
                   type="button"
                   disabled={effectiveBusy}
-                  onClick={() => void handleSaveRelay()}
+                  onClick={onSaveRelay}
                   className="aether-btn-secondary shrink-0"
                 >
                   {t('common.save')}
@@ -368,8 +192,8 @@ export const SyncTierCard: React.FC<{
               </div>
             </label>
             <Checkbox
-              checked={allowLoopback}
-              onChange={setAllowLoopback}
+              checked={relayAllowLoopback}
+              onChange={onRelayAllowLoopbackChange}
               label={t('sync.allowLoopbackHttp')}
             />
           </div>
@@ -379,7 +203,7 @@ export const SyncTierCard: React.FC<{
               <button
                 type="button"
                 disabled={effectiveBusy}
-                onClick={() => void handleCreateRelayPairing()}
+                onClick={onCreatePairing}
                 className="aether-btn-primary"
               >
                 <Link2 className="w-3.5 h-3.5" />
@@ -389,67 +213,87 @@ export const SyncTierCard: React.FC<{
                 <button
                   type="button"
                   disabled={effectiveBusy || syncing}
-                  onClick={() => void handleRelaySyncNow()}
+                  onClick={onRelaySyncNow}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 ${cardBusy === 'relay-sync' || syncing ? 'animate-spin' : ''}`}
+                    className={`w-3.5 h-3.5 ${busyAction === 'run' || syncing ? 'animate-spin' : ''}`}
                   />
                   {t('sync.syncNowBtn')}
                 </button>
               )}
             </div>
-            {displayedCode && (
+            {pairingCode && (
               <div
                 data-testid="sync-pairing-code"
                 className="inline-flex items-center gap-2 px-3 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
               >
-                <span>{displayedCode}</span>
-                {displayedExpiry && (
-                  <span className="text-micro font-normal opacity-80">
-                    {new Date(displayedExpiry).toLocaleTimeString()}
+                <span className="break-all">{pairingCode}</span>
+                {pairingExpiresAt && (
+                  <span className="text-micro font-normal opacity-80 shrink-0">
+                    {new Date(pairingExpiresAt).toLocaleTimeString()}
                   </span>
                 )}
               </div>
             )}
           </div>
 
-          {(localPairingRoomId || localPairingMode) && (
-            <div className="text-micro font-mono text-chrome-muted flex flex-wrap gap-3">
-              {localPairingRoomId && (
-                <span>{t('sync.roomIdMeta', { id: localPairingRoomId })}</span>
-              )}
-              {localPairingMode && (
-                <span>{t('sync.pairingModeMeta', { mode: localPairingMode })}</span>
+          {(pairingRoomId || pairingRoomToken || pairingMode) && (
+            <div className="text-micro font-mono text-chrome-muted flex flex-col gap-1">
+              <div className="flex flex-wrap gap-3">
+                {pairingRoomId && (
+                  <span>{t('sync.roomIdMeta', { id: pairingRoomId })}</span>
+                )}
+                {pairingMode && (
+                  <span>{t('sync.pairingModeMeta', { mode: pairingMode })}</span>
+                )}
+              </div>
+              {pairingRoomToken && (
+                <span className="break-all" data-testid="sync-pairing-room-token">
+                  Token: {pairingRoomToken}
+                </span>
               )}
             </div>
           )}
 
-          <form
-            onSubmit={(e) => void handleJoinRelayPairing(e)}
-            className="flex flex-col sm:flex-row gap-2"
-          >
+          <form onSubmit={onJoinPairing} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {relayUrl.trim() && (
+              <>
+                <input
+                  type="text"
+                  value={joinRoomIdInput}
+                  onChange={(e) => onJoinRoomIdChange(e.target.value.trim())}
+                  placeholder={t('sync.roomIdPlaceholder')}
+                  aria-label={t('sync.roomIdAria')}
+                  className="aether-input text-caption font-mono"
+                />
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={joinRoomTokenInput}
+                  onChange={(e) => onJoinRoomTokenChange(e.target.value.trim())}
+                  placeholder="Room token"
+                  aria-label="Pairing room token"
+                  className="aether-input text-caption font-mono"
+                />
+              </>
+            )}
             <input
               type="text"
-              value={joinRoomId}
-              onChange={(e) => setJoinRoomId(e.target.value.trim())}
-              placeholder={t('sync.roomIdPlaceholder')}
-              aria-label={t('sync.roomIdAria')}
-              className="aether-input sm:w-52 text-caption font-mono"
-            />
-            <input
-              type="text"
-              maxLength={6}
               value={joinCodeInput}
-              onChange={(e) => onJoinCodeChange(e.target.value.toUpperCase())}
-              placeholder={t('sync.pairJoinPlaceholder')}
+              onChange={(e) => onJoinCodeChange(e.target.value)}
+              placeholder={
+                relayUrl.trim()
+                  ? t('sync.pairJoinPlaceholder')
+                  : '256-bit recovery secret or >=12-char passphrase'
+              }
               aria-label={t('sync.pairCodeLabel')}
-              className="aether-input flex-1 text-body font-mono uppercase tracking-widest"
+              className="aether-input sm:col-span-2 text-body font-mono tracking-wider"
             />
             <button
               type="submit"
-              disabled={joinCodeInput.trim().length < 6 || effectiveBusy}
-              className="aether-btn-secondary shrink-0"
+              disabled={joinCodeInput.trim().length < 12 || effectiveBusy}
+              className="aether-btn-secondary sm:col-span-2 justify-center"
             >
               <Link2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               {t('sync.pairJoinBtn')}
@@ -461,14 +305,11 @@ export const SyncTierCard: React.FC<{
               <div className="text-caption font-medium text-chrome-secondary">
                 {t('sync.sendTabTitle')}
               </div>
-              <form
-                onSubmit={(e) => void handleSendTab(e)}
-                className="flex flex-col sm:flex-row gap-2"
-              >
+              <form onSubmit={onSendTab} className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="url"
                   value={sendTabUrl}
-                  onChange={(e) => setSendTabUrl(e.target.value)}
+                  onChange={(e) => onSendTabUrlChange(e.target.value)}
                   placeholder="https://example.com"
                   aria-label={t('sync.sendTabUrlAria')}
                   className="aether-input flex-1 text-caption font-mono"
@@ -476,7 +317,7 @@ export const SyncTierCard: React.FC<{
                 <input
                   type="text"
                   value={sendTabTitle}
-                  onChange={(e) => setSendTabTitle(e.target.value)}
+                  onChange={(e) => onSendTabTitleChange(e.target.value)}
                   placeholder={t('sync.sendTabTitlePlaceholder')}
                   aria-label={t('sync.sendTabTitleAria')}
                   className="aether-input sm:w-44 text-caption"
@@ -492,10 +333,12 @@ export const SyncTierCard: React.FC<{
                 <button
                   type="button"
                   disabled={effectiveBusy}
-                  onClick={() => void handlePollSentTabs()}
+                  onClick={onPollSentTabs}
                   className="aether-btn-secondary shrink-0"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${cardBusy === 'poll-tabs' ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${busyAction === 'poll-tabs' ? 'animate-spin' : ''}`}
+                  />
                   {t('sync.sendTabInbox')}
                 </button>
               </form>
@@ -547,7 +390,7 @@ export const SyncTierCard: React.FC<{
                   type="url"
                   value={webdavUrl || byocPath}
                   onChange={(e) => {
-                    setWebdavUrl(e.target.value);
+                    onWebdavUrlChange(e.target.value);
                     onByocPathChange(e.target.value);
                   }}
                   placeholder="https://cloud.example.com/remote.php/dav/files/user/Aether"
@@ -558,7 +401,7 @@ export const SyncTierCard: React.FC<{
                   type="text"
                   autoComplete="username"
                   value={webdavUsername}
-                  onChange={(e) => setWebdavUsername(e.target.value)}
+                  onChange={(e) => onWebdavUsernameChange(e.target.value)}
                   placeholder={t('sync.webdavUsernamePlaceholder')}
                   aria-label={t('sync.webdavUsernameAria')}
                   className="aether-input text-caption"
@@ -567,7 +410,7 @@ export const SyncTierCard: React.FC<{
                   type="password"
                   autoComplete="current-password"
                   value={webdavPassword}
-                  onChange={(e) => setWebdavPassword(e.target.value)}
+                  onChange={(e) => onWebdavPasswordChange(e.target.value)}
                   placeholder={
                     hasWebdavPassword
                       ? t('sync.webdavPasswordSaved')
@@ -580,7 +423,7 @@ export const SyncTierCard: React.FC<{
                   type="password"
                   autoComplete="off"
                   value={webdavToken}
-                  onChange={(e) => setWebdavToken(e.target.value)}
+                  onChange={(e) => onWebdavTokenChange(e.target.value)}
                   placeholder={
                     hasWebdavToken
                       ? t('sync.webdavTokenSaved')
@@ -594,7 +437,7 @@ export const SyncTierCard: React.FC<{
                 <button
                   type="button"
                   disabled={effectiveBusy}
-                  onClick={() => void handleSaveWebDav()}
+                  onClick={onApplyByoc}
                   className="aether-btn-primary"
                 >
                   <Cloud className="w-3.5 h-3.5" />
@@ -619,25 +462,19 @@ export const SyncTierCard: React.FC<{
                 type="text"
                 value={byocPath}
                 onChange={(e) => onByocPathChange(e.target.value)}
-                placeholder={
-                  byocProvider === 's3'
-                    ? 'https://bucket.example.com/aether-sync'
-                    : 'C:\\Users\\...\\OneDrive\\Apps\\Aether'
-                }
+                placeholder="C:\\Users\\...\\OneDrive\\Apps\\Aether"
                 aria-label={t('sync.byocProviderLabel')}
                 className="aether-input flex-1 text-caption font-mono"
               />
-              {byocProvider !== 's3' && (
-                <button
-                  type="button"
-                  disabled={effectiveBusy}
-                  onClick={onPickByocFolder}
-                  className="aether-btn-secondary shrink-0"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  {t('settings.browseFolder')}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={effectiveBusy}
+                onClick={onPickByocFolder}
+                className="aether-btn-secondary shrink-0"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                {t('settings.browseFolder')}
+              </button>
               <button
                 type="button"
                 disabled={effectiveBusy}
@@ -647,19 +484,17 @@ export const SyncTierCard: React.FC<{
                 <Cloud className="w-3.5 h-3.5" />
                 {t('common.save')}
               </button>
-              {byocProvider !== 's3' && (
-                <button
-                  type="button"
-                  disabled={effectiveBusy || syncing}
-                  onClick={onByocSyncNow}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}
-                  />
-                  {t('sync.syncNowBtn')}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={effectiveBusy || syncing}
+                onClick={onByocSyncNow}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`}
+                />
+                {t('sync.syncNowBtn')}
+              </button>
             </div>
           )}
         </div>

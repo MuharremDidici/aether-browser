@@ -60,6 +60,8 @@ pub struct SyncV2ReplicaState {
     pub space_rules: BTreeMap<String, SyncedSpaceRule>,
     pub extensions: BTreeMap<String, SyncedExtensionManifest>,
     pub send_tab_inbox: BTreeMap<String, SendTabPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<crate::sync::SyncSnapshot>,
     #[serde(default)]
     bookmark_moves: BTreeMap<String, Vec<BookmarkMoveEntry>>,
     #[serde(default)]
@@ -98,6 +100,7 @@ impl SyncV2ReplicaState {
             space_rules: BTreeMap::new(),
             extensions: BTreeMap::new(),
             send_tab_inbox: BTreeMap::new(),
+            snapshot: None,
             bookmark_moves: BTreeMap::new(),
             pending: SyncDeltaV2 {
                 version: crate::sync::SYNC_DELTA_V2_VERSION,
@@ -279,6 +282,29 @@ impl SyncV2ReplicaState {
         Ok(())
     }
 
+    /// Stages a merged v1 `SyncSnapshot` patch for non-bookmark collections if changed.
+    pub fn stage_snapshot_patch(
+        &mut self,
+        incoming: crate::sync::SyncSnapshot,
+        now_ms: u64,
+    ) -> bool {
+        let next_merged = match self.snapshot.as_ref() {
+            Some(prev) => crate::sync::merge_snapshots(prev, &incoming),
+            None => incoming,
+        };
+        if self.snapshot.as_ref() == Some(&next_merged) {
+            return false;
+        }
+        self.hlc.tick(now_ms);
+        self.snapshot = Some(next_merged.clone());
+        self.pending.snapshot_patch = Some(match self.pending.snapshot_patch.as_ref() {
+            Some(prev) => crate::sync::merge_snapshots(prev, &next_merged),
+            None => next_merged,
+        });
+        self.has_pending = true;
+        true
+    }
+
     /// Takes any staged outbound changes into a finalized [`SyncDeltaV2`].
     pub fn take_pending_delta(&mut self, now_ms: u64) -> Option<SyncDeltaV2> {
         if !self.has_pending {
@@ -418,6 +444,14 @@ impl SyncV2ReplicaState {
             }
         }
 
+        if let Some(ref patch) = delta.snapshot_patch {
+            let next = match self.snapshot.as_ref() {
+                Some(prev) => crate::sync::merge_snapshots(prev, patch),
+                None => patch.clone(),
+            };
+            self.snapshot = Some(next);
+        }
+
         Ok(())
     }
 
@@ -437,6 +471,7 @@ impl SyncV2ReplicaState {
             space_rules: self.space_rules.clone(),
             extensions: self.extensions.clone(),
             send_tab_inbox: self.send_tab_inbox.clone(),
+            snapshot: self.snapshot.clone(),
         }
     }
 
@@ -539,6 +574,13 @@ impl SyncV2ReplicaState {
                     })
                     .or_insert_with(|| st.clone());
             }
+        }
+        if let Some(ref snap) = ckpt.snapshot {
+            let next = match self.snapshot.as_ref() {
+                Some(prev) => crate::sync::merge_snapshots(prev, snap),
+                None => snap.clone(),
+            };
+            self.snapshot = Some(next);
         }
         debug_assert!(!bookmark_tree_has_cycle(&self.bookmark_nodes));
         Ok(())

@@ -1,28 +1,42 @@
 //! BYOC folder-backed CRDT sync replica management, tier config, and bundle file dialog helpers.
 
-use super::byos::{sync_err, SyncTaskErr};
-use super::scheduler::SYNC_STATE_IO_LOCK;
+use super::byos::{
+    emit_applied_collection_events, queue_synced_open_tabs, reload_vault_after_sync, sync_err,
+    SyncTaskErr,
+};
+use super::scheduler::{SYNC_ENGINE_DIRTY, SYNC_STATE_IO_LOCK};
 use crate::events::UserEvent;
 use aether_core::byoc_sync::{
-    seal_checkpoint_v2, sync_byoc_roundtrip, unseal_checkpoint_v2, ByocFolderProvider,
-    ByocFsTransport, ByocSyncReport, ByocWebDavAuth, ByocWebDavTransport, SyncV2ReplicaState,
+    compact_byoc_checkpoint, seal_checkpoint_v2, sync_byoc_roundtrip, unseal_checkpoint_v2,
+    ByocFolderProvider, ByocFsTransport, ByocSyncReport, ByocWebDavAuth, ByocWebDavTransport,
+    SyncV2ReplicaState,
 };
 use aether_core::models::Bookmark;
+use aether_core::secrets::{decrypt_secret_bytes_with_entropy, encrypt_secret_bytes_with_entropy};
 use aether_core::storage::{harden_sensitive_file, StorageManager};
 use aether_core::sync::{
-    derive_relay_bearer_token, derive_sync_subkeys, is_safe_synced_url, load_sync_state,
-    migrate_flat_bookmarks_to_tree, save_sync_state, seal_delta_v2, sync_now_millis,
+    derive_relay_bearer_token, derive_sync_subkeys, filter_snapshot_by_collections,
+    is_safe_synced_url, load_sync_state, merge_snapshots, migrate_flat_bookmarks_to_tree,
+    reconcile_local_storage, save_sync_state, seal_delta_v2, sync_now_millis,
     unseal_bearer_token_dpapi, unseal_delta_v2, unseal_root_key_dpapi, validate_sync_kdf_meta,
-    BookmarkNodeKind, PutCheckpointOutcome, SyncCounts, SyncLocalState, SyncRelayV2Client,
-    SyncStatus,
+    BookmarkNodeKind, PutCheckpointOutcome, SyncCollectionsConfig, SyncCounts, SyncLocalState,
+    SyncRelayV2Client, SyncStatus,
 };
+use aether_vault::PasswordVault;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tao::window::WindowId;
+use aether_vault::Zeroizing;
+
+const SYNC_BYOC_MAGIC_PREFIX: &str = "AETHERSYNCBYOC1:";
+const SYNC_BYOC_DPAPI_ENTROPY: &[u8] = b"aether-sync:byoc-replica-v2";
+const MAX_DELTA_PULL_PAGES: usize = 100;
+const CHECKPOINT_COMPACT_INTERVAL: u64 = 20;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +55,17 @@ pub(super) struct SyncTierConfig {
     pub(super) pairing_room_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pairing_mode: Option<String>,
+    /// DPAPI-sealed initiator room token for completing X25519 pairing (never exposed over IPC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) encrypted_pairing_room_token: Option<String>,
+    /// DPAPI-sealed initiator 80-bit pairing secret (never sent to relay, never exposed over IPC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) encrypted_pairing_secret: Option<String>,
+    /// DPAPI-sealed initiator ephemeral X25519 secret key (32 bytes hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) encrypted_pairing_sk_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pairing_expires_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) relay_last_delta_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +80,15 @@ pub(super) struct SyncTierConfig {
     pub(super) encrypted_webdav_password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) encrypted_webdav_token: Option<String>,
+}
+
+impl SyncTierConfig {
+    pub(super) fn clear_pending_pairing_secrets(&mut self) {
+        self.encrypted_pairing_room_token = None;
+        self.encrypted_pairing_secret = None;
+        self.encrypted_pairing_sk_a = None;
+        self.pairing_expires_at_ms = None;
+    }
 }
 
 pub(super) fn load_sync_tier_config(data_dir: &Path) -> SyncTierConfig {
@@ -104,6 +138,38 @@ pub(super) fn resolve_tier1_relay_url(
                 None
             }
         })
+}
+
+pub(super) fn is_tier_auto_sync_ready(state: &SyncLocalState, tier_cfg: &SyncTierConfig) -> bool {
+    if !state.auto_sync_enabled || !state.has_key_configured() {
+        return false;
+    }
+    match tier_cfg.tier.as_str() {
+        "tier1-spake2" => resolve_tier1_relay_url(tier_cfg, state, None).is_some(),
+        "tier2-byoc" => {
+            let is_webdav = tier_cfg
+                .byoc_provider
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("webdav"));
+            if is_webdav {
+                tier_cfg
+                    .webdav_url
+                    .as_deref()
+                    .is_some_and(|u| !u.trim().is_empty())
+                    || tier_cfg
+                        .byoc_path
+                        .as_deref()
+                        .is_some_and(|p| p.trim().starts_with("https://"))
+            } else {
+                tier_cfg
+                    .byoc_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+                    || resolve_byoc_provider_hint(tier_cfg.byoc_provider.as_deref()).is_some()
+            }
+        }
+        _ => state.has_endpoint_configured(),
+    }
 }
 
 pub(super) fn enrich_sync_status_json(data_dir: &Path, status: &SyncStatus) -> Value {
@@ -200,30 +266,80 @@ fn validate_byoc_folder_path(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn load_or_init_byoc_replica(
+pub(super) fn load_or_init_byoc_replica(
     data_dir: &Path,
     namespace_id: &str,
     device_id: &str,
 ) -> Result<SyncV2ReplicaState, String> {
     let replica_path = data_dir.join("sync_v2_byoc.json");
-    if let Ok(bytes) = std::fs::read(&replica_path) {
-        if let Ok(existing) = serde_json::from_slice::<SyncV2ReplicaState>(&bytes) {
-            if existing.namespace_id == namespace_id {
-                return Ok(existing);
+    if let Ok(raw) = std::fs::read_to_string(&replica_path) {
+        let trimmed = raw.trim();
+        if let Some(b64_payload) = trimmed.strip_prefix(SYNC_BYOC_MAGIC_PREFIX) {
+            if let Ok(sealed_bytes) = B64.decode(b64_payload.trim()) {
+                if let Ok(sealed_str) = std::str::from_utf8(&sealed_bytes) {
+                    if let Ok(plain_bytes) =
+                        decrypt_secret_bytes_with_entropy(sealed_str, SYNC_BYOC_DPAPI_ENTROPY)
+                            .map(Zeroizing::new)
+                    {
+                        if let Ok(existing) =
+                            serde_json::from_slice::<SyncV2ReplicaState>(&plain_bytes)
+                        {
+                            if existing.namespace_id == namespace_id {
+                                return Ok(existing);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if trimmed.starts_with('{') {
+            // Transparent backward-compatible read migration from legacy plaintext JSON.
+            if let Ok(existing) = serde_json::from_str::<SyncV2ReplicaState>(trimmed) {
+                if existing.namespace_id == namespace_id {
+                    let _ = save_byoc_replica(data_dir, &existing);
+                    return Ok(existing);
+                }
             }
         }
     }
     SyncV2ReplicaState::new(namespace_id, device_id)
 }
 
-fn save_byoc_replica(data_dir: &Path, replica: &SyncV2ReplicaState) -> Result<(), String> {
+pub(super) fn save_byoc_replica(
+    data_dir: &Path,
+    replica: &SyncV2ReplicaState,
+) -> Result<(), String> {
     let replica_path = data_dir.join("sync_v2_byoc.json");
-    let bytes = serde_json::to_vec_pretty(replica)
-        .map_err(|e| format!("Failed to serialize BYOC replica state: {e}"))?;
-    aether_core::storage::write_bytes_atomic(&replica_path, &bytes)
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec_pretty(replica)
+            .map_err(|e| format!("Failed to serialize BYOC replica state: {e}"))?,
+    );
+    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(
+        &json_bytes,
+        SYNC_BYOC_DPAPI_ENTROPY,
+    )?);
+    let payload = Zeroizing::new(format!(
+        "{SYNC_BYOC_MAGIC_PREFIX}{}",
+        B64.encode(sealed.as_bytes())
+    ));
+    aether_core::storage::write_bytes_atomic(&replica_path, payload.as_bytes())
         .map_err(|e| format!("Failed to persist BYOC replica state: {e}"))?;
     let _ = harden_sensitive_file(&replica_path);
     Ok(())
+}
+
+fn non_bookmark_collections(cols: &SyncCollectionsConfig) -> SyncCollectionsConfig {
+    let mut copy = cols.clone();
+    copy.bookmarks = false;
+    copy
+}
+
+fn has_any_non_bookmark_collection(cols: &SyncCollectionsConfig) -> bool {
+    cols.settings
+        || cols.workspaces
+        || cols.reading_list
+        || cols.history
+        || cols.open_tabs
+        || cols.vault
 }
 
 fn reconcile_local_bookmarks_with_replica(
@@ -352,6 +468,90 @@ fn apply_replica_bookmarks_to_storage(
     changed
 }
 
+fn prepare_local_replica_collections(
+    storage: &StorageManager,
+    state: &mut SyncLocalState,
+    replica: &mut SyncV2ReplicaState,
+    now_ms: u64,
+) {
+    let cols = state.collections.clone();
+    if cols.bookmarks {
+        reconcile_local_bookmarks_with_replica(storage, replica, now_ms);
+    }
+    if has_any_non_bookmark_collection(&cols) {
+        reconcile_local_storage(state, storage, now_ms);
+        let non_bm_cols = non_bookmark_collections(&cols);
+        let filtered = filter_snapshot_by_collections(&state.records, &non_bm_cols);
+        replica.stage_snapshot_patch(filtered, now_ms);
+    }
+}
+
+fn apply_replica_collections_to_storage(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    vault_arc: Option<&Arc<Mutex<PasswordVault>>>,
+    vault_write_gen: Option<&Arc<AtomicU64>>,
+    active_ws_id: Option<&str>,
+    proxy: Option<&tao::event_loop::EventLoopProxy<UserEvent>>,
+    window_id: Option<WindowId>,
+    state: &mut SyncLocalState,
+    replica: &SyncV2ReplicaState,
+) -> SyncCounts {
+    let cols = state.collections.clone();
+    let non_bm_cols = non_bookmark_collections(&cols);
+    let has_non_bm = has_any_non_bookmark_collection(&cols);
+
+    if has_non_bm {
+        if let Some(ref remote_snap) = replica.snapshot {
+            let filtered_remote = filter_snapshot_by_collections(remote_snap, &non_bm_cols);
+            state.records = merge_snapshots(&state.records, &filtered_remote);
+        }
+    }
+
+    let mut counts = {
+        let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = if has_non_bm {
+            storage.apply_synced_snapshot(&state.records, &non_bm_cols)
+        } else {
+            SyncCounts::default()
+        };
+        if cols.bookmarks {
+            c.bookmarks = apply_replica_bookmarks_to_storage(&mut storage, replica);
+        }
+        if has_non_bm || c.bookmarks > 0 {
+            SYNC_ENGINE_DIRTY.store(true, Ordering::Release);
+            if let Some(p) = proxy {
+                emit_applied_collection_events(
+                    p,
+                    window_id,
+                    &storage,
+                    &cols,
+                    active_ws_id.unwrap_or("ws-default"),
+                );
+            }
+        }
+        c
+    };
+
+    if cols.open_tabs {
+        if let Some(ref synced_tabs) = state.records.open_tabs {
+            queue_synced_open_tabs(synced_tabs.clone());
+        }
+    }
+    if cols.vault && counts.vault > 0 {
+        if let (Some(va), Some(vg)) = (vault_arc, vault_write_gen) {
+            let vault_status = reload_vault_after_sync(data_dir, va, vg);
+            if let Some(p) = proxy {
+                let _ = p.send_event(UserEvent::VaultStatusUpdated(vault_status));
+            }
+        }
+    }
+    if !cols.bookmarks {
+        counts.bookmarks = 0;
+    }
+    counts
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ByocSyncExecOutcome {
     pub(crate) status: SyncStatus,
@@ -386,7 +586,7 @@ fn resolve_webdav_auth(tier_cfg: &SyncTierConfig) -> Result<ByocWebDavAuth, Stri
     Ok(ByocWebDavAuth::None)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn run_byoc_folder_sync_core(
     data_dir: &Path,
     storage_arc: &Arc<Mutex<StorageManager>>,
@@ -398,6 +598,31 @@ pub(crate) fn run_byoc_folder_sync_core(
 pub(crate) fn run_byoc_sync_core(
     data_dir: &Path,
     storage_arc: &Arc<Mutex<StorageManager>>,
+    location_override: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
+    run_byoc_sync_core_with_ctx(
+        data_dir,
+        storage_arc,
+        None,
+        None,
+        None,
+        None,
+        None,
+        location_override,
+        proxy_url,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_byoc_sync_core_with_ctx(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    vault_arc: Option<&Arc<Mutex<PasswordVault>>>,
+    vault_write_gen: Option<&Arc<AtomicU64>>,
+    active_ws_id: Option<&str>,
+    proxy: Option<&tao::event_loop::EventLoopProxy<UserEvent>>,
+    window_id: Option<WindowId>,
     location_override: Option<&str>,
     proxy_url: Option<&str>,
 ) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
@@ -443,7 +668,7 @@ pub(crate) fn run_byoc_sync_core(
 
     {
         let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-        reconcile_local_bookmarks_with_replica(&storage, &mut replica, now_ms);
+        prepare_local_replica_collections(&storage, &mut state, &mut replica, now_ms);
     }
 
     let (target_location, report) = if is_webdav {
@@ -493,6 +718,13 @@ pub(crate) fn run_byoc_sync_core(
                 sync_err(state.to_status(false), err)
             },
         )?;
+        // Periodically compact BYOC checkpoint every 20 deltas.
+        if rep.delta_pushed.is_some()
+            && replica.local_seq > 0
+            && replica.local_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
+        {
+            let _ = compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+        }
         (normalized_url, rep)
     } else {
         let candidate_folder = location_override
@@ -536,13 +768,27 @@ pub(crate) fn run_byoc_sync_core(
                 sync_err(state.to_status(false), err)
             },
         )?;
+        // Periodically compact BYOC checkpoint every 20 deltas.
+        if rep.delta_pushed.is_some()
+            && replica.local_seq > 0
+            && replica.local_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
+        {
+            let _ = compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+        }
         (canonical_folder, rep)
     };
 
-    let applied_bookmarks = {
-        let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-        apply_replica_bookmarks_to_storage(&mut storage, &replica)
-    };
+    let merged_counts = apply_replica_collections_to_storage(
+        data_dir,
+        storage_arc,
+        vault_arc,
+        vault_write_gen,
+        active_ws_id,
+        proxy,
+        window_id,
+        &mut state,
+        &replica,
+    );
     save_byoc_replica(data_dir, &replica).map_err(|e| sync_err(state.to_status(false), e))?;
 
     state.revision = state.revision.saturating_add(1);
@@ -552,10 +798,6 @@ pub(crate) fn run_byoc_sync_core(
 
     let status = state.to_status(false);
     let enriched_status = enrich_sync_status_json(data_dir, &status);
-    let merged_counts = SyncCounts {
-        bookmarks: applied_bookmarks,
-        ..Default::default()
-    };
 
     Ok(ByocSyncExecOutcome {
         status,
@@ -567,9 +809,96 @@ pub(crate) fn run_byoc_sync_core(
     })
 }
 
+fn pull_and_merge_deltas_paginated(
+    client: &SyncRelayV2Client,
+    namespace_id: &str,
+    bearer_token: &str,
+    enc_key: &[u8; aether_core::sync::SYNC_KEY_LEN],
+    replica: &mut SyncV2ReplicaState,
+    start_since_seq: u64,
+    stop_after_seq: Option<u64>,
+    now_ms: u64,
+) -> Result<(u64, usize), String> {
+    let mut cursor = start_since_seq;
+    let mut contiguous_seq = start_since_seq;
+    let mut has_gap = false;
+    let mut pulled_count = 0usize;
+
+    for _ in 0..MAX_DELTA_PULL_PAGES {
+        let pulled = match client.pull_deltas(namespace_id, bearer_token, cursor, Some(100)) {
+            Ok(p) => p,
+            Err(err) if err.contains("HTTP 404") => break,
+            Err(err) => return Err(err),
+        };
+        if pulled.deltas.is_empty() {
+            break;
+        }
+        let mut max_batch_seq = cursor;
+        for rec in pulled.deltas {
+            if let Some(limit_seq) = stop_after_seq {
+                if rec.seq > limit_seq {
+                    max_batch_seq = max_batch_seq.max(rec.seq);
+                    continue;
+                }
+            }
+            let raw = B64
+                .decode(rec.payload_b64.trim())
+                .map_err(|e| format!("Invalid delta base64: {e}"))?;
+            let delta = unseal_delta_v2(&raw, enc_key)?;
+            replica.apply_delta(&delta, now_ms)?;
+            pulled_count += 1;
+            max_batch_seq = max_batch_seq.max(rec.seq);
+            if !has_gap {
+                if rec.seq == contiguous_seq + 1 {
+                    contiguous_seq = rec.seq;
+                } else if rec.seq > contiguous_seq + 1 {
+                    has_gap = true;
+                }
+            }
+        }
+        if max_batch_seq <= cursor {
+            break;
+        }
+        cursor = max_batch_seq;
+        if cursor >= pulled.head_seq {
+            break;
+        }
+        if let Some(limit_seq) = stop_after_seq {
+            if cursor >= limit_seq {
+                break;
+            }
+        }
+    }
+    Ok((contiguous_seq, pulled_count))
+}
+
+#[cfg(test)]
 pub(crate) fn run_relay_v2_sync_core(
     data_dir: &Path,
     storage_arc: &Arc<Mutex<StorageManager>>,
+    proxy_url: Option<&str>,
+) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
+    run_relay_v2_sync_core_with_ctx(
+        data_dir,
+        storage_arc,
+        None,
+        None,
+        None,
+        None,
+        None,
+        proxy_url,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_relay_v2_sync_core_with_ctx(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    vault_arc: Option<&Arc<Mutex<PasswordVault>>>,
+    vault_write_gen: Option<&Arc<AtomicU64>>,
+    active_ws_id: Option<&str>,
+    proxy: Option<&tao::event_loop::EventLoopProxy<UserEvent>>,
+    window_id: Option<WindowId>,
     proxy_url: Option<&str>,
 ) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
     let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -625,13 +954,13 @@ pub(crate) fn run_relay_v2_sync_core(
         .map_err(|e| sync_err(state.to_status(false), e))?;
     {
         let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-        reconcile_local_bookmarks_with_replica(&storage, &mut replica, now_ms);
+        prepare_local_replica_collections(&storage, &mut state, &mut replica, now_ms);
     }
 
     let mut report = ByocSyncReport::default();
 
     // 1. Fetch latest checkpoint if we don't yet have its ETag (or cold-start).
-    let mut since_seq = tier_cfg.relay_last_delta_seq.unwrap_or(0);
+    let mut contiguous_seq = tier_cfg.relay_last_delta_seq.unwrap_or(0);
     let mut current_etag = tier_cfg.relay_checkpoint_etag.clone();
     if let Some(ckpt) = client
         .get_checkpoint(&namespace_id, &bearer_token)
@@ -649,38 +978,32 @@ pub(crate) fn run_relay_v2_sync_core(
                 .map_err(|e| sync_err(state.to_status(false), e))?;
             report.checkpoint_applied = ckpt.etag.clone().or_else(|| Some("checkpoint".into()));
             current_etag = ckpt.etag;
-            since_seq = since_seq.max(ckpt.checkpoint_seq);
+            contiguous_seq = contiguous_seq.max(ckpt.checkpoint_seq);
         }
     }
 
-    // 2. Pull deltas newer than `since_seq` (if relay accepts 404 when namespace not created yet, ignore gracefully).
-    let mut head_seq = since_seq;
-    match client.pull_deltas(&namespace_id, &bearer_token, since_seq, Some(100)) {
-        Ok(pulled) => {
-            head_seq = head_seq.max(pulled.head_seq);
-            for rec in pulled.deltas {
-                let raw = B64.decode(rec.payload_b64.trim()).map_err(|e| {
-                    sync_err(state.to_status(false), format!("Invalid delta base64: {e}"))
-                })?;
-                let delta = unseal_delta_v2(&raw, &subkeys.enc_key)
-                    .map_err(|e| sync_err(state.to_status(false), e))?;
-                replica
-                    .apply_delta(&delta, now_ms)
-                    .map_err(|e| sync_err(state.to_status(false), e))?;
-                since_seq = since_seq.max(rec.seq);
-                report.deltas_pulled += 1;
-            }
-        }
-        Err(err) if err.contains("HTTP 404") => {}
-        Err(err) => {
-            state.last_error = Some(err.clone());
-            let _ = save_sync_state(data_dir, &state);
-            return Err(sync_err(state.to_status(false), err));
-        }
-    }
+    // 2. Paginate pull_deltas until exhausted (tracking highest locally merged contiguous seq).
+    let (after_pull_seq, pulled_count) = pull_and_merge_deltas_paginated(
+        &client,
+        &namespace_id,
+        &bearer_token,
+        &subkeys.enc_key,
+        &mut replica,
+        contiguous_seq,
+        None,
+        now_ms,
+    )
+    .map_err(|err| {
+        state.last_error = Some(err.clone());
+        let _ = save_sync_state(data_dir, &state);
+        sync_err(state.to_status(false), err)
+    })?;
+    contiguous_seq = after_pull_seq;
+    report.deltas_pulled += pulled_count;
 
-    // 3. Push any pending local delta.
+    // 3. Push any pending local delta and ONLY advance contiguous_seq safely.
     if let Some(delta) = replica.take_pending_delta(now_ms) {
+        let prev_since_seq = contiguous_seq;
         let sealed = seal_delta_v2(&delta, &subkeys.enc_key)
             .map_err(|e| sync_err(state.to_status(false), e))?;
         let pushed = client
@@ -690,12 +1013,35 @@ pub(crate) fn run_relay_v2_sync_core(
                 let _ = save_sync_state(data_dir, &state);
                 sync_err(state.to_status(false), err)
             })?;
-        since_seq = since_seq.max(pushed.seq);
-        head_seq = head_seq.max(pushed.seq);
         report.delta_pushed = Some(format!("relay-seq:{}", pushed.seq));
 
-        // Periodically compact checkpoint after pushing so new devices catch up quickly.
-        if head_seq > 0 && (current_etag.is_none() || head_seq.is_multiple_of(20)) {
+        if pushed.seq == prev_since_seq + 1 {
+            contiguous_seq = pushed.seq;
+        } else {
+            // Concurrent writer landed deltas in (prev_since_seq, pushed.seq): pull and merge them BEFORE advancing!
+            let (re_seq, re_pulled) = pull_and_merge_deltas_paginated(
+                &client,
+                &namespace_id,
+                &bearer_token,
+                &subkeys.enc_key,
+                &mut replica,
+                prev_since_seq,
+                Some(pushed.seq),
+                now_ms,
+            )
+            .map_err(|err| {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(data_dir, &state);
+                sync_err(state.to_status(false), err)
+            })?;
+            contiguous_seq = re_seq;
+            report.deltas_pulled += re_pulled;
+        }
+
+        // Periodically compact checkpoint passing ONLY highest locally merged contiguous_seq (never head_seq).
+        if contiguous_seq > 0
+            && (current_etag.is_none() || contiguous_seq.is_multiple_of(CHECKPOINT_COMPACT_INTERVAL))
+        {
             let ckpt_bytes = seal_checkpoint_v2(&replica.to_checkpoint(), &subkeys.enc_key)
                 .map_err(|e| sync_err(state.to_status(false), e))?;
             if let Ok(PutCheckpointOutcome::Success(ck_res)) = client.put_checkpoint(
@@ -703,20 +1049,27 @@ pub(crate) fn run_relay_v2_sync_core(
                 &bearer_token,
                 &ckpt_bytes,
                 current_etag.as_deref(),
-                Some(head_seq),
+                Some(contiguous_seq),
             ) {
                 current_etag = Some(ck_res.etag);
             }
         }
     }
 
-    let applied_bookmarks = {
-        let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-        apply_replica_bookmarks_to_storage(&mut storage, &replica)
-    };
+    let merged_counts = apply_replica_collections_to_storage(
+        data_dir,
+        storage_arc,
+        vault_arc,
+        vault_write_gen,
+        active_ws_id,
+        proxy,
+        window_id,
+        &mut state,
+        &replica,
+    );
     save_byoc_replica(data_dir, &replica).map_err(|e| sync_err(state.to_status(false), e))?;
 
-    tier_cfg.relay_last_delta_seq = Some(since_seq);
+    tier_cfg.relay_last_delta_seq = Some(contiguous_seq);
     tier_cfg.relay_checkpoint_etag = current_etag;
     let _ = save_sync_tier_config(data_dir, &tier_cfg);
 
@@ -732,10 +1085,7 @@ pub(crate) fn run_relay_v2_sync_core(
         enriched_status,
         folder_path: client.base_url().to_string(),
         report,
-        merged_counts: SyncCounts {
-            bookmarks: applied_bookmarks,
-            ..Default::default()
-        },
+        merged_counts,
         revision: state.revision,
     })
 }

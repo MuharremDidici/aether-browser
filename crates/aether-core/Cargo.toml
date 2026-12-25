@@ -20,6 +20,7 @@ uuid.workspace = true
 url.workspace = true
 sysinfo.workspace = true
 dirs.workspace = true
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize.workspace = true
 zstd = "0.14"
 

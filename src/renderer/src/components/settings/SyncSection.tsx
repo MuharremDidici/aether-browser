@@ -44,17 +44,47 @@ export const SyncSection: React.FC<{
         selectedTier={sync.selectedTier}
         busyAction={sync.busyAction}
         syncing={sync.status.syncing}
+        relayUrl={sync.relayUrl}
+        relayAllowLoopback={sync.relayAllowLoopback}
         pairingCode={sync.pairingCode}
+        pairingRoomId={sync.pairingRoomId}
+        pairingRoomToken={sync.pairingRoomToken}
+        pairingMode={sync.pairingMode}
         pairingExpiresAt={sync.pairingExpiresAt}
         joinCodeInput={sync.joinCodeInput}
+        joinRoomIdInput={sync.joinRoomIdInput}
+        joinRoomTokenInput={sync.joinRoomTokenInput}
+        sendTabUrl={sync.sendTabUrl}
+        sendTabTitle={sync.sendTabTitle}
+        sentTabs={sync.sentTabs}
         byocProvider={sync.byocProvider}
         byocPath={sync.byocPath}
+        webdavUrl={sync.webdavUrl}
+        webdavUsername={sync.webdavUsername}
+        webdavPassword={sync.webdavPassword}
+        webdavToken={sync.webdavToken}
+        hasWebdavPassword={sync.hasWebdavPassword}
+        hasWebdavToken={sync.hasWebdavToken}
         onSelectTier={(tier) => void sync.handleSelectTier(tier)}
+        onRelayUrlChange={sync.setRelayUrl}
+        onRelayAllowLoopbackChange={sync.setRelayAllowLoopback}
+        onSaveRelay={() => void sync.handleSaveRelay()}
         onCreatePairing={() => void sync.handleCreatePairing()}
+        onRelaySyncNow={() => void sync.handleRunSyncNow()}
         onJoinCodeChange={sync.setJoinCodeInput}
+        onJoinRoomIdChange={sync.setJoinRoomIdInput}
+        onJoinRoomTokenChange={sync.setJoinRoomTokenInput}
         onJoinPairing={(e) => void sync.handleJoinPairing(e)}
+        onSendTabUrlChange={sync.setSendTabUrl}
+        onSendTabTitleChange={sync.setSendTabTitle}
+        onSendTab={(e) => void sync.handleSendTab(e)}
+        onPollSentTabs={() => void sync.handlePollSentTabs()}
         onByocProviderChange={sync.setByocProvider}
         onByocPathChange={sync.setByocPath}
+        onWebdavUrlChange={sync.setWebdavUrl}
+        onWebdavUsernameChange={sync.setWebdavUsername}
+        onWebdavPasswordChange={sync.setWebdavPassword}
+        onWebdavTokenChange={sync.setWebdavToken}
         onPickByocFolder={() => void sync.handlePickByocFolder()}
         onApplyByoc={() => void sync.handleApplyByoc()}
         onByocSyncNow={() => void sync.handleByocSyncNow()}
@@ -80,24 +110,26 @@ export const SyncSection: React.FC<{
         onSetupPassphrase={(e) => void sync.handleSetupPassphrase(e)}
       />
 
-      <SyncEndpointCard
-        compact={compact}
-        status={sync.status}
-        hasSavedEndpoint={sync.hasSavedEndpoint}
-        showUnauthenticatedWarning={sync.showUnauthenticatedWarning}
-        endpointUrl={sync.endpointUrl}
-        bearerToken={sync.bearerToken}
-        endpointError={sync.endpointError}
-        busyAction={sync.busyAction}
-        onEndpointUrlChange={(value) => {
-          sync.setEndpointUrl(value);
-          if (sync.endpointError) sync.setEndpointError(null);
-        }}
-        onBearerTokenChange={sync.setBearerToken}
-        onSaveEndpoint={(e) => void sync.handleSaveEndpoint(e)}
-        onRunSyncNow={() => void sync.handleRunSyncNow()}
-        onToggleAutoSync={(enabled) => void sync.handleToggleAutoSync(enabled)}
-      />
+      {sync.selectedTier === 'tier3-byos' && (
+        <SyncEndpointCard
+          compact={compact}
+          status={sync.status}
+          hasSavedEndpoint={sync.hasSavedEndpoint}
+          showUnauthenticatedWarning={sync.showUnauthenticatedWarning}
+          endpointUrl={sync.endpointUrl}
+          bearerToken={sync.bearerToken}
+          endpointError={sync.endpointError}
+          busyAction={sync.busyAction}
+          onEndpointUrlChange={(value) => {
+            sync.setEndpointUrl(value);
+            if (sync.endpointError) sync.setEndpointError(null);
+          }}
+          onBearerTokenChange={sync.setBearerToken}
+          onSaveEndpoint={(e) => void sync.handleSaveEndpoint(e)}
+          onRunSyncNow={() => void sync.handleRunSyncNow()}
+          onToggleAutoSync={(enabled) => void sync.handleToggleAutoSync(enabled)}
+        />
+      )}
 
       <SyncAdvancedSection
         advancedOpen={sync.advancedOpen}

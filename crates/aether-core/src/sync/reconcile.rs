@@ -357,34 +357,77 @@ impl StorageManager {
         }
 
         if collections.workspaces {
+            let mut local_by_id: HashMap<String, Workspace> = self
+                .workspaces()
+                .into_iter()
+                .map(|w| (w.id.clone(), w))
+                .collect();
             let mut next_ws: Vec<Workspace> = snapshot
                 .workspaces
                 .values()
                 .filter(|r| !r.deleted)
                 .filter_map(|r| r.payload.as_ref())
                 .filter(|w| !w.partition.trim().starts_with("private:"))
-                .map(|w| Workspace {
-                    id: w.id.clone(),
-                    name: w.name.clone(),
-                    icon: w.icon.clone(),
-                    color: w.color.clone(),
-                    partition: w.partition.clone(),
-                    is_private: false,
-                    strict_isolation: w.strict_isolation,
-                    theme_override: w.theme_override.clone(),
-                    accent_override: w.accent_override.clone(),
-                    route_mode: "direct".into(),
-                    locked_by_biometric: false,
-                    biometric_auto_lock_minutes: 0,
-                    biometric_lock_on_blur: false,
-                    external_agent_policy: "read-only".into(),
-                    routing_rules: Vec::new(),
+                .map(|w| match local_by_id.remove(&w.id) {
+                    Some(local_ws)
+                        if !local_ws.is_private
+                            && !local_ws.partition.trim().starts_with("private:") =>
+                    {
+                        Workspace {
+                            id: w.id.clone(),
+                            name: w.name.clone(),
+                            icon: w.icon.clone(),
+                            color: w.color.clone(),
+                            partition: w.partition.clone(),
+                            is_private: false,
+                            strict_isolation: w.strict_isolation,
+                            theme_override: w.theme_override.clone(),
+                            accent_override: w.accent_override.clone(),
+                            // Preserve local security and routing policies across sync merges.
+                            route_mode: local_ws.route_mode,
+                            locked_by_biometric: local_ws.locked_by_biometric,
+                            biometric_auto_lock_minutes: local_ws.biometric_auto_lock_minutes,
+                            biometric_lock_on_blur: local_ws.biometric_lock_on_blur,
+                            external_agent_policy: local_ws.external_agent_policy,
+                            routing_rules: local_ws.routing_rules,
+                        }
+                    }
+                    Some(private_local) => {
+                        // Never overwrite a local private workspace with a synced non-private entry.
+                        private_local
+                    }
+                    None => Workspace {
+                        id: w.id.clone(),
+                        name: w.name.clone(),
+                        icon: w.icon.clone(),
+                        color: w.color.clone(),
+                        partition: w.partition.clone(),
+                        is_private: false,
+                        strict_isolation: w.strict_isolation,
+                        theme_override: w.theme_override.clone(),
+                        accent_override: w.accent_override.clone(),
+                        route_mode: "direct".into(),
+                        locked_by_biometric: false,
+                        biometric_auto_lock_minutes: 0,
+                        biometric_lock_on_blur: false,
+                        external_agent_policy: "read-only".into(),
+                        routing_rules: Vec::new(),
+                    },
                 })
                 .collect();
-            next_ws.sort_by(|a, b| a.id.cmp(&b.id));
+            let private_preserved: Vec<Workspace> = local_by_id
+                .into_values()
+                .filter(|w| w.is_private || w.partition.trim().starts_with("private:"))
+                .collect();
             if next_ws.is_empty() {
                 next_ws = crate::models::default_workspaces();
             }
+            for pw in private_preserved {
+                if !next_ws.iter().any(|w| w.id == pw.id) {
+                    next_ws.push(pw);
+                }
+            }
+            next_ws.sort_by(|a, b| a.id.cmp(&b.id));
             counts.workspaces = next_ws.len();
             self.save_workspaces(next_ws);
         }

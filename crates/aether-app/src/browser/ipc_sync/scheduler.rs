@@ -151,8 +151,9 @@ pub(super) fn set_auto_sync_configured_cache(ready: bool) {
     );
 }
 
-pub(super) fn update_auto_sync_cache_from_state(state: &SyncLocalState) {
-    set_auto_sync_configured_cache(state.is_auto_sync_ready());
+pub(super) fn update_auto_sync_cache_from_state(data_dir: &Path, state: &SyncLocalState) {
+    let tier_cfg = super::byoc::load_sync_tier_config(data_dir);
+    set_auto_sync_configured_cache(super::byoc::is_tier_auto_sync_ready(state, &tier_cfg));
     let mut mask = 0u8;
     if state.collections.history {
         mask |= OPT_MASK_HISTORY;
@@ -178,8 +179,9 @@ fn is_auto_sync_configured_cached(data_dir: &Path) -> bool {
             }
             let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let state = load_sync_state(data_dir);
-            let ready = state.is_auto_sync_ready();
-            update_auto_sync_cache_from_state(&state);
+            let tier_cfg = super::byoc::load_sync_tier_config(data_dir);
+            let ready = super::byoc::is_tier_auto_sync_ready(&state, &tier_cfg);
+            update_auto_sync_cache_from_state(data_dir, &state);
             ready
         }
     }
@@ -276,10 +278,24 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
     hasher.finish()
 }
 
-/// Wipes persisted `sync.state.json` during `security:panic-burn` or explicit reset.
+pub(super) fn secure_wipe_file(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = (meta.len() as usize).min(1024 * 1024);
+        if len > 0 {
+            let zeros = vec![0u8; len];
+            let _ = std::fs::write(path, zeros);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// Overwrites and deletes `sync.state.json`, `sync_tier.json`, and `sync_v2_byoc.json`
+/// during `security:panic-burn` or explicit reset.
 pub(in crate::browser) fn wipe_sync_state(data_dir: &Path) {
     let _guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     wipe_sync_state_file(data_dir);
+    secure_wipe_file(&data_dir.join("sync_tier.json"));
+    secure_wipe_file(&data_dir.join("sync_v2_byoc.json"));
     SYNC_ENGINE_DIRTY.store(false, Ordering::Release);
     AUTO_SYNC_OPTIONAL_MASK.store(0, Ordering::Release);
     if let Ok(mut pending) = SYNCED_OPEN_TABS_PENDING.lock() {
@@ -366,6 +382,75 @@ impl BrowserEngine {
             sched.try_acquire_sync(Instant::now(), true, false, &SYNC_IN_FLIGHT)
         };
         if reason.is_none() {
+            return;
+        }
+
+        let tier_cfg = super::byoc::load_sync_tier_config(&self.runtime.data_dir);
+        let state_snapshot = load_sync_state(&self.runtime.data_dir);
+        let active_tier = tier_cfg.tier.as_str();
+        let is_tier1 = active_tier == "tier1-spake2"
+            && super::byoc::resolve_tier1_relay_url(&tier_cfg, &state_snapshot, None).is_some();
+        let is_tier2 = active_tier == "tier2-byoc";
+
+        if is_tier1 || is_tier2 {
+            let data_dir = self.runtime.data_dir.clone();
+            let storage_arc = self.runtime.storage.clone();
+            let vault_arc = self.runtime.vault.clone();
+            let vault_write_gen = self.runtime.vault_write_gen.clone();
+            let active_ws_id = self.tab_state.active_workspace_id.clone();
+            let proxy_url = self.runtime.active_http_proxy_url();
+            let proxy = self.proxy.clone();
+            let window_id = self.window_id;
+            std::thread::spawn(move || {
+                let _in_flight_guard = SyncInFlightGuard;
+                let start_status = load_sync_state(&data_dir).to_status(true);
+                super::byoc::emit_sync_status_event_enriched(
+                    &proxy,
+                    window_id,
+                    &data_dir,
+                    &start_status,
+                );
+                let result = if is_tier1 {
+                    super::byoc::run_relay_v2_sync_core_with_ctx(
+                        &data_dir,
+                        &storage_arc,
+                        Some(&vault_arc),
+                        Some(&vault_write_gen),
+                        Some(&active_ws_id),
+                        Some(&proxy),
+                        window_id,
+                        proxy_url.as_deref(),
+                    )
+                } else {
+                    super::byoc::run_byoc_sync_core_with_ctx(
+                        &data_dir,
+                        &storage_arc,
+                        Some(&vault_arc),
+                        Some(&vault_write_gen),
+                        Some(&active_ws_id),
+                        Some(&proxy),
+                        window_id,
+                        None,
+                        proxy_url.as_deref(),
+                    )
+                };
+                match result {
+                    Ok(outcome) => {
+                        super::byoc::emit_sync_status_event_enriched(
+                            &proxy,
+                            window_id,
+                            &data_dir,
+                            &outcome.status,
+                        );
+                    }
+                    Err(boxed) => {
+                        let (status, _) = *boxed;
+                        super::byoc::emit_sync_status_event_enriched(
+                            &proxy, window_id, &data_dir, &status,
+                        );
+                    }
+                }
+            });
             return;
         }
 

@@ -10,8 +10,8 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use aether_core::sync::{
-    derive_sync_pairing_keys, seal_delta_v2, unseal_delta_v2, validate_pairing_code, BookmarkNode,
-    BookmarkNodeKind, HlcTimestamp, SyncDeltaV2, SyncedNote, SYNC_DELTA_V2_VERSION, SYNC_KEY_LEN,
+    derive_sync_pairing_keys, seal_delta_v2, unseal_delta_v2, BookmarkNode, BookmarkNodeKind,
+    HlcTimestamp, SyncDeltaV2, SyncedNote, SYNC_DELTA_V2_VERSION, SYNC_KEY_LEN,
 };
 use aether_sync_server::{
     derive_capability_token, spawn_server, spawn_server_with_state, SyncServerConfig,
@@ -116,7 +116,7 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(health.status, 200);
     assert_eq!(health.json()["status"], "ok");
 
-    // 2. Device A creates pairing room with initial opaque pairing envelope
+    // 2. Device A creates pairing room (server generates ONLY opaque roomToken, NEVER pairingCode)
     let create_body = serde_json::to_vec(&serde_json::json!({
         "senderRole": "initiator",
         "payloadB64": B64.encode(b"pairing-msg-A-opaque-bytes")
@@ -133,18 +133,18 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(created.status, 201);
     let cjson = created.json();
     let room_id = cjson["roomId"].as_str().unwrap().to_string();
-    let pairing_code = cjson["pairingCode"].as_str().unwrap().to_string();
-    assert_eq!(pairing_code.len(), 6);
-    assert!(validate_pairing_code(&pairing_code).is_ok());
+    let room_token = cjson["roomToken"].as_str().unwrap().to_string();
+    assert!(cjson.get("pairingCode").is_none());
+    assert!(room_token.len() >= 64);
     assert_eq!(cjson["ttlSecs"], 180);
     assert_eq!(cjson["maxAttempts"], 3);
 
-    // 3. Device B reads initiator's opaque envelope via X-Pairing-Code header & posts responder message
+    // 3. Device B reads initiator's opaque envelope via X-Pairing-Token header & posts responder message
     let pull_init = http_call(
         addr,
         "GET",
         &format!("/v2/pair/{room_id}/msg"),
-        &[("X-Pairing-Code", &pairing_code)],
+        &[("X-Pairing-Token", &room_token)],
         b"",
     )
     .await;
@@ -159,9 +159,11 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
         addr,
         "POST",
         &format!("/v2/pair/{room_id}/msg"),
-        &[("Content-Type", "application/json")],
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Pairing-Token", &room_token),
+        ],
         serde_json::to_vec(&serde_json::json!({
-            "pairingCode": pairing_code,
             "senderRole": "responder",
             "payloadB64": B64.encode(b"pairing-msg-B-opaque-bytes"),
         }))
@@ -175,7 +177,7 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
         addr,
         "GET",
         &format!("/v2/pair/{room_id}/msg?since_seq=1"),
-        &[("X-Pairing-Code", &pairing_code)],
+        &[("X-Pairing-Token", &room_token)],
         b"",
     )
     .await;
@@ -184,7 +186,7 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0]["senderRole"], "responder");
 
-    // 4. Separate room: 3 wrong pairing code guesses -> 403 (2 left), 403 (1 left), 429 (locked!)
+    // 4. Separate room: 3 wrong roomToken guesses -> 403 (2 left), 403 (1 left), 429 (locked!)
     let room2 = http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
         .await
         .json();
@@ -194,42 +196,55 @@ async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
             addr,
             "GET",
             &format!("/v2/pair/{r2_id}/msg"),
-            &[("X-Pairing-Code", "000000")],
+            &[("X-Pairing-Token", "00000000000000000000000000000000")],
             b"",
         )
         .await;
-        if bad.status == 200 {
-            let bad2 = http_call(
-                addr,
-                "GET",
-                &format!("/v2/pair/{r2_id}/msg"),
-                &[("X-Pairing-Code", "111111")],
-                b"",
-            )
-            .await;
-            assert_eq!(bad2.status, expected_status, "attempt {attempt}");
-        } else {
-            assert_eq!(bad.status, expected_status, "attempt {attempt}");
-        }
+        assert_eq!(bad.status, expected_status, "attempt {attempt}");
     }
-    let r2_real = room2["pairingCode"].as_str().unwrap();
+    let r2_real = room2["roomToken"].as_str().unwrap();
     let locked_resp = http_call(
         addr,
         "GET",
         &format!("/v2/pair/{r2_id}/msg"),
-        &[("X-Pairing-Code", r2_real)],
+        &[("X-Pairing-Token", r2_real)],
         b"",
     )
     .await;
     assert_eq!(locked_resp.status, 429);
 
-    // 5. TTL expiration after 180s -> 410 Gone
+    // 5. DELETE /v2/pair/{room_id} consumes room cleanly
+    let room3 = http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
+        .await
+        .json();
+    let r3_id = room3["roomId"].as_str().unwrap();
+    let r3_tok = room3["roomToken"].as_str().unwrap();
+    let del_r3 = http_call(
+        addr,
+        "DELETE",
+        &format!("/v2/pair/{r3_id}"),
+        &[("X-Pairing-Token", r3_tok)],
+        b"",
+    )
+    .await;
+    assert_eq!(del_r3.status, 200);
+    let gone_r3 = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{r3_id}/msg"),
+        &[("X-Pairing-Token", r3_tok)],
+        b"",
+    )
+    .await;
+    assert_eq!(gone_r3.status, 404);
+
+    // 6. TTL expiration after 180s -> 410 Gone
     state.set_test_clock_ms(1_000_000 + 181_000);
     let expired = http_call(
         addr,
         "GET",
         &format!("/v2/pair/{room_id}/msg"),
-        &[("X-Pairing-Code", &pairing_code)],
+        &[("X-Pairing-Token", &room_token)],
         b"",
     )
     .await;
@@ -659,77 +674,75 @@ async fn pairing_rejects_missing_empty_null_and_query_string_codes() {
     assert_eq!(created.status, 201);
     let cjson = created.json();
     let room_id = cjson["roomId"].as_str().unwrap();
-    let pairing_code = cjson["pairingCode"].as_str().unwrap();
+    let room_token = cjson["roomToken"].as_str().unwrap();
 
-    // GET without any code -> 401
-    let no_code_get = http_call(addr, "GET", &format!("/v2/pair/{room_id}/msg"), &[], b"").await;
-    assert_eq!(no_code_get.status, 401);
+    // GET without any token -> 401
+    let no_tok_get = http_call(addr, "GET", &format!("/v2/pair/{room_id}/msg"), &[], b"").await;
+    assert_eq!(no_tok_get.status, 401);
 
-    // GET with empty / whitespace X-Pairing-Code -> 401
+    // GET with empty / whitespace X-Pairing-Token -> 401
     let empty_hdr_get = http_call(
         addr,
         "GET",
         &format!("/v2/pair/{room_id}/msg"),
-        &[("X-Pairing-Code", "   ")],
+        &[("X-Pairing-Token", "   ")],
         b"",
     )
     .await;
     assert_eq!(empty_hdr_get.status, 401);
 
-    // GET with valid ?code= query parameter but no header -> 401 (query fallback removed)
-    let qs_get = http_call(
+    // Legacy X-Pairing-Code header rejected with 400 (even alongside valid X-Pairing-Token)
+    let legacy_hdr_get = http_call(
         addr,
         "GET",
-        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
-        &[],
+        &format!("/v2/pair/{room_id}/msg"),
+        &[
+            ("X-Pairing-Token", room_token),
+            ("X-Pairing-Code", "AE7H9R"),
+        ],
         b"",
     )
     .await;
-    assert_eq!(qs_get.status, 401);
+    assert_eq!(legacy_hdr_get.status, 400);
 
-    // POST missing pairingCode, empty pairingCode, whitespace pairingCode, and null pairingCode -> 401
-    for body in [
-        serde_json::json!({ "payloadB64": B64.encode(b"x") }),
-        serde_json::json!({ "pairingCode": "", "payloadB64": B64.encode(b"x") }),
-        serde_json::json!({ "pairingCode": "   ", "payloadB64": B64.encode(b"x") }),
-        serde_json::json!({ "pairingCode": null, "payloadB64": B64.encode(b"x") }),
-    ] {
-        let resp = http_call(
-            addr,
-            "POST",
-            &format!("/v2/pair/{room_id}/msg"),
-            &[("Content-Type", "application/json")],
-            serde_json::to_vec(&body).unwrap().as_slice(),
-        )
-        .await;
-        assert_eq!(resp.status, 401, "expected 401 for body {body}");
-    }
+    // POST missing X-Pairing-Token -> 401
+    let no_tok_post = http_call(
+        addr,
+        "POST",
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&serde_json::json!({ "payloadB64": B64.encode(b"x") }))
+            .unwrap()
+            .as_slice(),
+    )
+    .await;
+    assert_eq!(no_tok_post.status, 401);
 
-    // Wrong X-Pairing-Code header takes precedence over valid body pairingCode -> 403
-    let wrong_hdr = http_call(
+    // POST with legacy pairingCode in body rejected with 400
+    let legacy_body_post = http_call(
         addr,
         "POST",
         &format!("/v2/pair/{room_id}/msg"),
         &[
             ("Content-Type", "application/json"),
-            ("X-Pairing-Code", "ZZZZZZ"),
+            ("X-Pairing-Token", room_token),
         ],
         serde_json::to_vec(&serde_json::json!({
-            "pairingCode": pairing_code,
+            "pairingCode": "AE7H9R",
             "payloadB64": B64.encode(b"x"),
         }))
         .unwrap()
         .as_slice(),
     )
     .await;
-    assert_eq!(wrong_hdr.status, 403);
+    assert_eq!(legacy_body_post.status, 400);
 
-    // Valid X-Pairing-Code header still works cleanly
+    // Valid X-Pairing-Token header still works cleanly
     let ok_get = http_call(
         addr,
         "GET",
         &format!("/v2/pair/{room_id}/msg"),
-        &[("X-Pairing-Code", pairing_code)],
+        &[("X-Pairing-Token", room_token)],
         b"",
     )
     .await;
@@ -1053,4 +1066,133 @@ async fn pre_auth_rejects_unauthorized_and_stale_large_bodies_before_buffering()
 
     open_handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir_open);
+}
+
+#[tokio::test]
+async fn dos_hardening_broadcast_send_tab_separate_inbox_and_json_delta_cap() {
+    let dir = temp_server_dir("dos-sync06-08");
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    cfg.max_delta_bytes = 64;
+    cfg.max_active_pair_rooms = 2;
+    cfg.pair_create_per_ip_limit = 5;
+    let (handle, state) = spawn_server_with_state(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    // 1. Short path segments (< 4 chars) rejected with 400; wrong method -> 405
+    assert_eq!(
+        http_call(addr, "POST", "/health", &[], b"").await.status,
+        405
+    );
+    assert_eq!(
+        http_call(
+            addr,
+            "GET",
+            "/v2/ns/ab/deltas",
+            &[("Authorization", "Bearer tok")],
+            b""
+        )
+        .await
+        .status,
+        400
+    );
+
+    // 2. JSON-wrapped delta raw body cap allows ceil(max_delta_bytes * 4/3) + 4096
+    let ns = "ns_json_cap_0001";
+    let ok_64 = B64.encode(vec![0x41u8; 64]);
+    let pushed_ok = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[
+            ("Authorization", "Bearer json-tok"),
+            ("Content-Type", "application/json"),
+        ],
+        serde_json::to_vec(&serde_json::json!({ "payloadB64": ok_64 }))
+            .unwrap()
+            .as_slice(),
+    )
+    .await;
+    assert_eq!(pushed_ok.status, 201);
+
+    let too_big_65 = B64.encode(vec![0x42u8; 65]);
+    let pushed_big = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[
+            ("Authorization", "Bearer json-tok"),
+            ("Content-Type", "application/json"),
+        ],
+        serde_json::to_vec(&serde_json::json!({ "payloadB64": too_big_65 }))
+            .unwrap()
+            .as_slice(),
+    )
+    .await;
+    assert_eq!(pushed_big.status, 413);
+
+    // 3. Broadcast Send-Tab NOT deleted by per-device consume=true AND stored in separate inbox file
+    let bcast = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/send-tab"),
+        &[
+            ("Authorization", "Bearer json-tok"),
+            ("Content-Type", "application/json"),
+        ],
+        serde_json::to_vec(&serde_json::json!({
+            "id": "bc-1",
+            "encryptedPayloadB64": "YWJj",
+            "nonceB64": "bm9uY2U="
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .await;
+    assert_eq!(bcast.status, 201);
+
+    let meta_json = std::fs::read_to_string(dir.join("namespaces").join(ns).join("meta.json")).unwrap();
+    assert!(!meta_json.contains("sendTabInbox"), "send_tab_inbox must not bloat meta.json");
+    assert!(dir.join("namespaces").join(ns).join("send_tab_inbox.json").is_file());
+
+    let dev_a = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/send-tab?target_device_id=dev-a&consume=true"),
+        &[("Authorization", "Bearer json-tok")],
+        b"",
+    )
+    .await;
+    assert_eq!(dev_a.json()["items"].as_array().unwrap().len(), 1);
+    let dev_b = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/send-tab?target_device_id=dev-b&consume=true"),
+        &[("Authorization", "Bearer json-tok")],
+        b"",
+    )
+    .await;
+    assert_eq!(dev_b.json()["items"].as_array().unwrap().len(), 1);
+
+    // 4. Pairing room cap (2) enforced
+    assert_eq!(
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        201
+    );
+    assert_eq!(
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        201
+    );
+    assert_eq!(
+        http_call(addr, "POST", "/v2/pair/create", &[], b"{}").await.status,
+        429
+    );
+
+    // 5. Idle ns_locks eviction
+    assert!(state.ns_locks_len().await >= 1);
+    let evicted = state.gc_idle_ns_locks().await;
+    assert!(evicted >= 1);
+    assert_eq!(state.ns_locks_len().await, 0);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

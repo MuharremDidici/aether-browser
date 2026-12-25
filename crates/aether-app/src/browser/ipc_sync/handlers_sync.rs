@@ -3,8 +3,8 @@
 use super::super::BrowserEngine;
 use super::byoc::{enrich_sync_status_json, load_sync_tier_config, save_sync_tier_config};
 use super::scheduler::{
-    set_auto_sync_configured_cache, update_auto_sync_cache_from_state, AUTO_SYNC_SCHEDULER,
-    SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
+    secure_wipe_file, set_auto_sync_configured_cache, update_auto_sync_cache_from_state,
+    AUTO_SYNC_SCHEDULER, SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
 };
 use aether_core::byoc_sync::ByocWebDavTransport;
 use aether_core::sync::{
@@ -12,7 +12,7 @@ use aether_core::sync::{
     validate_sync_endpoint_syntax, wipe_sync_state_file, zeroize_sync_string, SyncLocalState,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -135,10 +135,11 @@ impl BrowserEngine {
 
                 state.last_error = None;
                 save_sync_state(&self.runtime.data_dir, &state)?;
-                update_auto_sync_cache_from_state(&state);
+                update_auto_sync_cache_from_state(&self.runtime.data_dir, &state);
                 let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
-                self.emit("event:sync-status-updated", json!(&status));
-                Ok(json!(status))
+                let enriched = enrich_sync_status_json(&self.runtime.data_dir, &status);
+                self.emit("event:sync-status-updated", enriched.clone());
+                Ok(enriched)
             })(),
             "sync:disconnect" => (|| -> Result<Value, String> {
                 let wipe_local = args
@@ -154,8 +155,8 @@ impl BrowserEngine {
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let status = if wipe_local {
                     wipe_sync_state_file(&self.runtime.data_dir);
-                    let _ = std::fs::remove_file(self.runtime.data_dir.join("sync_tier.json"));
-                    let _ = std::fs::remove_file(self.runtime.data_dir.join("sync_v2_byoc.json"));
+                    secure_wipe_file(&self.runtime.data_dir.join("sync_tier.json"));
+                    secure_wipe_file(&self.runtime.data_dir.join("sync_v2_byoc.json"));
                     set_auto_sync_configured_cache(false);
                     if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
                         sched.reset_runtime_state(Instant::now());
@@ -178,6 +179,7 @@ impl BrowserEngine {
                     let mut tier_cfg = load_sync_tier_config(&self.runtime.data_dir);
                     tier_cfg.pairing_room_id = None;
                     tier_cfg.pairing_mode = None;
+                    tier_cfg.clear_pending_pairing_secrets();
                     tier_cfg.relay_last_delta_seq = None;
                     tier_cfg.relay_checkpoint_etag = None;
                     tier_cfg.relay_last_send_tab_seq = None;
@@ -261,6 +263,7 @@ impl BrowserEngine {
                             cfg.relay_checkpoint_etag = None;
                             cfg.relay_last_send_tab_seq = None;
                             cfg.pairing_room_id = None;
+                            cfg.clear_pending_pairing_secrets();
                         }
                         cfg.relay_url = Some(normalized);
                     }
@@ -346,8 +349,9 @@ impl BrowserEngine {
         }
 
         save_sync_tier_config(&self.runtime.data_dir, &cfg)?;
-        let status = load_sync_state(&self.runtime.data_dir)
-            .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        let state = load_sync_state(&self.runtime.data_dir);
+        update_auto_sync_cache_from_state(&self.runtime.data_dir, &state);
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
         let enriched = enrich_sync_status_json(&self.runtime.data_dir, &status);
         self.emit("event:sync-status-updated", enriched.clone());
         Ok(enriched)

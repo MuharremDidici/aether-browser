@@ -1,6 +1,7 @@
 //! BYOS background sync worker, pairing key derivation, vault reload, and synced tab merge helpers.
 
 use super::super::BrowserEngine;
+use super::byoc::{emit_sync_status_event_enriched, enrich_sync_status_json};
 use super::scheduler::{
     compute_sync_storage_fingerprint, update_auto_sync_cache_from_state, SyncInFlightGuard,
     AUTO_SYNC_SCHEDULER, SYNCED_OPEN_TABS_PENDING, SYNC_ENGINE_DIRTY, SYNC_STATE_IO_LOCK,
@@ -211,20 +212,6 @@ pub(crate) fn reload_vault_after_sync(
     crate::vault_hello::enrich_vault_status(data_dir, guard.kdf_salt().as_deref(), guard.status())
 }
 
-pub(super) fn emit_sync_status_event(
-    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
-    window_id: Option<WindowId>,
-    status: &SyncStatus,
-) {
-    if let Some(wid) = window_id {
-        let _ = proxy.send_event(UserEvent::EmitEvent {
-            window_id: wid,
-            channel: "event:sync-status-updated".to_string(),
-            payload: json!(status),
-        });
-    }
-}
-
 pub(super) fn emit_applied_collection_events(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     window_id: Option<WindowId>,
@@ -276,16 +263,24 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
         let res = (|| -> Result<Option<SyncOperationResult>, SyncTaskErr> {
             let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = load_sync_state(&job.data_dir);
-            update_auto_sync_cache_from_state(&state);
-            if job.require_auto_sync_ready {
-                let tier_cfg = super::byoc::load_sync_tier_config(&job.data_dir);
-                if !state.is_auto_sync_ready()
-                    || matches!(tier_cfg.tier.as_str(), "tier1-spake2" | "tier2-byoc")
-                {
-                    return Ok(None);
-                }
+            let tier_cfg = super::byoc::load_sync_tier_config(&job.data_dir);
+            update_auto_sync_cache_from_state(&job.data_dir, &state);
+            if job.require_auto_sync_ready
+                && !super::byoc::is_tier_auto_sync_ready(&state, &tier_cfg)
+            {
+                return Ok(None);
             }
-            emit_sync_status_event(&job.proxy, job.window_id, &state.to_status(true));
+            if job.require_auto_sync_ready
+                && matches!(tier_cfg.tier.as_str(), "tier1-spake2" | "tier2-byoc")
+            {
+                return Ok(None);
+            }
+            emit_sync_status_event_enriched(
+                &job.proxy,
+                job.window_id,
+                &job.data_dir,
+                &state.to_status(true),
+            );
 
             let Some(ref enc_root) = state.encrypted_root_key else {
                 return Err(sync_err(
@@ -328,7 +323,7 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
                 state.last_error = Some(err.clone());
                 let _ = save_sync_state(&job.data_dir, &state);
                 let status = state.to_status(false);
-                emit_sync_status_event(&job.proxy, job.window_id, &status);
+                emit_sync_status_event_enriched(&job.proxy, job.window_id, &job.data_dir, &status);
                 return Err(sync_err(status, err));
             }
 
@@ -364,10 +359,10 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
             }
             save_sync_state(&job.data_dir, &state)
                 .map_err(|e| sync_err(state.to_status(false), e))?;
-            update_auto_sync_cache_from_state(&state);
+            update_auto_sync_cache_from_state(&job.data_dir, &state);
 
             let status = state.to_status(false);
-            emit_sync_status_event(&job.proxy, job.window_id, &status);
+            emit_sync_status_event_enriched(&job.proxy, job.window_id, &job.data_dir, &status);
             Ok(Some(SyncOperationResult {
                 ok: true,
                 canceled: false,
@@ -381,13 +376,37 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
 
         if let Some(ipc_id) = job.ipc_id {
             let payload = match res {
-                Ok(Some(ok_res)) => json!(ok_res),
-                Ok(None) => json!(canceled_operation_result(
-                    SyncLocalState::default().to_status(false)
-                )),
+                Ok(Some(ok_res)) => {
+                    let mut val = json!(ok_res);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "status".to_string(),
+                            enrich_sync_status_json(&job.data_dir, &ok_res.status),
+                        );
+                    }
+                    val
+                }
+                Ok(None) => {
+                    let st = SyncLocalState::default().to_status(false);
+                    let mut val = json!(canceled_operation_result(st.clone()));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "status".to_string(),
+                            enrich_sync_status_json(&job.data_dir, &st),
+                        );
+                    }
+                    val
+                }
                 Err(boxed) => {
                     let (status, err) = *boxed;
-                    json!(error_operation_result(status, err))
+                    let mut val = json!(error_operation_result(status.clone(), err));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "status".to_string(),
+                            enrich_sync_status_json(&job.data_dir, &status),
+                        );
+                    }
+                    val
                 }
             };
             let _ = job.proxy.send_event(UserEvent::ResolveIpc {
