@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { AiPosture } from '@shared/types';
 import { logIgnoredError } from '../utils/logIgnoredError';
+import { useLatestRef } from '../hooks/useLatestRef';
 
 interface PointerResizeConfig {
   enabled: boolean;
@@ -122,8 +123,7 @@ export function useCoalescedResizeIpc(
   const queuedWidthRef = useRef<number | null>(null);
   const lastSentRef = useRef<number | null>(null);
   const waitersRef = useRef<Array<() => void>>([]);
-  const resizeFnRef = useRef(resizeSidebarApp);
-  resizeFnRef.current = resizeSidebarApp;
+  const resizeFnRef = useLatestRef(resizeSidebarApp);
 
   const flush = useCallback(() => {
     if (inFlightRef.current) return;

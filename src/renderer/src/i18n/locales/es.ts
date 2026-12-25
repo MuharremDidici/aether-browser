@@ -1412,7 +1412,6 @@ const es: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "Comparar los paneles izquierdo y derecho lado a lado",
   "palette.aiSynthesizeTabs": "Sintetizar pestañas abiertas",
   "palette.aiSynthesizeTabsSubtitle": "Crear un resumen de las pestañas abiertas",
-  "palette.footerCycleFilter": "Tab para filtrar",
   "tabsBoard.title": "Gestión y agrupación de pestañas",
   "tabsBoard.summary": "{total} pestañas abiertas · {groups} grupos · {sleeping} en suspensión",
   "tabsBoard.viewBoard": "Tablero de grupos",

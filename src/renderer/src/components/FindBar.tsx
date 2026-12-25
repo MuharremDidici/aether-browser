@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { isSplitViewShowingForTab } from '../utils/splitView';
-import { useActiveTab, useApi, useFindBarState, useFindResult, useTabsList } from '../store/useBrowserStore';
+import { useActiveTab, useApi, useFindBarState, useFindResult, useSplitView } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { logIgnoredError } from '../utils/logIgnoredError';
@@ -364,7 +364,7 @@ function highlightInternalMatches(
 export const FindBar: React.FC = () => {
   const api = useApi();
   const { activeTab, activeTabId } = useActiveTab();
-  const { splitView } = useTabsList();
+  const splitView = useSplitView();
   const { findResult } = useFindResult();
   const { findBarOpen, setFindBarOpen } = useFindBarState();
   const { t } = useI18n();

@@ -252,7 +252,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                           type="button"
                           aria-label={t('common.cancel')}
                           onClick={onCancelDeleteSecret}
-                          className="p-1 rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
+                          className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md bg-tonal-tile text-chrome-muted hover:text-chrome"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -263,7 +263,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                         disabled={busy}
                         onClick={() => onRequestDeleteSecret(sec.id)}
                         aria-label={t('vault.secDeleteAria', { name: sec.name })}
-                        className="inline-flex items-center p-1 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
+                        className="inline-flex items-center justify-center w-6 h-6 min-w-6 min-h-6 rounded-ae-md bg-tonal-surface hover:text-status-danger-fg text-chrome-muted"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

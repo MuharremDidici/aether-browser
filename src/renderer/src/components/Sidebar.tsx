@@ -10,8 +10,8 @@ import {
   useSidebarApp,
   useSidebarState,
   useTabsActions,
-  useTabsList,
   useToast,
+  useWorkspaceSummary,
 } from '../store/useBrowserStore';
 import { createTl, useI18n } from '../i18n';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
@@ -117,7 +117,7 @@ export const Sidebar: React.FC = React.memo(() => {
   const capabilities = useCapabilities();
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
   const { invalidateCutouts } = useOverlayActions();
-  const { activeWorkspaceId, activeWorkspace } = useTabsList();
+  const { activeWorkspaceId, activeWorkspace } = useWorkspaceSummary();
   const { openInternalPage } = useTabsActions();
   const {
     sidebarAppState,

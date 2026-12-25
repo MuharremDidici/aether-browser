@@ -610,6 +610,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             >
               <button
                 type="button"
+                aria-label={dial.title}
                 onClick={() => {
                   if (didDragRef.current) return;
                   setOpenMenuId(null);

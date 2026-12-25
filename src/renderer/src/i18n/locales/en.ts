@@ -1412,7 +1412,6 @@ const en: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "Compare left and right panes side by side",
   "palette.aiSynthesizeTabs": "Synthesize open tabs",
   "palette.aiSynthesizeTabsSubtitle": "Build a briefing from open workspace tabs",
-  "palette.footerCycleFilter": "Tab to switch filter",
   "tabsBoard.title": "Tab Management & Grouping",
   "tabsBoard.summary": "{total} open tabs · {groups} work groups · {sleeping} sleeping",
   "tabsBoard.viewBoard": "Group Board",

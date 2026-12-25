@@ -130,7 +130,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
                   disabled={customFilterBusy}
                   aria-label={`${t('common.delete')} ${url}`}
                   onClick={() => void onRemoveCustomUrl(url)}
-                  className="p-1 rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 disabled:opacity-50"
+                  className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 disabled:opacity-50"
                 >
                   <X className="w-3 h-3" />
                 </button>

@@ -300,7 +300,7 @@ export const TranslateStatusBanners: React.FC<{
     {isPrivateMode && (
       <div
         role="status"
-        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-micro leading-snug"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-caption leading-snug"
       >
         <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
         <span>{t('translate.blockedPrivate')}</span>
@@ -310,7 +310,7 @@ export const TranslateStatusBanners: React.FC<{
     {!isPrivateMode && matchedForgetfulDomain && (
       <div
         role="status"
-        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-micro leading-snug"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-caption leading-snug"
       >
         <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
@@ -320,7 +320,7 @@ export const TranslateStatusBanners: React.FC<{
     )}
 
     {!isBlockedByPolicy && !isWebPage && (
-      <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+      <div className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted">
         <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0 mt-0.5" />
         <span>{t('translate.unsupportedPage')}</span>
       </div>
@@ -332,7 +332,7 @@ export const TranslateStatusBanners: React.FC<{
         aria-live="polite"
         className="p-3 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest space-y-2"
       >
-        <div className="flex items-center justify-between gap-2 text-micro font-semibold">
+        <div className="flex items-center justify-between gap-2 text-caption font-semibold">
           <span className="flex items-center gap-1.5 min-w-0">
             <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
             <span className="truncate tabular-nums">
@@ -363,7 +363,7 @@ export const TranslateStatusBanners: React.FC<{
     {!isRemoteTranslating && (pageStatus === 'translated' || pageStatus === 'partial') && (
       <div
         role="status"
-        className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-micro space-y-1 ${
+        className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-caption space-y-1 ${
           pageStatus === 'partial'
             ? 'bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
             : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -410,7 +410,7 @@ export const TranslateStatusBanners: React.FC<{
     )}
 
     {!isRemoteTranslating && pageStatus === 'cancelled' && !displayedError && (
-      <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+      <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted">
         <Info className="w-3.5 h-3.5 shrink-0" />
         <span>{t('translate.errCancelled')}</span>
       </div>
@@ -421,7 +421,7 @@ export const TranslateStatusBanners: React.FC<{
         role="alert"
         className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
       >
-        <div className="flex items-start gap-2 text-micro leading-snug">
+        <div className="flex items-start gap-2 text-caption leading-snug">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="font-semibold">{t('translate.errorTitle')}</div>
@@ -438,7 +438,7 @@ export const TranslateStatusBanners: React.FC<{
               <button
                 type="button"
                 onClick={onRetry}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-micro font-semibold hover:opacity-90 transition-opacity"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] text-chrome text-caption font-semibold hover:opacity-90 transition-opacity"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>{t('translate.retry')}</span>
@@ -589,7 +589,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
       <button
         type="submit"
         disabled={isBlockedByPolicy || quickBusy || !quickInput.trim()}
-        className="aether-btn-secondary shrink-0 px-3 py-1.5 text-micro rounded-ae-md"
+        className="aether-btn-secondary shrink-0 px-3 py-1.5 text-caption rounded-ae-md"
       >
         {quickBusy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />}
         <span>{t('translate.translateBtn')}</span>
@@ -599,7 +599,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
     {quickError && (
       <div
         role="alert"
-        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-micro"
+        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption"
       >
         <span className="flex items-start gap-1.5 min-w-0">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -645,7 +645,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
               aria-label={t('common.copy')}
               title={t('common.copy')}
               onClick={onCopyQuickResult}
-              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
+              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-caption text-chrome-muted hover:text-chrome transition-colors"
             >
               {copiedQuick ? (
                 <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
@@ -659,7 +659,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onClick={onClearQuick}
-              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome-muted hover:text-chrome transition-colors"
+              className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] text-caption text-chrome-muted hover:text-chrome transition-colors"
             >
               <X className="w-3 h-3" />
               <span>{t('common.clear')}</span>
@@ -667,7 +667,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
           </div>
         </div>
         {quickTruncated && (
-          <div className="px-2.5 py-1 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro">
+          <div className="px-2.5 py-1 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-caption">
             {t('translate.quickTruncated')}
           </div>
         )}

@@ -890,7 +890,7 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
     });
   });
 
-  it('6. NtpBentoGrid QuickTasksCard renders and deletes tasks 6..20 (beyond 5)', () => {
+  it('6. NtpBentoGrid QuickTasksCard renders and deletes tasks 6..20 (beyond 5)', async () => {
     const seeded = Array.from({ length: 20 }, (_, i) => ({
       id: `task-${i + 1}`,
       text: `Task number ${i + 1}`,
@@ -898,19 +898,21 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
     }));
     localStorage.setItem(BENTO_TASKS_KEY, JSON.stringify(seeded));
 
-    render(
-      <TestWrapper>
-        <NtpBentoGrid
-          isPrivateMode={false}
-          recentHistory={[]}
-          closedTabsCount={0}
-          onOpenUrl={vi.fn()}
-          onReopenClosed={vi.fn()}
-          onOpenTunnel={vi.fn()}
-          onOpenAi={vi.fn()}
-        />
-      </TestWrapper>
-    );
+    await act(async () => {
+      render(
+        <TestWrapper>
+          <NtpBentoGrid
+            isPrivateMode={false}
+            recentHistory={[]}
+            closedTabsCount={0}
+            onOpenUrl={vi.fn()}
+            onReopenClosed={vi.fn()}
+            onOpenTunnel={vi.fn()}
+            onOpenAi={vi.fn()}
+          />
+        </TestWrapper>
+      );
+    });
 
     for (let i = 6; i <= 20; i += 1) {
       expect(screen.getByText(`Task number ${i}`)).toBeTruthy();
@@ -1004,11 +1006,15 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
       protectionMode: 'master-password',
     };
 
-    const { rerender } = render(
-      <TestWrapper options={{ api, inlineAutofillPrompt: promptA }}>
-        <InlineAutofillBanner isFullScreen={false} />
-      </TestWrapper>
-    );
+    let rerender!: ReturnType<typeof render>['rerender'];
+    await act(async () => {
+      const rendered = render(
+        <TestWrapper options={{ api, inlineAutofillPrompt: promptA }}>
+          <InlineAutofillBanner isFullScreen={false} />
+        </TestWrapper>
+      );
+      rerender = rendered.rerender;
+    });
 
     const pwInput = screen.getByLabelText(
       translateCached('en', 'vault.masterPlaceholder')
@@ -1016,11 +1022,13 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
     fireEvent.change(pwInput, { target: { value: 'typed-secret-for-a' } });
     expect(pwInput.value).toBe('typed-secret-for-a');
 
-    rerender(
-      <TestWrapper options={{ api, inlineAutofillPrompt: promptB }}>
-        <InlineAutofillBanner isFullScreen={false} />
-      </TestWrapper>
-    );
+    await act(async () => {
+      rerender(
+        <TestWrapper options={{ api, inlineAutofillPrompt: promptB }}>
+          <InlineAutofillBanner isFullScreen={false} />
+        </TestWrapper>
+      );
+    });
 
     const pwInputAfter = screen.getByLabelText(
       translateCached('en', 'vault.masterPlaceholder')
@@ -1044,11 +1052,13 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
       initialized: true,
       protectionMode: 'device-hello',
     };
-    rerender(
-      <TestWrapper options={{ api, inlineAutofillPrompt: helloA }}>
-        <InlineAutofillBanner isFullScreen={false} />
-      </TestWrapper>
-    );
+    await act(async () => {
+      rerender(
+        <TestWrapper options={{ api, inlineAutofillPrompt: helloA }}>
+          <InlineAutofillBanner isFullScreen={false} />
+        </TestWrapper>
+      );
+    });
     fireEvent.click(
       screen.getByRole('button', { name: translateCached('en', 'vault.unlockRecoveryToggle') })
     );
@@ -1058,11 +1068,13 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
     fireEvent.change(recoveryInput, { target: { value: 'AETH-TEMP-RECOVERY' } });
     expect(recoveryInput.value).toBe('AETH-TEMP-RECOVERY');
 
-    rerender(
-      <TestWrapper options={{ api, inlineAutofillPrompt: helloB }}>
-        <InlineAutofillBanner isFullScreen={false} />
-      </TestWrapper>
-    );
+    await act(async () => {
+      rerender(
+        <TestWrapper options={{ api, inlineAutofillPrompt: helloB }}>
+          <InlineAutofillBanner isFullScreen={false} />
+        </TestWrapper>
+      );
+    });
     expect(
       screen.queryByLabelText(translateCached('en', 'vault.recoveryKeyPlaceholder'))
     ).toBeNull();

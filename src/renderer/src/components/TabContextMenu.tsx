@@ -33,6 +33,7 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalInert } from '../hooks/useModalInert';
 import { computeTabMoveTarget, moveTabByOffset } from '../hooks/useTabDrag';
 import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
+import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { clearTabSelection, useSelectedTabIds } from './TabItem';
 import {
@@ -434,7 +435,11 @@ export const TabContextMenu: React.FC = () => {
                 disabled={!canMoveEarlier}
                 onClick={() => {
                   moveTabByOffset(workspaceTabs, tab.id, -1, (from, to, after) =>
-                    api.tabs.reorder(from, to, after)
+                    fireAndForgetIpc(api.tabs.reorder(from, to, after), {
+                      label: 'TabContextMenu.reorderEarlier',
+                      notify: showToast,
+                      errorMessage: t('common.actionFailed'),
+                    })
                   );
                   close();
                 }}
@@ -446,7 +451,11 @@ export const TabContextMenu: React.FC = () => {
                 disabled={!canMoveLater}
                 onClick={() => {
                   moveTabByOffset(workspaceTabs, tab.id, 1, (from, to, after) =>
-                    api.tabs.reorder(from, to, after)
+                    fireAndForgetIpc(api.tabs.reorder(from, to, after), {
+                      label: 'TabContextMenu.reorderLater',
+                      notify: showToast,
+                      errorMessage: t('common.actionFailed'),
+                    })
                   );
                   close();
                 }}

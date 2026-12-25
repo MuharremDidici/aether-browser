@@ -1412,7 +1412,6 @@ const de: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "Linkes und rechtes Fenster vergleichen",
   "palette.aiSynthesizeTabs": "Offene Tabs zusammenfassen",
   "palette.aiSynthesizeTabsSubtitle": "Übersicht aus offenen Arbeitsbereich-Tabs erstellen",
-  "palette.footerCycleFilter": "Tab für Filter",
   "tabsBoard.title": "Tab-Verwaltung & Gruppierung",
   "tabsBoard.summary": "{total} offene Tabs · {groups} Gruppen · {sleeping} im Ruhezustand",
   "tabsBoard.viewBoard": "Gruppen-Board",

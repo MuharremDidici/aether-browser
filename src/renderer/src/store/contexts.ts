@@ -7,6 +7,7 @@ import type {
   BrowserSettings,
   ProfilesManifest,
   SidebarAppState,
+  SplitViewState,
   Tab,
   ThemeMode,
   Workspace,
@@ -206,6 +207,13 @@ export const ActiveTabContext = createContext<ActiveTabContextValue | null>(null
 export const TabsListContext = createContext<TabsListContextValue | null>(null);
 export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
 export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
+export interface TabsHealthSummary {
+  uncleanShutdown: boolean;
+  bootstrapError: string | null;
+}
+
+export const SplitViewContext = createContext<SplitViewState | null>(null);
+export const TabsHealthContext = createContext<TabsHealthSummary | null>(null);
 export const WorkspaceSummaryContext = createContext<WorkspaceSummary | null>(null);
 export const ActiveTabSummaryContext = createContext<ActiveTabSummary | null | undefined>(
   undefined
@@ -646,6 +654,38 @@ export function useTabsRef(): React.RefObject<Tab[]> {
 }
 
 const EMPTY_HOST_FAVICON_MAP: HostFaviconMap = {};
+
+/** Narrow split-view-only selector that skips re-renders on tab title/loading/favicon churn. */
+export function useSplitView(): SplitViewState {
+  const ctx = useContext(SplitViewContext);
+  if (ctx) return ctx;
+  const list = use(TabsListContext);
+  if (list) return list.splitView;
+  const core = use(TabsCoreContext);
+  if (core) return core.splitView;
+  throw new Error('useSplitView must be used inside TabsProvider');
+}
+
+/** Narrow shell health selector (crash/bootstrap status) insulated from tab list churn. */
+export function useTabsHealth(): TabsHealthSummary {
+  const ctx = useContext(TabsHealthContext);
+  if (ctx) return ctx;
+  const list = use(TabsListContext);
+  if (list) {
+    return {
+      uncleanShutdown: list.uncleanShutdown,
+      bootstrapError: list.bootstrapError,
+    };
+  }
+  const core = use(TabsCoreContext);
+  if (core) {
+    return {
+      uncleanShutdown: core.uncleanShutdown,
+      bootstrapError: core.bootstrapError ?? null,
+    };
+  }
+  throw new Error('useTabsHealth must be used inside TabsProvider');
+}
 
 /** Narrow workspace-only selector that skips re-renders on tab title/loading/favicon churn. */
 export function useWorkspaceSummary(): WorkspaceSummary {

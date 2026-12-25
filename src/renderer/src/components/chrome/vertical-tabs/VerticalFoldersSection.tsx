@@ -193,7 +193,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 )
               }
               title={isLive && folder.liveConfig ? folder.liveConfig.feedUrl : folder.name}
-              className={`flex items-center gap-1.5 flex-1 min-w-0 rounded-ae-lg border border-transparent text-micro font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
+              className={`flex items-center gap-1.5 flex-1 min-w-0 rounded-ae-lg border border-transparent text-caption font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
                 verticalTabsCollapsed ? 'justify-center px-0 h-8 w-9 mx-auto' : 'h-8 px-2'
               }`}
             >
@@ -279,14 +279,14 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
               <button
                 type="button"
                 onClick={() => void handleDeleteFolder(folder.id)}
-                className="px-2 py-0.5 rounded-ae-xs bg-[var(--aether-danger-fg)] text-[var(--aether-bg)] text-micro font-semibold"
+                className="px-2 py-0.5 rounded-ae-xs bg-[var(--aether-danger-fg)] text-[var(--aether-bg)] text-caption font-semibold"
               >
                 {t('common.delete')}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDeleteFolderId(null)}
-                className="px-2 py-0.5 rounded-ae-xs text-micro text-chrome-muted hover:text-chrome"
+                className="px-2 py-0.5 rounded-ae-xs text-caption text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
               </button>
@@ -311,7 +311,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                           .create({ url: safeUrl, workspaceId: activeWorkspaceId, activate: true })
                           .catch(() => showToast(t('common.actionFailed'), 'error'));
                       }}
-                      className="w-full flex items-center gap-1.5 ps-5 pe-2 py-1 rounded-ae-md text-start text-micro text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-50"
+                      className="w-full flex items-center gap-1.5 ps-5 pe-2 py-1 rounded-ae-md text-start text-caption text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-50"
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -350,7 +350,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 aria-label={t('spaces.newFolder')}
                 title={t('spaces.newFolder')}
                 onClick={() => setCreatingFolderKind((k) => (k === 'folder' ? null : 'folder'))}
-                className={`btn-ghost h-6 rounded-ae-md text-micro font-medium gap-1 shrink-0 ${
+                className={`btn-ghost h-6 rounded-ae-md text-caption font-medium gap-1 shrink-0 ${
                   creatingFolderKind === 'folder'
                     ? 'bg-accent-soft text-accent px-1.5'
                     : 'text-chrome-muted hover:text-chrome px-1.5'
@@ -392,14 +392,14 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t('spaces.folderPlaceholder')}
-              className="aether-input w-full px-2 py-1 text-micro"
+              className="aether-input w-full px-2 py-1 text-caption"
             />
             {parentOptions.length > 0 && (
               <select
                 aria-label={tl(t, 'spaces.parentFolderLabel', 'Parent folder')}
                 value={newParentFolderId}
                 onChange={(e) => setNewParentFolderId(e.target.value)}
-                className="aether-input w-full px-2 py-1 text-micro"
+                className="aether-input w-full px-2 py-1 text-caption"
               >
                 <option value="">{tl(t, 'spaces.topLevelFolder', 'Top-level folder')}</option>
                 {parentOptions.map((opt) => (
@@ -415,7 +415,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 value={newLiveFeedUrl}
                 onChange={(e) => setNewLiveFeedUrl(e.target.value)}
                 placeholder={t('spaces.liveFeedUrl')}
-                className="aether-input w-full px-2 py-1 text-micro font-mono"
+                className="aether-input w-full px-2 py-1 text-caption font-mono"
               />
             )}
             <div className="flex items-center justify-end gap-1">
@@ -425,13 +425,13 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                   setCreatingFolderKind(null);
                   setNewParentFolderId('');
                 }}
-                className="px-2 py-0.5 rounded-ae-xs text-micro text-chrome-muted hover:text-chrome"
+                className="px-2 py-0.5 rounded-ae-xs text-caption text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
-                className="px-2 py-0.5 rounded-ae-xs bg-accent text-[var(--aether-accent-fg)] text-micro font-semibold"
+                className="px-2 py-0.5 rounded-ae-xs bg-accent text-[var(--aether-accent-fg)] text-caption font-semibold"
               >
                 {t('common.save')}
               </button>

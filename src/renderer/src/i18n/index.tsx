@@ -80,7 +80,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     hasLoadedSettings && settingsLang ? normalizeLang(settingsLang) : getSavedLang()
   );
   const localLangRef = useRef<LanguageCode>(lang);
-  localLangRef.current = lang;
+  useEffect(() => {
+    localLangRef.current = lang;
+  }, [lang]);
   const langSeqRef = useRef(0);
   const [localeRevision, setLocaleRevision] = useState(0);
 

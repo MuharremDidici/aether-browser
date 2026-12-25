@@ -1412,7 +1412,6 @@ const fr: TranslationDictionary = {
   "palette.aiSynthesizeSplitSubtitle": "Comparer les deux volets côte à côte",
   "palette.aiSynthesizeTabs": "Synthétiser les onglets ouverts",
   "palette.aiSynthesizeTabsSubtitle": "Créer un résumé des onglets de l'espace",
-  "palette.footerCycleFilter": "Tab pour filtrer",
   "tabsBoard.title": "Gestion et groupement d'onglets",
   "tabsBoard.summary": "{total} onglets ouverts · {groups} groupes · {sleeping} en veille",
   "tabsBoard.viewBoard": "Tableau des groupes",
