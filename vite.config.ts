@@ -2,22 +2,25 @@ import { resolve } from 'path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+/** Shared `@shared` / `@renderer` path aliases reused by `vitest.config.ts`. */
+export const SHARED_ALIASES = {
+  '@shared': resolve(__dirname, 'src/shared'),
+  '@renderer': resolve(__dirname, 'src/renderer'),
+};
+
 export default defineConfig({
   root: resolve(__dirname, 'src/renderer'),
   base: './',
   plugins: [react()],
   resolve: {
-    alias: {
-      '@shared': resolve(__dirname, 'src/shared'),
-      '@renderer': resolve(__dirname, 'src/renderer'),
-    },
+    alias: SHARED_ALIASES,
   },
   build: {
     outDir: resolve(__dirname, 'out/renderer'),
     emptyOutDir: true,
     target: 'es2022',
     minify: 'esbuild',
-    sourcemap: false,
+    sourcemap: 'hidden',
     rollupOptions: {
       input: resolve(__dirname, 'src/renderer/index.html'),
       output: {
