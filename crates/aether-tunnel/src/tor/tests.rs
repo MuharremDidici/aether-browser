@@ -409,14 +409,48 @@ fn pt_binary_resolver_enforces_containment_and_rejects_missing_traversal_and_sym
     assert!(resolved.is_absolute());
     assert_eq!(resolved, std::fs::canonicalize(&valid_exe_bin).unwrap());
 
-    // <data_dir>/pt takes precedence over <exe_dir>/pt
+    // <exe_dir>/pt takes precedence over user-writable <data_dir>/pt (prevents shadowing).
     let valid_data_bin = pt_dir.join(bin_name);
     std::fs::write(&valid_data_bin, b"stub-data").unwrap();
+    let resolved_pref = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();
+    assert_eq!(
+        resolved_pref,
+        std::fs::canonicalize(&valid_exe_bin).unwrap()
+    );
+
+    // Pre-launch SHA-256 verification hook accepts matching digest and rejects mismatch.
+    let nist_abc_path = base.join("nist-abc.bin");
+    std::fs::write(&nist_abc_path, b"abc").unwrap();
+    assert_eq!(
+        super::bridges::sha256_file_hex(&nist_abc_path).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let expected_exe_sha = super::bridges::sha256_file_hex(&valid_exe_bin).unwrap();
+    assert!(super::bridges::verify_pt_binary_file(&valid_exe_bin, Some(&expected_exe_sha)).is_ok());
+    assert!(
+        super::bridges::verify_pt_binary_file(&valid_exe_bin, Some(&"0".repeat(64))).is_err()
+    );
+    assert!(super::bridges::resolve_pt_binary_path_with_verifier(
+        &data_dir,
+        Some(&exe_dir),
+        "obfs4",
+        |p| super::bridges::verify_pt_binary_file(p, Some(&"f".repeat(64))),
+    )
+    .is_err());
+
+    // Falls back to <data_dir>/pt only when <exe_dir>/pt lacks the binary.
+    let _ = std::fs::remove_file(&valid_exe_bin);
     let resolved_data = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();
     assert_eq!(
         resolved_data,
         std::fs::canonicalize(&valid_data_bin).unwrap()
     );
+
+    // Oversized bridge cache file is rejected before full read.
+    let big_cache = base.join("big-bridge-cache.json");
+    std::fs::write(&big_cache, vec![b' '; 300 * 1024]).unwrap();
+    let mut disc = TorBridgeDiscovery::new();
+    assert!(disc.load_cache_from_path(&big_cache, 1_000).is_err());
 
     let _ = std::fs::remove_dir_all(&base);
 }

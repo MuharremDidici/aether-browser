@@ -370,32 +370,52 @@ async fn connect_upstream_for_mode(
 ) -> std::io::Result<Option<ConnectedUpstream>> {
     let mode_rx = state.subscribe_mode_epoch();
     let initial_mode_epoch = *mode_rx.borrow();
-    // Explicit non-`Direct` workspace policies override the global switchboard mode;
-    // workspaces with no policy or an explicit `Direct` policy follow `state.current_mode()`
-    // (connecting directly upstream when global mode is `Off`, without failing closed).
-    let ws_policy = workspace_id
-        .and_then(|id| state.lane_router.get_policy_for_isolation_id(id))
-        .filter(|pol| pol.mode != crate::lanes::WorkspaceRouteMode::Direct);
+    // Explicit workspace policies are always consulted so an explicit `Direct` policy retains its
+    // `block_lan_ssrf` setting (default `true`) even when global mode is `Off`/`Doh`/`FastDpi`.
+    // Non-`Direct` workspace policies override the global switchboard mode, and `WireGuard`
+    // always fails closed instead of falling onto `custom_proxy_url`.
+    let ws_policy = workspace_id.and_then(|id| state.lane_router.get_policy_for_isolation_id(id));
     let mut cfg = state.current_config();
     let (mode, effective_strict_no_lan, effective_first_party, workspace_key, exit_country_override) =
         if let Some(ref pol) = ws_policy {
-            if let Err(sec_err) = pol.validate_target(host, port) {
+            if pol.mode == crate::lanes::WorkspaceRouteMode::WireGuard {
                 state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
+                write_http_error(
+                    client,
+                    501,
+                    "Not Implemented",
+                    crate::lanes::WIREGUARD_UNIMPLEMENTED_ERR,
+                )
+                .await?;
                 return Ok(None);
             }
-            if let Some(ref custom_proxy) = pol.custom_proxy_url {
-                cfg.custom_proxy_url = custom_proxy.clone();
-            } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
-                cfg.custom_proxy_url.clear();
+            if pol.mode != crate::lanes::WorkspaceRouteMode::Direct {
+                if let Err(sec_err) = pol.validate_target(host, port) {
+                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                    write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
+                    return Ok(None);
+                }
+                if let Some(ref custom_proxy) = pol.custom_proxy_url {
+                    cfg.custom_proxy_url = custom_proxy.clone();
+                } else if pol.mode == crate::lanes::WorkspaceRouteMode::CustomProxy {
+                    cfg.custom_proxy_url.clear();
+                }
+                (
+                    pol.mode.to_tunnel_mode(),
+                    strict_no_lan || pol.block_lan_ssrf,
+                    first_party.map(str::to_string),
+                    Some(pol.isolation_key.clone()),
+                    pol.tor_exit_country.clone(),
+                )
+            } else {
+                (
+                    state.current_mode(),
+                    strict_no_lan || pol.block_lan_ssrf,
+                    first_party.map(str::to_string),
+                    Some(pol.isolation_key.clone()),
+                    None,
+                )
             }
-            (
-                pol.mode.to_tunnel_mode(),
-                strict_no_lan || pol.block_lan_ssrf,
-                first_party.map(str::to_string),
-                Some(pol.isolation_key.clone()),
-                pol.tor_exit_country.clone(),
-            )
         } else {
             (
                 state.current_mode(),
@@ -861,9 +881,13 @@ mod v3_lane_and_hardening_tests {
             .lane_router
             .set_workspace_mode("ws-research", WorkspaceRouteMode::Tor)
             .unwrap();
+        let mut allow_lan_direct =
+            WorkspaceRoutePolicy::new("ws-default", WorkspaceRouteMode::Direct).unwrap();
+        allow_lan_direct.block_lan_ssrf = false;
+        state.lane_router.bind_workspace(allow_lan_direct).unwrap();
         state
             .lane_router
-            .set_workspace_mode("ws-default", WorkspaceRouteMode::Direct)
+            .set_workspace_mode("ws-strict-direct", WorkspaceRouteMode::Direct)
             .unwrap();
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -904,6 +928,24 @@ mod v3_lane_and_hardening_tests {
             String::from_utf8_lossy(&hdr[..n]).starts_with("HTTP/1.1 200 Connection Established"),
             "expected 200 for Direct workspace in global Off, got: {}",
             String::from_utf8_lossy(&hdr[..n])
+        );
+
+        // 2b. Explicit Direct workspace with default block_lan_ssrf=true blocks loopback with 403.
+        let mut s_strict_direct = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req_strict_direct = format!(
+            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n{}\r\n\r\n",
+            basic_header("ws-ws-strict-direct", "secret-pw")
+        );
+        s_strict_direct
+            .write_all(req_strict_direct.as_bytes())
+            .await
+            .unwrap();
+        let mut strict_resp = [0u8; 512];
+        let n = s_strict_direct.read(&mut strict_resp).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&strict_resp[..n]).starts_with("HTTP/1.1 403 Forbidden"),
+            "explicit Direct workspace with default block_lan_ssrf=true must block loopback, got: {}",
+            String::from_utf8_lossy(&strict_resp[..n])
         );
 
         // 3. Tor workspace (ws-ws-research) blocks LAN IP with 403 AND fails closed (503) for public host while Tor is unbootstrapped!
@@ -954,6 +996,14 @@ mod v3_lane_and_hardening_tests {
             String::from_utf8_lossy(&resp_buf[..n]).starts_with("HTTP/1.1 403 Forbidden"),
             "CustomProxy workspace with block_lan_ssrf must reject loopback with 403"
         );
+
+        // 5. WireGuard workspace fails closed with 501 even if a global custom_proxy_url is configured.
+        {
+            let mut cfg_guard = state.config.write().unwrap();
+            cfg_guard.custom_proxy_url = "http://proxy.example.net:8080".into();
+        }
+        let wg_pol = WorkspaceRoutePolicy::new("ws-wg-legacy", WorkspaceRouteMode::WireGuard).unwrap();
+        assert!(state.lane_router.bind_workspace(wg_pol).is_err());
 
         let _ = shutdown_tx.send(true);
     }

@@ -2,8 +2,8 @@ use super::{arg_str, merge_json_object_patch, BrowserEngine, IpcMessage, IpcRepl
 use crate::events::UserEvent;
 use aether_core::models::TunnelConfig;
 use aether_tunnel::{
-    TunnelConnectionState, TunnelMode, TunnelRuntimeConfig, TunnelStatus, WorkspaceRouteMode,
-    WorkspaceRoutePolicy,
+    validate_supported_route_mode, TunnelConnectionState, TunnelMode, TunnelRuntimeConfig,
+    TunnelStatus, WorkspaceRouteMode, WorkspaceRoutePolicy,
 };
 use serde_json::{json, Value};
 
@@ -79,9 +79,6 @@ pub(crate) fn parse_tunnel_config_update(
     Ok((parsed.sanitized(), mode_in_patch))
 }
 
-const WIREGUARD_UNIMPLEMENTED_ERR: &str =
-    "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
-
 /// Returns `true` when `raw` carries redacted proxy credentials (`***:***`, `***@`, or
 /// URL userinfo equal to `"***"`) echoed back from the UI settings payload.
 pub(crate) fn custom_proxy_url_has_redacted_credentials(raw: &str) -> bool {
@@ -127,9 +124,7 @@ pub(crate) fn parse_workspace_lane_arg_with_fallback(
             "Invalid workspace route mode '{mode_raw}'; expected 'direct', 'doh3-only', 'dpi-ech-bypass', 'tor', or 'custom-proxy'"
         )
     })?;
-    if mode == WorkspaceRouteMode::WireGuard {
-        return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
-    }
+    let mode = validate_supported_route_mode(mode)?;
     let mut policy = WorkspaceRoutePolicy::new(workspace_id, mode)?;
     if let Some(block_lan) = obj.get("blockLanSsrf").and_then(|v| v.as_bool()) {
         policy.block_lan_ssrf = block_lan;

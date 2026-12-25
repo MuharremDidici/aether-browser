@@ -40,9 +40,17 @@ impl ureq::Resolver for PinnedIpResolver {
     }
 }
 
-/// Validates an HTTPS URL against SSRF, resolving DNS and verifying every address passes
-/// `!is_ssrf_blocked_ip`. Returns `(parsed_url, normalized_host, pinned_socket_addrs)`.
-pub(super) fn validate_and_pin_https_url(raw_url: &str) -> Result<(Url, String, Vec<SocketAddr>), String> {
+/// Validates an HTTPS URL against SSRF.
+/// - Always rejects literal IPs matching `is_ssrf_blocked_ip`, credentials, `.localhost`/`.local`/
+///   `.internal`/`.arpa`, and cloud metadata hostnames.
+/// - When `proxy_configured` is `false`: rejects `.onion` hostnames, resolves DNS locally, and
+///   verifies every address passes `!is_ssrf_blocked_ip`.
+/// - When `proxy_configured` is `true`: skips local OS `.to_socket_addrs()` to prevent DNS leaks
+///   and defers remote resolution + SSRF enforcement to the proxy (`X-Aether-No-Lan: 1`).
+pub(super) fn validate_and_pin_https_url_with_proxy(
+    raw_url: &str,
+    proxy_configured: bool,
+) -> Result<(Url, String, Vec<SocketAddr>), String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err("Empty or invalid URL".to_string());
@@ -56,7 +64,12 @@ pub(super) fn validate_and_pin_https_url(raw_url: &str) -> Result<(Url, String, 
     }
     let host = parsed
         .host_str()
-        .map(|h| h.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase())
+        .map(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.')
+                .to_ascii_lowercase()
+        })
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "URL is missing a host".to_string())?;
     let port = parsed.port_or_known_default().unwrap_or(443);
@@ -66,6 +79,31 @@ pub(super) fn validate_and_pin_https_url(raw_url: &str) -> Result<(Url, String, 
             return Err(format!("Blocked private/loopback IP address: {ip}"));
         }
         return Ok((parsed, host, vec![SocketAddr::new(ip, port)]));
+    }
+
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".arpa")
+        || matches!(
+            host.as_str(),
+            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
+        )
+        || host.ends_with(".metadata.google.internal")
+        || host.ends_with(".metadata.goog")
+        || host.ends_with(".instance-data")
+        || host.ends_with(".metadata.azure.com")
+    {
+        return Err(format!("Blocked private/local host '{host}'"));
+    }
+
+    let is_onion = host == "onion" || host.ends_with(".onion");
+    if proxy_configured {
+        return Ok((parsed, host, Vec::new()));
+    }
+    if is_onion {
+        return Err("Blocked .onion URL without an active Tor proxy".to_string());
     }
 
     let resolved: Vec<SocketAddr> = (host.as_str(), port)
@@ -86,14 +124,41 @@ pub(super) fn validate_and_pin_https_url(raw_url: &str) -> Result<(Url, String, 
     Ok((parsed, host, resolved))
 }
 
+#[cfg(test)]
+pub(super) fn validate_and_pin_https_url(
+    raw_url: &str,
+) -> Result<(Url, String, Vec<SocketAddr>), String> {
+    validate_and_pin_https_url_with_proxy(raw_url, false)
+}
+
+fn redact_proxy_error(raw: &str, proxy_url: &str) -> String {
+    let trimmed = proxy_url.trim();
+    if trimmed.is_empty() || !raw.contains(trimmed) {
+        return raw.to_string();
+    }
+    let redacted = if let Ok(mut parsed) = Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(Some("***"));
+        }
+        parsed.to_string()
+    } else {
+        "<redacted-proxy>".to_string()
+    };
+    raw.replace(trimmed, &redacted)
+}
+
 /// Performs an SSRF-safe, DNS-pinned HTTPS GET with zero redirects and a strict byte cap.
-/// Respects active Tor/Tunnel proxy configuration (failing closed if invalid).
+/// Respects active Tor/Tunnel proxy configuration (failing closed if invalid, skipping local
+/// OS DNS, and attaching `X-Aether-No-Lan: 1`).
 pub(super) fn fetch_https_ssrf_safe(
     raw_url: &str,
     max_bytes: usize,
     accept: &str,
 ) -> Result<(Url, String, Vec<u8>), String> {
-    let (parsed, host, addrs) = validate_and_pin_https_url(raw_url)?;
+    let proxy_url = crate::translator::active_proxy_url();
+    let has_proxy = proxy_url.is_some();
+    let (parsed, host, addrs) = validate_and_pin_https_url_with_proxy(raw_url, has_proxy)?;
     let mut builder = ureq::AgentBuilder::new()
         .redirects(0)
         .max_idle_connections(0)
@@ -102,21 +167,37 @@ pub(super) fn fetch_https_ssrf_safe(
         .timeout_read(Duration::from_secs(12))
         .timeout(Duration::from_secs(18));
 
-    if let Some(proxy_url) = crate::translator::active_proxy_url() {
-        let proxy = ureq::Proxy::new(proxy_url.trim())
-            .map_err(|e| format!("Invalid configured proxy URL: {e}"))?;
+    if let Some(ref raw_proxy) = proxy_url {
+        let proxy = ureq::Proxy::new(raw_proxy.trim()).map_err(|e| {
+            format!(
+                "Invalid configured proxy URL: {}",
+                redact_proxy_error(&e.to_string(), raw_proxy)
+            )
+        })?;
         builder = builder.proxy(proxy);
     } else {
         builder = builder.resolver(PinnedIpResolver { host, addrs });
     }
 
     let agent = builder.build();
-    let resp = agent
+    let mut req = agent
         .get(parsed.as_str())
-        .set("User-Agent", concat!("AetherBrowser/", env!("CARGO_PKG_VERSION")))
-        .set("Accept", accept)
-        .call()
-        .map_err(|e| format!("HTTPS fetch failed: {e}"))?;
+        .set(
+            "User-Agent",
+            concat!("AetherBrowser/", env!("CARGO_PKG_VERSION")),
+        )
+        .set("Accept", accept);
+    if has_proxy {
+        req = req.set("X-Aether-No-Lan", "1");
+    }
+    let resp = req.call().map_err(|e| {
+        let msg = e.to_string();
+        let safe = proxy_url
+            .as_deref()
+            .map(|p| redact_proxy_error(&msg, p))
+            .unwrap_or(msg);
+        format!("HTTPS fetch failed: {safe}")
+    })?;
     if !(200..300).contains(&resp.status()) {
         return Err(format!("Unexpected HTTP status {}", resp.status()));
     }
@@ -569,6 +650,27 @@ mod tests {
         assert!(validate_and_pin_https_url("https://127.0.0.1/feed.xml").is_err());
         assert!(validate_and_pin_https_url("https://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_and_pin_https_url("https://user:pass@example.com/feed.xml").is_err());
+        assert!(validate_and_pin_https_url_with_proxy(
+            "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/feed.xml",
+            false
+        )
+        .is_err());
+        // Proxied mode skips local OS DNS resolution while still rejecting literal private IPs and .local/.internal.
+        let (_, _, proxied_addrs) = validate_and_pin_https_url_with_proxy(
+            "https://nonexistent.invalid-proxy-only.example/feed.xml",
+            true,
+        )
+        .unwrap();
+        assert!(proxied_addrs.is_empty());
+        assert!(validate_and_pin_https_url_with_proxy("https://127.0.0.1/feed.xml", true).is_err());
+        assert!(
+            validate_and_pin_https_url_with_proxy("https://router.local/feed.xml", true).is_err()
+        );
+        assert!(validate_and_pin_https_url_with_proxy(
+            "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/feed.xml",
+            true
+        )
+        .is_ok());
 
         let base = Url::parse("https://app.example.com/docs/index.html").unwrap();
         let html = r#"<!doctype html><html><head><link rel="manifest" href="/app.webmanifest"></head></html>"#;

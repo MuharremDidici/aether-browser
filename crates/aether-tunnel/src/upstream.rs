@@ -15,9 +15,10 @@ use tokio_rustls::client::TlsStream;
 use crate::doh::{build_strict_tls_connector, DohResolver};
 use crate::proxy::connect_ips_happy_eyeballs_ports_with_policy;
 use crate::security::{
-    check_resolved_socket_addr_ports, is_blocked_ip, is_lan_or_local_host,
-    is_self_loop_target_ports, is_valid_hostname,
+    check_resolved_socket_addr_ports, is_lan_or_local_host, is_self_loop_target_ports,
+    is_valid_hostname,
 };
+use aether_core::net::is_ssrf_blocked_ip;
 
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONNECT_REPLY_BYTES: usize = 8 * 1024;
@@ -422,7 +423,7 @@ async fn connect_proxy_tcp(
         check_resolved_socket_addr_ports(addr, local_proxy_ports).map_err(|e| {
             UpstreamConnectError::Other(format!("Upstream proxy target blocked: {e}"))
         })?;
-        if block_private && is_blocked_ip(ip) {
+        if block_private && is_ssrf_blocked_ip(ip) {
             return Err(UpstreamConnectError::BlockedByNoLan(format!(
                 "Upstream proxy target blocked: private/local IP {ip} blocked by strict no-LAN policy"
             )));
@@ -470,7 +471,7 @@ async fn connect_proxy_tcp(
                     .map_err(|e| {
                         UpstreamConnectError::Other(format!("Upstream proxy target blocked: {e}"))
                     })?;
-                if is_blocked_ip(ip) {
+                if is_ssrf_blocked_ip(ip) {
                     return Err(UpstreamConnectError::BlockedByNoLan(format!(
                         "Upstream proxy target blocked: private/local IP {ip} blocked by strict no-LAN policy"
                     )));

@@ -120,3 +120,29 @@ fn rebuild_shield_off_thread_and_swap_updates_engine_and_preserves_concurrent_fl
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn site_permission_validation_enforces_strict_allowlists() {
+    use super::helpers::validate_site_permission_entry;
+
+    assert_eq!(
+        validate_site_permission_entry("camera", "allow").unwrap(),
+        ("camera".to_string(), "allow")
+    );
+    assert_eq!(
+        validate_site_permission_entry("notifications", "deny").unwrap(),
+        ("notifications".to_string(), "deny")
+    );
+    assert_eq!(
+        validate_site_permission_entry("openExternal:mailto", "ask").unwrap(),
+        ("openExternal:mailto".to_string(), "ask")
+    );
+
+    assert!(validate_site_permission_entry("arbitrary-key", "allow").is_err());
+    assert!(validate_site_permission_entry("other", "allow").is_err());
+    assert!(validate_site_permission_entry("openExternal:file", "allow").is_err());
+    assert!(validate_site_permission_entry("openExternal:MAILTO", "allow").is_err());
+    assert!(validate_site_permission_entry("camera", "yes").is_err());
+    assert!(validate_site_permission_entry("camera", "ALLOW").is_err());
+    assert!(validate_site_permission_entry("", "deny").is_err());
+}

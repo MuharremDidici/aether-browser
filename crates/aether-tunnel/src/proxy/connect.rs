@@ -6,9 +6,9 @@ use tokio::task::JoinSet;
 
 use crate::doh::DohResolver;
 use crate::security::{
-    check_resolved_socket_addr_ports, is_blocked_ip, is_lan_or_local_host, validate_non_tor_target,
-    SecurityError,
+    check_resolved_socket_addr_ports, is_lan_or_local_host, validate_non_tor_target, SecurityError,
 };
+use aether_core::net::is_ssrf_blocked_ip;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
@@ -97,7 +97,7 @@ pub(super) fn validate_resolved_ips(
 ) -> Result<(), SecurityError> {
     for &ip in ips {
         check_resolved_socket_addr_ports(SocketAddr::new(ip, port), local_proxy_ports)?;
-        if block_private_ips && is_blocked_ip(ip) {
+        if block_private_ips && is_ssrf_blocked_ip(ip) {
             return Err(SecurityError::BlockedTarget(format!(
                 "private/local resolved IP {} blocked by strict no-LAN policy",
                 ip

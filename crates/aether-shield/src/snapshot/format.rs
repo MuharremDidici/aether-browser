@@ -1,4 +1,9 @@
-//! Binary snapshot wire format, mmap loading, warm-boot metadata checks, and integrity trailers.
+//! Binary snapshot wire format, bounded file loading, warm-boot metadata checks, and integrity trailers.
+//!
+//! Security note: The unkeyed SHA-256 snapshot trailer detects on-disk corruption, truncation,
+//! and config/list staleness. It does NOT authenticate snapshots against a local attacker with
+//! write access to the cache directory. To eliminate `unsafe` mmap SIGBUS/UB risk on mutable
+//! user-writable storage, snapshots are loaded via bounded `std::fs::File` reads.
 
 use std::path::Path;
 
@@ -43,37 +48,35 @@ pub(crate) fn compute_snapshot_trailer(
     compute_snapshot_trailer_with_lists(payload, custom_blocklist, disabled_filter_lists, &[], &[])
 }
 
-pub(super) const MMAP_MIN_BYTES: u64 = 4096;
+/// Hard upper bound on serialized Shield snapshot files read from disk (128 MiB).
+pub(super) const MAX_SNAPSHOT_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) enum SnapshotBacking {
-    Mmap(memmap2::Mmap),
     Owned(Vec<u8>),
 }
 
 impl SnapshotBacking {
     pub(super) fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Mmap(mmap) => mmap.as_ref(),
             Self::Owned(bytes) => bytes.as_slice(),
         }
     }
 }
 
+/// Reads a Shield snapshot safely using a single open file handle bounded to `MAX_SNAPSHOT_BYTES`
+/// (avoiding `unsafe memmap2::Mmap` UB if a concurrent writer or local actor mutates the file).
 pub(super) fn map_or_read_snapshot(path: &Path) -> Result<SnapshotBacking, String> {
+    use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
-    let len = file
-        .metadata()
-        .map_err(|e| format!("Snapshot metadata failed: {e}"))?
-        .len();
-    if len >= MMAP_MIN_BYTES {
-        // SAFETY: Snapshot files are opened read-only for trailer verification and Engine
-        // deserialization, never mutated in-process while mapped, and writers replace files
-        // atomically via temp-file + rename (`write_atomic`).
-        if let Ok(mmap) = unsafe { memmap2::Mmap::map(&file) } {
-            return Ok(SnapshotBacking::Mmap(mmap));
-        }
+    let mut bytes = Vec::new();
+    file.take(MAX_SNAPSHOT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Snapshot read failed: {e}"))?;
+    if (bytes.len() as u64) > MAX_SNAPSHOT_BYTES {
+        return Err(format!(
+            "Snapshot exceeds maximum allowed size ({MAX_SNAPSHOT_BYTES} bytes)"
+        ));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
     Ok(SnapshotBacking::Owned(bytes))
 }
 

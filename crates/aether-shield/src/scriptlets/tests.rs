@@ -211,7 +211,8 @@ fn anti_fingerprint_script_resolves_cross_origin_iframe_ancestors_and_opaque_fal
     let js = build_anti_fingerprint_script_with_exclusions(0xdeadbeef_cafebabe, &[]);
     assert!(js.contains("location.ancestorOrigins"));
     assert!(js.contains("ancestorOrigins[location.ancestorOrigins.length - 1]"));
-    assert!(js.contains("document.referrer"));
+    assert!(!js.contains("document.referrer"));
+    assert!(js.contains("publicSuffixes"));
     assert!(js.contains("window !== window.top && !topHost"));
     assert!(js.contains(
         "'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"

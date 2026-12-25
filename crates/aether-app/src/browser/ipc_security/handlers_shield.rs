@@ -103,7 +103,7 @@ impl BrowserEngine {
             || prev.disabled_filter_lists != next.disabled_filter_lists
     }
 
-    /// Rebuilds the 4-engine Shield off the UI thread, persists the binary snapshot, refreshes
+    /// Rebuilds the 2-engine Shield off the UI thread, persists the binary snapshot, refreshes
     /// live tab cosmetic scripts via `UserEvent::FilterListsUpdated`, and optionally resolves a
     /// deferred IPC request (`custom_payload: Some(v)` resolves with `v`; `None` resolves with
     /// the applied `ShieldConfig`).
@@ -551,23 +551,35 @@ impl BrowserEngine {
                 live_targets.push(wv);
             }
         }
+        let mut unmounted_parts: Vec<String> = Vec::new();
+        for ws in &self.tab_state.workspaces {
+            if ws.is_private {
+                continue;
+            }
+            let part = self.workspace_partition(&ws.id);
+            if !part.starts_with("private:")
+                && !seen_parts.contains(&part)
+                && !unmounted_parts.contains(&part)
+            {
+                unmounted_parts.push(part);
+            }
+        }
+        let data_dir = (!unmounted_parts.is_empty())
+            .then(|| self.storage_lock().data_dir().to_path_buf());
         for origin in &filtered {
             if let Some(canon) = super::super::ipc_vault::extract_origin_strict(origin) {
                 for wv in &live_targets {
                     let _ = webview2_hooks::clear_origin_storage_cdp(*wv, &canon);
                 }
-                if live_targets.is_empty() {
-                    let data_dir = self.storage_lock().data_dir().to_path_buf();
-                    let ws_part = self.workspace_partition(&self.tab_state.active_workspace_id);
-                    if !ws_part.starts_with("private:") {
-                        super::super::forgetful::enqueue_pending_origin_burns(
-                            &data_dir,
-                            &[super::super::forgetful::PendingOriginBurn {
-                                partition: ws_part,
-                                origin: canon,
-                            }],
-                        );
-                    }
+                if let Some(ref dir) = data_dir {
+                    let pending: Vec<super::super::forgetful::PendingOriginBurn> = unmounted_parts
+                        .iter()
+                        .map(|ws_part| super::super::forgetful::PendingOriginBurn {
+                            partition: ws_part.clone(),
+                            origin: canon.clone(),
+                        })
+                        .collect();
+                    super::super::forgetful::enqueue_pending_origin_burns(dir, &pending);
                 }
             }
         }

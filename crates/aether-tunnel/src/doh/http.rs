@@ -497,6 +497,15 @@ enum ChunkPhase {
     Done,
 }
 
+fn parse_chunk_size_hex(size_line: &str) -> Result<usize, DohError> {
+    let size_hex = size_line.split(';').next().unwrap_or("").trim();
+    if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(DohError::Transport("invalid hex chunk size".into()));
+    }
+    usize::from_str_radix(size_hex, 16)
+        .map_err(|_| DohError::Transport("invalid hex chunk size".into()))
+}
+
 /// Stateful O(N) incremental chunked-transfer-encoding completion tracker.
 /// Avoids O(N^2) re-decoding on every TCP read while validating chunk CRLFs and trailers.
 pub(crate) struct IncrementalChunkedTracker {
@@ -531,9 +540,7 @@ impl IncrementalChunkedTracker {
                     };
                     let size_line = std::str::from_utf8(&body[self.pos..self.pos + rel_crlf])
                         .map_err(|_| DohError::Transport("invalid chunk size encoding".into()))?;
-                    let size_hex = size_line.split(';').next().unwrap_or("").trim();
-                    let size = usize::from_str_radix(size_hex, 16)
-                        .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
+                    let size = parse_chunk_size_hex(size_line)?;
                     if self.decoded_len.saturating_add(size) > self.max_bytes {
                         return Err(DohError::Transport("chunked response exceeds cap".into()));
                     }
@@ -597,9 +604,7 @@ pub fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
             .ok_or_else(|| DohError::Transport("malformed chunked DoH encoding".into()))?;
         let size_line = std::str::from_utf8(&data[..crlf])
             .map_err(|_| DohError::Transport("invalid chunk size encoding".into()))?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
+        let size = parse_chunk_size_hex(size_line)?;
         data = &data[crlf + 2..];
         if size == 0 {
             loop {

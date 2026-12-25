@@ -12,12 +12,27 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::security::{
-    is_blocked_ip, is_cloud_metadata_target, is_lan_or_local_host, is_valid_hostname,
-    validate_non_tor_target, validate_tor_target, SecurityError,
+    is_cloud_metadata_target, is_lan_or_local_host, is_valid_hostname, validate_non_tor_target,
+    validate_tor_target, SecurityError,
 };
+use aether_core::net::is_ssrf_blocked_ip;
 use crate::tor::parse_exit_country;
 use crate::upstream::{parse_upstream_proxy_url, sanitize_upstream_proxy_url};
 use crate::TunnelMode;
+
+/// Canonical error message returned whenever a caller attempts to enable the unimplemented
+/// WireGuard workspace route mode.
+pub const WIREGUARD_UNIMPLEMENTED_ERR: &str =
+    "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
+
+/// Rejects unsupported workspace route modes (currently `WireGuard`) so all entry points
+/// fail closed with the same canonical error.
+pub fn validate_supported_route_mode(mode: WorkspaceRouteMode) -> Result<WorkspaceRouteMode, String> {
+    if mode == WorkspaceRouteMode::WireGuard {
+        return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
+    }
+    Ok(mode)
+}
 
 const MAX_WORKSPACE_BINDINGS: usize = 256;
 const MAX_WORKSPACE_ISOLATION_ENTRIES: usize = 4096;
@@ -29,13 +44,18 @@ pub enum WorkspaceRouteMode {
     /// Direct TCP/QUIC transport without tunnel proxying.
     #[default]
     Direct,
-    /// Encrypted DNS (DoH3/DoQ) + ECH with direct transport.
+    /// Encrypted DNS using HTTP/1.1 DoH over TLS with strict certificate validation and direct
+    /// transport. (Variant name is retained for config compatibility; DoH3/DoQ and TLS ECH wire
+    /// encryption are not yet wired into outbound connectors.)
     Doh3Only,
-    /// TLS ECH (RFC 9849) with FastDPI SNI-split fallback + DoH3.
+    /// Plaintext TLS ClientHello SNI-splitting DPI mitigation + HTTP/1.1 DoH over TLS.
+    /// (Variant name is retained for config compatibility; `EchConfigCache` stores validated
+    /// HTTPS/SVCB ECH configs, while TLS ECH wire encryption and DoH3/DoQ are not yet wired.)
     DpiEchBypass,
     /// Embedded Arti/Tor circuit isolation + remote exit DNS + `.onion` v3.
     Tor,
-    /// Userspace WireGuard exit lane with strict fail-closed kill-switch.
+    /// Unimplemented placeholder for a future userspace WireGuard exit lane; rejected fail-closed
+    /// by `validate_supported_route_mode()` and `WorkspaceRoutePolicy::sanitized()`.
     WireGuard,
     /// User-configured SOCKS5 / HTTPS upstream proxy lane.
     CustomProxy,
@@ -139,7 +159,10 @@ impl WorkspaceRoutePolicy {
     }
 
     /// Normalizes fields and enforces mandatory fail-closed invariants for Tor/WireGuard lanes.
+    /// Rejects unimplemented `WireGuard` lanes fail-closed so callers can never fall through to
+    /// an unrelated global upstream proxy.
     pub fn sanitized(mut self) -> Result<Self, String> {
+        validate_supported_route_mode(self.mode)?;
         self.workspace_id = normalize_workspace_id(&self.workspace_id)?;
         self.isolation_key = isolation_key_for_workspace(&self.workspace_id);
 
@@ -231,7 +254,7 @@ impl WorkspaceRoutePolicy {
         }
 
         if let Ok(ip) = clean.parse::<IpAddr>() {
-            if is_cloud_metadata_target(clean) || (self.block_lan_ssrf && is_blocked_ip(ip)) {
+            if is_cloud_metadata_target(clean) || (self.block_lan_ssrf && is_ssrf_blocked_ip(ip)) {
                 return Err(SecurityError::BlockedTarget(
                     "target IP blocked by workspace SSRF fail-closed policy".into(),
                 ));
@@ -352,22 +375,13 @@ impl WorkspaceLaneRouter {
         Some(policy)
     }
 
-    /// Resolves an explicit workspace route binding from an identifier extracted out of a
-    /// `Proxy-Authorization` `ws-<id>` username. Checks exact `extracted_id` first (e.g.
-    /// `"ws-work"` from `"ws-ws-work"`, or `"research"` from `"ws-research"`), and falls back
-    /// to `"ws-<id>"` when `extracted_id` does not already carry the `"ws-"` prefix.
+    /// Resolves an explicit workspace route binding from the exact workspace identifier decoded
+    /// out of a `Proxy-Authorization` `ws-<id>` username (e.g. `"ws-work"` from `"ws-ws-work"`,
+    /// or `"work"` from `"ws-work"`). Never falls back across `"ws-"` boundaries so distinct
+    /// workspaces `"work"` and `"ws-work"` (or `"default"` and `"ws-default"`) cannot collide.
     pub fn get_policy_for_isolation_id(&self, extracted_id: &str) -> Option<WorkspaceRoutePolicy> {
         let id = normalize_workspace_id(extracted_id).ok()?;
-        if let Some(pol) = self.get_policy(&id) {
-            return Some(pol);
-        }
-        if !id.starts_with("ws-") {
-            let prefixed = format!("ws-{id}");
-            if prefixed.len() <= 64 {
-                return self.get_policy(&prefixed);
-            }
-        }
-        None
+        self.get_policy(&id)
     }
 
     /// Returns `true` when at least one workspace has an explicit non-`Direct` lane bound.
@@ -625,11 +639,9 @@ fn normalize_workspace_id(raw: &str) -> Result<String, String> {
 }
 
 fn isolation_key_for_workspace(normalized_id: &str) -> String {
-    if normalized_id.starts_with("ws-") {
-        normalized_id.to_string()
-    } else {
-        format!("ws-{normalized_id}")
-    }
+    // Unconditionally prefix every workspace ID so distinct workspaces such as
+    // `"default"` ("ws-default") and `"ws-default"` ("ws-ws-default") never collide.
+    format!("ws-{normalized_id}")
 }
 
 fn normalize_site_key(dest_host: &str, first_party: Option<&str>) -> String {
@@ -705,9 +717,21 @@ mod tests {
         assert!(hardened.fail_closed);
 
         let wg_pol = WorkspaceRoutePolicy::new("ws-work", WorkspaceRouteMode::WireGuard).unwrap();
-        assert_eq!(wg_pol.isolation_key, "ws-work");
+        assert_eq!(wg_pol.isolation_key, "ws-ws-work");
         assert_eq!(wg_pol.webrtc_policy(), WebRtcIpPolicy::DisableNonProxiedUdp);
         assert!(!wg_pol.allows_direct_fallback());
+        assert_eq!(
+            wg_pol.sanitized().unwrap_err(),
+            WIREGUARD_UNIMPLEMENTED_ERR
+        );
+        assert_eq!(
+            validate_supported_route_mode(WorkspaceRouteMode::WireGuard).unwrap_err(),
+            WIREGUARD_UNIMPLEMENTED_ERR
+        );
+        assert_eq!(
+            validate_supported_route_mode(WorkspaceRouteMode::Tor).unwrap(),
+            WorkspaceRouteMode::Tor
+        );
 
         // CustomProxy requires a valid non-LAN proxy URL
         let bad_proxy = WorkspaceRoutePolicy::new("dev", WorkspaceRouteMode::CustomProxy).unwrap();
@@ -825,19 +849,27 @@ mod tests {
         assert!(router.has_active_non_direct_lane());
         assert!(!router.has_active_tor_or_proxy_lane());
 
-        // Both exact extracted `"ws-work"` (from `"ws-ws-work"`) and stripped `"work"` (from `"ws-work"`) resolve.
+        // Distinct IDs `"work"` vs `"ws-work"` and `"default"` vs `"ws-default"` never collide.
+        assert_eq!(router.isolation_key_for("default"), "ws-default");
+        assert_eq!(router.isolation_key_for("ws-default"), "ws-ws-default");
+        assert_ne!(
+            router.isolation_token_for("default"),
+            router.isolation_token_for("ws-default")
+        );
+        assert_ne!(
+            router.isolation_token_for_site("default", "example.com", None),
+            router.isolation_token_for_site("ws-default", "example.com", None)
+        );
         assert_eq!(
             router
                 .get_policy_for_isolation_id("ws-work")
                 .map(|p| p.mode),
             Some(WorkspaceRouteMode::Doh3Only)
         );
-        assert_eq!(
-            router.get_policy_for_isolation_id("work").map(|p| p.mode),
-            Some(WorkspaceRouteMode::Doh3Only)
-        );
+        // Unbound `"work"` must NOT fall back to `"ws-work"`.
+        assert_eq!(router.get_policy_for_isolation_id("work"), None);
 
-        // When both `"work"` and `"ws-work"` exist, exact match wins without collision.
+        // When both `"work"` and `"ws-work"` exist, each resolves strictly to its own policy.
         router
             .set_workspace_mode("work", WorkspaceRouteMode::Tor)
             .unwrap();
@@ -853,6 +885,19 @@ mod tests {
                 .map(|p| p.mode),
             Some(WorkspaceRouteMode::Doh3Only)
         );
+        // Rotating or unbinding `"work"` leaves `"ws-work"` intact.
+        let ws_work_tok = router.isolation_token_for("ws-work");
+        router.rotate_workspace_circuit("work");
+        assert_eq!(router.isolation_token_for("ws-work"), ws_work_tok);
+        assert!(router.unbind_workspace("work"));
+        assert_eq!(router.isolation_token_for("ws-work"), ws_work_tok);
+        assert_eq!(
+            router
+                .get_policy_for_isolation_id("ws-work")
+                .map(|p| p.mode),
+            Some(WorkspaceRouteMode::Doh3Only)
+        );
+        assert_eq!(router.get_policy_for_isolation_id("work"), None);
 
         let double_prefixed = format!("Basic {}", B64.encode("ws-ws-work:secret"));
         assert_eq!(

@@ -299,6 +299,10 @@ impl BrowserEngine {
 
         let cleared_partitions =
             self.clear_or_queue_all_workspaces_inner(PendingPartitionWipe::full(), true);
+        for tab in &self.tabs {
+            webview2_hooks::navigation_gate::prune_bounce_tab(&tab.id);
+        }
+        let _ = webview2_hooks::navigation_gate::take_due_bounce_purges(u64::MAX, 0);
         for wv in self.tab_state.tab_webviews.values() {
             webview2_hooks::clear_server_certificate_error_actions(wv);
         }

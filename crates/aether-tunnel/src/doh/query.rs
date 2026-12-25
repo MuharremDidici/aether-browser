@@ -1,10 +1,9 @@
 use std::net::IpAddr;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::task::JoinSet;
 
-use crate::security::is_blocked_ip;
+use aether_core::net::is_ssrf_blocked_ip;
 
 use super::cache::MIN_CACHE_TTL_SECS;
 use super::http::send_doh_with_fallback_inner;
@@ -51,7 +50,7 @@ impl DohResolver {
         {
             let public_ips: Vec<IpAddr> = cached
                 .into_iter()
-                .filter(|ip| !is_blocked_ip(*ip))
+                .filter(|ip| !is_ssrf_blocked_ip(*ip))
                 .collect();
             if !public_ips.is_empty() {
                 return Ok(public_ips);
@@ -70,7 +69,7 @@ impl DohResolver {
                 Ok((resolved, ttl)) => {
                     let public_ips: Vec<IpAddr> = resolved
                         .into_iter()
-                        .filter(|ip| !is_blocked_ip(*ip))
+                        .filter(|ip| !is_ssrf_blocked_ip(*ip))
                         .collect();
                     if public_ips.is_empty() {
                         return Err(DohError::InvalidProviderUrl(
@@ -95,8 +94,8 @@ impl DohResolver {
         endpoint: &DohEndpoint,
         host: &str,
     ) -> Result<(Vec<IpAddr>, u32), DohError> {
-        let tx_a = self.next_tx_id.fetch_add(1, Ordering::Relaxed);
-        let tx_aaaa = self.next_tx_id.fetch_add(1, Ordering::Relaxed);
+        let tx_a = self.next_random_tx_id();
+        let tx_aaaa = self.next_random_tx_id();
 
         let (res_a, res_aaaa) = tokio::join!(
             self.query_record(endpoint, host, DNS_RECORD_TYPE_A, tx_a),
@@ -268,5 +267,5 @@ impl DohResolver {
 /// Filters private/loopback/link-local/CGNAT/metadata IPs from answers returned by ALL DoH
 /// endpoints (both built-in and custom providers) so public hostnames cannot rebind to local/LAN IPs.
 pub(super) fn filter_endpoint_ips(_provider_id: &str, ips: &mut Vec<IpAddr>) {
-    ips.retain(|ip| !is_blocked_ip(*ip));
+    ips.retain(|ip| !is_ssrf_blocked_ip(*ip));
 }

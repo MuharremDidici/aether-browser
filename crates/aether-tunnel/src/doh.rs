@@ -288,6 +288,9 @@ impl Drop for InFlightGuard<'_> {
 /// Thread-safe DoH resolver with hardcoded dual-stack bootstrap IPs, strict TLS verification,
 /// persistent HTTP/1.1 keep-alive TLS pooling, TTL cache, provider-generation isolation,
 /// cancel-safe request coalescing, and telemetry.
+///
+/// Note: Current transport uses HTTP/1.1 DoH over TLS (RFC 8484). DoH3/DoQ and outbound TLS
+/// ECH encryption are not yet wired into transport connectors.
 pub struct DohResolver {
     endpoint: RwLock<DohEndpoint>,
     cache: DnsCache,
@@ -296,7 +299,7 @@ pub struct DohResolver {
     cname_cache: CnameChainCache,
     tls: TlsConnector,
     conn_pool: DohConnPool,
-    next_tx_id: AtomicU16,
+    tx_id_fallback: AtomicU16,
     enabled: AtomicBool,
     provider_generation: AtomicU64,
     in_flight: Mutex<InFlightDnsMap>,
@@ -317,13 +320,26 @@ impl DohResolver {
             cname_cache: CnameChainCache::new(),
             tls: build_strict_tls_connector(),
             conn_pool: DohConnPool::new(),
-            next_tx_id: AtomicU16::new(1),
+            tx_id_fallback: AtomicU16::new(1),
             enabled: AtomicBool::new(true),
             provider_generation: AtomicU64::new(1),
             in_flight: Mutex::new(HashMap::new()),
             queries_total: AtomicU64::new(0),
             cache_hits: AtomicU64::new(0),
             last_latency_ms: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    pub(super) fn next_random_tx_id(&self) -> u16 {
+        let mut bytes = [0u8; 2];
+        if rustls::crypto::ring::default_provider()
+            .secure_random
+            .fill(&mut bytes)
+            .is_ok()
+        {
+            u16::from_be_bytes(bytes)
+        } else {
+            self.tx_id_fallback.fetch_add(1, Ordering::Relaxed)
         }
     }
 

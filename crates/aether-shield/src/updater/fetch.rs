@@ -41,6 +41,24 @@ struct SingleFetchResult {
     errors: Vec<String>,
 }
 
+pub(super) fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(Some("***"));
+        }
+        return parsed.to_string();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if let Some((_userinfo, host_part)) = rest.rsplit_once('@') {
+            return format!("{scheme}://***:***@{host_part}");
+        }
+        return format!("{scheme}://<invalid-proxy>");
+    }
+    "<invalid-proxy>".to_string()
+}
+
 fn cached_rule_count(prev: Option<&FilterListStatus>, file_path: &Path) -> usize {
     if let Some(count) = prev.map(|m| m.rule_count).filter(|&c| c > 0) {
         return count;
@@ -458,8 +476,15 @@ fn update_owned_specs_inner(
             }
             Err(err) => {
                 // Fail closed: NEVER fall back to direct clearnet when a proxy URL is invalid.
+                let safe_proxy = redact_proxy_url(raw_proxy);
+                let raw_err = err.to_string();
+                let safe_err = if raw_err.contains(raw_proxy) {
+                    raw_err.replace(raw_proxy, &safe_proxy)
+                } else {
+                    raw_err
+                };
                 errors.push(format!(
-                    "Invalid filter updater proxy URL '{raw_proxy}': {err}"
+                    "Invalid filter updater proxy URL '{safe_proxy}': {safe_err}"
                 ));
                 let statuses = specs
                     .iter()
@@ -582,5 +607,24 @@ fn update_owned_specs_inner(
         failed_count,
         any_changed,
         errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_proxy_url_strips_userinfo_on_valid_and_malformed_urls() {
+        let valid = redact_proxy_url("http://aether:secret-uuid@127.0.0.1:47189");
+        assert!(!valid.contains("secret-uuid"));
+        assert!(valid.contains("127.0.0.1:47189"));
+
+        let malformed = redact_proxy_url("http://aether:secret-uuid@127.0.0.1:99999");
+        assert!(!malformed.contains("secret-uuid"));
+        assert!(malformed.contains("***"));
+
+        let garbage = redact_proxy_url("not-a-url-secret-uuid");
+        assert!(!garbage.contains("secret-uuid"));
     }
 }

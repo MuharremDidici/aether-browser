@@ -4,7 +4,7 @@ use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::helpers::redact_tabs_for_locked_workspaces;
 use aether_core::models::{SpaceRoutingRule, Tab, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
-use aether_tunnel::{WorkspaceRouteMode, WorkspaceRoutePolicy};
+use aether_tunnel::{validate_supported_route_mode, WorkspaceRouteMode, WorkspaceRoutePolicy};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -15,9 +15,6 @@ use tao::window::{Window, WindowId};
 
 pub(super) const BIOMETRIC_UNAVAILABLE_ERR: &str =
     "OS biometric verification is unavailable; configure Windows Hello or provide your Vault master password to unlock.";
-
-const WIREGUARD_UNIMPLEMENTED_ERR: &str =
-    "WireGuard workspace route mode is not implemented yet; choose direct, doh3-only, dpi-ech-bypass, tor, or custom-proxy.";
 
 type BiometricUnlockKey = (Option<WindowId>, String);
 
@@ -95,10 +92,7 @@ pub(super) fn validate_workspace_route_mode(raw: &str) -> Result<WorkspaceRouteM
     let Some(mode) = WorkspaceRouteMode::parse_str(trimmed) else {
         return Err(format!("Invalid workspace routeMode: '{trimmed}'"));
     };
-    if mode == WorkspaceRouteMode::WireGuard {
-        return Err(WIREGUARD_UNIMPLEMENTED_ERR.to_string());
-    }
-    Ok(mode)
+    validate_supported_route_mode(mode)
 }
 
 pub(super) fn parse_optional_route_mode_patch(
