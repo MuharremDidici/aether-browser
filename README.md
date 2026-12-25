@@ -1,4 +1,4 @@
-# Aether Browser (v4.6.1)
+# Aether Browser (v4.6.2)
 
 **A privacy-focused, low-overhead native desktop web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / Fast-DPI / Arti Tor `.onion` v3 & per-workspace lanes)**, **pure-Rust Vault v4 (Passwords, TOTP, Cards, Addresses, Passkeys, SSH Keys & Workspace API/Env Secrets + TPM-CNG Windows Hello)**, **multi-tier E2EE Sync**, **dual-posture Aether Pilot + local Named Pipe MCP Bridge**, and a **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
@@ -10,7 +10,7 @@
 
 Aether eliminates Electron and Node.js completely. Its primary Windows 10/11 (`x64`) host runs a compiled Rust executable (`aether-browser.exe`, built on `tao` + `http = "1"` + `webview2-com`) paired with **`SharedTabEnvManager`** (a single unified `direct_env` hosting `chrome_webview` with `SetProfileName("aether-chrome")` alongside web tabs, plus a lazy `tunneled_env` created only when tunneling is active) and **`aether-shell-native`** (a lean Win32 DWM Mica/Acrylic, Rounded Corners, `WM_NCHITTEST` / Snap Layouts, theme token, and multi-pane split-bounds crate). All browser chrome UI is rendered in **React 19 + TypeScript + Vite 6 + Tailwind** embedded via `rust-embed` over `aether-chrome://localhost`.
 
-| Capability | Implementation (v4.6.1) |
+| Capability | Implementation (v4.6.2) |
 | :--- | :--- |
 | **Host & Window Shell** | Pure Rust (`tao` + `http = "1"` + `webview2-com`) + `aether-shell-native` (Win32 DWM Mica/Acrylic, `WM_NCHITTEST`, Snap Layouts, multi-pane split bounds) |
 | **UI Chrome** | React 19 + TypeScript + Pure Vite 6 + Tailwind (`out/renderer/` embedded via `rust-embed`, served strictly on `aether-chrome://localhost`) |
@@ -106,7 +106,7 @@ All synced payloads are encrypted client-side before leaving the device using `s
 
 ```text
 aether-browser/
-├── Cargo.toml                           # Workspace root (v4.6.1, 14 active members + 1 excluded)
+├── Cargo.toml                           # Workspace root (v4.6.2, 14 active members + 1 excluded)
 ├── LICENSE                              # MIT License
 ├── crates/
 │   ├── aether-core/                     # Models, debounced atomic storage, DPAPI/NTFS ACLs, multi-tier E2EE sync (incl. X25519 relay_v2), optional `extensions_pkg` feature, hibernation, importer, layout, net/SSRF, omnibox, DXGI/PDH telemetry

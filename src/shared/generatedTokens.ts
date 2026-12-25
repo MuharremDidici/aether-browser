@@ -14,7 +14,7 @@ export interface GeneratedAccentPreset {
 
 export const DESIGN_TOKENS = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  version: "4.6.1",
+  version: "4.6.2",
   description: "Canonical Aether Browser design tokens and chrome layout geometry shared across React/Tailwind CSS and Rust native shell/GPUI crates.",
   zIndex: {
     chromeOverlay: 35,
