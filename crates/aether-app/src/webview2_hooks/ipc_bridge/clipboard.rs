@@ -1,4 +1,3 @@
-use super::super::AsWebViewRef;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE};
 use windows::Win32::System::DataExchange::{
@@ -139,20 +138,6 @@ unsafe fn read_open_clipboard_text() -> Option<String> {
     Some(text)
 }
 
-/// Reads UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, bounded by `GlobalSize` and 1M UTF-16 code units.
-pub fn read_text_from_clipboard() -> Option<String> {
-    // SAFETY: Holds the clipboard open via `OpenClipboard(None)` for `read_open_clipboard_text`
-    // and pairs it with `CloseClipboard()` before returning.
-    unsafe {
-        if OpenClipboard(None).is_err() {
-            return None;
-        }
-        let result = read_open_clipboard_text();
-        let _ = CloseClipboard();
-        result
-    }
-}
-
 /// Clears the Windows clipboard (`EmptyClipboard`) only if its `CF_UNICODETEXT` matches `expected`.
 /// Opens the clipboard once so the read-compare-empty sequence is atomic against other clipboard writers,
 /// and zeroizes the temporary clipboard copy immediately after comparison.
@@ -177,59 +162,4 @@ pub fn clear_clipboard_if_matches(expected: &str) -> bool {
         let _ = CloseClipboard();
         cleared
     }
-}
-
-/// Pastes clipboard text into the active focused element of `webview` via CDP `Input.insertText`,
-/// falling back to direct activeElement insertion for inputs, textareas, and contentEditable nodes,
-/// and zeroizing all temporary plaintext `String` copies immediately after use.
-pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(webview: &W) {
-    let Some(mut text) = read_text_from_clipboard() else {
-        return;
-    };
-    if text.is_empty() {
-        aether_vault::zeroize_string(&mut text);
-        return;
-    }
-    // SAFETY: Invokes COM `ICoreWebView2::CallDevToolsProtocolMethod` on the live UI STA WebView2
-    // instance with valid UTF-16 method and JSON parameter strings.
-    let cdp_ok = unsafe {
-        if let Some(core) = webview.wv_core() {
-            let mut params_json = serde_json::json!({ "text": &text }).to_string();
-            let params_h = HSTRING::from(params_json.as_str());
-            let ok = core
-                .CallDevToolsProtocolMethod(windows::core::w!("Input.insertText"), &params_h, None)
-                .is_ok();
-            aether_vault::zeroize_string(&mut params_json);
-            ok
-        } else {
-            false
-        }
-    };
-    if !cdp_ok {
-        let mut text_literal = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
-        let mut js = format!(
-            r#"(() => {{
-  const text = {text_literal};
-  const el = document.activeElement;
-  if (!el) return;
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{
-    const s = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
-    const e = typeof el.selectionEnd === 'number' ? el.selectionEnd : s;
-    const next = el.value.slice(0, s) + text + el.value.slice(e);
-    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(el, next);
-    else el.value = next;
-    try {{ el.setSelectionRange(s + text.length, s + text.length); }} catch (_) {{}}
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-  }} else if (el.isContentEditable) {{
-    document.execCommand('insertText', false, text);
-  }}
-}})()"#
-        );
-        aether_vault::zeroize_string(&mut text_literal);
-        let _ = webview.wv_eval(&js);
-        aether_vault::zeroize_string(&mut js);
-    }
-    aether_vault::zeroize_string(&mut text);
 }

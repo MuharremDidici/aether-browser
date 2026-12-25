@@ -11,7 +11,6 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use aether_core::models::{VaultAddress, VaultCard, VaultEntry};
@@ -312,9 +311,9 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-/// Constant-time equality comparison backed by `subtle::ConstantTimeEq`.
+/// Constant-time equality comparison delegated to [`aether_core::crypto_util::constant_time_eq`].
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    bool::from(a.ct_eq(b))
+    aether_core::crypto_util::constant_time_eq(a, b)
 }
 
 /// Pure-Rust RFC 3174 / FIPS 180-4 SHA-1 digest, zeroizing intermediate padding and schedule buffers.

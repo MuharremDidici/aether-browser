@@ -79,6 +79,10 @@ pub(super) fn remove_multi_tab_collector(ipc_id: &str) -> Option<MultiTabCollect
         .and_then(|mut map| map.remove(ipc_id))
 }
 
+pub(in crate::browser) fn discard_multi_tab_collector(ipc_id: &str) -> bool {
+    remove_multi_tab_collector(ipc_id).is_some()
+}
+
 pub(super) fn encode_multi_tab_request_id(idx: usize, request_id: &str) -> String {
     format!("{MT_REQ_PREFIX}{idx}::{request_id}")
 }

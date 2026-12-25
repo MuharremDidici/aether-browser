@@ -94,15 +94,20 @@ fn handle_ipc_request(window_id: WindowId, raw: &str, state: &mut WindowManagerS
     handle_parsed_ipc_message(window_id, msg, state);
 }
 
-fn handle_parsed_ipc_message(window_id: WindowId, msg: IpcMessage, state: &mut WindowManagerState) {
+fn handle_parsed_ipc_message(
+    window_id: WindowId,
+    mut msg: IpcMessage,
+    state: &mut WindowManagerState,
+) {
     if msg.channel == "security:panic-burn" {
         state.execute_panic_burn(window_id, &msg.id);
         return;
     }
     let is_ready_hint = is_ready_hint_channel(&msg.channel);
     let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
-        bw.engine.handle_ipc_message(&msg, &bw.window)
+        bw.engine.handle_ipc_message(&mut msg, &bw.window)
     } else {
+        crate::browser::zeroize_sensitive_ipc_args(&mut msg.args);
         None
     };
     if is_ready_hint {
@@ -373,23 +378,34 @@ fn handle_window_and_chrome_event(
             >();
             let req_id = req.id;
             let bridge_responder = req.responder;
-            let _ = std::thread::Builder::new()
-                .name("aether-mcp-resp".into())
-                .spawn(move || {
-                    let resp = match rx.recv_timeout(std::time::Duration::from_secs(75)) {
-                        Ok(Ok(val)) => crate::mcp_bridge::McpBridgeResponse::ok(req_id, val),
-                        Ok(Err((code, msg, data))) => {
-                            crate::mcp_bridge::McpBridgeResponse::err(req_id, code, msg, data)
-                        }
-                        Err(_) => crate::mcp_bridge::McpBridgeResponse::err(
-                            req_id,
-                            crate::mcp_bridge::BRIDGE_ERR_INTERNAL,
-                            "Timed out waiting for MCP command handler",
-                            None,
-                        ),
-                    };
-                    let _ = bridge_responder.send(resp);
-                });
+            let req_id_err = req_id.clone();
+            let responder_err = bridge_responder.clone();
+            let deadline = Instant::now() + std::time::Duration::from_secs(75);
+            if let Err(err) = crate::browser::bg_pool::shared_mcp_waiter_pool().submit(move || {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let resp = match rx.recv_timeout(remaining) {
+                    Ok(Ok(val)) => crate::mcp_bridge::McpBridgeResponse::ok(req_id, val),
+                    Ok(Err((code, msg, data))) => {
+                        crate::mcp_bridge::McpBridgeResponse::err(req_id, code, msg, data)
+                    }
+                    Err(_) => crate::mcp_bridge::McpBridgeResponse::err(
+                        req_id,
+                        crate::mcp_bridge::BRIDGE_ERR_INTERNAL,
+                        "Timed out waiting for MCP command handler",
+                        None,
+                    ),
+                };
+                let _ = bridge_responder.send(resp);
+            }) {
+                eprintln!("[aether-mcp] failed to schedule response waiter: {err}");
+                let _ = responder_err.send(crate::mcp_bridge::McpBridgeResponse::err(
+                    req_id_err,
+                    crate::mcp_bridge::BRIDGE_ERR_INTERNAL,
+                    format!("MCP response handler unavailable: {err}"),
+                    None,
+                ));
+                return None;
+            }
             bw.engine
                 .handle_mcp_bridge_command(&req.method, &req.params, tx, &bw.window);
         }

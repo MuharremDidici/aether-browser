@@ -119,7 +119,27 @@ impl ThemeModifiers {
                 PrivateOverride::Disabled
             },
             settings.high_contrast,
-            matches!(settings.eco.mode, EcoMode::UltraEco),
+            settings.eco.reduce_motion || matches!(settings.eco.mode, EcoMode::UltraEco),
         )
+    }
+}
+
+#[cfg(test)]
+mod reduce_motion_tests {
+    use super::*;
+
+    #[test]
+    fn theme_modifiers_honors_eco_reduce_motion_flag() {
+        let mut settings = BrowserSettings::default();
+        settings.eco.mode = EcoMode::Balanced;
+        settings.eco.reduce_motion = false;
+        assert!(!ThemeModifiers::from_browser_settings(&settings, false).eco_reduced_motion);
+
+        settings.eco.reduce_motion = true;
+        assert!(ThemeModifiers::from_browser_settings(&settings, false).eco_reduced_motion);
+
+        settings.eco.reduce_motion = false;
+        settings.eco.mode = EcoMode::UltraEco;
+        assert!(ThemeModifiers::from_browser_settings(&settings, false).eco_reduced_motion);
     }
 }

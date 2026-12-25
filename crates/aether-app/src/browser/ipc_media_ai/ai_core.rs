@@ -152,7 +152,7 @@ pub(super) fn mark_strict_isolation_ipc_id(ipc_id: &str, strict_isolation: bool)
     }
 }
 
-pub(super) fn take_strict_isolation_ipc_id(ipc_id: &str) -> bool {
+pub(in crate::browser) fn take_strict_isolation_ipc_id(ipc_id: &str) -> bool {
     STRICT_ISOLATION_AI_IPC_IDS
         .lock()
         .map(|mut map| map.remove(ipc_id).unwrap_or(false))
@@ -181,7 +181,7 @@ pub(super) fn mark_streaming_ipc_id(ipc_id: &str) {
     }
 }
 
-pub(super) fn take_streaming_ipc_id(ipc_id: &str) -> bool {
+pub(in crate::browser) fn take_streaming_ipc_id(ipc_id: &str) -> bool {
     STREAMING_AI_IPC_IDS
         .lock()
         .map(|mut set| set.remove(ipc_id))

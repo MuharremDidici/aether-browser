@@ -1,4 +1,5 @@
 pub mod byoc_sync;
+pub mod crypto_util;
 #[cfg(feature = "extensions-pkg")]
 pub mod extensions_pkg;
 pub mod hibernation;

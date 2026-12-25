@@ -183,7 +183,7 @@ impl BrowserEngine {
         #[cfg(not(target_os = "windows"))]
         let (cur_tunneled, cur_private) = (false, false);
 
-        let force_private = self.is_tor_ephemeral_private_active();
+        let force_private = self.is_tor_ephemeral_private_active_for_workspace(SIDEBAR_WORKSPACE_ID);
         if !tab_needs_env_migration(
             cur_tunneled,
             self.sidebar.proxy_port,
@@ -252,7 +252,7 @@ impl BrowserEngine {
                 .max(1),
         });
 
-        let is_private = self.is_tor_ephemeral_private_active();
+        let is_private = self.is_tor_ephemeral_private_active_for_workspace(SIDEBAR_WORKSPACE_ID);
         let active_port = if use_tunneled_env { proxy_port } else { 0 };
         let raw_hwnd = window_raw_hwnd(window);
 

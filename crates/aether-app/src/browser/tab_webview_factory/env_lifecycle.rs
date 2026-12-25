@@ -15,6 +15,32 @@ use aether_tunnel::TunnelMode;
 use serde_json::json;
 use tao::window::Window;
 
+pub(super) fn cancel_pending_ai_jobs_in_registry(
+    pending_ai_jobs: &mut std::collections::HashMap<String, super::super::PendingAiJob>,
+    tab_id: &str,
+    reason: &str,
+    mut resolve_ipc: impl FnMut(String, bool, serde_json::Value),
+) -> usize {
+    let cancelled: Vec<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)> = pending_ai_jobs
+        .iter()
+        .filter(|(_, job)| job.tab_id == tab_id)
+        .map(|(k, job)| (k.clone(), std::sync::Arc::clone(&job.cancel_flag)))
+        .collect();
+    let mut count = 0usize;
+    for (req_id, cancel_flag) in cancelled {
+        cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(job) = pending_ai_jobs.remove(&req_id) {
+            super::super::ipc_media_ai::clear_ai_attachments(&job.ipc_id);
+            let _ = super::super::ipc_media_ai::take_strict_isolation_ipc_id(&job.ipc_id);
+            let _ = super::super::ipc_media_ai::take_streaming_ipc_id(&job.ipc_id);
+            let _ = super::super::ipc_media_ai::discard_multi_tab_collector(&job.ipc_id);
+            resolve_ipc(job.ipc_id, false, json!(reason));
+            count += 1;
+        }
+    }
+    count
+}
+
 impl BrowserEngine {
     pub(in crate::browser) fn sync_tab_env_config_from_settings(
         &self,
@@ -402,9 +428,28 @@ impl BrowserEngine {
         self.warm_spare_tab_if_idle(window);
     }
 
+    pub(in crate::browser) fn cancel_pending_ai_jobs_for_tab(
+        &mut self,
+        tab_id: &str,
+        reason: &str,
+    ) -> usize {
+        let proxy = &self.proxy;
+        cancel_pending_ai_jobs_in_registry(
+            &mut self.session.pending_ai_jobs,
+            tab_id,
+            reason,
+            |id, ok, payload| {
+                let _ = proxy.send_event(UserEvent::ResolveIpc { id, ok, payload });
+            },
+        )
+    }
+
     pub(in crate::browser) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
         ipc_tabs::clear_pending_history_tab(tab_id);
         super::super::tab_health::clear_tab_startup_health(tab_id);
+        super::super::tab_health::clear_reload_zoom_guard(tab_id);
+        self.on_tab_closed_cancel_translate(tab_id);
+        super::super::ipc_v4::clear_ax_snapshot(tab_id);
         self.tab_state.pending_suspend_tabs.remove(tab_id);
         self.tab_state.pending_env_migration_tabs.remove(tab_id);
         self.tab_state.tab_env_proxy_ports.remove(tab_id);
@@ -422,26 +467,7 @@ impl BrowserEngine {
         {
             self.clear_pending_password_prompt();
         }
-        let cancelled_ai: Vec<String> = self
-            .session
-            .pending_ai_jobs
-            .iter()
-            .filter(|(_, job)| job.tab_id == tab_id)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for token in cancelled_ai {
-            if let Some(job) = self.session.pending_ai_jobs.remove(&token) {
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: job.ipc_id,
-                    ok: true,
-                    payload: json!({
-                        "ok": false,
-                        "message": "",
-                        "error": "Tab closed or hibernated",
-                    }),
-                });
-            }
-        }
+        let _ = self.cancel_pending_ai_jobs_for_tab(tab_id, "Tab closed or hibernated");
         self.tab_state.tab_visual_state.remove(tab_id);
         self.security
             .pending_burn_navigations
@@ -563,5 +589,57 @@ impl BrowserEngine {
         }
         self.purge_private_downloads_if_empty();
         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cancel_pending_ai_jobs_in_registry;
+    use super::super::super::PendingAiJob;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn mk_job(ipc_id: &str, tab_id: &str) -> (PendingAiJob, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        let job = PendingAiJob {
+            ipc_id: ipc_id.to_string(),
+            request_id: format!("req-{ipc_id}"),
+            cancel_flag: Arc::clone(&flag),
+            tab_id: tab_id.to_string(),
+            messages: Vec::new(),
+            page_title: String::new(),
+            page_url: String::new(),
+            summarize_lang: None,
+            is_private: false,
+            draft_config: None,
+        };
+        (job, flag)
+    }
+
+    #[test]
+    fn cancel_pending_ai_jobs_sets_flag_resolves_err_and_keeps_other_tabs() {
+        let mut jobs = HashMap::new();
+        let (j1, f1) = mk_job("ipc-1", "tab-a");
+        let (j2, f2) = mk_job("ipc-2", "tab-b");
+        jobs.insert("k1".to_string(), j1);
+        jobs.insert("k2".to_string(), j2);
+
+        let mut resolved = Vec::new();
+        let count = cancel_pending_ai_jobs_in_registry(
+            &mut jobs,
+            "tab-a",
+            "Tab closed or hibernated",
+            |id, ok, payload| resolved.push((id, ok, payload)),
+        );
+        assert_eq!(count, 1);
+        assert!(f1.load(Ordering::Acquire));
+        assert!(!f2.load(Ordering::Acquire));
+        assert!(!jobs.contains_key("k1"));
+        assert!(jobs.contains_key("k2"));
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].0, "ipc-1");
+        assert!(!resolved[0].1);
+        assert_eq!(resolved[0].2, serde_json::json!("Tab closed or hibernated"));
     }
 }

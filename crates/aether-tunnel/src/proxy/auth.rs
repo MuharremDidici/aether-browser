@@ -3,7 +3,6 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use subtle::ConstantTimeEq;
 use tokio::net::TcpStream;
 
 use super::handlers::write_with_handshake_timeout;
@@ -264,7 +263,7 @@ pub(super) async fn write_proxy_auth_required(
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    bool::from(a.ct_eq(b))
+    aether_core::crypto_util::constant_time_eq(a, b)
 }
 
 fn decode_base64(input: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
