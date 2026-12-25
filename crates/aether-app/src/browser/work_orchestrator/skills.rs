@@ -226,6 +226,72 @@ impl BrowserEngine {
         };
         let rendered_prompt = render_skill_prompt(&skill.prompt_template, effective_goal);
 
+        let workspace_id = obj
+            .get("workspaceId")
+            .or_else(|| obj.get("workspace_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let allowed_origins: Vec<String> = obj
+            .get("allowedOrigins")
+            .or_else(|| obj.get("allowed_origins"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| aether_pilot::canonical_origin(s).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_allowed_origins_filter = obj
+            .get("allowedOrigins")
+            .or_else(|| obj.get("allowed_origins"))
+            .is_some();
+        let max_duration_secs = obj
+            .get("maxDurationSecs")
+            .or_else(|| obj.get("max_duration_secs"))
+            .and_then(|v| v.as_u64())
+            .filter(|&s| s > 0);
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+
+        if let Some(ref ws_id) = workspace_id {
+            let ws_ctx = self.workspace_policy_context(ws_id);
+            let locked = self.locked_workspace_ids();
+            if ws_id == "ws-private"
+                || locked.contains(&ws_id.as_str())
+                || ws_ctx.is_private
+                || ws_ctx.strict_isolation
+                || ws_ctx.configured_policy == aether_pilot::ExternalAgentPolicy::Blocked
+            {
+                return json!({
+                    "ok": false,
+                    "error": format!("Workspace '{ws_id}' blocks skill execution")
+                });
+            }
+        }
+        if has_allowed_origins_filter && allowed_origins.is_empty() {
+            return json!({
+                "ok": false,
+                "error": "Skill execution blocked: allowedOrigins contains no valid HTTP(S) origins"
+            });
+        }
+        if allowed_origins
+            .iter()
+            .any(|orig| super::super::forgetful::is_url_forgetful(orig, &forgetful_domains))
+        {
+            return json!({
+                "ok": false,
+                "error": "Skill execution blocked: allowedOrigins includes a forgetful domain"
+            });
+        }
+
         let tab_id = obj
             .get("tabId")
             .or_else(|| obj.get("tab_id"))
@@ -233,7 +299,7 @@ impl BrowserEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        let tab_ids: Vec<String> = obj
+        let mut tab_ids: Vec<String> = obj
             .get("tabIds")
             .or_else(|| obj.get("tab_ids"))
             .and_then(|v| v.as_array())
@@ -243,6 +309,64 @@ impl BrowserEngine {
                     .collect()
             })
             .unwrap_or_default();
+
+        let tab_matches_scope = |tid: &str| -> bool {
+            let Some(tab) = self.tabs.iter().find(|t| t.id == tid) else {
+                return false;
+            };
+            if tab.is_private
+                || super::super::forgetful::is_url_forgetful(&tab.url, &forgetful_domains)
+            {
+                return false;
+            }
+            if let Some(ref ws_id) = workspace_id {
+                if &tab.workspace_id != ws_id {
+                    return false;
+                }
+            }
+            if !allowed_origins.is_empty() {
+                let Ok(origin) = aether_pilot::canonical_origin(&tab.url) else {
+                    return false;
+                };
+                if !allowed_origins.contains(&origin) {
+                    return false;
+                }
+            }
+            true
+        };
+
+        if workspace_id.is_some() || !allowed_origins.is_empty() {
+            if let Some(ref tid) = tab_id {
+                if !tab_matches_scope(tid) {
+                    return json!({
+                        "ok": false,
+                        "error": format!("Tab '{tid}' is outside the authorized workspaceId/allowedOrigins scope")
+                    });
+                }
+            }
+            if !tab_ids.is_empty() {
+                tab_ids.retain(|tid| tab_matches_scope(tid));
+                if tab_ids.is_empty() {
+                    return json!({
+                        "ok": false,
+                        "error": "No requested tabs match the authorized workspaceId/allowedOrigins scope"
+                    });
+                }
+            } else if tab_id.is_none() {
+                tab_ids = self
+                    .tabs
+                    .iter()
+                    .filter(|t| tab_matches_scope(&t.id))
+                    .map(|t| t.id.clone())
+                    .collect();
+                if tab_ids.is_empty() {
+                    return json!({
+                        "ok": false,
+                        "error": "No open tabs match the authorized workspaceId/allowedOrigins scope"
+                    });
+                }
+            }
+        }
 
         if is_expedition_skill(&skill, tab_ids.len(), posture) {
             let mut payload = json!({
@@ -254,6 +378,12 @@ impl BrowserEngine {
             } else if let Some(tid) = tab_id {
                 payload["tabIds"] = json!([tid]);
             }
+            if let Some(ws_id) = workspace_id {
+                payload["workspaceId"] = json!(ws_id);
+            }
+            if let Some(secs) = max_duration_secs {
+                payload["maxDurationSecs"] = json!(secs);
+            }
             let mut res = self.handle_work_expedition_start(&[payload], window);
             if let Some(map) = res.as_object_mut() {
                 map.insert("kind".to_string(), json!("expedition"));
@@ -263,12 +393,13 @@ impl BrowserEngine {
         }
 
         let target_tab = tab_id.or_else(|| tab_ids.into_iter().next());
-        match self.start_pilot_run_with_constraints(
+        match self.start_pilot_run_with_bounds(
             &rendered_prompt,
             target_tab.as_deref(),
             skill.max_steps,
             Some(skill.allowed_tools),
             skill.min_tier_override,
+            max_duration_secs,
         ) {
             Ok(res) => json!({
                 "ok": true,

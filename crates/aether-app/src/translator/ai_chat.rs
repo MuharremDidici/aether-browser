@@ -549,18 +549,6 @@ pub fn validate_ai_chat_preflight(
     Ok(())
 }
 
-#[allow(dead_code)]
-pub(super) fn open_ai_chat_response(
-    provider: &str,
-    endpoint: &str,
-    model: &str,
-    api_key: &str,
-    messages: &[(String, String)],
-    stream: bool,
-) -> Result<ureq::Response, String> {
-    open_ai_chat_response_with_images(provider, endpoint, model, api_key, messages, &[], stream)
-}
-
 pub(super) fn open_ai_chat_response_with_images(
     provider: &str,
     endpoint: &str,

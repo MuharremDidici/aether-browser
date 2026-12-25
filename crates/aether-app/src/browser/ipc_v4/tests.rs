@@ -1,7 +1,7 @@
 //! Unit and headless integration tests for v4 IPC handlers, MCP bridge, async Boost CSS,
 //! PWA/Mods/Folders contracts, and multilingual AX click risk classification.
 
-use super::boost_pwa_mods::{
+use super::boost_css_gen::{
     boost_domain_url_for_forgetful, call_ai_provider_for_boost_css,
     deterministic_boost_css_template, extract_css_from_llm_reply, prepare_boost_llm_messages,
 };
@@ -652,6 +652,7 @@ fn mcp_action_kind_is_derived_server_side_multilingual_and_metadata_aware() {
             input_type: input_type.map(String::from),
             href: href.map(String::from),
             form_action: form_action.map(String::from),
+            tree_path: "0".into(),
             center_x: 0.0,
             center_y: 0.0,
         }
@@ -909,20 +910,36 @@ fn ipc_v4_contracts_mods_folders_pwa_archive_and_async_boost_forgetful() {
         other => panic!("forgetful boost target must fall back immediately, got {other:?}"),
     }
 
-    // Non-forgetful boost target with external AI configured dispatches off-thread (IpcReply::Deferred)
-    // pointing at an unroutable metadata URL that fails fast in the background worker without blocking UI.
+    // Non-loopback HTTP metadata endpoint is rejected by SEC-03 origin validation (falls back
+    // immediately without leaking api_key), while a valid loopback endpoint dispatches off-thread.
     {
         let mut settings = engine.storage_lock().settings();
         settings.ai_endpoint = "http://169.254.169.254/v1".into();
         engine.storage_lock().update_settings(settings);
     }
     let async_msg = IpcMessage {
-        id: "boost-async".into(),
+        id: "boost-async-bad".into(),
         channel: "pilot:generate-boost".into(),
         args: vec![json!({ "domain": "docs.example", "prompt": "clean focus" })],
     };
     assert!(matches!(
         engine.handle_ipc_v4_deferred(&async_msg),
+        Some(IpcReply::Immediate(_, true, _))
+    ));
+    {
+        let mut settings = engine.storage_lock().settings();
+        settings.ai_provider = "ollama".into();
+        settings.ai_endpoint = "http://127.0.0.1:1".into();
+        settings.ai_api_key.clear();
+        engine.storage_lock().update_settings(settings);
+    }
+    let async_ok_msg = IpcMessage {
+        id: "boost-async".into(),
+        channel: "pilot:generate-boost".into(),
+        args: vec![json!({ "domain": "docs.example", "prompt": "clean focus" })],
+    };
+    assert!(matches!(
+        engine.handle_ipc_v4_deferred(&async_ok_msg),
         Some(IpcReply::Deferred)
     ));
 
@@ -983,6 +1000,174 @@ fn deferred_mcp_open_url_with_little_true_opens_glance_on_checkpoint_approve() {
     let glance = engine.glance.as_ref().expect("Glance must be opened for little=true");
     assert!(glance.is_open);
     assert_eq!(glance.url, "https://example.com/glance-preview");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn ax_snapshot_cache_is_bounded_lru_and_supports_clear() {
+    use super::mcp_classify::{cache_ax_snapshot, clear_ax_snapshot, get_cached_ax_snapshot};
+    use aether_pilot::{SanitizeConfig, SanitizedAxTree};
+
+    let empty = SanitizedAxTree::from_raw(&[], &SanitizeConfig::default());
+    let prefix = format!("lru-test-{}", Uuid::new_v4());
+    for i in 0..40 {
+        cache_ax_snapshot(&format!("{prefix}-{i}"), empty.clone());
+    }
+    // Oldest entries (0..8) must have been evicted at MAX_CACHED_AX_SNAPSHOTS = 32.
+    assert!(get_cached_ax_snapshot(&format!("{prefix}-0")).is_none());
+    assert!(get_cached_ax_snapshot(&format!("{prefix}-39")).is_some());
+
+    clear_ax_snapshot(&format!("{prefix}-39"));
+    assert!(get_cached_ax_snapshot(&format!("{prefix}-39")).is_none());
+}
+
+#[test]
+fn mcp_bridge_denies_assist_mode_and_downgrade_cancels_mcp_checkpoints() {
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+    engine.apply_ai_posture_transition(AiPosture::Assist, false, false);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command("tabs_list", &json!({}), tx, &window);
+    let err = rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("reply")
+        .expect_err("MCP must be denied in Assist posture");
+    assert_eq!(err.0, ERR_POLICY_DENIED);
+
+    // Queue an external MCP checkpoint (pilot_run_id = None) in Pilot mode, then downgrade to Assist.
+    engine.apply_ai_posture_transition(AiPosture::Pilot, false, false);
+    let (mcp_tx, mcp_rx) = std::sync::mpsc::channel();
+    let deferred = DeferredMcpAction {
+        command: DeferredMcpCommand::OpenUrl {
+            url: "https://example.com".into(),
+            ws_id: "ws-default".into(),
+            little: false,
+        },
+        mcp_responder: mcp_tx,
+    };
+    engine
+        .request_pilot_checkpoint(
+            "open:ws-default",
+            "https://example.com",
+            ActionKind::NavigateCrossOrigin,
+            [0x55; 32],
+            "Open example",
+            None,
+            60,
+            None,
+            Some(deferred),
+        )
+        .expect("checkpoint created");
+    assert!(!engine.pending_checkpoints.is_empty());
+
+    engine.apply_ai_posture_transition(AiPosture::Assist, false, false);
+    assert!(
+        engine.pending_checkpoints.is_empty(),
+        "Pilot->Assist downgrade must cancel MCP checkpoints too"
+    );
+    let cancelled = mcp_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("mcp responder notified");
+    assert!(cancelled.is_err());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn mods_save_validates_schema_size_and_css_tokens() {
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, _window, mut engine) = make_interactive_mcp_test_engine();
+
+    let bad_css = json!({
+        "id": "mod-bad",
+        "name": "Bad Mod",
+        "version": "1.0.0",
+        "tokens": {
+            "--bg": "url(https://evil.example/track.png)"
+        }
+    });
+    assert!(engine.handle_mods_save(&[bad_css]).is_err());
+
+    let bad_id = json!({
+        "id": "../escape",
+        "name": "Bad Id",
+        "version": "1.0.0"
+    });
+    assert!(engine.handle_mods_save(&[bad_id]).is_err());
+
+    let good = json!({
+        "id": "mod-good",
+        "name": "Calm Theme",
+        "version": "1.0.0",
+        "tokens": {
+            "--accent": "#4f46e5"
+        }
+    });
+    assert!(engine.handle_mods_save(&[good]).is_ok());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn space_route_test_excludes_blocked_workspaces() {
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+    engine.apply_ai_posture_transition(AiPosture::Pilot, false, false);
+
+    if let Some(ws) = engine.tab_state.workspaces.iter_mut().find(|w| w.id == "ws-default") {
+        ws.external_agent_policy = "read-only".to_string();
+    }
+    let blocked_ws = aether_core::models::Workspace {
+        id: "ws-blocked".into(),
+        name: "Blocked".into(),
+        icon: "shield".into(),
+        color: "#000000".into(),
+        partition: "persist:ws-blocked".into(),
+        is_private: false,
+        strict_isolation: false,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "blocked".into(),
+        routing_rules: vec![aether_core::models::SpaceRoutingRule {
+            id: "r1".into(),
+            target_workspace_id: "ws-blocked".into(),
+            match_type: aether_core::models::SpaceRouteMatchType::Domain,
+            pattern: "secret.example".into(),
+            behavior: aether_core::models::SpaceRouteBehavior::default(),
+            enabled: true,
+            priority: 100,
+            label: None,
+        }],
+    };
+    engine.tab_state.workspaces.push(blocked_ws);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "space_route_test",
+        &json!({ "url": "https://secret.example/dash", "workspaceId": "ws-default" }),
+        tx,
+        &window,
+    );
+    let resp = rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("reply")
+        .expect("allowed ws space route test");
+    assert!(
+        !resp.to_string().contains("ws-blocked"),
+        "blocked workspace rules must be excluded: {resp}"
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

@@ -19,21 +19,59 @@ use aether_pilot::perception::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 #[cfg(target_os = "windows")]
 use webview2_com::ExecuteScriptCompletedHandler;
 #[cfg(target_os = "windows")]
 use windows::core::HSTRING;
 
-/// Per-session unpredictable non-global property key for the AX handle `Map`.
-/// Never uses `Symbol.for(...)` or `window.__aether*`, preventing trivial global hijacking.
-static AX_STORE_NONCE_KEY: LazyLock<String> = LazyLock::new(|| {
+const MAX_TAB_AX_NONCES: usize = 32;
+
+/// Per-tab unpredictable ephemeral non-global property keys for each tab's AX handle `Map`.
+/// Rotated on every `extract_ax_tree_async` call and bounded so keys are never shared across
+/// tabs/origins or leaked process-wide.
+static TAB_AX_STORE_NONCES: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn fresh_ephemeral_ax_nonce() -> String {
     let tok = aether_vault::generate_hex_token_256();
     format!("_{}", *tok)
-});
+}
 
-fn ax_store_key_json() -> String {
-    serde_json::to_string(AX_STORE_NONCE_KEY.as_str()).unwrap_or_else(|_| "\"\"".into())
+/// Rotates and returns a fresh CSPRNG AX handle store key bound to `tab_id`.
+pub(crate) fn rotate_tab_ax_nonce(tab_id: &str) -> String {
+    let next = fresh_ephemeral_ax_nonce();
+    if let Ok(mut map) = TAB_AX_STORE_NONCES.lock() {
+        if !map.contains_key(tab_id) && map.len() >= MAX_TAB_AX_NONCES {
+            if let Some(evict) = map.keys().next().cloned() {
+                map.remove(&evict);
+            }
+        }
+        map.insert(tab_id.to_string(), next.clone());
+    }
+    next
+}
+
+/// Returns the active CSPRNG AX handle store key for `tab_id`, if an extraction occurred.
+pub(crate) fn get_tab_ax_nonce(tab_id: &str) -> String {
+    if let Ok(map) = TAB_AX_STORE_NONCES.lock() {
+        if let Some(existing) = map.get(tab_id) {
+            return existing.clone();
+        }
+    }
+    fresh_ephemeral_ax_nonce()
+}
+
+/// Removes any cached AX handle store nonce for `tab_id` on teardown.
+pub(crate) fn clear_tab_ax_nonce(tab_id: &str) {
+    if let Ok(mut map) = TAB_AX_STORE_NONCES.lock() {
+        map.remove(tab_id);
+    }
+}
+
+fn ax_store_key_json_for(store_key: &str) -> String {
+    serde_json::to_string(store_key).unwrap_or_else(|_| "\"\"".into())
 }
 
 /// Wire DTO returned by [`build_ax_tree_extract_script`] before converting into `aether_pilot::RawAxNode`.
@@ -120,9 +158,15 @@ pub struct LiveHandleProbe {
 /// Stores element references in a non-enumerable `Map` keyed by a per-session CSPRNG
 /// nonce (never registered in `Symbol.for(...)` and never exposed on `window.__aether*`).
 /// Password input values are redacted.
+#[cfg(test)]
 pub fn build_ax_tree_extract_script(max_nodes: usize) -> String {
+    let key = fresh_ephemeral_ax_nonce();
+    build_ax_tree_extract_script_with_key(max_nodes, &key)
+}
+
+pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) -> String {
     let cap = max_nodes.clamp(1, 2_000);
-    let store_key_json = ax_store_key_json();
+    let store_key_json = ax_store_key_json_for(store_key);
     format!(
         r#"(() => {{
   const STORE_KEY = {store_key_json};
@@ -419,10 +463,15 @@ pub fn parse_ax_tree_json_with_config(
 /// Builds a pre-action JS probe script checking `isConnected`, `elementFromPoint`, live
 /// visibility (`displayNone`, `visibilityHidden`, `opacity`, `ariaHidden`), and capturing
 /// live canonical fields so Rust can verify `dom_node_hash` before acting.
-pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y: f32) -> String {
+pub fn build_verify_handle_script_with_key(
+    backend_node_id: u64,
+    center_x: f32,
+    center_y: f32,
+    store_key: &str,
+) -> String {
     let cx = if center_x.is_finite() { center_x } else { 0.0 };
     let cy = if center_y.is_finite() { center_y } else { 0.0 };
-    let store_key_json = ax_store_key_json();
+    let store_key_json = ax_store_key_json_for(store_key);
     format!(
         r#"(() => {{
   const map = document[{store_key_json}];
@@ -540,15 +589,32 @@ pub fn verify_live_node_against_binding(
     Ok(())
 }
 
-/// Builds a JS click script verifying `dom_node_hash` (via canonical SHA-256 or pre-verified
-/// binding attributes + `elementFromPoint`) before clicking `backend_node_id`.
+/// Builds a JS click script verifying visibility, opacity, `href`, `formAction`, `inputType`,
+/// `elementFromPoint`, name, and role against the approved binding before clicking.
+#[cfg(test)]
 pub fn build_click_handle_script(
     binding: &NodeBinding,
     expected_dom_hash_hex: &str,
     tree_path: &str,
 ) -> String {
+    let key = fresh_ephemeral_ax_nonce();
+    build_click_handle_script_with_key(binding, expected_dom_hash_hex, tree_path, &key)
+}
+
+pub fn build_click_handle_script_with_key(
+    binding: &NodeBinding,
+    expected_dom_hash_hex: &str,
+    tree_path: &str,
+    store_key: &str,
+) -> String {
     let role_json = serde_json::to_string(&binding.role).unwrap_or_else(|_| "\"\"".into());
     let name_json = serde_json::to_string(&binding.name).unwrap_or_else(|_| "\"\"".into());
+    let href_json = serde_json::to_string(binding.href.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
+    let form_action_json = serde_json::to_string(binding.form_action.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
+    let input_type_json = serde_json::to_string(binding.input_type.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
     let hash_json = serde_json::to_string(expected_dom_hash_hex).unwrap_or_else(|_| "\"\"".into());
     let path_json = serde_json::to_string(tree_path).unwrap_or_else(|_| "\"\"".into());
     let cx = if binding.center_x.is_finite() {
@@ -562,7 +628,7 @@ pub fn build_click_handle_script(
         0.0
     };
     let backend_id = binding.backend_node_id;
-    let store_key_json = ax_store_key_json();
+    let store_key_json = ax_store_key_json_for(store_key);
     format!(
         r#"(() => {{
   const expectedHash = {hash_json};
@@ -571,6 +637,24 @@ pub fn build_click_handle_script(
   const el = map && map.get({backend_id});
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
+  }}
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {{
+    return {{ ok: false, error: 'toctou-hidden', expectedHash, treePath }};
+  }}
+  let op = 1.0;
+  let cur = el;
+  while (cur && cur.nodeType === 1) {{
+    const cs = getComputedStyle(cur);
+    const val = parseFloat(cs.opacity);
+    if (Number.isFinite(val)) op *= val;
+    if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') {{
+      return {{ ok: false, error: 'toctou-aria-hidden', expectedHash, treePath }};
+    }}
+    cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+  }}
+  if (op < 0.05) {{
+    return {{ ok: false, error: 'toctou-opacity-hidden', expectedHash, treePath }};
   }}
   const hit = document.elementFromPoint({cx}, {cy});
   if (!hit || !(hit === el || el.contains(hit) || hit.contains(el))) {{
@@ -587,22 +671,60 @@ pub fn build_click_handle_script(
   if (liveRole !== {role_json}) {{
     return {{ ok: false, error: 'toctou-role-changed', expectedHash, treePath }};
   }}
+  const liveHref = (el.tagName === 'A' || el.tagName === 'AREA') && el.getAttribute && el.getAttribute('href')
+    ? String(el.href || el.getAttribute('href')).slice(0, 512)
+    : '';
+  if (liveHref !== {href_json}) {{
+    return {{ ok: false, error: 'toctou-href-changed', expectedHash, treePath }};
+  }}
+  const liveFormAction = el.tagName === 'FORM' && el.getAttribute && el.getAttribute('action')
+    ? String(el.action || el.getAttribute('action')).slice(0, 512)
+    : (el.getAttribute && el.getAttribute('formaction')
+      ? String(el.formAction || el.getAttribute('formaction')).slice(0, 512)
+      : (el.form && el.form.getAttribute && el.form.getAttribute('action')
+        ? String(el.form.action || el.form.getAttribute('action')).slice(0, 512)
+        : ''));
+  if (liveFormAction !== {form_action_json}) {{
+    return {{ ok: false, error: 'toctou-formaction-changed', expectedHash, treePath }};
+  }}
+  const liveInputType = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase().slice(0, 64) : '';
+  if (liveInputType !== {input_type_json}) {{
+    return {{ ok: false, error: 'toctou-inputtype-changed', expectedHash, treePath }};
+  }}
   el.click();
   return {{ ok: true, action: 'click', backendNodeId: {backend_id}, verifiedHash: expectedHash }};
 }})()"#
     )
 }
 
-/// Builds a JS type script verifying `dom_node_hash` metadata + `elementFromPoint` before
-/// setting an input/textarea value using native prototype setters and firing `input`/`change`.
+/// Builds a JS type script verifying visibility, opacity, `href`, `formAction`, `inputType`,
+/// `elementFromPoint`, name, and role against the approved binding before setting value.
+#[cfg(test)]
 pub fn build_type_handle_script(
     binding: &NodeBinding,
     expected_dom_hash_hex: &str,
     tree_path: &str,
     text: &str,
 ) -> String {
+    let key = fresh_ephemeral_ax_nonce();
+    build_type_handle_script_with_key(binding, expected_dom_hash_hex, tree_path, text, &key)
+}
+
+pub fn build_type_handle_script_with_key(
+    binding: &NodeBinding,
+    expected_dom_hash_hex: &str,
+    tree_path: &str,
+    text: &str,
+    store_key: &str,
+) -> String {
     let role_json = serde_json::to_string(&binding.role).unwrap_or_else(|_| "\"\"".into());
     let name_json = serde_json::to_string(&binding.name).unwrap_or_else(|_| "\"\"".into());
+    let href_json = serde_json::to_string(binding.href.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
+    let form_action_json = serde_json::to_string(binding.form_action.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
+    let input_type_json = serde_json::to_string(binding.input_type.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
     let hash_json = serde_json::to_string(expected_dom_hash_hex).unwrap_or_else(|_| "\"\"".into());
     let path_json = serde_json::to_string(tree_path).unwrap_or_else(|_| "\"\"".into());
     let text_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
@@ -617,7 +739,7 @@ pub fn build_type_handle_script(
         0.0
     };
     let backend_id = binding.backend_node_id;
-    let store_key_json = ax_store_key_json();
+    let store_key_json = ax_store_key_json_for(store_key);
     format!(
         r#"(() => {{
   const expectedHash = {hash_json};
@@ -629,6 +751,24 @@ pub fn build_type_handle_script(
   }}
   if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') {{
     return {{ ok: false, error: 'password-field-blocked', expectedHash, treePath }};
+  }}
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {{
+    return {{ ok: false, error: 'toctou-hidden', expectedHash, treePath }};
+  }}
+  let op = 1.0;
+  let cur = el;
+  while (cur && cur.nodeType === 1) {{
+    const cs = getComputedStyle(cur);
+    const val = parseFloat(cs.opacity);
+    if (Number.isFinite(val)) op *= val;
+    if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') {{
+      return {{ ok: false, error: 'toctou-aria-hidden', expectedHash, treePath }};
+    }}
+    cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+  }}
+  if (op < 0.05) {{
+    return {{ ok: false, error: 'toctou-opacity-hidden', expectedHash, treePath }};
   }}
   const hit = document.elementFromPoint({cx}, {cy});
   if (!hit || !(hit === el || el.contains(hit) || hit.contains(el))) {{
@@ -643,6 +783,26 @@ pub fn build_type_handle_script(
   const liveRole = explicitRole || (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? 'textbox' : el.tagName.toLowerCase());
   if (liveRole !== {role_json}) {{
     return {{ ok: false, error: 'toctou-role-changed', expectedHash, treePath }};
+  }}
+  const liveHref = (el.tagName === 'A' || el.tagName === 'AREA') && el.getAttribute && el.getAttribute('href')
+    ? String(el.href || el.getAttribute('href')).slice(0, 512)
+    : '';
+  if (liveHref !== {href_json}) {{
+    return {{ ok: false, error: 'toctou-href-changed', expectedHash, treePath }};
+  }}
+  const liveFormAction = el.tagName === 'FORM' && el.getAttribute && el.getAttribute('action')
+    ? String(el.action || el.getAttribute('action')).slice(0, 512)
+    : (el.getAttribute && el.getAttribute('formaction')
+      ? String(el.formAction || el.getAttribute('formaction')).slice(0, 512)
+      : (el.form && el.form.getAttribute && el.form.getAttribute('action')
+        ? String(el.form.action || el.form.getAttribute('action')).slice(0, 512)
+        : ''));
+  if (liveFormAction !== {form_action_json}) {{
+    return {{ ok: false, error: 'toctou-formaction-changed', expectedHash, treePath }};
+  }}
+  const liveInputType = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase().slice(0, 64) : '';
+  if (liveInputType !== {input_type_json}) {{
+    return {{ ok: false, error: 'toctou-inputtype-changed', expectedHash, treePath }};
   }}
   el.focus();
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -661,18 +821,19 @@ pub fn build_type_handle_script(
     )
 }
 
-/// Runs [`build_ax_tree_extract_script`] inside a live WebView2 instance and returns the
-/// sanitized AX tree asynchronously via `on_done`.
+/// Runs [`build_ax_tree_extract_script_with_key`] inside a live WebView2 instance using a
+/// caller-supplied per-tab ephemeral nonce key.
 #[cfg(target_os = "windows")]
-pub fn extract_ax_tree_async<W: super::super::AsWebViewRef + ?Sized, F>(
+pub fn extract_ax_tree_async_with_key<W: super::super::AsWebViewRef + ?Sized, F>(
     webview: &W,
     max_nodes: usize,
+    store_key: &str,
     on_done: F,
 ) where
     F: FnOnce(Result<SanitizedAxTree, String>) + Send + 'static,
 {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
-    let script = build_ax_tree_extract_script(max_nodes);
+    let script = build_ax_tree_extract_script_with_key(max_nodes, store_key);
     let script_h = HSTRING::from(script);
     // SAFETY: Executes the read-only AX tree extraction script on a live `ICoreWebView2` on the UI STA thread.
     unsafe {
@@ -703,9 +864,10 @@ pub fn extract_ax_tree_async<W: super::super::AsWebViewRef + ?Sized, F>(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn extract_ax_tree_async<W: super::super::AsWebViewRef + ?Sized, F>(
+pub fn extract_ax_tree_async_with_key<W: super::super::AsWebViewRef + ?Sized, F>(
     _webview: &W,
     _max_nodes: usize,
+    _store_key: &str,
     on_done: F,
 ) where
     F: FnOnce(Result<SanitizedAxTree, String>) + Send + 'static,
@@ -713,22 +875,27 @@ pub fn extract_ax_tree_async<W: super::super::AsWebViewRef + ?Sized, F>(
     on_done(Err("AX extraction is only supported on Windows".to_string()));
 }
 
-/// Runs [`build_verify_handle_script`] inside a live WebView2 instance and verifies the
+/// Runs [`build_verify_handle_script_with_key`] inside a live WebView2 instance and verifies the
 /// returned live DOM node against `binding`'s `dom_node_hash` before executing a handle action.
 #[cfg(target_os = "windows")]
-pub fn verify_handle_live_async<F>(
+pub fn verify_handle_live_async_with_key<F>(
     wv: &AetherWebView,
     tree: SanitizedAxTree,
     handle: String,
     binding: NodeBinding,
     tree_path: String,
+    store_key: &str,
     on_done: F,
 ) where
     F: FnOnce(Result<(), String>) + Send + 'static,
 {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
-    let script =
-        build_verify_handle_script(binding.backend_node_id, binding.center_x, binding.center_y);
+    let script = build_verify_handle_script_with_key(
+        binding.backend_node_id,
+        binding.center_x,
+        binding.center_y,
+        store_key,
+    );
     let script_h = HSTRING::from(script);
     // SAFETY: Executes the read-only live handle TOCTOU probe script on a live `ICoreWebView2` on the UI STA thread.
     unsafe {
@@ -759,17 +926,127 @@ pub fn verify_handle_live_async<F>(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn verify_handle_live_async<F>(
+pub fn verify_handle_live_async_with_key<F>(
     _wv: &AetherWebView,
     _tree: SanitizedAxTree,
     _handle: String,
     _binding: NodeBinding,
     _tree_path: String,
+    _store_key: &str,
     on_done: F,
 ) where
     F: FnOnce(Result<(), String>) + Send + 'static,
 {
     on_done(Err("Live AX verification unsupported on non-Windows".into()));
+}
+
+/// Immediately runs [`build_verify_handle_script_with_key`] and, ONLY if trusted Rust TOCTOU
+/// verification succeeds, executes the prebuilt click/type action script on the same STA WebView2.
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_execute_handle_action_async<W, F>(
+    webview: &W,
+    tree: SanitizedAxTree,
+    handle: String,
+    binding: NodeBinding,
+    tree_path: String,
+    store_key: String,
+    action_script: String,
+    on_done: F,
+) where
+    W: super::super::AsWebViewRef + ?Sized,
+    F: FnOnce(Result<String, (bool, String)>) + Send + 'static,
+{
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+    let probe_script = build_verify_handle_script_with_key(
+        binding.backend_node_id,
+        binding.center_x,
+        binding.center_y,
+        &store_key,
+    );
+    let probe_h = HSTRING::from(probe_script);
+    // SAFETY: Executes the TOCTOU probe and, upon verification success, the guarded action script
+    // sequentially on a live `ICoreWebView2` on the UI STA thread.
+    unsafe {
+        let Some(core) = webview.wv_core() else {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(Err((
+                    false,
+                    "WebView2 CoreWebView2 unavailable; cannot verify AX action result".to_string(),
+                )));
+            }
+            return;
+        };
+        let core_for_action = core.clone();
+        let cb_slot = std::sync::Arc::clone(&slot);
+        let verify_handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+            let verify_res = if hr.is_ok() {
+                verify_live_node_against_binding(&tree, &handle, &binding, &tree_path, &raw)
+            } else {
+                Err(format!("ExecuteScript TOCTOU probe failed: {hr:?}"))
+            };
+            if let Err(err) = verify_res {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(Err((true, err)));
+                }
+                return Ok(());
+            }
+            let action_h = HSTRING::from(action_script.as_str());
+            let action_cb_slot = std::sync::Arc::clone(&cb_slot);
+            let action_handler = ExecuteScriptCompletedHandler::create(Box::new(move |ahr, araw| {
+                let res = if ahr.is_ok() {
+                    Ok(araw)
+                } else {
+                    Err((false, format!("ExecuteScript action failed: {ahr:?}")))
+                };
+                if let Some(cb) = action_cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(res);
+                }
+                Ok(())
+            }));
+            if core_for_action
+                .ExecuteScript(&action_h, &action_handler)
+                .is_err()
+            {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(Err((
+                        false,
+                        "ExecuteScript COM call failed; cannot verify AX action result".to_string(),
+                    )));
+                }
+            }
+            Ok(())
+        }));
+        if core.ExecuteScript(&probe_h, &verify_handler).is_err() {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(Err((
+                    false,
+                    "ExecuteScript TOCTOU probe COM call failed".to_string(),
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_execute_handle_action_async<W, F>(
+    _webview: &W,
+    _tree: SanitizedAxTree,
+    _handle: String,
+    _binding: NodeBinding,
+    _tree_path: String,
+    _store_key: String,
+    _action_script: String,
+    on_done: F,
+) where
+    W: super::super::AsWebViewRef + ?Sized,
+    F: FnOnce(Result<String, (bool, String)>) + Send + 'static,
+{
+    on_done(Err((
+        false,
+        "AX action result verification requires the Windows WebView2 runtime".to_string(),
+    )));
 }
 
 #[cfg(test)]
@@ -1046,10 +1323,29 @@ mod tests {
         assert!(err.contains("Missing live node"));
 
         // Probe script sanitizes non-finite coords, computes live visibility + placeholder liveName,
-        // and avoids global Symbol.for('aether.ax.v1').
-        let probe_js = build_verify_handle_script(42, f32::NAN, f32::INFINITY);
+        // and avoids global Symbol.for('aether.ax.v1') and process-wide static keys.
+        let tab_key = rotate_tab_ax_nonce("tab-alpha");
+        let other_key = rotate_tab_ax_nonce("tab-beta");
+        assert_ne!(tab_key, other_key);
+        let probe_js = build_verify_handle_script_with_key(42, f32::NAN, f32::INFINITY, &tab_key);
         assert!(!probe_js.contains("Symbol.for('aether.ax.v1')"));
-        assert!(probe_js.contains(AX_STORE_NONCE_KEY.as_str()));
+        assert!(probe_js.contains(&tab_key));
+        assert!(!probe_js.contains(&other_key));
+        clear_tab_ax_nonce("tab-alpha");
+        clear_tab_ax_nonce("tab-beta");
+        let click_js = build_click_handle_script_with_key(binding, "deadbeef", "0.1", &tab_key);
+        assert!(click_js.contains("toctou-href-changed"));
+        assert!(click_js.contains("toctou-formaction-changed"));
+        assert!(click_js.contains("toctou-inputtype-changed"));
+        assert!(click_js.contains("toctou-opacity-hidden"));
+        assert!(click_js.contains("toctou-aria-hidden"));
+        assert!(click_js.contains("toctou-hidden"));
+        let type_js = build_type_handle_script_with_key(binding, "deadbeef", "0.1", "hi", &tab_key);
+        assert!(type_js.contains("toctou-href-changed"));
+        assert!(type_js.contains("toctou-formaction-changed"));
+        assert!(type_js.contains("toctou-inputtype-changed"));
+        assert!(type_js.contains("toctou-opacity-hidden"));
+        assert!(type_js.contains("password-field-blocked"));
         assert!(probe_js.contains("formAction"));
         assert!(probe_js.contains("inputType"));
         assert!(probe_js.contains("isConnected"));

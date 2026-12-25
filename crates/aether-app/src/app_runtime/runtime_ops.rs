@@ -271,14 +271,15 @@ impl AppRuntime {
     }
 
     /// Ensures the local authenticated MCP pipe bridge matches `posture`:
-    /// strictly stopped (zero threads, zero pipes) in `Pure` mode, started in `Assist`/`Pilot`.
+    /// strictly stopped (zero threads, zero pipes) in `Pure` and `Assist` modes,
+    /// started only in `Pilot` mode.
     pub fn sync_mcp_bridge_for_posture(
         &self,
         posture: aether_core::models::AiPosture,
         proxy: &tao::event_loop::EventLoopProxy<crate::events::UserEvent>,
     ) {
         let mut guard = self.mcp_bridge.lock().unwrap_or_else(|e| e.into_inner());
-        if posture == aether_core::models::AiPosture::Pure {
+        if posture != aether_core::models::AiPosture::Pilot {
             let old = guard.take();
             drop(guard);
             drop(old);

@@ -2,8 +2,9 @@
 
 use super::mcp_classify::{
     cache_ax_snapshot, compute_mcp_target_hash, compute_mcp_target_is_forgetful,
-    derive_mcp_click_action_kind, derive_mcp_navigate_action_kind, get_cached_ax_binding,
-    parse_mcp_external_policy, DeferredMcpAction, DeferredMcpCommand, McpBridgeResponder,
+    derive_mcp_click_action_kind, derive_mcp_navigate_action_kind, get_cached_ax_snapshot,
+    is_password_ax_binding, parse_mcp_external_policy, resolve_binding_tree_path,
+    DeferredMcpAction, DeferredMcpCommand, McpBridgeResponder,
 };
 use super::ERR_CHECKPOINT_REQUIRED;
 use crate::browser::BrowserEngine;
@@ -13,9 +14,10 @@ use crate::mcp_bridge::{
 };
 use aether_core::models::now_millis;
 use aether_pilot::{
-    ActionKind, AetherCliCommand, AgentActor, CheckpointGrant, ExternalAgentPolicy,
-    TabPrivacyContext, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
-    WorkspacePolicyContext,
+    is_http_or_https_url, sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data,
+    ActionKind, AetherCliCommand, AgentActor, CheckpointGrant, ExternalAgentPolicy, PilotPosture,
+    SanitizedAxNode, TabPrivacyContext, UnifiedActionPolicy, UnifiedActionRequest,
+    UnifiedPolicyDecision, WorkspacePolicyContext,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -50,11 +52,24 @@ impl BrowserEngine {
         command: DeferredMcpCommand,
         window: &Window,
     ) -> Result<Value, McpRpcError> {
+        if self.pilot_posture() != PilotPosture::Pilot {
+            return Err((
+                ERR_POLICY_DENIED,
+                "Deferred MCP action requires Pilot posture".to_string(),
+                Some(json!({ "decision": "denied" })),
+            ));
+        }
         let locked: HashSet<String> = self
             .locked_workspace_ids()
             .into_iter()
             .map(String::from)
             .collect();
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
         match command {
             DeferredMcpCommand::OpenUrl { url, ws_id, little } => {
                 if ws_id == "ws-private" || locked.contains(ws_id.as_str()) {
@@ -75,10 +90,12 @@ impl BrowserEngine {
                             || parse_mcp_external_policy(&w.external_agent_policy)
                                 == ExternalAgentPolicy::Blocked
                     });
-                if ws_blocked {
+                if ws_blocked
+                    || compute_mcp_target_is_forgetful(&url, Some(&url), None, &forgetful_domains)
+                {
                     return Err((
                         ERR_POLICY_DENIED,
-                        format!("workspace '{ws_id}' no longer allows external agent actions"),
+                        format!("workspace '{ws_id}' or target URL no longer allows external agent actions"),
                         Some(json!({ "decision": "denied" })),
                     ));
                 }
@@ -107,10 +124,32 @@ impl BrowserEngine {
                 let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
                     return Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None));
                 };
-                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                let ws_blocked = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == tab.workspace_id)
+                    .is_none_or(|w| {
+                        w.is_private
+                            || w.strict_isolation
+                            || parse_mcp_external_policy(&w.external_agent_policy)
+                                == ExternalAgentPolicy::Blocked
+                    });
+                if tab.is_private
+                    || tab.workspace_id == "ws-private"
+                    || locked.contains(tab.workspace_id.as_str())
+                    || ws_blocked
+                    || compute_mcp_target_is_forgetful(
+                        &url,
+                        Some(&url),
+                        Some(&tab.url),
+                        &forgetful_domains,
+                    )
+                {
                     return Err((
                         ERR_POLICY_DENIED,
-                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        "external agents are hard-blocked on private, forgetful, strict, locked, or blocked tabs"
+                            .to_string(),
                         Some(json!({ "decision": "denied" })),
                     ));
                 }
@@ -122,9 +161,30 @@ impl BrowserEngine {
                 "Click/Type deferred commands must execute asynchronously".to_string(),
                 None,
             )),
-            DeferredMcpCommand::TidyTabs { ws_filter } => self
-                .tidy_tabs_with_apply(ws_filter.as_deref(), true)
-                .map_err(|e| (ERR_INTERNAL, e, None)),
+            DeferredMcpCommand::TidyTabs { ws_filter } => {
+                if let Some(ref ws_id) = ws_filter {
+                    let ws_blocked = self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| &w.id == ws_id)
+                        .is_none_or(|w| {
+                            w.is_private
+                                || w.strict_isolation
+                                || parse_mcp_external_policy(&w.external_agent_policy)
+                                    == ExternalAgentPolicy::Blocked
+                        });
+                    if ws_id == "ws-private" || locked.contains(ws_id.as_str()) || ws_blocked {
+                        return Err((
+                            ERR_POLICY_DENIED,
+                            format!("workspace '{ws_id}' no longer allows external agent actions"),
+                            Some(json!({ "decision": "denied" })),
+                        ));
+                    }
+                }
+                self.tidy_tabs_with_apply(ws_filter.as_deref(), true)
+                    .map_err(|e| (ERR_INTERNAL, e, None))
+            }
         }
     }
 
@@ -231,9 +291,10 @@ impl BrowserEngine {
                             )
                         })?
                         .checkpoint_authority
-                        .verify_and_consume(
+                        .verify_and_consume_for_origin(
                             g,
                             input.scope_tab_id,
+                            input.origin,
                             effective_action_kind,
                             &input.target_hash,
                             now_secs,
@@ -338,10 +399,10 @@ impl BrowserEngine {
         responder: McpBridgeResponder,
         window: &Window,
     ) {
-        if self.pilot_is_dormant() {
+        if self.pilot_is_dormant() || self.pilot_posture() != PilotPosture::Pilot {
             let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
-                "Aether Pilot is dormant in Pure mode".to_string(),
+                "External MCP bridge requires Pilot posture".to_string(),
                 Some(json!({ "decision": "denied" })),
             )));
             return;
@@ -357,7 +418,7 @@ impl BrowserEngine {
             "tabs_list" => self.mcp_handle_tabs_list(params, &locked, no_wait),
             "open_url" => self.mcp_handle_open_url(params, responder.clone(), no_wait, window),
             "tidy_tabs" => self.mcp_handle_tidy_tabs(params, responder.clone(), no_wait),
-            "space_route_test" => self.mcp_handle_space_route_test(params),
+            "space_route_test" => self.mcp_handle_space_route_test(params, &locked, no_wait),
             "read_ax_tree" => {
                 self.mcp_handle_read_ax_tree(params, &locked, responder.clone(), no_wait)
             }
@@ -611,7 +672,12 @@ impl BrowserEngine {
             .map_err(|e| (ERR_INTERNAL, e, None))
     }
 
-    fn mcp_handle_space_route_test(&self, params: &Value) -> Result<Option<Value>, McpRpcError> {
+    fn mcp_handle_space_route_test(
+        &mut self,
+        params: &Value,
+        locked: &HashSet<String>,
+        no_wait: bool,
+    ) -> Result<Option<Value>, McpRpcError> {
         let raw_url = params.get("url").and_then(|v| v.as_str()).ok_or_else(|| {
             (
                 ERR_INVALID_PARAMS,
@@ -623,20 +689,41 @@ impl BrowserEngine {
             .get("workspace_id")
             .or_else(|| params.get("workspaceId"))
             .and_then(|v| v.as_str())
-            .unwrap_or(&self.tab_state.active_workspace_id);
+            .map(String::from)
+            .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+        let cmd = AetherCliCommand::TabsList;
+        self.authorize_mcp_request(McpAuthorizeInput {
+            ws_id: &ws_id,
+            cmd: &cmd,
+            grant: None,
+            scope_tab_id: "",
+            action_kind: ActionKind::ReadDom,
+            target_hash: [0u8; 32],
+            origin: "aether://space-router",
+            summary: "Test space route",
+            target_label: None,
+            deferred_mcp: None,
+            no_wait_checkpoint: no_wait,
+        })?;
         let opener = params
             .get("opener_tab_id")
             .or_else(|| params.get("openerTabId"))
             .and_then(|v| v.as_str());
         let mut rules = Vec::new();
         for ws in &self.tab_state.workspaces {
-            if !ws.is_private && !ws.strict_isolation {
+            let blocked = ws.is_private
+                || ws.strict_isolation
+                || ws.id == "ws-private"
+                || locked.contains(ws.id.as_str())
+                || parse_mcp_external_policy(&ws.external_agent_policy)
+                    == ExternalAgentPolicy::Blocked;
+            if !blocked {
                 rules.extend(ws.routing_rules.clone());
             }
         }
         let decision = aether_core::space_router::SpaceRouter::evaluate(
             raw_url,
-            ws_id,
+            &ws_id,
             opener,
             &rules,
             &aether_core::space_router::OAuthGuardConfig::default(),
@@ -644,6 +731,37 @@ impl BrowserEngine {
         serde_json::to_value(decision)
             .map(Some)
             .map_err(|e| (ERR_INTERNAL, e.to_string(), None))
+    }
+
+    fn sanitize_ax_nodes_for_mcp(
+        nodes: &[SanitizedAxNode],
+    ) -> (Vec<SanitizedAxNode>, usize, usize) {
+        let mut total_unicode = 0usize;
+        let mut total_beacons = 0usize;
+        let mut out = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let (clean_name, nu, nb) = sanitize_hidden_unicode_and_beacons(&node.name);
+            total_unicode += nu;
+            total_beacons += nb;
+            let clean_value = node.value.as_deref().map(|v| {
+                let (cv, vu, vb) = sanitize_hidden_unicode_and_beacons(v);
+                total_unicode += vu;
+                total_beacons += vb;
+                cv
+            });
+            let (children, cu, cb) = Self::sanitize_ax_nodes_for_mcp(&node.children);
+            total_unicode += cu;
+            total_beacons += cb;
+            out.push(SanitizedAxNode {
+                handle: node.handle.clone(),
+                role: node.role.clone(),
+                name: clean_name,
+                value: clean_value,
+                bounds: node.bounds,
+                children,
+            });
+        }
+        (out, total_unicode, total_beacons)
     }
 
     fn mcp_handle_read_ax_tree(
@@ -678,16 +796,62 @@ impl BrowserEngine {
             ));
         };
         let tid = tab.id.clone();
-        crate::webview2_hooks::cdp::ax_tree::extract_ax_tree_async(wv, 500, move |res| match res {
-            Ok(tree) => {
-                let val = serde_json::to_value(&tree).unwrap_or_else(|_| json!({}));
-                cache_ax_snapshot(&tid, tree);
-                let _ = responder.send(Ok(val));
-            }
-            Err(e) => {
-                let _ = responder.send(Err((ERR_INTERNAL, e, None)));
-            }
-        });
+        let tab_url = tab.url.clone();
+        let nonce_key = crate::webview2_hooks::cdp::ax_tree::rotate_tab_ax_nonce(&tid);
+        crate::webview2_hooks::cdp::ax_tree::extract_ax_tree_async_with_key(
+            wv,
+            500,
+            &nonce_key,
+            move |res| match res {
+                Ok(tree) => {
+                    if is_http_or_https_url(&tab_url) {
+                        let taint_url = tab_url.clone();
+                        BrowserEngine::ai_with_session_firewall(|fw| {
+                            let _ = fw.taint_tracker.mark_tainted(&taint_url);
+                        });
+                    }
+                    let (sanitized_nodes, extra_unicode, extra_beacons) =
+                        Self::sanitize_ax_nodes_for_mcp(&tree.nodes);
+                    let raw_outline = tree.render_outline();
+                    let spotlight = spotlight_untrusted_web_data(&raw_outline);
+                    let sanitized_handles: serde_json::Map<String, Value> = tree
+                        .handle_table
+                        .iter()
+                        .map(|(h, b)| {
+                            let (clean_name, _, _) = sanitize_hidden_unicode_and_beacons(&b.name);
+                            (
+                                h.clone(),
+                                json!({
+                                    "handle": b.handle,
+                                    "role": b.role,
+                                    "name": clean_name,
+                                    "inputType": b.input_type,
+                                    "href": b.href,
+                                    "formAction": b.form_action,
+                                }),
+                            )
+                        })
+                        .collect();
+                    let val = json!({
+                        "nodes": sanitized_nodes,
+                        "handleTable": sanitized_handles,
+                        "strippedCount": tree.stripped_count,
+                        "spotlight": {
+                            "nonce": spotlight.nonce,
+                            "wrappedOutline": spotlight.wrapped_payload,
+                            "strippedUnicodeChars": spotlight.stripped_unicode_chars + extra_unicode,
+                            "strippedBeacons": spotlight.stripped_beacons + extra_beacons,
+                            "neutralizedBreakoutTags": spotlight.neutralized_breakout_tags,
+                        }
+                    });
+                    cache_ax_snapshot(&tid, tree);
+                    let _ = responder.send(Ok(val));
+                }
+                Err(e) => {
+                    let _ = responder.send(Err((ERR_INTERNAL, e, None)));
+                }
+            },
+        );
         Ok(None)
     }
 
@@ -723,6 +887,7 @@ impl BrowserEngine {
             ));
         };
         let tid = tab.id.clone();
+        let tab_url = tab.url.clone();
         crate::webview2_hooks::cdp::capture_fullpage_screenshot_raw_cdp(wv, move |raw_opt| {
             let Some(raw) = raw_opt else {
                 let _ = responder.send(Err((
@@ -745,6 +910,12 @@ impl BrowserEngine {
                     None,
                 )));
                 return;
+            }
+            if is_http_or_https_url(&tab_url) {
+                let taint_url = tab_url.clone();
+                BrowserEngine::ai_with_session_firewall(|fw| {
+                    let _ = fw.taint_tracker.mark_tainted(&taint_url);
+                });
             }
             let _ = responder.send(Ok(json!({
                 "ok": true,
@@ -856,7 +1027,7 @@ impl BrowserEngine {
                     )
                 })?
         };
-        let Some((binding, _)) = get_cached_ax_binding(&tab.id, &handle) else {
+        let Some(tree) = get_cached_ax_snapshot(&tab.id) else {
             return Err((
                 ERR_NOT_FOUND,
                 format!(
@@ -865,6 +1036,41 @@ impl BrowserEngine {
                 ),
                 None,
             ));
+        };
+        let Some(binding) = tree.resolve(&handle).cloned() else {
+            return Err((
+                ERR_NOT_FOUND,
+                format!(
+                    "Unknown AX handle '{handle}' for tab '{}'; call aether_read_ax_tree first",
+                    tab.id
+                ),
+                None,
+            ));
+        };
+        if !is_click && is_password_ax_binding(&binding) {
+            return Err((
+                ERR_POLICY_DENIED,
+                "Typing into password fields is hard-blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            ));
+        }
+        let tree_path = resolve_binding_tree_path(&tree, &handle, &binding);
+        // Resolve the real outbound target URL from href/form_action (fail closed for non-HTTP(S)
+        // targets when tainted) instead of blindly comparing tab.url against itself (SEC-09).
+        let target_url = if is_click {
+            binding
+                .href
+                .clone()
+                .or_else(|| binding.form_action.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| tab.url.clone())
+        } else {
+            binding
+                .form_action
+                .clone()
+                .or_else(|| binding.href.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| tab.url.clone())
         };
         let action_kind = if is_click {
             derive_mcp_click_action_kind(&binding)
@@ -878,7 +1084,7 @@ impl BrowserEngine {
             AetherCliCommand::Click {
                 tab_id: tab.id.clone(),
                 handle: handle.clone(),
-                page_url: tab.url.clone(),
+                page_url: target_url.clone(),
                 action_kind,
             }
         } else {
@@ -886,7 +1092,7 @@ impl BrowserEngine {
                 tab_id: tab.id.clone(),
                 handle: handle.clone(),
                 text: text.clone(),
-                page_url: tab.url.clone(),
+                page_url: target_url.clone(),
             }
         };
         let deferred = DeferredMcpAction {
@@ -895,6 +1101,7 @@ impl BrowserEngine {
                     tab_id: tab.id.clone(),
                     handle: handle.clone(),
                     dom_hash: binding.dom_node_hash,
+                    tree_path: tree_path.clone(),
                 }
             } else {
                 DeferredMcpCommand::Type {
@@ -902,6 +1109,7 @@ impl BrowserEngine {
                     handle: handle.clone(),
                     text: text.clone(),
                     dom_hash: binding.dom_node_hash,
+                    tree_path: tree_path.clone(),
                 }
             },
             mcp_responder: responder.clone(),
@@ -933,6 +1141,7 @@ impl BrowserEngine {
             &handle,
             binding.dom_node_hash,
             if is_click { None } else { Some(text.as_str()) },
+            Some(&tree_path),
             responder,
         );
         Ok(None)

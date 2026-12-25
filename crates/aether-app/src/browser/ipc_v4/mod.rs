@@ -2,21 +2,26 @@
 //! external MCP bridge, async Boost CSS generation, PWA installs, Aether Mods,
 //! and Tab Folders / Today archive.
 
-mod boost_pwa_mods;
+mod boost_css_gen;
 mod folders_archive;
 mod mcp_ax;
 mod mcp_classify;
+mod mods_ipc;
 mod pilot_core;
+mod pwa_ipc;
 
 #[cfg(test)]
 mod tests;
 
 pub use mcp_classify::{DeferredMcpAction, DeferredMcpCommand};
 
-pub(crate) use boost_pwa_mods::load_installed_pwas;
+pub(crate) use pwa_ipc::load_installed_pwas;
 pub(crate) use folders_archive::load_tab_folders;
+#[allow(unused_imports)]
+pub(crate) use mcp_classify::clear_ax_snapshot;
 pub(super) use mcp_classify::{
-    cache_ax_snapshot, get_cached_ax_snapshot, parse_mcp_external_policy,
+    cache_ax_snapshot, derive_mcp_click_action_kind, get_cached_ax_snapshot,
+    is_password_ax_binding, parse_mcp_external_policy, resolve_binding_tree_path,
 };
 pub(crate) use pilot_core::ai_posture_to_pilot;
 

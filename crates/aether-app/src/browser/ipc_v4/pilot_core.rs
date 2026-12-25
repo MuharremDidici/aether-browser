@@ -106,18 +106,25 @@ impl BrowserEngine {
     ) -> Result<Value, String> {
         let now_secs = now_millis() / 1000;
         let grant = {
-            let slot = self.pilot_lock();
+            let mut slot = self.pilot_lock();
             let rt = slot
-                .runtime()
+                .runtime_mut()
                 .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
+            if rt.checkpoint_authority.is_replay_cache_full(now_secs) {
+                return Err(
+                    "Checkpoint replay cache is saturated with unexpired grants; try again later"
+                        .to_string(),
+                );
+            }
             rt.checkpoint_authority
-                .issue_grant(tab_id, action_kind, dom_hash, now_secs, ttl_secs)
+                .issue_grant_for_origin(tab_id, origin, action_kind, dom_hash, now_secs, ttl_secs)
         };
         let grant_id = grant.grant_id.clone();
+        let canonical_origin = grant.origin.clone();
         let pending = PendingCheckpoint {
             grant,
             tab_id: tab_id.to_string(),
-            origin: origin.to_string(),
+            origin: canonical_origin,
             action_kind,
             dom_hash,
             summary: summary.to_string(),
@@ -181,7 +188,9 @@ impl BrowserEngine {
         };
         if ai_posture != AiPosture::Pilot {
             super::super::pilot_runner::cancel_all_pilot_runs();
-            self.reject_checkpoints_for_run(None);
+            if !is_now_dormant {
+                self.reject_all_pending_checkpoints("Pilot posture downgraded from Pilot");
+            }
         }
         crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!is_now_dormant);
         if is_now_dormant {
@@ -264,6 +273,26 @@ impl BrowserEngine {
         }
     }
 
+    pub(in crate::browser) fn reject_all_pending_checkpoints(&mut self, reason: &str) {
+        if self.pending_checkpoints.is_empty() {
+            return;
+        }
+        for (_, pending) in self.pending_checkpoints.drain() {
+            if let Some(tx) = pending.responder {
+                let _ = tx.send(false);
+            }
+            if let Some(deferred) = pending.deferred_mcp {
+                let _ = deferred.mcp_responder.send(Err((
+                    crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED,
+                    reason.to_string(),
+                    Some(json!({ "decision": "cancelled" })),
+                )));
+            }
+        }
+        self.emit("event:pilot-checkpoint", Value::Null);
+        self.emit("event:pilot-status-updated", self.pilot_status_json());
+    }
+
     pub(in crate::browser) fn reject_checkpoints_for_run(&mut self, run_id: Option<&str>) {
         let remove_ids: Vec<String> = self
             .pending_checkpoints
@@ -321,6 +350,91 @@ impl BrowserEngine {
         let Some(pending) = self.pending_checkpoints.remove(&grant_id) else {
             return Err(format!("Unknown or expired checkpoint grantId: {grant_id}"));
         };
+        if self.pilot_posture() != PilotPosture::Pilot {
+            if let Some(tx) = pending.responder {
+                let _ = tx.send(false);
+            }
+            if let Some(deferred) = pending.deferred_mcp {
+                let _ = deferred.mcp_responder.send(Err((
+                    crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED,
+                    "Checkpoint requires Pilot posture".to_string(),
+                    Some(json!({ "decision": "denied" })),
+                )));
+            }
+            self.emit(
+                "event:pilot-checkpoint",
+                self.active_pending_checkpoint_json(),
+            );
+            self.emit("event:pilot-status-updated", self.pilot_status_json());
+            return Err("Checkpoint approval requires Pilot posture".to_string());
+        }
+        // Re-verify live tab origin and workspace policy for tab-bound checkpoints (SEC-31).
+        let is_non_tab_scope = matches!(
+            pending.deferred_mcp.as_ref().map(|d| &d.command),
+            Some(
+                DeferredMcpCommand::OpenUrl { .. }
+                    | DeferredMcpCommand::TidyTabs { .. }
+                    | DeferredMcpCommand::Navigate { .. }
+            )
+        );
+        if !is_non_tab_scope && !pending.tab_id.is_empty() {
+            let live_tab = self.tabs.iter().find(|t| t.id == pending.tab_id);
+            let live_origin = live_tab
+                .map(|t| aether_pilot::CheckpointAuthority::canonicalize_origin(&t.url))
+                .unwrap_or_default();
+            let locked = self.locked_workspace_ids();
+            let ws_blocked = live_tab.is_none_or(|t| {
+                t.is_private
+                    || t.workspace_id == "ws-private"
+                    || locked.contains(&t.workspace_id.as_str())
+                    || self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == t.workspace_id)
+                        .is_none_or(|w| {
+                            w.is_private
+                                || w.strict_isolation
+                                || super::mcp_classify::parse_mcp_external_policy(
+                                    &w.external_agent_policy,
+                                ) == aether_pilot::ExternalAgentPolicy::Blocked
+                        })
+            });
+            let forgetful_domains = self
+                .storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone();
+            let is_forgetful = live_tab.is_some_and(|t| {
+                super::mcp_classify::compute_mcp_target_is_forgetful(
+                    &pending.origin,
+                    Some(&t.url),
+                    Some(&t.url),
+                    &forgetful_domains,
+                )
+            });
+            if ws_blocked || is_forgetful || live_origin != pending.origin {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(false);
+                }
+                if let Some(deferred) = pending.deferred_mcp {
+                    let _ = deferred.mcp_responder.send(Err((
+                        crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED,
+                        "Live tab origin or workspace policy changed before approval".to_string(),
+                        Some(json!({ "decision": "checkpoint_invalid" })),
+                    )));
+                }
+                self.emit(
+                    "event:pilot-checkpoint",
+                    self.active_pending_checkpoint_json(),
+                );
+                self.emit("event:pilot-status-updated", self.pilot_status_json());
+                return Err(
+                    "Live tab origin or workspace policy changed; checkpoint rejected".to_string(),
+                );
+            }
+        }
         if let Some(ref run_id) = pending.pilot_run_id {
             if super::super::pilot_runner::is_run_cancelled(run_id) {
                 if let Some(tx) = pending.responder {
@@ -347,9 +461,10 @@ impl BrowserEngine {
             slot.runtime_mut()
                 .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?
                 .checkpoint_authority
-                .verify_and_consume(
+                .verify_and_consume_for_origin(
                     &pending.grant,
                     &pending.tab_id,
+                    &pending.origin,
                     pending.action_kind,
                     &pending.dom_hash,
                     now_secs,
@@ -368,6 +483,7 @@ impl BrowserEngine {
                             tab_id,
                             handle,
                             dom_hash,
+                            tree_path,
                         } => {
                             async_dispatched = true;
                             self.execute_mcp_ax_action_async(
@@ -375,6 +491,7 @@ impl BrowserEngine {
                                 &handle,
                                 dom_hash,
                                 None,
+                                Some(&tree_path),
                                 deferred.mcp_responder,
                             );
                             None
@@ -384,6 +501,7 @@ impl BrowserEngine {
                             handle,
                             text,
                             dom_hash,
+                            tree_path,
                         } => {
                             async_dispatched = true;
                             self.execute_mcp_ax_action_async(
@@ -391,6 +509,7 @@ impl BrowserEngine {
                                 &handle,
                                 dom_hash,
                                 Some(&text),
+                                Some(&tree_path),
                                 deferred.mcp_responder,
                             );
                             None

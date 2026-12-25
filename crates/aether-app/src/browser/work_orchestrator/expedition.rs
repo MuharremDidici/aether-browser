@@ -24,7 +24,129 @@ use aether_pilot::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+struct WakeTimerEntry {
+    deadline: Instant,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<tao::window::WindowId>,
+    tab_id: String,
+    token: String,
+}
+
+#[derive(Default)]
+struct WakeTimerQueue {
+    entries: Vec<WakeTimerEntry>,
+    worker_running: bool,
+}
+
+const MAX_PENDING_WAKE_TIMERS: usize = 64;
+
+static WORK_WAKE_TIMER: LazyLock<(Mutex<WakeTimerQueue>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(WakeTimerQueue::default()), Condvar::new()));
+
+/// Schedules a delayed `WorkTabExtractTrigger` on a single shared coalesced timer thread
+/// instead of spawning one sleeping OS thread per woken tab (`RUST-04`, `RUST-12`).
+pub(super) fn schedule_work_wake_timer(
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<tao::window::WindowId>,
+    tab_id: String,
+    token: String,
+    delay: Duration,
+) {
+    let deadline = Instant::now() + delay;
+    let should_spawn = {
+        let (lock, cvar) = &*WORK_WAKE_TIMER;
+        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.entries.len() >= MAX_PENDING_WAKE_TIMERS {
+            eprintln!(
+                "[aether-work] wake timer queue full ({MAX_PENDING_WAKE_TIMERS}); dispatching immediately for tab '{tab_id}'"
+            );
+            let _ = proxy.send_event(UserEvent::WorkTabExtractTrigger {
+                window_id,
+                tab_id,
+                token,
+            });
+            return;
+        }
+        queue.entries.push(WakeTimerEntry {
+            deadline,
+            proxy: proxy.clone(),
+            window_id,
+            tab_id: tab_id.clone(),
+            token: token.clone(),
+        });
+        cvar.notify_one();
+        if queue.worker_running {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+    if let Err(err) = std::thread::Builder::new()
+        .name("aether-work-wake-timer".to_string())
+        .spawn(run_shared_work_wake_timer)
+    {
+        eprintln!("[aether-work] failed to spawn shared wake timer thread: {err}");
+        let (lock, _) = &*WORK_WAKE_TIMER;
+        let drained = {
+            let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+            queue.worker_running = false;
+            std::mem::take(&mut queue.entries)
+        };
+        for entry in drained {
+            let _ = entry.proxy.send_event(UserEvent::WorkTabExtractTrigger {
+                window_id: entry.window_id,
+                tab_id: entry.tab_id,
+                token: entry.token,
+            });
+        }
+    }
+}
+
+fn run_shared_work_wake_timer() {
+    let (lock, cvar) = &*WORK_WAKE_TIMER;
+    loop {
+        let due_entries = {
+            let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(next_deadline) = queue.entries.iter().map(|e| e.deadline).min() else {
+                queue.worker_running = false;
+                return;
+            };
+            let now = Instant::now();
+            if next_deadline > now {
+                let wait = next_deadline.saturating_duration_since(now);
+                let _ = cvar.wait_timeout(queue, wait);
+                continue;
+            }
+            let mut due = Vec::new();
+            let mut remaining = Vec::with_capacity(queue.entries.len());
+            for entry in queue.entries.drain(..) {
+                if entry.deadline <= now {
+                    due.push(entry);
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            queue.entries = remaining;
+            due
+        };
+        for entry in due_entries {
+            if let Err(err) = entry.proxy.send_event(UserEvent::WorkTabExtractTrigger {
+                window_id: entry.window_id,
+                tab_id: entry.tab_id,
+                token: entry.token,
+            }) {
+                eprintln!("[aether-work] failed to dispatch wake timer trigger: {err}");
+            }
+        }
+    }
+}
 
 impl BrowserEngine {
     fn work_expeditions_json(&self) -> Vec<Value> {
@@ -317,20 +439,13 @@ impl BrowserEngine {
                             self.remove_pending_load_token(&tab_id, &token);
                             self.on_work_tab_extracted(&token, &tab_id, "");
                         } else {
-                            let proxy = self.proxy.clone();
-                            let win_id = self.window_id;
-                            let timer_tab_id = tab_id.clone();
-                            let timer_token = token.clone();
-                            let _ = std::thread::Builder::new()
-                                .name("aether-work-wake-timer".to_string())
-                                .spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_secs(7));
-                                    let _ = proxy.send_event(UserEvent::WorkTabExtractTrigger {
-                                        window_id: win_id,
-                                        tab_id: timer_tab_id,
-                                        token: timer_token,
-                                    });
-                                });
+                            schedule_work_wake_timer(
+                                self.proxy.clone(),
+                                self.window_id,
+                                tab_id.clone(),
+                                token.clone(),
+                                std::time::Duration::from_secs(7),
+                            );
                         }
                     }
                     self.layout_webviews(win);

@@ -460,13 +460,23 @@ impl BrowserEngine {
             return;
         }
 
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
         let mut events_to_emit = Vec::new();
         let mut allowed_runs: Vec<(String, ScheduledPilotTask, PilotSkillManifest)> = Vec::new();
         for task in due_tasks {
             let ws_ctx = self.workspace_policy_context(&task.workspace_id);
+            let is_forgetful = task
+                .allowed_origins
+                .iter()
+                .any(|origin| super::forgetful::is_url_forgetful(origin, &forgetful_domains));
             let tab_privacy = TabPrivacyContext {
                 is_private: ws_ctx.is_private,
-                is_forgetful: false,
+                is_forgetful,
                 strict_isolation: ws_ctx.strict_isolation,
             };
 

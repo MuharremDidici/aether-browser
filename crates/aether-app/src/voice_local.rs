@@ -85,6 +85,72 @@ fn pinned_model_sha256(model_id: &str) -> Option<&'static str> {
         .map(|(_, digest)| *digest)
 }
 
+/// Verifies that `path` is a regular non-symlink file whose streaming SHA-256 matches
+/// `expected_sha256_hex` in constant time.
+fn verify_regular_file_sha256(
+    path: &Path,
+    expected_sha256_hex: &str,
+    label: &str,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting {label} '{}': {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Refusing symlink or non-regular file for {label}: {}",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0002_0000); // O_NOFOLLOW on Linux; best-effort symlink defense
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening {label} '{}': {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading {label} '{}': {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_VOICE_MODEL_BYTES {
+            return Err(format!("{label} exceeds maximum permitted size"));
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total == 0 {
+        return Err(format!("{label} file is empty"));
+    }
+    let digest = hasher.finalize();
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(actual_hex, "{b:02x}");
+    }
+    let expected_lower = expected_sha256_hex.trim().to_ascii_lowercase();
+    if !constant_time_eq(actual_hex.as_bytes(), expected_lower.as_bytes()) {
+        return Err(format!(
+            "SHA-256 verification failed for {label}: expected {expected_lower}, got {actual_hex}"
+        ));
+    }
+    Ok(())
+}
+
+/// Optional build-time pinned SHA-256 digest for bundled `whisper-cli`.
+fn optional_pinned_whisper_binary_sha256() -> Option<&'static str> {
+    option_env!("AETHER_WHISPER_CLI_SHA256").filter(|s| s.trim().len() == 64)
+}
+
 #[cfg(test)]
 fn verify_model_sha256(model_id: &str, bytes: &[u8]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
@@ -330,6 +396,7 @@ struct VoiceController {
     enabled: bool,
     model_id: &'static str,
     capturing: bool,
+    posture_gen: u64,
     last_transcript: Option<String>,
     error: Option<String>,
     active_child: Option<Child>,
@@ -342,6 +409,7 @@ impl VoiceController {
             enabled: false,
             model_id: DEFAULT_VOICE_MODEL_ID,
             capturing: false,
+            posture_gen: 0,
             last_transcript: None,
             error: None,
             active_child: None,
@@ -369,6 +437,7 @@ impl VoiceController {
     }
 
     fn shutdown_for_pure(&mut self) {
+        self.posture_gen = self.posture_gen.wrapping_add(1);
         self.kill_active_child();
         self.zero_audio_buffer();
         self.clear_transcript();
@@ -378,15 +447,19 @@ impl VoiceController {
     }
 
     fn stop_capture(&mut self) {
+        self.posture_gen = self.posture_gen.wrapping_add(1);
         self.kill_active_child();
         self.zero_audio_buffer();
+        self.clear_transcript();
         self.enabled = false;
         self.capturing = false;
     }
 
     fn snapshot(&self, data_dir: &Path, is_pure: bool) -> VoiceSessionState {
         let model_path_buf = model_path_for(data_dir, self.model_id);
-        let model_installed = model_path_buf.is_file();
+        let model_installed = fs::symlink_metadata(&model_path_buf)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false);
         let binary_available = find_whisper_binary(data_dir).is_some();
         let model_path = model_installed.then(|| model_path_buf.to_string_lossy().into_owned());
         if is_pure {
@@ -552,6 +625,7 @@ fn run_local_whisper(
     model_path: &Path,
     wav_bytes: &ZeroedBytes,
     model_id: &'static str,
+    expected_gen: u64,
 ) -> Result<String, String> {
     let temp_wav = TempWavGuard::create(wav_bytes.as_slice())?;
     let mut cmd = Command::new(binary_path);
@@ -570,24 +644,35 @@ fn run_local_whisper(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start local Whisper binary: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stdout_handle =
-        stdout.map(|s| std::thread::spawn(move || read_capped(s, MAX_WHISPER_STDOUT_BYTES)));
-    let stderr_handle =
-        stderr.map(|s| std::thread::spawn(move || read_capped(s, MAX_WHISPER_STDERR_BYTES)));
-
-    with_controller(|ctrl| {
+    // Hold VOICE_CONTROLLER lock across the posture_gen check and child spawn so a concurrent
+    // `shutdown_voice_on_pure()` or `voice_stop()` can never miss the spawned process.
+    let (stdout, stderr) = with_controller(|ctrl| -> Result<_, String> {
+        if ctrl.posture_gen != expected_gen {
+            return Err("Local Whisper transcription cancelled before spawn".to_string());
+        }
+        let is_bin_regular = fs::symlink_metadata(binary_path)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false);
+        if !is_bin_regular {
+            return Err("Refusing symlink or missing Whisper binary".to_string());
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start local Whisper binary: {e}"))?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
         ctrl.kill_active_child();
         ctrl.model_id = model_id;
         ctrl.enabled = true;
         ctrl.capturing = true;
         ctrl.error = None;
         ctrl.active_child = Some(child);
-    });
+        Ok((stdout, stderr))
+    })?;
+    let stdout_handle =
+        stdout.map(|s| std::thread::spawn(move || read_capped(s, MAX_WHISPER_STDOUT_BYTES)));
+    let stderr_handle =
+        stderr.map(|s| std::thread::spawn(move || read_capped(s, MAX_WHISPER_STDERR_BYTES)));
 
     let deadline = Instant::now() + WHISPER_TIMEOUT;
     let exit_status = loop {
@@ -695,7 +780,7 @@ fn build_model_download_agent_with_proxy(proxy_url: Option<&str>) -> Result<ureq
         })?;
         return Ok(builder.proxy(proxy).build());
     }
-    builder = builder.resolver(crate::updater::Ipv4FirstResolver);
+    builder = builder.resolver(crate::translator::SsrfSafePublicResolver);
     Ok(builder.build())
 }
 
@@ -831,7 +916,10 @@ pub(crate) fn voice_start(
     };
 
     let model_path = model_path_for(data_dir, model_id);
-    let Some(binary_path) = find_whisper_binary(data_dir).filter(|_| model_path.is_file()) else {
+    let model_is_regular = fs::symlink_metadata(&model_path)
+        .map(|m| !m.file_type().is_symlink() && m.is_file())
+        .unwrap_or(false);
+    let Some(binary_path) = find_whisper_binary(data_dir).filter(|_| model_is_regular) else {
         let state = with_controller(|ctrl| {
             ctrl.model_id = model_id;
             ctrl.enabled = false;
@@ -886,14 +974,47 @@ pub(crate) fn voice_start(
         }
     };
 
-    let result = run_local_whisper(&binary_path, &model_path, &wav_bytes, model_id);
+    let Some(expected_model_sha) = pinned_model_sha256(model_id) else {
+        let err = format!("No pinned SHA-256 digest registered for Whisper model '{model_id}'");
+        let state = with_controller(|ctrl| {
+            ctrl.enabled = false;
+            ctrl.capturing = false;
+            ctrl.error = Some(err.clone());
+            ctrl.snapshot(data_dir, false)
+        });
+        return (json!({ "ok": false, "error": err, "state": state }), None);
+    };
+    if let Err(err) = verify_regular_file_sha256(&model_path, expected_model_sha, model_id) {
+        let state = with_controller(|ctrl| {
+            ctrl.enabled = false;
+            ctrl.capturing = false;
+            ctrl.error = Some(err.clone());
+            ctrl.snapshot(data_dir, false)
+        });
+        return (json!({ "ok": false, "error": err, "state": state }), None);
+    }
+    if let Some(expected_bin_sha) = optional_pinned_whisper_binary_sha256() {
+        if let Err(err) = verify_regular_file_sha256(&binary_path, expected_bin_sha, "whisper-cli")
+        {
+            let state = with_controller(|ctrl| {
+                ctrl.enabled = false;
+                ctrl.capturing = false;
+                ctrl.error = Some(err.clone());
+                ctrl.snapshot(data_dir, false)
+            });
+            return (json!({ "ok": false, "error": err, "state": state }), None);
+        }
+    }
+
+    let expected_gen = with_controller(|ctrl| ctrl.posture_gen);
+    let result = run_local_whisper(&binary_path, &model_path, &wav_bytes, model_id, expected_gen);
     wav_bytes.zero_and_clear();
     drop(wav_bytes);
 
     match result {
         Ok(text) => {
             let state = with_controller(|ctrl| {
-                if ctrl.enabled {
+                if ctrl.enabled && ctrl.posture_gen == expected_gen {
                     ctrl.capturing = false;
                     ctrl.last_transcript = Some(text.clone());
                     ctrl.error = None;
@@ -981,8 +1102,38 @@ pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let model_path = model_path_for(data_dir, model_id);
-    if model_path.is_file() || verify_only {
-        let installed = model_path.is_file();
+    let exists_as_regular = fs::symlink_metadata(&model_path)
+        .map(|m| !m.file_type().is_symlink() && m.is_file())
+        .unwrap_or(false);
+    let verify_res = if exists_as_regular {
+        match pinned_model_sha256(model_id) {
+            Some(expected_hex) => verify_regular_file_sha256(&model_path, expected_hex, model_id),
+            None => Err(format!(
+                "No pinned SHA-256 digest registered for Whisper model '{model_id}'"
+            )),
+        }
+    } else if fs::symlink_metadata(&model_path).is_ok() {
+        Err(format!(
+            "Refusing symlink or non-regular Whisper model file: {}",
+            model_path.display()
+        ))
+    } else {
+        Ok(())
+    };
+    if let Err(err) = verify_res {
+        let state = with_controller(|ctrl| {
+            ctrl.model_id = model_id;
+            ctrl.error = Some(err.clone());
+            ctrl.snapshot(data_dir, false)
+        });
+        return json!({
+            "ok": false,
+            "installed": false,
+            "error": err,
+            "state": state,
+        });
+    }
+    if exists_as_regular || verify_only {
         let state = with_controller(|ctrl| {
             ctrl.model_id = model_id;
             ctrl.error = None;
@@ -990,7 +1141,7 @@ pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value
         });
         return json!({
             "ok": true,
-            "installed": installed,
+            "installed": exists_as_regular,
             "state": state,
         });
     }
@@ -1324,6 +1475,32 @@ mod tests {
             fs::set_permissions(&bin_path, perms).unwrap();
         }
         assert_eq!(find_whisper_binary(&dir), Some(bin_path));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_capture_clears_last_transcript_and_verify_only_rejects_tampered_model() {
+        let _test_guard = VOICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_test_dir("stop-and-tamper");
+        with_controller(|ctrl| {
+            ctrl.enabled = true;
+            ctrl.capturing = true;
+            ctrl.last_transcript = Some("sensitive dictated text".to_string());
+        });
+        let stopped = voice_stop(&dir);
+        assert!(stopped["state"]["lastTranscript"].is_null());
+
+        let models_dir = dir.join(VOICE_MODELS_DIR);
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(models_dir.join("ggml-tiny.en.bin"), b"tampered").unwrap();
+        let verify = voice_model_download(
+            &dir,
+            false,
+            &[json!({ "modelId": "ggml-tiny.en.bin", "verifyOnly": true })],
+        );
+        assert_eq!(verify["ok"], false);
+        assert_eq!(verify["installed"], false);
 
         let _ = fs::remove_dir_all(&dir);
     }

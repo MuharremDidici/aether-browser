@@ -156,6 +156,9 @@ pub struct NodeBinding {
     /// Optional form submission target (`formAction` / `form.action`) for buttons/forms/inputs.
     #[serde(default)]
     pub form_action: Option<String>,
+    /// Canonical dot-separated tree path recorded during sanitization (e.g. `"0.2.1"`).
+    #[serde(default)]
+    pub tree_path: String,
     /// Target click X coordinate.
     pub center_x: f32,
     /// Target click Y coordinate.
@@ -366,6 +369,7 @@ fn sanitize_recursive(
                 input_type: node.input_type.clone(),
                 href: node.href.clone(),
                 form_action: node.form_action.clone(),
+                tree_path: tree_path.to_string(),
                 center_x: node.bounds.center_x(),
                 center_y: node.bounds.center_y(),
             },

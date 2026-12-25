@@ -19,6 +19,7 @@ pub use aether_pilot::{McpBridgeConfig, McpBridgeResponse, MCP_BRIDGE_FILE_NAME}
 pub const MCP_BRIDGE_VERSION: u32 = 1;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Error codes shared with `aether-cli`.
 pub const BRIDGE_ERR_UNAUTHORIZED: i64 = -32001;
@@ -102,7 +103,11 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     aether_core::sync::constant_time_eq(a, b)
 }
 
-/// Computes the deterministic per-profile pipe/socket path for `data_dir`.
+/// Computes the deterministic per-user, per-profile pipe/socket path for `data_dir`.
+///
+/// Windows embeds a SHA-256 tag of the current user's SID alongside the canonical `data_dir`
+/// to prevent predictable pipe squatting by other local users. Non-Windows places the socket
+/// inside a dedicated per-user `0o700` directory containing the UID/user tag.
 pub fn bridge_pipe_path_for_data_dir(data_dir: &Path) -> String {
     let canon = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     let normalized = canon.to_string_lossy().to_ascii_lowercase();
@@ -113,16 +118,44 @@ pub fn bridge_pipe_path_for_data_dir(data_dir: &Path) -> String {
     );
     #[cfg(target_os = "windows")]
     {
-        format!(r"\\.\pipe\aether-mcp-{hash_hex}")
+        let user_scope = current_user_sid_string().unwrap_or_else(|| {
+            std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string())
+        });
+        let sid_digest = Sha256::digest(format!("aether-mcp-sid:{user_scope}").as_bytes());
+        let sid_hex = format!(
+            "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            sid_digest[0], sid_digest[1], sid_digest[2], sid_digest[3], sid_digest[4], sid_digest[5]
+        );
+        format!(r"\\.\pipe\aether-mcp-{sid_hex}-{hash_hex}")
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let sock_dir = std::env::temp_dir();
+        let uid_tag = current_unix_uid_string();
+        let base_dir = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
+        let sock_dir = base_dir.join(format!("aether-mcp-{uid_tag}"));
         sock_dir
-            .join(format!("aether-mcp-{hash_hex}.sock"))
+            .join(format!("aether-mcp-{uid_tag}-{hash_hex}.sock"))
             .to_string_lossy()
             .to_string()
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn current_unix_uid_string() -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            return meta.uid().to_string();
+        }
+    }
+    std::env::var("UID")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "user".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(24)
+        .collect()
 }
 
 fn write_bridge_config(path: &Path, config: &McpBridgeConfig) -> Result<(), String> {
@@ -130,12 +163,13 @@ fn write_bridge_config(path: &Path, config: &McpBridgeConfig) -> Result<(), Stri
         .map_err(|e| format!("Failed to serialize mcp-bridge.json: {e}"))?;
     write_bytes_atomic(path, &bytes)
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-    if let Err(err) = harden_sensitive_file(path) {
-        eprintln!(
-            "[aether-mcp-bridge] warning: could not harden ACL on {}: {err}",
+    harden_sensitive_file(path).map_err(|err| {
+        let _ = std::fs::remove_file(path);
+        format!(
+            "Refusing to expose mcp-bridge.json without hardened ACL on {}: {err}",
             path.display()
-        );
-    }
+        )
+    })?;
     Ok(())
 }
 
@@ -214,6 +248,10 @@ pub fn start_mcp_bridge<F>(data_dir: &Path, dispatch: F) -> Result<McpBridgeHand
 where
     F: Fn(McpBridgeRequest) -> Result<(), String> + Send + Sync + 'static,
 {
+    #[cfg(target_os = "windows")]
+    if current_user_sid_string().is_none() {
+        return Err("Refusing to start MCP bridge without resolvable current user SID".to_string());
+    }
     let _ = std::fs::create_dir_all(data_dir);
     let config_path = data_dir.join(MCP_BRIDGE_FILE_NAME);
     let pipe_path = bridge_pipe_path_for_data_dir(data_dir);
@@ -502,7 +540,9 @@ where
                 let raw_handle = h.0 as isize;
                 let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
-                std::thread::spawn(move || {
+                let spawn_res = std::thread::Builder::new()
+                    .name("aether-mcp-client".into())
+                    .spawn(move || {
                     struct PipeDisconnectGuard {
                         handle: isize,
                         read_file: Option<File>,
@@ -538,15 +578,72 @@ where
                         read_file: Some(file),
                         write_file: Some(write_file),
                     };
-                    if let (Some(mut reader_ref), Some(writer_ref)) =
+                    if let (Some(reader_ref), Some(writer_ref)) =
                         (guard.read_file.as_ref(), guard.write_file.as_ref())
                     {
-                        serve_stream(&mut reader_ref, writer_ref, &expected_tok, &*disp);
+                        let timed_reader = WinPipeTimedReader {
+                            file: reader_ref,
+                            handle: raw_handle,
+                            timeout: CLIENT_READ_TIMEOUT,
+                        };
+                        serve_stream(timed_reader, writer_ref, &expected_tok, &*disp);
                     }
                 });
+                if let Err(err) = spawn_res {
+                    eprintln!("[aether-mcp-bridge] failed to spawn client thread: {err}");
+                    // SAFETY: closes the owned pipe handle on thread spawn failure.
+                    unsafe {
+                        let _ = DisconnectNamedPipe(h);
+                        let _ = CloseHandle(h);
+                    }
+                }
             }
         })
         .map_err(|e| format!("Failed to spawn MCP bridge thread: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+struct WinPipeTimedReader<'a> {
+    file: &'a std::fs::File,
+    handle: isize,
+    timeout: Duration,
+}
+
+#[cfg(target_os = "windows")]
+impl std::io::Read for WinPipeTimedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+        let deadline = std::time::Instant::now() + self.timeout;
+        loop {
+            let mut avail = 0u32;
+            // SAFETY: `self.file` keeps the pipe handle valid for the duration of this borrow.
+            let peek_ok = unsafe {
+                PeekNamedPipe(
+                    HANDLE(self.handle as *mut core::ffi::c_void),
+                    None,
+                    0,
+                    None,
+                    Some(&mut avail),
+                    None,
+                )
+            };
+            if peek_ok.is_err() {
+                return Ok(0);
+            }
+            if avail > 0 {
+                let mut f = self.file;
+                return f.read(buf);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "MCP bridge client idle read timeout",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -572,6 +669,54 @@ where
         }
     }
 
+    let sock_path = Path::new(&pipe_path);
+    if let Some(parent) = sock_path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+            if let Ok(meta) = std::fs::symlink_metadata(parent) {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    let msg = format!(
+                        "Refusing to bind MCP socket in non-directory or symlink path {}",
+                        parent.display()
+                    );
+                    let _ = ready_tx.send(Err(msg.clone()));
+                    return Err(msg);
+                }
+                if let Ok(self_meta) = std::fs::metadata("/proc/self") {
+                    if meta.uid() != self_meta.uid() {
+                        let msg = format!(
+                            "Refusing to bind MCP socket in directory owned by another user: {}",
+                            parent.display()
+                        );
+                        let _ = ready_tx.send(Err(msg.clone()));
+                        return Err(msg);
+                    }
+                }
+            } else {
+                if let Err(e) = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)
+                {
+                    let msg = format!("Failed to create 0700 MCP socket dir {}: {e}", parent.display());
+                    let _ = ready_tx.send(Err(msg.clone()));
+                    return Err(msg);
+                }
+            }
+            if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)) {
+                let msg = format!("Failed to enforce 0700 on MCP socket dir {}: {e}", parent.display());
+                let _ = ready_tx.send(Err(msg.clone()));
+                return Err(msg);
+            }
+        }
+        #[cfg(not(unix))]
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            let msg = format!("Failed to create MCP socket dir {}: {e}", parent.display());
+            let _ = ready_tx.send(Err(msg.clone()));
+            return Err(msg);
+        }
+    }
     let _ = std::fs::remove_file(&pipe_path);
     let listener = match UnixListener::bind(&pipe_path) {
         Ok(l) => l,
@@ -581,7 +726,12 @@ where
             return Err(msg);
         }
     };
-    let _ = harden_sensitive_file(Path::new(&pipe_path));
+    if let Err(err) = harden_sensitive_file(sock_path) {
+        let _ = std::fs::remove_file(&pipe_path);
+        let msg = format!("Refusing to serve MCP Unix socket without hardened permissions: {err}");
+        let _ = ready_tx.send(Err(msg.clone()));
+        return Err(msg);
+    }
     let _ = ready_tx.send(Ok(()));
 
     let active_clients = Arc::new(AtomicUsize::new(0));
@@ -595,6 +745,10 @@ where
                 let Ok(stream) = stream else {
                     continue;
                 };
+                if stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT)).is_err() {
+                    drop(stream);
+                    continue;
+                }
                 if active_clients
                     .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                         (n < MAX_UNIX_BRIDGE_CLIENTS).then_some(n + 1)
@@ -607,13 +761,18 @@ where
                 let slot_guard = ClientSlotGuard(Arc::clone(&active_clients));
                 let expected_tok = aether_vault::Zeroizing::new((*token).clone());
                 let disp = Arc::clone(&dispatch);
-                std::thread::spawn(move || {
-                    let _slot = slot_guard;
-                    let Ok(writer) = stream.try_clone() else {
-                        return;
-                    };
-                    serve_stream(stream, writer, &expected_tok, &*disp);
-                });
+                if let Err(err) = std::thread::Builder::new()
+                    .name("aether-mcp-client".into())
+                    .spawn(move || {
+                        let _slot = slot_guard;
+                        let Ok(writer) = stream.try_clone() else {
+                            return;
+                        };
+                        serve_stream(stream, writer, &expected_tok, &*disp);
+                    })
+                {
+                    eprintln!("[aether-mcp-bridge] failed to spawn Unix client thread: {err}");
+                }
             }
         })
         .map_err(|e| format!("Failed to spawn MCP bridge thread: {e}"))

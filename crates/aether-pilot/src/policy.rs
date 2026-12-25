@@ -219,6 +219,18 @@ impl UnifiedActionPolicy {
         client_name: &str,
         is_read_only: bool,
     ) -> UnifiedPolicyDecision {
+        if req.posture != PilotPosture::Pilot {
+            return UnifiedPolicyDecision::Denied {
+                reason: format!("[mcp:{client_name}] External MCP access requires Pilot posture"),
+            };
+        }
+        if req.tab_privacy.is_forgetful {
+            return UnifiedPolicyDecision::Denied {
+                reason: format!(
+                    "[mcp:{client_name}] External MCP access is blocked on forgetful tabs/domains"
+                ),
+            };
+        }
         let effective_ws = WorkspacePolicyContext {
             is_private: req.workspace.is_private || req.tab_privacy.is_private,
             strict_isolation: req.workspace.strict_isolation || req.tab_privacy.strict_isolation,
@@ -812,5 +824,50 @@ mod tests {
                 "expected Tier3 escalation for tainted target {target:?}, got {escalated:?}"
             );
         }
+    }
+
+    #[test]
+    fn external_mcp_denies_forgetful_tabs_and_assist_posture() {
+        let taint = TaintTracker::new();
+        let forgetful_denied = UnifiedActionPolicy::evaluate(
+            &UnifiedActionRequest {
+                actor: AgentActor::ExternalMcp {
+                    client_name: "codex".into(),
+                },
+                posture: PilotPosture::Pilot,
+                workspace: public_ws(ExternalAgentPolicy::AutonomousLocalhost),
+                tab_privacy: TabPrivacyContext {
+                    is_private: false,
+                    is_forgetful: true,
+                    strict_isolation: false,
+                },
+                action_kind: ActionKind::ReadDom,
+                tool_name: "read_ax_tree".into(),
+                target_url: Some("https://ephemeral.example".into()),
+                headless: false,
+            },
+            &taint,
+        );
+        assert!(matches!(
+            forgetful_denied,
+            UnifiedPolicyDecision::Denied { .. }
+        ));
+
+        let assist_denied = UnifiedActionPolicy::evaluate(
+            &UnifiedActionRequest {
+                actor: AgentActor::ExternalMcp {
+                    client_name: "codex".into(),
+                },
+                posture: PilotPosture::Assist,
+                workspace: public_ws(ExternalAgentPolicy::AutonomousLocalhost),
+                tab_privacy: public_tab(),
+                action_kind: ActionKind::ReadDom,
+                tool_name: "read_ax_tree".into(),
+                target_url: Some("http://127.0.0.1:5173".into()),
+                headless: false,
+            },
+            &taint,
+        );
+        assert!(matches!(assist_denied, UnifiedPolicyDecision::Denied { .. }));
     }
 }

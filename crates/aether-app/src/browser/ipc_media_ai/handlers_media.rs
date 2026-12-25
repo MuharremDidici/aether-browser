@@ -2,12 +2,12 @@ use super::super::{
     arg_str, BrowserEngine, IpcMessage, IpcReply, TabMediaState, AI_EXTRACT_PREFIX,
 };
 use super::ai_core::{ai_error_payload, take_streaming_ipc_id};
-use super::handlers_ai::MT_REQ_PREFIX;
+use super::ai_collectors::MT_REQ_PREFIX;
 use super::media_helpers::{
     build_google_translate_url, parse_media_control_args, parse_tab_and_lang_args, plan_redock_pip,
     should_update_media_paused,
 };
-use super::translate_jobs::{
+use super::translate_state::{
     build_page_error_result, build_translate_state_event, parse_page_translate_args,
 };
 use crate::events::UserEvent;
@@ -21,6 +21,62 @@ use std::sync::atomic::Ordering;
 use tao::window::Window;
 
 impl BrowserEngine {
+    /// Centralized translation egress privacy guard shared across all 4 translation paths.
+    /// Fails closed on private windows, private/strict-isolation workspaces (even with no active tab),
+    /// private tabs, and forgetful domains.
+    pub(super) fn translation_privacy_block(
+        &self,
+        tab_id: Option<&str>,
+        explicit_url: Option<&str>,
+    ) -> Option<TranslateErrorCode> {
+        if self.is_private_window_context() {
+            return Some(TranslateErrorCode::BlockedPrivate);
+        }
+        let tab = tab_id.and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        if let Some(t) = tab {
+            if t.is_private {
+                return Some(TranslateErrorCode::BlockedPrivate);
+            }
+            if let Some(ws) = self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == t.workspace_id)
+            {
+                if ws.is_private || ws.strict_isolation {
+                    return Some(TranslateErrorCode::BlockedPrivate);
+                }
+            } else if t.workspace_id == "ws-private" {
+                return Some(TranslateErrorCode::BlockedPrivate);
+            }
+        } else {
+            let active_ws_id = &self.tab_state.active_workspace_id;
+            if active_ws_id == "ws-private"
+                || self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| &w.id == active_ws_id)
+                    .is_some_and(|w| w.is_private || w.strict_isolation)
+            {
+                return Some(TranslateErrorCode::BlockedPrivate);
+            }
+        }
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        let candidate_url = explicit_url.or_else(|| tab.map(|t| t.url.as_str()));
+        if candidate_url
+            .is_some_and(|u| super::super::forgetful::is_url_forgetful(u, &forgetful_domains))
+        {
+            return Some(TranslateErrorCode::BlockedForgetful);
+        }
+        None
+    }
+
     pub fn on_tab_media_state_changed(&mut self, tab_id: &str, is_pip: bool) {
         let prev_map = self
             .tab_state
@@ -96,20 +152,8 @@ impl BrowserEngine {
             return;
         }
 
-        let (is_private, tab_url) = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| (t.is_private, t.url.clone()))
-            .unwrap_or((false, String::new()));
-        let forgetful_domains = self
-            .storage_lock()
-            .settings_ref()
-            .shield
-            .forgetful_domains
-            .clone();
-        let blocked_privacy =
-            is_private || super::super::forgetful::is_url_forgetful(&tab_url, &forgetful_domains);
+        let privacy_block = self.translation_privacy_block(Some(&tab_id), None);
+        let blocked_privacy = privacy_block.is_some();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let res = translator::translate_batch_scoped(texts, &target_lang, blocked_privacy);
@@ -369,35 +413,27 @@ impl BrowserEngine {
                         .map(String::from),
                 )
             };
-        let forgetful_domains = self
-            .storage_lock()
-            .settings_ref()
-            .shield
-            .forgetful_domains
-            .clone();
         let scoped_tab_id = requested_tab_id
             .as_deref()
             .or(self.tab_state.active_tab_id.as_deref());
-        let (is_private, is_forgetful) = match scoped_tab_id {
-            Some(id) => match self.tabs.iter().find(|t| t.id == id) {
-                Some(t) => (
-                    t.is_private,
-                    super::super::forgetful::is_url_forgetful(&t.url, &forgetful_domains),
-                ),
-                None if requested_tab_id.is_some() => {
-                    return IpcReply::Immediate(
-                        msg.id.clone(),
-                        true,
-                        json!({
-                            "ok": false,
-                            "errorCode": TranslateErrorCode::Cancelled.as_str(),
-                            "error": "Target tab is no longer open.",
-                            "targetLang": raw_target_lang,
-                        }),
-                    );
-                }
-                None => (false, false),
-            },
+        if let Some(id) = scoped_tab_id {
+            if self.tabs.iter().all(|t| t.id != id) && requested_tab_id.is_some() {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!({
+                        "ok": false,
+                        "errorCode": TranslateErrorCode::Cancelled.as_str(),
+                        "error": "Target tab is no longer open.",
+                        "targetLang": raw_target_lang,
+                    }),
+                );
+            }
+        }
+        let privacy_block = self.translation_privacy_block(scoped_tab_id, None);
+        let (is_private, is_forgetful) = match privacy_block {
+            Some(TranslateErrorCode::BlockedForgetful) => (false, true),
+            Some(_) => (true, false),
             None => (false, false),
         };
         let proxy = self.proxy.clone();
@@ -590,17 +626,9 @@ impl BrowserEngine {
             &default_lang,
         );
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
-            let forgetful_domains = self
-                .storage_lock()
-                .settings_ref()
-                .shield
-                .forgetful_domains
-                .clone();
-            if tab.is_private
-                || super::super::forgetful::is_url_forgetful(&tab.url, &forgetful_domains)
-            {
+            if self.translation_privacy_block(Some(&tab.id), Some(&tab.url)).is_some() {
                 return Err(
-                    "External translation is disabled on Private tabs and forgetful domains."
+                    "External translation is disabled on Private, Strict-isolation, and Forgetful contexts."
                         .to_string(),
                 );
             }

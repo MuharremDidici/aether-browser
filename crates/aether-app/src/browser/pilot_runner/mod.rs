@@ -5,11 +5,13 @@
 mod loop_exec;
 mod policy;
 mod tools;
+mod tools_act;
+mod tools_read;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use policy::escalate_action_kind_for_tier;
+pub(crate) use policy::{escalate_action_kind_for_tier, find_handle_tree_path};
 
 use crate::events::UserEvent;
 use aether_pilot::agent_loop::{PilotRunState, PilotRunStatus};

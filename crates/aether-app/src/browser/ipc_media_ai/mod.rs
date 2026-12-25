@@ -1,12 +1,15 @@
 //! Domain dispatcher and re-exports for media, PiP, translation,
 //! and AI assistant IPC.
 
+mod ai_collectors;
+mod ai_context;
 mod ai_core;
 mod ai_workers;
 mod handlers_ai;
 mod handlers_media;
 mod media_helpers;
 mod translate_jobs;
+mod translate_state;
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +28,7 @@ pub(in crate::browser) use ai_core::{
 pub use ai_workers::AiPageContextRequest;
 #[cfg(test)]
 pub(crate) use media_helpers::should_update_media_paused;
-pub(crate) use translate_jobs::TranslateJobState;
+pub(crate) use translate_state::TranslateJobState;
 
 impl BrowserEngine {
     pub(in crate::browser) fn handle_ipc_media_ai_deferred(

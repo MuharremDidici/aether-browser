@@ -8,11 +8,11 @@ use crate::mcp_bridge::{
     BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED,
 };
 use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
-use aether_pilot::{canonical_origin, ActionKind, NodeBinding, SanitizedAxTree};
+use aether_pilot::{canonical_origin, ActionKind, NodeBinding, PilotPosture, SanitizedAxTree};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 
 #[allow(clippy::type_complexity)]
 pub type McpBridgeResponder = Sender<Result<Value, (i64, String, Option<Value>)>>;
@@ -32,12 +32,14 @@ pub enum DeferredMcpCommand {
         tab_id: String,
         handle: String,
         dom_hash: [u8; 32],
+        tree_path: String,
     },
     Type {
         tab_id: String,
         handle: String,
         text: String,
         dom_hash: [u8; 32],
+        tree_path: String,
     },
     TidyTabs {
         ws_filter: Option<String>,
@@ -56,33 +58,95 @@ pub(super) fn compute_mcp_target_hash(target: &str) -> [u8; 32] {
     aether_pilot::compute_action_target_hash(target)
 }
 
+const MAX_CACHED_AX_SNAPSHOTS: usize = 32;
+
 struct CachedAxSnapshot {
     tree: SanitizedAxTree,
 }
 
-static LAST_AX_SNAPSHOTS: LazyLock<Mutex<HashMap<String, CachedAxSnapshot>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct BoundedAxSnapshotCache {
+    map: HashMap<String, CachedAxSnapshot>,
+    lru_order: VecDeque<String>,
+}
 
-pub(in crate::browser) fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree) {
-    if let Ok(mut map) = LAST_AX_SNAPSHOTS.lock() {
-        map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+impl BoundedAxSnapshotCache {
+    fn touch(&mut self, tab_id: &str) {
+        self.lru_order.retain(|id| id != tab_id);
+        self.lru_order.push_back(tab_id.to_string());
+    }
+
+    fn insert(&mut self, tab_id: &str, tree: SanitizedAxTree) {
+        if self.map.contains_key(tab_id) {
+            self.map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+            self.touch(tab_id);
+            return;
+        }
+        while self.map.len() >= MAX_CACHED_AX_SNAPSHOTS {
+            let Some(oldest) = self.lru_order.pop_front() else {
+                break;
+            };
+            self.map.remove(&oldest);
+            crate::webview2_hooks::cdp::ax_tree::clear_tab_ax_nonce(&oldest);
+        }
+        self.map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+        self.lru_order.push_back(tab_id.to_string());
+    }
+
+    fn get(&mut self, tab_id: &str) -> Option<SanitizedAxTree> {
+        let tree = self.map.get(tab_id).map(|s| s.tree.clone())?;
+        self.touch(tab_id);
+        Some(tree)
+    }
+
+    fn remove(&mut self, tab_id: &str) {
+        self.map.remove(tab_id);
+        self.lru_order.retain(|id| id != tab_id);
     }
 }
 
-pub(in crate::browser) fn get_cached_ax_snapshot(tab_id: &str) -> Option<SanitizedAxTree> {
-    LAST_AX_SNAPSHOTS
-        .lock()
-        .ok()?
-        .get(tab_id)
-        .map(|s| s.tree.clone())
+static LAST_AX_SNAPSHOTS: LazyLock<Mutex<BoundedAxSnapshotCache>> =
+    LazyLock::new(|| Mutex::new(BoundedAxSnapshotCache::default()));
+
+pub(in crate::browser) fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree) {
+    if let Ok(mut cache) = LAST_AX_SNAPSHOTS.lock() {
+        cache.insert(tab_id, tree);
+    }
 }
 
-pub(super) fn get_cached_ax_binding(tab_id: &str, handle: &str) -> Option<(NodeBinding, String)> {
-    let map = LAST_AX_SNAPSHOTS.lock().ok()?;
-    let snap = map.get(tab_id)?;
-    let binding = snap.tree.resolve(handle)?.clone();
-    let hash_hex = bytes_to_hex(&binding.dom_node_hash);
-    Some((binding, hash_hex))
+/// Evicts the cached AX snapshot and per-tab ephemeral nonce key for `tab_id`.
+/// Exported for Wave 2 tab teardown wiring (`RUST-02`).
+#[allow(dead_code)]
+pub(crate) fn clear_ax_snapshot(tab_id: &str) {
+    if let Ok(mut cache) = LAST_AX_SNAPSHOTS.lock() {
+        cache.remove(tab_id);
+    }
+    crate::webview2_hooks::cdp::ax_tree::clear_tab_ax_nonce(tab_id);
+}
+
+pub(in crate::browser) fn get_cached_ax_snapshot(tab_id: &str) -> Option<SanitizedAxTree> {
+    LAST_AX_SNAPSHOTS.lock().ok()?.get(tab_id)
+}
+
+/// Returns `true` when `binding` represents a password field that must never receive `type_text`.
+pub(in crate::browser) fn is_password_ax_binding(binding: &NodeBinding) -> bool {
+    binding
+        .input_type
+        .as_deref()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+        || binding.role.trim().eq_ignore_ascii_case("password")
+}
+
+/// Resolves the canonical `tree_path` for `binding`, walking `tree` if legacy snapshots omitted it.
+pub(in crate::browser) fn resolve_binding_tree_path(
+    tree: &SanitizedAxTree,
+    handle: &str,
+    binding: &NodeBinding,
+) -> String {
+    if !binding.tree_path.trim().is_empty() {
+        return binding.tree_path.clone();
+    }
+    crate::browser::pilot_runner::find_handle_tree_path(tree, handle)
 }
 
 pub(super) fn derive_mcp_navigate_action_kind(current_url: &str, target_url: &str) -> ActionKind {
@@ -486,7 +550,7 @@ pub(super) fn derive_mcp_click_action_kind_from_meta(
     ActionKind::ClickSafe
 }
 
-pub(super) fn derive_mcp_click_action_kind(binding: &NodeBinding) -> ActionKind {
+pub(in crate::browser) fn derive_mcp_click_action_kind(binding: &NodeBinding) -> ActionKind {
     derive_mcp_click_action_kind_from_meta(
         &binding.role,
         &binding.name,
@@ -559,9 +623,16 @@ pub(super) fn parse_mcp_ax_action_result(
         .unwrap_or("unknown-dom-error");
     let decision = match err_code {
         "password-field-blocked" => "denied",
-        "stale-node" | "toctou-hit-mismatch" | "toctou-name-changed" | "toctou-role-changed" => {
-            "checkpoint_invalid"
-        }
+        "stale-node"
+        | "toctou-hit-mismatch"
+        | "toctou-name-changed"
+        | "toctou-role-changed"
+        | "toctou-href-changed"
+        | "toctou-formaction-changed"
+        | "toctou-inputtype-changed"
+        | "toctou-hidden"
+        | "toctou-opacity-hidden"
+        | "toctou-aria-hidden" => "checkpoint_invalid",
         _ => "failed",
     };
     Err((
@@ -578,8 +649,17 @@ impl BrowserEngine {
         handle: &str,
         expected_dom_hash: [u8; 32],
         text: Option<&str>,
+        tree_path_override: Option<&str>,
         responder: McpBridgeResponder,
     ) {
+        if self.pilot_posture() != PilotPosture::Pilot {
+            let _ = responder.send(Err((
+                ERR_POLICY_DENIED,
+                "AX action requires Pilot posture".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
         let locked: HashSet<String> = self
             .locked_workspace_ids()
             .into_iter()
@@ -593,15 +673,50 @@ impl BrowserEngine {
             )));
             return;
         };
-        if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+        let ws_blocked = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == tab.workspace_id)
+            .is_none_or(|w| {
+                w.is_private
+                    || w.strict_isolation
+                    || parse_mcp_external_policy(&w.external_agent_policy)
+                        == aether_pilot::ExternalAgentPolicy::Blocked
+            });
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        let is_forgetful =
+            compute_mcp_target_is_forgetful(&tab.url, None, Some(&tab.url), &forgetful_domains);
+        if tab.is_private
+            || tab.workspace_id == "ws-private"
+            || locked.contains(tab.workspace_id.as_str())
+            || ws_blocked
+            || is_forgetful
+        {
             let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
-                "external agents are hard-blocked on private or locked tabs".to_string(),
+                "external agents are hard-blocked on private, forgetful, strict, locked, or blocked tabs"
+                    .to_string(),
                 Some(json!({ "decision": "denied" })),
             )));
             return;
         }
-        let Some((binding, hash_hex)) = get_cached_ax_binding(&tab.id, handle) else {
+        let Some(tree) = get_cached_ax_snapshot(&tab.id) else {
+            let _ = responder.send(Err((
+                ERR_NOT_FOUND,
+                format!(
+                    "Unknown AX snapshot for tab '{tab_id}'; call aether_read_ax_tree first"
+                ),
+                None,
+            )));
+            return;
+        };
+        let Some(binding) = tree.resolve(handle).cloned() else {
             let _ = responder.send(Err((
                 ERR_NOT_FOUND,
                 format!(
@@ -611,6 +726,14 @@ impl BrowserEngine {
             )));
             return;
         };
+        if text.is_some() && is_password_ax_binding(&binding) {
+            let _ = responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Typing into password fields is hard-blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
         if binding.dom_node_hash != expected_dom_hash {
             let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
@@ -627,76 +750,54 @@ impl BrowserEngine {
             )));
             return;
         };
+        let hash_hex = bytes_to_hex(&binding.dom_node_hash);
+        let tree_path = tree_path_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| resolve_binding_tree_path(&tree, handle, &binding));
+        let store_key = crate::webview2_hooks::cdp::ax_tree::get_tab_ax_nonce(&tab.id);
         let (action_name, script) = match text {
             None => (
                 "click",
-                crate::webview2_hooks::cdp::ax_tree::build_click_handle_script(
-                    &binding, &hash_hex, "0",
+                crate::webview2_hooks::cdp::ax_tree::build_click_handle_script_with_key(
+                    &binding, &hash_hex, &tree_path, &store_key,
                 ),
             ),
             Some(input_text) => (
                 "type",
-                crate::webview2_hooks::cdp::ax_tree::build_type_handle_script(
-                    &binding, &hash_hex, "0", input_text,
+                crate::webview2_hooks::cdp::ax_tree::build_type_handle_script_with_key(
+                    &binding,
+                    &hash_hex,
+                    &tree_path,
+                    input_text,
+                    &store_key,
                 ),
             ),
         };
-        #[cfg(target_os = "windows")]
-        {
-            use webview2_com::ExecuteScriptCompletedHandler;
-            use windows::core::HSTRING;
-
-            let Some(core) = crate::webview2_hooks::AsWebViewRef::wv_core(wv) else {
-                let _ = responder.send(Err((
-                    ERR_INTERNAL,
-                    "WebView2 CoreWebView2 unavailable; cannot verify AX action result".to_string(),
-                    None,
-                )));
-                return;
-            };
-            let script_h = HSTRING::from(script);
-            let slot = Arc::new(Mutex::new(Some(responder)));
-            let cb_slot = Arc::clone(&slot);
-            let tid = tab.id.clone();
-            let h = handle.to_string();
-            let action = action_name.to_string();
-            // SAFETY: Executes the TOCTOU-checked AX action script on a live `ICoreWebView2` on the UI STA thread.
-            unsafe {
-                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
-                    let res = if hr.is_ok() {
-                        parse_mcp_ax_action_result(&raw, &action, &tid, &h, &hash_hex)
-                    } else {
-                        Err((
-                            ERR_INTERNAL,
-                            format!("ExecuteScript failed for {action}: {hr:?}"),
-                            None,
-                        ))
-                    };
-                    if let Some(tx) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                        let _ = tx.send(res);
-                    }
-                    Ok(())
-                }));
-                if core.ExecuteScript(&script_h, &handler).is_err() {
-                    if let Some(tx) = slot.lock().ok().and_then(|mut g| g.take()) {
-                        let _ = tx.send(Err((
-                            ERR_INTERNAL,
-                            "ExecuteScript COM call failed; cannot verify AX action result"
-                                .to_string(),
-                            None,
-                        )));
-                    }
-                }
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (wv, action_name, script, hash_hex);
-            let _ = responder.send(Err((
-                ERR_INTERNAL,
-                "AX action result verification requires the Windows WebView2 runtime".to_string(),
-                None,
-            )));
-        }
+        let tid = tab.id.clone();
+        let h = handle.to_string();
+        let action = action_name.to_string();
+        crate::webview2_hooks::cdp::ax_tree::verify_and_execute_handle_action_async(
+            wv,
+            tree,
+            handle.to_string(),
+            binding,
+            tree_path,
+            store_key,
+            script,
+            move |res| {
+                let rpc_res = match res {
+                    Ok(raw) => parse_mcp_ax_action_result(&raw, &action, &tid, &h, &hash_hex),
+                    Err((true, msg)) => Err((
+                        ERR_POLICY_DENIED,
+                        msg,
+                        Some(json!({ "decision": "checkpoint_invalid" })),
+                    )),
+                    Err((false, msg)) => Err((ERR_INTERNAL, msg, None)),
+                };
+                let _ = responder.send(rpc_res);
+            },
+        );
     }
 }

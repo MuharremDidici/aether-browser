@@ -73,6 +73,8 @@ pub struct InstalledWebApp {
     pub icons: Vec<ManifestIcon>,
     pub workspace_id: String,
     pub installed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_path: Option<String>,
 }
 
 /// Computes a deterministic, OS-safe PWA identifier (`pwa-<16 hex>`) from a canonical URL.
@@ -108,11 +110,20 @@ pub fn validate_public_pwa_url(raw: &str) -> Result<Url, String> {
         .map(str::trim)
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "PWA URL missing hostname".to_string())?;
-    let host_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let host_lower = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host_lower == "localhost"
         || host_lower.ends_with(".localhost")
         || host_lower.ends_with(".local")
         || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".arpa")
+        || host_lower == "metadata.google.internal"
+        || host_lower == "metadata.goog"
+        || host_lower == "metadata.azure.com"
+        || host_lower == "metadata.aws.internal"
+        || host_lower == "instance-data"
     {
         return Err("PWA URL hostname blocked by SSRF guard".to_string());
     }
@@ -380,6 +391,7 @@ pub fn parse_web_app_manifest(
         icons,
         workspace_id: ws_id,
         installed_at: now_millis(),
+        shortcut_path: None,
     })
 }
 
@@ -439,6 +451,30 @@ mod tests {
         assert!(
             parse_web_app_manifest(valid_json, "https://localhost/m.json", "ws-default").is_err()
         );
+        assert!(parse_web_app_manifest(
+            valid_json,
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "ws-default"
+        )
+        .is_err());
+        assert!(parse_web_app_manifest(
+            valid_json,
+            "https://metadata.azure.com/metadata/instance",
+            "ws-default"
+        )
+        .is_err());
+        assert!(parse_web_app_manifest(
+            valid_json,
+            "https://1.0.0.127.in-addr.arpa/m.json",
+            "ws-default"
+        )
+        .is_err());
+        assert!(parse_web_app_manifest(
+            valid_json,
+            "https://localhost./m.json",
+            "ws-default"
+        )
+        .is_err());
         assert!(parse_web_app_manifest(
             valid_json,
             "https://user:pass@app.example.com/m.json",

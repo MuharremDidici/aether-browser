@@ -81,10 +81,16 @@ pub fn classify_action(kind: ActionKind) -> RiskTier {
 pub enum CheckpointError {
     /// Grant has passed its expiration timestamp.
     Expired,
+    /// Grant claims an `issued_at_unix` timestamp in the future.
+    FutureTimestamp,
     /// Grant was already consumed (replay prevented).
     AlreadyConsumed,
+    /// Consumed-grant replay cache is saturated with unexpired grants.
+    ReplayCacheFull,
     /// Grant was issued for a different tab ID.
     TabMismatch,
+    /// Grant was issued for a different canonical origin.
+    OriginMismatch,
     /// Grant was issued for a different action kind.
     ActionMismatch,
     /// HMAC-SHA256 signature failed constant-time verification.
@@ -97,8 +103,13 @@ impl fmt::Display for CheckpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Expired => write!(f, "checkpoint grant expired"),
+            Self::FutureTimestamp => write!(f, "checkpoint grant issued in the future"),
             Self::AlreadyConsumed => write!(f, "checkpoint grant already consumed"),
+            Self::ReplayCacheFull => {
+                write!(f, "checkpoint replay cache full of unexpired grants")
+            }
             Self::TabMismatch => write!(f, "checkpoint grant tab mismatch"),
+            Self::OriginMismatch => write!(f, "checkpoint grant origin mismatch"),
             Self::ActionMismatch => write!(f, "checkpoint grant action mismatch"),
             Self::InvalidSignature => write!(f, "checkpoint grant HMAC signature invalid"),
             Self::ToctouDomNodeChanged => {
@@ -117,6 +128,9 @@ pub struct CheckpointGrant {
     pub grant_id: String,
     /// Tab ID bound to this grant.
     pub tab_id: String,
+    /// Canonical origin (or internal `aether://` scope) bound to this grant.
+    #[serde(default)]
+    pub origin: String,
     /// Approved action kind.
     pub action_kind: ActionKind,
     /// Expected SHA-256 `dom_node_hash` of the target element at approval time.
@@ -160,7 +174,21 @@ impl CheckpointAuthority {
         }
     }
 
-    /// Issues a single-use HMAC-SHA256 signed [`CheckpointGrant`].
+    /// Normalizes a checkpoint origin binding into canonical `scheme://host[:port]` form
+    /// when it parses as a network origin, or trimmed lowercase for internal scopes.
+    pub fn canonicalize_origin(origin: &str) -> String {
+        let trimmed = origin.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if let Ok(canon) = crate::firewall::canonical_origin(trimmed) {
+            return canon;
+        }
+        trimmed.to_ascii_lowercase()
+    }
+
+    /// Issues a single-use HMAC-SHA256 signed [`CheckpointGrant`] without an origin scope
+    /// (legacy compatibility wrapper for callers not yet binding origins).
     pub fn issue_grant(
         &self,
         tab_id: &str,
@@ -169,11 +197,34 @@ impl CheckpointAuthority {
         now_unix: u64,
         ttl_secs: u64,
     ) -> CheckpointGrant {
+        self.issue_grant_for_origin(
+            tab_id,
+            "",
+            action_kind,
+            expected_dom_node_hash,
+            now_unix,
+            ttl_secs,
+        )
+    }
+
+    /// Issues a single-use HMAC-SHA256 signed [`CheckpointGrant`] cryptographically bound to
+    /// `origin` (canonicalized before signing).
+    pub fn issue_grant_for_origin(
+        &self,
+        tab_id: &str,
+        origin: &str,
+        action_kind: ActionKind,
+        expected_dom_node_hash: [u8; 32],
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> CheckpointGrant {
         let grant_id = Uuid::new_v4().to_string();
+        let canonical = Self::canonicalize_origin(origin);
         let expires_at_unix = now_unix.saturating_add(ttl_secs);
         let signature = self.compute_mac(
             &grant_id,
             tab_id,
+            &canonical,
             action_kind,
             &expected_dom_node_hash,
             now_unix,
@@ -182,6 +233,7 @@ impl CheckpointAuthority {
         CheckpointGrant {
             grant_id,
             tab_id: tab_id.to_string(),
+            origin: canonical,
             action_kind,
             expected_dom_node_hash,
             issued_at_unix: now_unix,
@@ -190,7 +242,8 @@ impl CheckpointAuthority {
         }
     }
 
-    /// Verifies signature (`subtle::ConstantTimeEq`), expiry, single-use replay, and TOCTOU DOM hash.
+    /// Verifies signature (`subtle::ConstantTimeEq`), expiry, single-use replay, and TOCTOU DOM
+    /// hash (rejecting origin-bound grants if called without an expected origin).
     pub fn verify_and_consume(
         &mut self,
         grant: &CheckpointGrant,
@@ -199,15 +252,44 @@ impl CheckpointAuthority {
         live_dom_node_hash: &[u8; 32],
         now_unix: u64,
     ) -> Result<(), CheckpointError> {
+        self.verify_and_consume_for_origin(
+            grant,
+            expected_tab_id,
+            "",
+            expected_action,
+            live_dom_node_hash,
+            now_unix,
+        )
+    }
+
+    /// Verifies signature, timestamps (including rejecting future `issued_at_unix`), single-use
+    /// replay (refusing new entries when 4096 unexpired entries exist), tab, canonical origin,
+    /// action kind, and TOCTOU DOM hash.
+    pub fn verify_and_consume_for_origin(
+        &mut self,
+        grant: &CheckpointGrant,
+        expected_tab_id: &str,
+        expected_origin: &str,
+        expected_action: ActionKind,
+        live_dom_node_hash: &[u8; 32],
+        now_unix: u64,
+    ) -> Result<(), CheckpointError> {
         self.prune_consumed(now_unix);
         if self.consumed_grants.contains_key(&grant.grant_id) {
             return Err(CheckpointError::AlreadyConsumed);
+        }
+        if now_unix < grant.issued_at_unix {
+            return Err(CheckpointError::FutureTimestamp);
         }
         if now_unix > grant.expires_at_unix {
             return Err(CheckpointError::Expired);
         }
         if grant.tab_id != expected_tab_id {
             return Err(CheckpointError::TabMismatch);
+        }
+        let expected_canon_origin = Self::canonicalize_origin(expected_origin);
+        if grant.origin != expected_canon_origin {
+            return Err(CheckpointError::OriginMismatch);
         }
         if grant.action_kind != expected_action {
             return Err(CheckpointError::ActionMismatch);
@@ -216,6 +298,7 @@ impl CheckpointAuthority {
         let expected_mac = self.compute_mac(
             &grant.grant_id,
             &grant.tab_id,
+            &grant.origin,
             grant.action_kind,
             &grant.expected_dom_node_hash,
             grant.issued_at_unix,
@@ -228,15 +311,10 @@ impl CheckpointAuthority {
             return Err(CheckpointError::ToctouDomNodeChanged);
         }
 
+        // Refuse to record new grants when the replay map is completely full of unexpired entries
+        // so unexpired grant IDs can never be evicted to open a replay window.
         if self.consumed_grants.len() >= MAX_CONSUMED_GRANTS {
-            if let Some(evict_id) = self
-                .consumed_grants
-                .iter()
-                .min_by_key(|(_, exp)| *exp)
-                .map(|(id, _)| id.clone())
-            {
-                self.consumed_grants.remove(&evict_id);
-            }
+            return Err(CheckpointError::ReplayCacheFull);
         }
         self.consumed_grants
             .insert(grant.grant_id.clone(), grant.expires_at_unix);
@@ -247,6 +325,12 @@ impl CheckpointAuthority {
         self.consumed_grants.retain(|_, exp| *exp >= now_unix);
     }
 
+    /// Returns `true` if `MAX_CONSUMED_GRANTS` unexpired consumed grants are currently tracked.
+    pub fn is_replay_cache_full(&mut self, now_unix: u64) -> bool {
+        self.prune_consumed(now_unix);
+        self.consumed_grants.len() >= MAX_CONSUMED_GRANTS
+    }
+
     /// Clears consumed grant history and rotates the ephemeral signing key so previously issued
     /// grants cannot be replayed after a reset.
     pub fn reset(&mut self) {
@@ -255,10 +339,12 @@ impl CheckpointAuthority {
         OsRng.fill_bytes(&mut *self.signing_key);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compute_mac(
         &self,
         grant_id: &str,
         tab_id: &str,
+        origin: &str,
         action_kind: ActionKind,
         dom_node_hash: &[u8; 32],
         issued_at_unix: u64,
@@ -267,10 +353,12 @@ impl CheckpointAuthority {
         let Ok(mut mac) = HmacSha256::new_from_slice(&*self.signing_key) else {
             return [0u8; 32];
         };
-        mac.update(b"aether-pilot:checkpoint-grant:v1:");
+        mac.update(b"aether-pilot:checkpoint-grant:v2:");
         mac.update(grant_id.as_bytes());
         mac.update(&[0]);
         mac.update(tab_id.as_bytes());
+        mac.update(&[0]);
+        mac.update(origin.as_bytes());
         mac.update(&[0]);
         mac.update(&[classify_action(action_kind) as u8]);
         let action_tag = serde_json::to_vec(&action_kind).unwrap_or_default();
@@ -311,5 +399,83 @@ mod tests {
             auth.verify_and_consume(&g3, "tab-1", ActionKind::FormSubmit, &dom_hash, 220),
             Err(CheckpointError::InvalidSignature)
         );
+    }
+
+    #[test]
+    fn origin_binding_future_timestamp_and_replay_cache_full_fail_closed() {
+        let mut auth = CheckpointAuthority::from_key([0x33; 32]);
+        let dom_hash = [0x44; 32];
+        let g = auth.issue_grant_for_origin(
+            "tab-1",
+            "HTTPS://bank.example/transfer",
+            ActionKind::FormSubmit,
+            dom_hash,
+            1000,
+            60,
+        );
+        assert_eq!(g.origin, "https://bank.example");
+
+        // Future timestamp rejected.
+        assert_eq!(
+            auth.verify_and_consume_for_origin(
+                &g,
+                "tab-1",
+                "https://bank.example",
+                ActionKind::FormSubmit,
+                &dom_hash,
+                999,
+            ),
+            Err(CheckpointError::FutureTimestamp)
+        );
+
+        // Origin mismatch rejected (including calling origin-less wrapper).
+        assert_eq!(
+            auth.verify_and_consume_for_origin(
+                &g,
+                "tab-1",
+                "https://evil.example",
+                ActionKind::FormSubmit,
+                &dom_hash,
+                1005,
+            ),
+            Err(CheckpointError::OriginMismatch)
+        );
+        assert_eq!(
+            auth.verify_and_consume(&g, "tab-1", ActionKind::FormSubmit, &dom_hash, 1005),
+            Err(CheckpointError::OriginMismatch)
+        );
+
+        // Tampered origin breaks HMAC even if caller supplies matching tampered origin.
+        let mut tampered = g.clone();
+        tampered.origin = "https://evil.example".to_string();
+        assert_eq!(
+            auth.verify_and_consume_for_origin(
+                &tampered,
+                "tab-1",
+                "https://evil.example",
+                ActionKind::FormSubmit,
+                &dom_hash,
+                1005,
+            ),
+            Err(CheckpointError::InvalidSignature)
+        );
+
+        // Fill replay cache with MAX_CONSUMED_GRANTS unexpired entries; refuse new grant without evicting.
+        for i in 0..MAX_CONSUMED_GRANTS {
+            auth.consumed_grants.insert(format!("used-{i}"), 2000);
+        }
+        assert!(auth.is_replay_cache_full(1005));
+        assert_eq!(
+            auth.verify_and_consume_for_origin(
+                &g,
+                "tab-1",
+                "https://bank.example/other-path",
+                ActionKind::FormSubmit,
+                &dom_hash,
+                1005,
+            ),
+            Err(CheckpointError::ReplayCacheFull)
+        );
+        assert_eq!(auth.consumed_grants.len(), MAX_CONSUMED_GRANTS);
     }
 }
