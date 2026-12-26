@@ -197,6 +197,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       'tor',
       'tor',
       'tor',
+      'tor',
       'proxy',
       'proxy',
       'off',

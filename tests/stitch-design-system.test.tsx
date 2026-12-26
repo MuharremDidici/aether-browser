@@ -206,9 +206,13 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     fireEvent.click(screen.getByRole('button', { name: tEn('bento.customize') }));
     const briefToggle = screen.getByRole('button', { name: tEn('bento.briefTitle') });
     expect(briefToggle.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(briefToggle);
+    await act(async () => {
+      fireEvent.click(briefToggle);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(briefToggle.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
+    expect(screen.getByRole('heading', { name: tEn('bento.briefTitle') })).toBeTruthy();
 
     // Hide Focus Timer widget via overlay button
     const hideButtons = screen.getAllByRole('button', { name: tEn('bento.hideWidget') });
@@ -217,10 +221,14 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(queryByText(tEn('bento.focusTitle'))).toBeNull();
 
     // Restore widgets brings back all 5 cards
-    fireEvent.click(screen.getByRole('button', { name: tEn('bento.restoreAll') }));
-    expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
-    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
-    expect(screen.getByText(tEn('bento.continueTitle'))).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: tEn('bento.restoreAll') }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('heading', { name: tEn('bento.focusTitle') })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: tEn('bento.briefTitle') })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: tEn('bento.continueTitle') })).toBeTruthy();
 
     // Private mode guard
     await act(async () => {
