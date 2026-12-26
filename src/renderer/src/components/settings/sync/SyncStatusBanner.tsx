@@ -24,12 +24,12 @@ export const SyncStatusBanner: React.FC<{
 
   return (
     <>
-      <div className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-ae-2xl bg-tonal-surface-low p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div
             className={`w-9 h-9 rounded-ae-lg flex items-center justify-center shrink-0 ${
               status.configured
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
                 : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
             }`}
           >
@@ -50,7 +50,7 @@ export const SyncStatusBanner: React.FC<{
                 </span>
               )}
             </div>
-            <p className="text-micro text-chrome-muted truncate">
+            <p className="text-caption text-chrome-muted truncate">
               {status.namespaceId
                 ? `${t('sync.namespaceLabel')}: ${status.namespaceId} · ${formattedLastSync}`
                 : formattedLastSync}
@@ -62,21 +62,21 @@ export const SyncStatusBanner: React.FC<{
           <div>
             {confirmDisconnect ? (
               <div className="flex items-center gap-1.5">
-                <span className="text-micro text-chrome-secondary">
+                <span className="text-caption text-chrome-secondary">
                   {t('sync.disconnectConfirm')}
                 </span>
                 <button
                   type="button"
                   onClick={onConfirmDisconnect}
                   disabled={busyAction !== null}
-                  className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
+                  className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold"
                 >
                   {t('common.confirm')}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelDisconnect}
-                  className="px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro text-chrome-secondary"
+                  className="px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-caption text-chrome-secondary"
                 >
                   {t('common.cancel')}
                 </button>

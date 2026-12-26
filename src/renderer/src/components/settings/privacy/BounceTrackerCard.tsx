@@ -95,7 +95,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
           type="button"
           disabled={busy || typeof api.security.purgeBounceTrackers !== 'function'}
           onClick={() => void handlePurge()}
-          className="aether-btn-secondary px-3 py-1.5 text-micro shrink-0"
+          className="aether-btn-secondary px-3 py-1.5 text-caption shrink-0"
         >
           <Trash2 className="w-3.5 h-3.5" />
           {tl(t, 'privacy.bouncePurgeBtn', 'Purge Trackers')}
@@ -107,7 +107,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
           <div className="font-mono font-bold tabular-nums text-caption text-chrome">
             {formatNumber(status?.pendingCount ?? 0, lang)}
           </div>
-          <div className="text-micro text-chrome-muted">
+          <div className="text-caption text-chrome-muted">
             {tl(t, 'privacy.bouncePending', 'Pending')}
           </div>
         </div>
@@ -115,7 +115,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
           <div className="font-mono font-bold tabular-nums text-caption text-chrome">
             {formatNumber(status?.totalFlagged ?? 0, lang)}
           </div>
-          <div className="text-micro text-chrome-muted">
+          <div className="text-caption text-chrome-muted">
             {tl(t, 'privacy.bounceFlagged', 'Flagged')}
           </div>
         </div>
@@ -123,7 +123,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
           <div className="font-mono font-bold tabular-nums text-caption text-[var(--aether-tonal-teal)]">
             {formatNumber(status?.totalPurged ?? 0, lang)}
           </div>
-          <div className="text-micro text-chrome-muted">
+          <div className="text-caption text-chrome-muted">
             {tl(t, 'privacy.bouncePurged', 'Purged')}
           </div>
         </div>
@@ -144,7 +144,7 @@ export const BounceTrackerCard: React.FC<{ onSettingSaved?: () => void }> = ({ o
       </form>
 
       {(status?.protectedOrigins?.length ?? 0) === 0 ? (
-        <p className="text-micro text-chrome-muted">
+        <p className="text-caption text-chrome-muted">
           {tl(t, 'privacy.bounceProtectedEmpty', 'No protected origins configured.')}
         </p>
       ) : (

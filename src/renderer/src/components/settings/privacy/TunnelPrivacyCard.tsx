@@ -186,8 +186,8 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
   const tunnelStatusBadge = (() => {
     if (tunnelStatus.state === 'connected') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)]" />
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-tonal-teal" />
           {t('tunnel.statusConnected')}
         </span>
       );
@@ -209,7 +209,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-micro font-medium">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-surface text-chrome-muted font-mono text-micro font-medium">
         {t('tunnel.statusOff')}
       </span>
     );
@@ -267,7 +267,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
           type="button"
           disabled={tunnelTesting}
           onClick={() => void testTunnelConnection()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium text-chrome disabled:opacity-50"
         >
           {tunnelTesting ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[var(--aether-tonal-indigo)]" />
@@ -296,7 +296,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               className={`p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
-                  : 'hover:bg-[var(--aether-tonal-surface)]'
+                  : 'hover:bg-tonal-surface'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -305,7 +305,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                   <span>{opt.label}</span>
                 </span>
                 {opt.recommended && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
                     {t('tunnel.recommendedBadge')}
                   </span>
                 )}
@@ -321,12 +321,12 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-micro flex-wrap">
               <span className="font-semibold text-chrome">{t('tunnel.torProgressLabel')}</span>
-              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro font-mono">
+              <span className="px-2 py-0.5 rounded-full bg-tonal-surface text-chrome-muted text-micro font-mono">
                 {t('tunnel.torEngineLabel')}
               </span>
               {typeof tunnelStatus.torCircuitGeneration === 'number' &&
                 tunnelStatus.torCircuitGeneration > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-mono tabular-nums">
+                  <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-mono tabular-nums">
                     {t('tunnel.circuitGen', { gen: tunnelStatus.torCircuitGeneration })}
                   </span>
                 )}
@@ -335,7 +335,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               type="button"
               disabled={rotatingCircuit}
               onClick={() => void handleTorAction()}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-caption font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-caption font-semibold disabled:opacity-50"
             >
               <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               {tunnelStatus.state === 'error'
@@ -351,10 +351,10 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={torPercent}
-                className="h-1.5 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
+                className="h-1.5 rounded-full bg-tonal-surface overflow-hidden"
               >
                 <div
-                  className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left rtl:origin-right transition-transform duration-ae-state"
+                  className="h-full w-full bg-tonal-teal origin-left rtl:origin-right transition-transform duration-ae-state"
                   style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                 />
               </div>
@@ -390,13 +390,13 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
             </span>
           )}
           {typeof tunnelStatus.blockedLeaks === 'number' && tunnelStatus.blockedLeaks > 0 && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-medium">
               <ShieldCheck className="w-3 h-3" />
               {t('tunnel.blockedLeaks')}: {tunnelStatus.blockedLeaks}
             </span>
           )}
           {tunnelStatus.dpiActive && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-medium">
               {t('tunnel.dpiActive')}
             </span>
           )}
@@ -435,7 +435,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </div>
       )}
 
-      <div className="space-y-1 pt-2 border-t border-[var(--aether-border)]">
+      <div className="space-y-1 pt-2 border-t border-chrome">
         <SettingRow
           label={t('tunnel.autoConnectOnStart')}
           description={t('tunnel.autoConnectOnStartDesc')}
@@ -599,7 +599,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               <button
                 type="submit"
                 disabled={savingProxy || (!customProxyDraft.trim() && !tunnelConfig.customProxyUrl)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
               >
                 <Check className="w-3 h-3" />
                 {t('tunnel.saveCustomProxy')}
@@ -615,7 +615,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                     type="button"
                     disabled={savingProxy}
                     onClick={() => setConfirmProxySwitch(false)}
-                    className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome disabled:opacity-50"
+                    className="px-2.5 py-1 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome disabled:opacity-50"
                   >
                     {t('common.cancel')}
                   </button>
@@ -623,7 +623,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
                     type="button"
                     disabled={savingProxy}
                     onClick={() => void handleSaveCustomProxy(true)}
-                    className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 disabled:opacity-50"
+                    className="px-2.5 py-1 rounded-ae-md bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 disabled:opacity-50"
                   >
                     {t('common.confirm')}
                   </button>
@@ -642,7 +642,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
       </div>
 
-      <p className="text-caption text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-ae-lg px-3.5 py-2.5">
+      <p className="text-caption text-[var(--aether-tonal-on-teal-soft)] bg-tonal-teal-soft rounded-ae-lg px-3.5 py-2.5">
         {t('tunnel.settingsLiveDohNote')}
       </p>
     </SettingCard>

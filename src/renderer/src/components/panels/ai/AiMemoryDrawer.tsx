@@ -100,7 +100,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
             }
           }
         }}
-        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-micro"
+        className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-2.5 space-y-2 text-caption"
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-caption font-semibold text-chrome truncate">
@@ -136,7 +136,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               checked={includeMemory}
               onChange={onChangeIncludeMemory}
               label={
-                <span className="text-micro text-chrome-secondary">
+                <span className="text-caption text-chrome-secondary">
                   {label('pilot.memoryIncludeToggle', 'Inject saved memory into prompts')}
                 </span>
               }
@@ -153,7 +153,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                 resetForm();
               }
             }}
-            className="p-2 rounded-ae-md bg-tonal-surface border border-[var(--aether-border)] space-y-1.5"
+            className="p-2 rounded-ae-md bg-tonal-surface border border-chrome space-y-1.5"
           >
             <input
               type="text"
@@ -162,7 +162,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftKey(e.target.value)}
               placeholder={t('pilot.memoryKey')}
               aria-label={t('pilot.memoryKey')}
-              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <textarea
               rows={2}
@@ -171,7 +171,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftValue(e.target.value)}
               placeholder={t('pilot.memoryValue')}
               aria-label={t('pilot.memoryValue')}
-              className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full resize-none px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <input
               type="text"
@@ -180,20 +180,20 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
               onChange={(e) => setDraftTags(e.target.value)}
               placeholder={label('pilot.memoryTagsPlaceholder', 'Tags (comma-separated)')}
               aria-label={label('pilot.memoryTags', 'Memory tags')}
-              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-micro text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
+              className="w-full px-2 py-1 rounded-ae-sm bg-tonal-tile border border-transparent focus:border-accent text-caption text-chrome placeholder:text-chrome-muted focus-visible:outline-none"
             />
             <div className="flex items-center justify-end gap-1 pt-0.5">
               <button
                 type="button"
                 onClick={resetForm}
-                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                className="min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-tile hover:bg-tonal-surface-high text-chrome text-caption font-medium"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold disabled:opacity-45"
+                className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold disabled:opacity-45"
               >
                 {savingMemory && <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />}
                 <span>{t('common.save')}</span>
@@ -207,7 +207,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
             <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
           </div>
         ) : memories.length === 0 ? (
-          <p className="text-micro text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
+          <p className="text-caption text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
         ) : (
           <div className="max-h-36 overflow-y-auto space-y-1">
             {memories.map((fact) => (
@@ -247,7 +247,7 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                   )}
                   {confirmDeleteId === fact.id ? (
                     <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-micro text-status-danger-fg font-medium">
+                      <span className="text-caption text-status-danger-fg font-medium">
                         {label('pilot.memoryDeleteConfirm', 'Delete?')}
                       </span>
                       <button
@@ -257,14 +257,14 @@ export const AiMemoryDrawer: React.FC<AiMemoryDrawerProps> = React.memo(
                           if (formMode === 'edit' && editingId === fact.id) resetForm();
                           onDeleteMemory(fact.id);
                         }}
-                        className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-micro"
+                        className="aether-btn-danger min-h-6 inline-flex items-center justify-center py-0.5 px-1.5 text-caption"
                       >
                         {t('common.delete')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro"
+                        className="min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-caption"
                       >
                         {t('common.cancel')}
                       </button>

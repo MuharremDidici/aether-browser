@@ -208,7 +208,7 @@ export const StartupSection: React.FC<{
             </button>
           </div>
           {homepageError && (
-            <p className="text-micro text-[var(--aether-danger-fg)]">{homepageError}</p>
+            <p className="text-caption text-[var(--aether-danger-fg)]">{homepageError}</p>
           )}
         </form>
         <SettingRow label={t('settings.askDownload')}>
@@ -290,7 +290,7 @@ export const StartupSection: React.FC<{
             </button>
           </div>
           {downloadDirError && (
-            <p className="text-micro text-[var(--aether-danger-fg)]">{downloadDirError}</p>
+            <p className="text-caption text-[var(--aether-danger-fg)]">{downloadDirError}</p>
           )}
         </form>
       </SettingCard>
@@ -305,44 +305,44 @@ export const StartupSection: React.FC<{
             }
           />
         </SettingRow>
-        <p className="text-micro text-chrome-muted flex items-center gap-1.5">
+        <p className="text-caption text-chrome-muted flex items-center gap-1.5">
           <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
           {t('islands.autoGroupDesc')}
         </p>
         <div className="flex flex-wrap gap-1.5 pt-1">
           <CapabilityGate feature="spacesEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Spaces
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.spaces', 'Spaces')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="spaceRouterEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Space Router
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.spaceRouter', 'Space Router')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="tunnelUiEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Tunnel UI
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.tunnelUi', 'Tunnel UI')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="aggressiveShieldDefault">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Aggressive Shield
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.aggressiveShield', 'Aggressive Shield')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="ecoHudEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Eco HUD
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.ecoHud', 'Eco HUD')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="gameDetectionEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Game Detection
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.gameDetection', 'Game Detection')}
             </span>
           </CapabilityGate>
           <CapabilityGate feature="workCanvasEnabled">
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
-              Work Canvas
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
+              {tl(t, 'startup.capability.workCanvas', 'Work Canvas')}
             </span>
           </CapabilityGate>
           <span className="sr-only">

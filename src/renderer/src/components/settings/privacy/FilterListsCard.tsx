@@ -50,7 +50,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
           type="button"
           disabled={updatingLists}
           onClick={() => void onUpdateLists()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin motion-reduce:animate-none' : ''}`} />
           {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
@@ -90,11 +90,11 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
 
       <form
         onSubmit={(e) => void onAddCustomUrl(e)}
-        className="pt-2 space-y-2 border-t border-[var(--aether-border)]"
+        className="pt-2 space-y-2 border-t border-chrome"
       >
         <label
           htmlFor="settings-custom-filter-url"
-          className="block text-micro font-medium text-chrome-muted"
+          className="block text-caption font-medium text-chrome-muted"
         >
           {t('filters.customListUrlLabel')}
         </label>
@@ -111,7 +111,7 @@ export const FilterListsCard: React.FC<FilterListsCardProps> = ({
           <button
             type="submit"
             disabled={customFilterBusy}
-            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0 disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('common.add')}

@@ -55,9 +55,9 @@ const RISK_TIER_TOOLTIPS: Record<0 | 1 | 2 | 3, { key: string; fallback: string 
 function getRiskTierBadgeClass(tier: 0 | 1 | 2 | 3): string {
   switch (tier) {
     case 0:
-      return 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]';
+      return 'bg-tonal-surface text-chrome-muted border border-chrome';
     case 1:
-      return 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] border border-transparent';
+      return 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] border border-transparent';
     case 2:
       return 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]';
     case 3:
@@ -73,7 +73,7 @@ function getStatusPillMeta(
     case 'running':
       return {
         label: tl('pilot.runStatusRunning', 'Running'),
-        className: 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] border border-transparent',
+        className: 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] border border-transparent',
         barColor: 'var(--aether-tonal-indigo)',
       };
     case 'paused-checkpoint':
@@ -85,7 +85,7 @@ function getStatusPillMeta(
     case 'completed':
       return {
         label: tl('pilot.runStatusCompleted', 'Completed'),
-        className: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] border border-transparent',
+        className: 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] border border-transparent',
         barColor: 'var(--aether-tonal-teal)',
       };
     case 'budget-exhausted':
@@ -97,7 +97,7 @@ function getStatusPillMeta(
     case 'cancelled':
       return {
         label: tl('pilot.runStatusCancelled', 'Cancelled'),
-        className: 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]',
+        className: 'bg-tonal-surface text-chrome-muted border border-chrome',
         barColor: 'var(--aether-text-muted)',
       };
     case 'failed':
@@ -194,7 +194,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
       <section
         data-testid="pilot-run-timeline"
         aria-label={tl('pilot.runTimelineLabel', 'Pilot agent run timeline')}
-        className="rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest p-2.5 space-y-2 text-caption text-chrome"
+        className="rounded-ae-lg bg-tonal-tile border border-chrome shadow-ae-rest p-2.5 space-y-2 text-caption text-chrome"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-1.5 min-w-0 flex-1">
@@ -321,7 +321,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
         )}
 
         {expanded && (
-          <div id={stepsRegionId} className="pt-1 border-t border-[var(--aether-border)]">
+          <div id={stepsRegionId} className="pt-1 border-t border-chrome">
             {run.steps.length === 0 ? (
               <p className="text-caption text-chrome-muted py-0.5">
                 {active
@@ -348,7 +348,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
                           {step.toolName && (
                             <span
                               title={step.toolName}
-                              className="px-1.5 py-0.5 rounded-ae-xs bg-tonal-tile border border-[var(--aether-border)] font-mono text-micro text-chrome truncate max-w-[120px] leading-none"
+                              className="px-1.5 py-0.5 rounded-ae-xs bg-tonal-tile border border-chrome font-mono text-micro text-chrome truncate max-w-[120px] leading-none"
                             >
                               {step.toolName}
                             </span>

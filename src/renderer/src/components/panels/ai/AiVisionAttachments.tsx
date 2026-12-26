@@ -238,7 +238,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
             return (
               <div
                 key={`${att.mimeType}-${idx}-${att.sourceTabId ?? 'file'}`}
-                className="relative group rounded-ae-md overflow-hidden bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest w-16 h-16 shrink-0"
+                className="relative group rounded-ae-md overflow-hidden bg-tonal-tile border border-chrome shadow-ae-rest w-16 h-16 shrink-0"
               >
                 <img
                   src={`data:${att.mimeType};base64,${att.base64Data}`}
@@ -308,7 +308,7 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
             title={captureLabel}
             aria-label={captureLabel}
             onClick={onCaptureTab}
-            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
+            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-caption font-medium transition-colors disabled:opacity-45"
           >
             {capturing ? (
               <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none shrink-0" />
@@ -342,7 +342,7 @@ export const AiVisionToolbarButtons: React.FC<AiVisionToolbarButtonsProps> = Rea
               title={attachLabel}
               aria-label={attachLabel}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-micro font-medium transition-colors disabled:opacity-45"
+              className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome text-caption font-medium transition-colors disabled:opacity-45"
             >
               <ImagePlus aria-hidden="true" className="w-3 h-3 text-tonal-indigo shrink-0" />
               <span className="truncate">{attachLabel}</span>

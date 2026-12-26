@@ -423,7 +423,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                           {tokenEntries.map(([k, v]) => (
                             <span
                               key={k}
-                              className="px-1.5 py-0.5 rounded-ae-xs bg-[var(--aether-tonal-surface)] text-micro font-mono text-chrome-muted"
+                              className="px-1.5 py-0.5 rounded-ae-xs bg-tonal-surface text-micro font-mono text-chrome-muted"
                             >
                               {k}: {v}
                             </span>
@@ -444,7 +444,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                           aria-label={`${t('mods.edit')}: ${mod.name}`}
                           title={t('mods.edit')}
                           onClick={() => openEditMod(mod)}
-                          className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+                          className="p-1.5 rounded-ae-md hover:bg-tonal-surface text-chrome-muted hover:text-chrome"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -495,7 +495,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
 
       <form
         onSubmit={handleSubmitCreate}
-        className="pt-2 border-t border-[var(--aether-border)] space-y-2.5"
+        className="pt-2 border-t border-chrome space-y-2.5"
       >
         <div className="space-y-1">
           <input

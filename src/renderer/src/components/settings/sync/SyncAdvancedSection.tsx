@@ -36,7 +36,7 @@ export const SyncAdvancedSection: React.FC<{
         aria-expanded={advancedOpen}
         aria-controls="sync-advanced-panel"
         onClick={onToggleOpen}
-        className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-ae-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface text-caption font-medium text-chrome-secondary hover:text-chrome transition-colors"
       >
         <span className="inline-flex items-center gap-2">
           {advancedOpen ? (
@@ -54,7 +54,7 @@ export const SyncAdvancedSection: React.FC<{
             title={t('sync.collectionsCardTitle')}
             description={t('sync.collectionsCardDesc')}
             badge={
-              <span className="text-micro font-mono px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+              <span className="text-micro font-mono px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]">
                 {t('sync.privacyBadge')}
               </span>
             }
@@ -117,7 +117,7 @@ export const SyncAdvancedSection: React.FC<{
 
           <SettingCard title={t('sync.bundleCardTitle')} description={t('sync.bundleCardDesc')}>
             <label className="block space-y-1">
-              <span className="text-micro font-medium text-chrome-secondary">
+              <span className="text-caption font-medium text-chrome-secondary">
                 {t('sync.bundlePassphraseLabel')}
               </span>
               <input
@@ -135,7 +135,7 @@ export const SyncAdvancedSection: React.FC<{
                 type="button"
                 onClick={onExportBundle}
                 disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {t('sync.exportBundleBtn')}
@@ -144,7 +144,7 @@ export const SyncAdvancedSection: React.FC<{
                 type="button"
                 onClick={onImportBundle}
                 disabled={busyAction !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" />
                 {t('sync.importBundleBtn')}

@@ -44,8 +44,8 @@ export const SyncEndpointCard: React.FC<{
         <span
           className={`inline-flex items-center gap-1 text-micro font-mono font-semibold px-2 py-0.5 rounded-full ${
             hasSavedEndpoint
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-              : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+              ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
+              : 'bg-tonal-surface text-chrome-secondary'
           }`}
         >
           {hasSavedEndpoint ? <Check className="w-3 h-3" /> : '2'}
@@ -55,7 +55,7 @@ export const SyncEndpointCard: React.FC<{
       <form onSubmit={onSaveEndpoint} noValidate className="space-y-3">
         <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
           <label className="block space-y-1">
-            <span className="text-micro font-medium text-chrome-secondary">
+            <span className="text-caption font-medium text-chrome-secondary">
               {t('sync.endpointLabel')}
             </span>
             <input
@@ -68,7 +68,7 @@ export const SyncEndpointCard: React.FC<{
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-micro font-medium text-chrome-secondary">
+            <span className="text-caption font-medium text-chrome-secondary">
               {t('sync.bearerTokenLabel')}
             </span>
             <input
@@ -87,7 +87,7 @@ export const SyncEndpointCard: React.FC<{
           </label>
         </div>
         {endpointError && (
-          <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">
+          <p role="alert" className="text-caption text-[var(--aether-danger-fg)]">
             {endpointError}
           </p>
         )}
@@ -95,7 +95,7 @@ export const SyncEndpointCard: React.FC<{
           <div
             role="status"
             data-testid="sync-unauthenticated-warning"
-            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro border border-[var(--aether-warning-border)]"
+            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-caption border border-[var(--aether-warning-border)]"
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{t('sync.unauthenticatedWarning')}</span>
@@ -105,7 +105,7 @@ export const SyncEndpointCard: React.FC<{
           <button
             type="submit"
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium text-chrome transition-colors disabled:opacity-50"
           >
             <Server className="w-3.5 h-3.5" />
             {t('sync.saveEndpointBtn')}
@@ -116,7 +116,7 @@ export const SyncEndpointCard: React.FC<{
             disabled={
               !status.configured || !status.endpointUrl || status.syncing || busyAction !== null
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${status.syncing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             {t('sync.syncNowBtn')}
@@ -124,7 +124,7 @@ export const SyncEndpointCard: React.FC<{
         </div>
       </form>
 
-      <div className="pt-2.5 border-t border-[var(--aether-border)]">
+      <div className="pt-2.5 border-t border-chrome">
         <SettingRow label={t('sync.autoSyncLabel')} description={t('sync.autoSyncDesc')}>
           <ToggleSwitch
             checked={Boolean(status.autoSyncEnabled)}

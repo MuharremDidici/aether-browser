@@ -49,7 +49,7 @@ export const SiteDataCard: React.FC<SiteDataCardProps> = ({ clearDataShortcut })
             <Flame className="w-3.5 h-3.5" />
             {t('panic.title')}
           </div>
-          <p className="text-micro text-chrome-muted mt-0.5">{t('panic.confirmDesc')}</p>
+          <p className="text-caption text-chrome-muted mt-0.5">{t('panic.confirmDesc')}</p>
         </div>
         {panicConfirm ? (
           <div className="flex items-center gap-1.5">

@@ -133,7 +133,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
 
   return (
     <SettingCard title={t('tabs.newTab')}>
-      <div className="space-y-2.5 pb-3 border-b border-[var(--aether-border)]">
+      <div className="space-y-2.5 pb-3 border-b border-chrome">
         <div className="text-caption font-medium text-chrome-muted">
           {t('settings.ntpBackdrop')}
         </div>
@@ -150,7 +150,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
                 className={`flex flex-col items-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro transition-colors ${
                   active
                     ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-indigo)] font-semibold'
-                    : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                    : 'hover:bg-tonal-surface text-chrome-muted'
                 }`}
               >
                 <span
@@ -204,7 +204,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
 
       <form
         onSubmit={handleApplyWallpaper}
-        className="pt-3 border-t border-[var(--aether-border)] space-y-2.5"
+        className="pt-3 border-t border-chrome space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <label
@@ -226,7 +226,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
             <button
               type="button"
               onClick={() => wallpaperFileRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-medium text-chrome"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium text-chrome"
             >
               <Upload className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
               {t('newtab.uploadImage')}
@@ -243,7 +243,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
                     ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
                   });
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-medium hover:opacity-90"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-medium hover:opacity-90"
               >
                 <Trash2 className="w-3 h-3" />
                 {t('ntp.customWallpaperClear')}
@@ -268,14 +268,14 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
           <button
             type="submit"
             disabled={trimmed.length > 0 && !validPreview}
-            className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-40 shrink-0"
+            className="px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-40 shrink-0"
           >
             {t('ntp.customWallpaperApply')}
           </button>
         </div>
 
         {(showInvalid || wallpaperUploadError) && (
-          <p className="text-micro text-[var(--aether-danger-fg)]">
+          <p className="text-caption text-[var(--aether-danger-fg)]">
             {wallpaperUploadError || t('ntp.customWallpaperInvalid')}
           </p>
         )}
@@ -295,7 +295,7 @@ export const WallpaperCard: React.FC<WallpaperCardProps> = ({
               className="absolute inset-0 bg-chrome-bg"
               style={{ opacity: highContrast ? 0.85 : 0.65 }}
             />
-            <span className="relative text-micro font-semibold text-chrome">
+            <span className="relative text-caption font-semibold text-chrome">
               {t('ntp.customWallpaper')}
             </span>
           </div>

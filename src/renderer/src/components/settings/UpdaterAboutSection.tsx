@@ -132,11 +132,11 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               <span
                 className={`aether-badge font-mono ${
                   updateState.status === 'available' || updateState.status === 'ready'
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
                     : updateState.status === 'error'
                       ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                       : updateState.status === 'up-to-date'
-                        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                        ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
                         : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
                 }`}
               >
@@ -162,7 +162,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               </span>
             </div>
             {updateState.checkedAt ? (
-              <div className="text-micro text-chrome-muted">
+              <div className="text-caption text-chrome-muted">
                 {t('updater.lastChecked', {
                   time: formatDateTime(updateState.checkedAt, lang),
                 })}
@@ -242,10 +242,10 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={clampedPercent}
-              className="w-full h-2 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
+              className="w-full h-2 rounded-full bg-tonal-surface overflow-hidden"
             >
               <div
-                className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left rtl:origin-right transition-transform duration-ae-state"
+                className="h-full w-full bg-tonal-teal origin-left rtl:origin-right transition-transform duration-ae-state"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, clampedPercent / 100))})` }}
               />
             </div>
@@ -253,7 +253,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         )}
 
         {updateState.status === 'ready' && updateState.sha256Verified && (
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-medium">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-medium">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{t('updater.shaVerified')}</span>
           </div>
@@ -262,7 +262,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         {(updateState.status === 'error' || Boolean(updateState.error)) && (
           <div className="p-3.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption space-y-2">
             <div>{updateState.error || t('common.actionFailed')}</div>
-            <p className="text-micro opacity-90">
+            <p className="text-caption opacity-90">
               {tl(
                 t,
                 'updater.errorRecoveryHint',
@@ -316,10 +316,10 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
           />
         </SettingRow>
 
-        <div className="flex items-start justify-between gap-4 py-1 pt-2 border-t border-[var(--aether-border)]">
+        <div className="flex items-start justify-between gap-4 py-1 pt-2 border-t border-chrome">
           <div className="min-w-0">
             <div className="text-body">{t('updater.strictSignatureLabel')}</div>
-            <p className="text-micro text-chrome-muted mt-0.5">
+            <p className="text-caption text-chrome-muted mt-0.5">
               {t('updater.strictSignatureDesc')}
             </p>
           </div>

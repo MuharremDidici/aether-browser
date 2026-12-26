@@ -39,11 +39,11 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
     headerAction={
       <div className="flex items-center gap-2">
         <span
-          className="w-4 h-4 rounded-full border border-[var(--aether-border)] shrink-0"
+          className="w-4 h-4 rounded-full border border-chrome shrink-0"
           style={{ backgroundColor: studioTokens.accentHex }}
           title={studioTokens.accentHex}
         />
-        <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums">
+        <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono tabular-nums">
           {t('studio.contrastPass', { ratio: studioTokens.wcagRatio.toFixed(1) })}
         </span>
       </div>
@@ -119,7 +119,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
             onUpdateStudioPalette({ customOklch: true, hue: 360 });
           }
         }}
-        className="relative h-24 w-full rounded-ae-lg cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="relative h-24 w-full rounded-ae-lg cursor-crosshair overflow-hidden border border-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         style={{
           background:
             'linear-gradient(to top, rgba(128,128,128,0.85), transparent), linear-gradient(to right, #ef4444, #f59e0b, #10b981, #06b6d4, #6366f1, #ec4899, #ef4444)',
@@ -127,7 +127,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
       >
         <span
           aria-hidden="true"
-          className="absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow"
+          className="absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-chrome-strong shadow-ae-rest"
           style={{
             left: `${Math.max(0, Math.min(100, (studioPalette.hue / 360) * 100))}%`,
             top: `${Math.max(0, Math.min(100, (1 - studioPalette.chroma / 0.32) * 100))}%`,
@@ -138,7 +138,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
 
       <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-micro text-chrome-secondary">
+          <div className="flex items-center justify-between text-caption text-chrome-secondary">
             <span>{t('studio.hue')}</span>
             <span className="font-mono tabular-nums">{Math.round(studioPalette.hue)}°</span>
           </div>
@@ -157,7 +157,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </label>
 
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-micro text-chrome-secondary">
+          <div className="flex items-center justify-between text-caption text-chrome-secondary">
             <span>{t('studio.chroma')}</span>
             <span className="font-mono tabular-nums">{studioPalette.chroma.toFixed(2)}</span>
           </div>
@@ -176,7 +176,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </label>
 
         <label className="block space-y-1">
-          <div className="flex items-center justify-between text-micro text-chrome-secondary">
+          <div className="flex items-center justify-between text-caption text-chrome-secondary">
             <span>{t('studio.luminance')}</span>
             <span className="font-mono tabular-nums">{studioPalette.luminance.toFixed(2)}</span>
           </div>
@@ -195,7 +195,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </label>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--aether-border)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-chrome">
         <div className="flex items-center gap-1.5">
           {(['dark', 'light', 'system'] as const).map((pol) => (
             <button
@@ -203,10 +203,10 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
               type="button"
               aria-pressed={theme === pol}
               onClick={() => onChangeTheme(pol)}
-              className={`px-2.5 py-1 rounded-ae-md text-micro font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-ae-md text-caption font-medium transition-colors ${
                 theme === pol
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                  ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
+                  : 'bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary'
               }`}
             >
               {getPolarityLabel(pol)}
@@ -215,7 +215,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="text-micro text-chrome-muted">{t('studio.wcagLevel')}:</span>
+          <span className="text-caption text-chrome-muted">{t('studio.wcagLevel')}:</span>
           {(['AA', 'AAA'] as const).map((lvl) => (
             <button
               key={lvl}
@@ -224,7 +224,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
               onClick={() => onUpdateStudioPalette({ wcagLevel: lvl }, true)}
               className={`px-2.5 py-1 rounded-ae-md text-micro font-mono font-semibold transition-colors ${
                 studioPalette.wcagLevel === lvl
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                   : 'bg-tonal-tile text-chrome-secondary'
               }`}
             >
@@ -234,7 +234,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--aether-border)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-chrome">
         <div className="flex items-center gap-2">
           <ToggleSwitch
             size="sm"
@@ -248,7 +248,7 @@ export const StudioPaletteCard: React.FC<StudioPaletteCardProps> = ({
           />
           <span className="text-caption font-medium text-chrome">{t('studio.microGrain')}</span>
         </div>
-        <label className="flex items-center gap-2 text-micro text-chrome-muted">
+        <label className="flex items-center gap-2 text-caption text-chrome-muted">
           <span>{t('mods.grain')}</span>
           <input
             type="range"

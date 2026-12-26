@@ -365,7 +365,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         {formMode !== 'closed' && (
           <form
             onSubmit={(e) => void handleSave(e)}
-            className="p-2 rounded-ae-md bg-tonal-surface border border-[var(--aether-border)] space-y-1.5"
+            className="p-2 rounded-ae-md bg-tonal-surface border border-chrome space-y-1.5"
           >
             <div className="text-caption font-semibold text-chrome">
               {formMode === 'edit'
@@ -548,7 +548,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                         <span
                           className={`px-1.5 py-0.5 rounded-ae-sm text-micro font-medium leading-none ${
                             skill.builtIn
-                              ? 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'
+                              ? 'bg-tonal-tile text-chrome-muted border border-chrome'
                               : 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                           }`}
                         >
@@ -560,7 +560,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                           className={`px-1.5 py-0.5 rounded-ae-sm text-micro font-semibold leading-none ${
                             skill.requiredPosture === 'pilot'
                               ? 'bg-tonal-indigo text-tonal-on-indigo'
-                              : 'bg-tonal-tile text-chrome-secondary border border-[var(--aether-border)]'
+                              : 'bg-tonal-tile text-chrome-secondary border border-chrome'
                           }`}
                         >
                           {skill.requiredPosture === 'pilot'
@@ -609,7 +609,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
                       {skill.allowedTools.map((tool) => (
                         <span
                           key={tool}
-                          className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-[var(--aether-border)] font-mono text-micro text-chrome-muted leading-none"
+                          className="px-1.5 py-0.5 rounded-ae-sm bg-tonal-tile border border-chrome font-mono text-micro text-chrome-muted leading-none"
                         >
                           {tool}
                         </span>

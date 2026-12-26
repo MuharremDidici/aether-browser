@@ -74,7 +74,7 @@ export const AiPanelMessagesArea: React.FC<AiPanelMessagesAreaProps> = ({
                 type="button"
                 disabled={chip.disabled || loading}
                 onClick={chip.onClick}
-                className="px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-micro font-medium text-chrome-secondary hover:text-tonal-indigo shadow-ae-rest transition-colors disabled:opacity-40"
+                className="px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-caption font-medium text-chrome-secondary hover:text-tonal-indigo shadow-ae-rest transition-colors disabled:opacity-40"
               >
                 {chip.label}
               </button>
@@ -113,7 +113,7 @@ export const AiPanelMessagesArea: React.FC<AiPanelMessagesAreaProps> = ({
           type="button"
           onClick={onStop}
           aria-label={t('ai.stop')}
-          className="inline-flex items-center gap-1 py-1 px-2 rounded-ae-sm bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0"
+          className="inline-flex items-center gap-1 py-1 px-2 rounded-ae-sm bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-caption font-medium shrink-0"
         >
           <Square className="w-3 h-3 fill-current" />
           {t('ai.stop')}

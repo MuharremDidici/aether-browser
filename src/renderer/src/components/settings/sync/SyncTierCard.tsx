@@ -180,7 +180,7 @@ export const SyncTierCard: React.FC<{
               className={`flex flex-col gap-1 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
-                  : 'hover:bg-[var(--aether-tonal-surface)]'
+                  : 'hover:bg-tonal-surface'
               }`}
             >
               <div className="flex items-center justify-between gap-1.5">
@@ -195,14 +195,14 @@ export const SyncTierCard: React.FC<{
                   <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                 )}
               </div>
-              <p className="text-micro text-chrome-muted leading-snug">{tierOpt.desc}</p>
+              <p className="text-caption text-chrome-muted leading-snug">{tierOpt.desc}</p>
             </button>
           );
         })}
       </div>
 
       {selectedTier === 'tier1-spake2' && (
-        <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-3">
+        <div className="pt-2.5 border-t border-chrome space-y-3">
           <div className="space-y-2">
             <label className="block space-y-1">
               <span className="text-caption font-medium text-chrome-secondary">
@@ -251,7 +251,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy || syncing}
                   onClick={onRelaySyncNow}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busyAction === 'run' || syncing ? 'animate-spin motion-reduce:animate-none' : ''}`}
@@ -263,7 +263,7 @@ export const SyncTierCard: React.FC<{
             {pairingCode && (
               <div
                 data-testid="sync-pairing-code"
-                className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
+                className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-mono text-body font-bold tracking-widest"
               >
                 <span dir="ltr" className="break-all [unicode-bidi:isolate]">
                   {pairingCode}
@@ -278,7 +278,7 @@ export const SyncTierCard: React.FC<{
                   <Copy className="w-3.5 h-3.5" />
                 </button>
                 {formattedExpiry && (
-                  <span className="text-micro font-sans font-normal tracking-normal opacity-85 shrink-0">
+                  <span className="text-caption font-sans font-normal tracking-normal opacity-85 shrink-0">
                     {t('sync.pairExpiresAt', { time: formattedExpiry })}
                   </span>
                 )}
@@ -301,7 +301,7 @@ export const SyncTierCard: React.FC<{
                       onClick={() =>
                         void handleCopyValue(pairingRoomId, t('sync.roomIdAria'), false)
                       }
-                      className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-tonal-surface text-chrome-secondary hover:text-chrome"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
@@ -323,7 +323,7 @@ export const SyncTierCard: React.FC<{
                     aria-label={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
                     title={revealRoomToken ? t('sync.roomTokenHide') : t('sync.roomTokenShow')}
                     onClick={() => setRevealRoomToken((v) => !v)}
-                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-tonal-surface text-chrome-secondary hover:text-chrome"
                   >
                     {revealRoomToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                   </button>
@@ -334,7 +334,7 @@ export const SyncTierCard: React.FC<{
                     onClick={() =>
                       void handleCopyValue(pairingRoomToken, t('sync.roomTokenLabel'), true)
                     }
-                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome"
+                    className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded-ae-sm hover:bg-tonal-surface text-chrome-secondary hover:text-chrome"
                   >
                     <Copy className="w-3 h-3" />
                   </button>
@@ -391,7 +391,7 @@ export const SyncTierCard: React.FC<{
           </form>
 
           {relayUrl.trim() && (
-            <div className="pt-2 border-t border-[var(--aether-border)] space-y-2">
+            <div className="pt-2 border-t border-chrome space-y-2">
               <div className="text-caption font-medium text-chrome-secondary">
                 {t('sync.sendTabTitle')}
               </div>
@@ -448,7 +448,7 @@ export const SyncTierCard: React.FC<{
       )}
 
       {selectedTier === 'tier2-byoc' && (
-        <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-2.5">
+        <div className="pt-2.5 border-t border-chrome space-y-2.5">
           <div className="text-caption font-medium text-chrome-secondary">
             {t('sync.byocProviderLabel')}
           </div>
@@ -463,8 +463,8 @@ export const SyncTierCard: React.FC<{
                   onClick={() => onByocProviderChange(prov.id)}
                   className={`flex items-center gap-1.5 px-3 py-2 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
                     active
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                      : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                      ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] font-semibold'
+                      : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
                   }`}
                 >
                   <Cloud className="w-3.5 h-3.5 shrink-0" />
@@ -536,7 +536,7 @@ export const SyncTierCard: React.FC<{
                   type="button"
                   disabled={effectiveBusy || syncing}
                   onClick={onByocSyncNow}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin motion-reduce:animate-none' : ''}`}
@@ -578,7 +578,7 @@ export const SyncTierCard: React.FC<{
                 type="button"
                 disabled={effectiveBusy || syncing}
                 onClick={onByocSyncNow}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin motion-reduce:animate-none' : ''}`}

@@ -41,7 +41,7 @@ export const SecurityAuditCard: React.FC<SecurityAuditCardProps> = ({ securityAu
                 securityAudit === null
                   ? 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
                   : item.ok
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
                     : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
               }`}
             >

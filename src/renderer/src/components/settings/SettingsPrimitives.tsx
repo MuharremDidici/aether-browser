@@ -63,7 +63,7 @@ export const SettingCard: React.FC<{
     <section
       ref={sectionRef}
       data-setting-card-title={title}
-      className={`rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5 transition-shadow ${
+      className={`rounded-ae-2xl bg-tonal-surface-low p-5 space-y-3.5 transition-shadow ${
         focused
           ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
           : matched
@@ -74,7 +74,7 @@ export const SettingCard: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-micro font-semibold text-chrome-secondary">
+            <h3 className="text-caption font-semibold text-chrome-secondary">
               {title}
             </h3>
             {badge}
@@ -127,7 +127,7 @@ export const SettingRow: React.FC<{
           {badge}
         </div>
         {description && (
-          <p className="text-micro text-chrome-muted leading-snug">{description}</p>
+          <p className="text-caption text-chrome-muted leading-snug">{description}</p>
         )}
       </div>
       <div className="shrink-0">{children}</div>

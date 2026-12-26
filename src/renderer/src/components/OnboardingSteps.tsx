@@ -72,12 +72,12 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
 
   return (
     <>
-      <section className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5">
+      <section className="space-y-2.5 rounded-ae-xl bg-tonal-surface border border-chrome p-3.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-caption font-semibold text-chrome">{t('persona.title')}</h3>
-          <span className="text-micro text-chrome-muted">{t('persona.zeroBloatNote')}</span>
+          <span className="text-caption text-chrome-muted">{t('persona.zeroBloatNote')}</span>
         </div>
-        <p className="text-micro text-chrome-muted leading-snug">{t('persona.subtitle')}</p>
+        <p className="text-caption text-chrome-muted leading-snug">{t('persona.subtitle')}</p>
         <div
           role="group"
           aria-label={t('persona.title')}
@@ -102,7 +102,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
                 className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
                   active
                     ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
-                    : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+                    : 'bg-tonal-tile hover:bg-tonal-surface'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -120,7 +120,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
                     <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                   )}
                 </div>
-                <p className="text-micro text-chrome-muted leading-snug line-clamp-2">
+                <p className="text-caption text-chrome-muted leading-snug line-clamp-2">
                   {t(preset.descKey)}
                 </p>
                 <div className="flex items-center gap-1.5 pt-0.5 flex-wrap text-micro font-mono text-chrome-secondary">
@@ -141,13 +141,13 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
       </section>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div className="rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] overflow-hidden">
+        <div className="rounded-ae-xl bg-tonal-surface border border-chrome overflow-hidden">
           <button
             type="button"
             aria-expanded={expandedStep0Panel === 'language'}
             aria-controls="onboarding-language-panel"
             onClick={() => onTogglePanel('language')}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--aether-tonal-surface-high)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-tonal-surface-high transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Globe className="w-3.5 h-3.5 text-chrome-secondary shrink-0" />
@@ -156,7 +156,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
               </span>
             </span>
             <span className="inline-flex items-center gap-1.5 shrink-0">
-              <span className="text-micro text-chrome-muted truncate max-w-[120px]">
+              <span className="text-caption text-chrome-muted truncate max-w-[120px]">
                 {languages.find((l) => l.code === lang)?.nativeName ?? lang}
               </span>
               <ChevronDown
@@ -168,19 +168,19 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
           </button>
         </div>
 
-        <div className="rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] overflow-hidden">
+        <div className="rounded-ae-xl bg-tonal-surface border border-chrome overflow-hidden">
           <button
             type="button"
             aria-expanded={expandedStep0Panel === 'theme'}
             aria-controls="onboarding-theme-panel"
             onClick={() => onTogglePanel('theme')}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--aether-tonal-surface-high)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-tonal-surface-high transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             <span className="text-caption font-semibold text-chrome truncate">
               {t('onboarding.themeLabel')}
             </span>
             <span className="inline-flex items-center gap-1.5 shrink-0">
-              <span className="text-micro text-chrome-muted truncate max-w-[120px]">
+              <span className="text-caption text-chrome-muted truncate max-w-[120px]">
                 {t(
                   THEME_DEFINITIONS.find((th) => th.id === currentTheme)?.labelKey ??
                     'theme.system'
@@ -200,7 +200,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
         <section
           id="onboarding-language-panel"
           aria-label={t('onboarding.languageLabel')}
-          className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5"
+          className="space-y-2.5 rounded-ae-xl bg-tonal-surface border border-chrome p-3.5"
         >
           <h3 className="text-caption font-semibold text-chrome">
             {t('onboarding.languageLabel')}
@@ -216,8 +216,8 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
                   onClick={() => onSelectLang(l.code)}
                   className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-ae-lg text-caption font-medium transition-colors shadow-ae-rest ${
                     active
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                      : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                      ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] font-semibold'
+                      : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
                   }`}
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -233,7 +233,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
         <section
           id="onboarding-theme-panel"
           aria-label={t('onboarding.themeLabel')}
-          className="space-y-2.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] p-3.5"
+          className="space-y-2.5 rounded-ae-xl bg-tonal-surface border border-chrome p-3.5"
         >
           <h3 className="text-caption font-semibold text-chrome">{t('onboarding.themeLabel')}</h3>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -249,7 +249,7 @@ export const OnboardingStepZero: React.FC<OnboardingStepZeroProps> = ({
                   className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
                     active
                       ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
-                      : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+                      : 'bg-tonal-tile hover:bg-tonal-surface'
                   }`}
                 >
                   <div
@@ -329,42 +329,42 @@ export const OnboardingStepLayout: React.FC<{
           className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
             active
               ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
-              : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+              : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
           }`}
         >
           <div
             aria-hidden="true"
-            className="w-full h-20 rounded-ae-md border border-[var(--aether-border)] overflow-hidden p-2 flex flex-col gap-1.5"
+            className="w-full h-20 rounded-ae-md border border-chrome overflow-hidden p-2 flex flex-col gap-1.5"
           >
             {opt.id === 'island' && (
               <>
-                <div className="h-3 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1.5">
-                  <span className="w-5 h-1.5 rounded-full bg-[var(--aether-tonal-indigo)]" />
+                <div className="h-3 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1.5">
+                  <span className="w-5 h-1.5 rounded-full bg-tonal-indigo" />
                   <span className="flex-1 h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
                 </div>
-                <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
+                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
               </>
             )}
             {opt.id === 'spatial' && (
               <div className="flex-1 flex gap-1.5">
-                <div className="w-6 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] p-1 flex flex-col gap-1">
-                  <span className="h-1.5 rounded-full bg-[var(--aether-tonal-indigo)]" />
+                <div className="w-6 rounded-ae-sm bg-tonal-surface-high p-1 flex flex-col gap-1">
+                  <span className="h-1.5 rounded-full bg-tonal-indigo" />
                   <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
                   <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
                 </div>
-                <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
+                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
               </div>
             )}
             {opt.id === 'classic' && (
               <>
-                <div className="h-2.5 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] flex items-center gap-1 px-1">
-                  <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-tonal-indigo)]" />
+                <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1">
+                  <span className="w-6 h-1.5 rounded-ae-xs bg-tonal-indigo" />
                   <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-border-strong)]" />
                 </div>
-                <div className="h-2.5 rounded-ae-sm bg-[var(--aether-tonal-surface-high)] px-1 flex items-center">
+                <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high px-1 flex items-center">
                   <span className="w-full h-1 rounded-full bg-[var(--aether-border-strong)]" />
                 </div>
-                <div className="flex-1 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)]" />
+                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
               </>
             )}
           </div>
@@ -382,7 +382,7 @@ export const OnboardingStepLayout: React.FC<{
                 <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
               )}
             </div>
-            <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
+            <p className="text-caption text-chrome-muted leading-snug">{opt.desc}</p>
           </div>
         </button>
       );
@@ -456,14 +456,14 @@ export const OnboardingStepImport: React.FC<{
                   <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                   <span className="truncate">{browser.name}</span>
                 </div>
-                <div className="text-micro text-chrome-muted truncate mt-0.5">
+                <div className="text-caption text-chrome-muted truncate mt-0.5">
                   {t('importer.bookmarksCount', { count: browser.bookmarkCountEstimate })}
                   {browser.hasHistory
                     ? ` · ${browser.historyCountEstimate} ${t('importer.history')}`
                     : ''}
                 </div>
                 {hasFailed && (
-                  <p role="alert" className="text-micro text-[var(--aether-danger-fg)] mt-1">
+                  <p role="alert" className="text-caption text-[var(--aether-danger-fg)] mt-1">
                     {isPartial
                       ? `${t('onboarding.importDone', { count: importedCount })} · ${errorMsg}`
                       : errorMsg}
@@ -472,7 +472,7 @@ export const OnboardingStepImport: React.FC<{
               </div>
 
               {isDone ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold shrink-0">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold shrink-0">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   {t('onboarding.importDone', { count: importedCount })}
                 </span>

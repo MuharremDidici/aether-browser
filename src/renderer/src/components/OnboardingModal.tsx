@@ -328,7 +328,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       overlayClassName="inset-x-0 bottom-0 top-[var(--aether-onboarding-top,52px)]"
       scrim
       icon={
-        <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <AetherMonogram size={17} />
         </div>
       }
@@ -344,7 +344,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               type="button"
               disabled={finishing}
               onClick={() => void handleComplete()}
-              className="px-3 py-1.5 rounded-ae-lg text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors disabled:opacity-50"
+              className="px-3 py-1.5 rounded-ae-lg text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors disabled:opacity-50"
             >
               {t('onboarding.skip')}
             </button>
@@ -356,8 +356,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 key={idx}
                 className={`h-1.5 rounded-full transition-colors duration-ae-state ${
                   idx === step
-                    ? 'w-5 bg-[var(--aether-tonal-indigo)]'
-                    : 'w-1.5 bg-[var(--aether-tonal-surface-highest)]'
+                    ? 'w-5 bg-tonal-indigo'
+                    : 'w-1.5 bg-tonal-surface-highest'
                 }`}
               />
             ))}

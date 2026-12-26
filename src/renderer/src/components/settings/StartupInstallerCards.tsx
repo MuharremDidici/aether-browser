@@ -36,7 +36,7 @@ export const StartupInstallerCards: React.FC<StartupInstallerCardsProps> = ({
           <span
             className={`aether-badge font-mono ${
               installStatus?.installed
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
                 : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
             }`}
           >
@@ -45,7 +45,7 @@ export const StartupInstallerCards: React.FC<StartupInstallerCardsProps> = ({
               : t('installer.statusPortable')}
           </span>
           {installStatus?.installPath && (
-            <div className="text-micro text-chrome-muted font-mono truncate">
+            <div className="text-caption text-chrome-muted font-mono truncate">
               {t('installer.installPathLabel')}: {installStatus.installPath}
             </div>
           )}
