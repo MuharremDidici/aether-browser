@@ -129,7 +129,13 @@ impl AppRuntime {
             .lock()
             .map(|m| m.clone())
             .unwrap_or_default();
-        let _ = write_json_atomic(&self.data_dir.join("zoom-levels.json"), &snapshot);
+        let zoom_path = self.data_dir.join("zoom-levels.json");
+        if let Err(err) = write_json_atomic(&zoom_path, &snapshot) {
+            eprintln!(
+                "[aether] failed to flush origin zoom levels to {}: {err}",
+                zoom_path.display()
+            );
+        }
     }
 
     pub fn folders_with_live_items_json(&self) -> serde_json::Value {

@@ -348,6 +348,10 @@ impl WindowManagerState {
         let Some(target_wid) = promote_id else {
             return;
         };
+        if let Some(closing_bw) = self.windows.get_mut(&closing_wid) {
+            // Demote closing primary so subsequent window-only teardown cannot overwrite session.json.
+            closing_bw.engine.is_secondary_window = true;
+        }
         if let Some(bw) = self.windows.get_mut(&target_wid) {
             bw.engine.is_secondary_window = false;
             bw.engine.merge_closed_tabs_from(&closing_tabs);
@@ -467,6 +471,8 @@ impl WindowManagerState {
             if is_app_quit {
                 bw.engine.shutdown_window_only_for_quit(any_other_private);
             } else {
+                // Surviving windows already hold primary status after `promote_primary_if_needed`.
+                bw.engine.is_secondary_window = true;
                 bw.engine.shutdown_window_only(any_other_private);
             }
         }

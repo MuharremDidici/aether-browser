@@ -200,7 +200,7 @@ impl LocaleStrings {
                 mini_pin: "Épingler",
                 mini_unpin: "Détacher",
                 mini_auto_detect: "Auto",
-                mini_full_page: "Traduire la page",
+                mini_full_page: "Traduire toute la page",
                 mini_truncated: "Tronqué",
                 mini_private_blocked: "La traduction externe est désactivée en navigation privée.",
                 mini_forgetful_blocked: "La traduction externe est désactivée sur les domaines amnésiques.",
@@ -427,7 +427,7 @@ impl LocaleStrings {
                 save_image_as: "Save Image As",
                 search_selection: "Search in New Tab",
                 translate_selection: "Translate Selection",
-                ask_ai_selection: "Ask Aether AI",
+                ask_ai_selection: "Ask AI",
                 rewrite_ai_selection: "Rewrite with AI",
                 pip: "Picture-in-Picture",
                 translate_page: "Translate Page",
@@ -609,6 +609,24 @@ mod tests {
                 loc.mini_forgetful_blocked.contains(term),
                 "expected '{term}' in {lang} mini_forgetful_blocked: {}",
                 loc.mini_forgetful_blocked
+            );
+        }
+    }
+
+    #[test]
+    fn fr_mini_full_page_and_ask_ai_branding_are_consistent_across_locales() {
+        let fr = LocaleStrings::for_language("fr");
+        assert_eq!(fr.mini_full_page, "Traduire toute la page");
+        assert_ne!(fr.mini_full_page, fr.translate_page);
+
+        let en = LocaleStrings::for_language("en");
+        assert_eq!(en.ask_ai_selection, "Ask AI");
+        for lang in ["en", "tr", "de", "fr", "es", "ar", "he", "fa"] {
+            let loc = LocaleStrings::for_language(lang);
+            assert!(
+                !loc.ask_ai_selection.contains("Aether"),
+                "unexpected inconsistent brand prefix in {lang}: {}",
+                loc.ask_ai_selection
             );
         }
     }

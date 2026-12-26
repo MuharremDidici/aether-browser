@@ -71,7 +71,13 @@ fn set_window_theme_modifiers(raw_hwnd: isize, modifiers: ThemeModifiers) {
     }
 }
 
-fn resolve_window_theme_modifiers(raw_hwnd: isize) -> ThemeModifiers {
+fn resolve_window_theme_modifiers(
+    raw_hwnd: isize,
+    live_modifiers: Option<ThemeModifiers>,
+) -> ThemeModifiers {
+    if let Some(live) = live_modifiers {
+        return live;
+    }
     let cached = if raw_hwnd != 0 {
         WINDOW_THEME_MODIFIERS
             .lock()
@@ -372,7 +378,15 @@ mod imp {
     }
 
     pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
-        let modifiers = resolve_window_theme_modifiers(window.hwnd());
+        apply_dwm_window_theme_with_live_modifiers(window, theme, None);
+    }
+
+    pub fn apply_dwm_window_theme_with_live_modifiers(
+        window: &Window,
+        theme: &str,
+        live_modifiers: Option<ThemeModifiers>,
+    ) {
+        let modifiers = resolve_window_theme_modifiers(window.hwnd(), live_modifiers);
         apply_dwm_window_theme_with_modifiers(window, theme, modifiers, true);
     }
 
@@ -499,7 +513,7 @@ mod imp {
         theme: &str,
         enabled: bool,
     ) -> bool {
-        let modifiers = resolve_window_theme_modifiers(window.hwnd());
+        let modifiers = resolve_window_theme_modifiers(window.hwnd(), None);
         apply_window_mica_policy_with_modifiers(window, chrome_webview, theme, modifiers, enabled)
     }
 }
@@ -510,6 +524,12 @@ mod imp {
     use tao::window::Window;
 
     pub fn apply_dwm_window_theme(_window: &Window, _theme: &str) {}
+    pub fn apply_dwm_window_theme_with_live_modifiers(
+        _window: &Window,
+        _theme: &str,
+        _live_modifiers: Option<ThemeModifiers>,
+    ) {
+    }
     pub fn flush_initial_window_paint(_window: &Window) {}
     pub fn set_hwnd_corner_preference(_raw_hwnd: isize, _corner_preference: i32) {}
     pub fn apply_webview_theme_background<W: crate::webview2_hooks::AsWebViewRef + ?Sized>(
@@ -548,9 +568,9 @@ mod imp {
 }
 
 pub use imp::{
-    apply_dwm_window_theme, apply_hwnd_mica_pre_webview_with_modifiers,
-    apply_webview_theme_background, apply_window_mica_policy,
-    apply_window_mica_policy_with_modifiers, flush_initial_window_paint,
+    apply_dwm_window_theme, apply_dwm_window_theme_with_live_modifiers,
+    apply_hwnd_mica_pre_webview_with_modifiers, apply_webview_theme_background,
+    apply_window_mica_policy, apply_window_mica_policy_with_modifiers, flush_initial_window_paint,
     set_hwnd_corner_preference,
 };
 
@@ -772,5 +792,18 @@ mod tests {
             false,
             ThemeModifiers::default()
         ));
+    }
+
+    #[test]
+    fn resolve_window_theme_modifiers_prefers_caller_live_override_over_cached_fallback() {
+        let fake_hwnd = 909_090_123isize;
+        let stale = ThemeModifiers::new(PrivateOverride::Disabled, false, false);
+        let live = ThemeModifiers::new(PrivateOverride::Enabled, true, true);
+        super::set_window_theme_modifiers(fake_hwnd, stale);
+        assert_eq!(
+            super::resolve_window_theme_modifiers(fake_hwnd, Some(live)),
+            live
+        );
+        super::clear_window_bg_colorref(fake_hwnd);
     }
 }

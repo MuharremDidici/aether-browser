@@ -158,6 +158,8 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "view.commandPalette"
             | "ui.toggle-zen-mode"
             | "tools.findInPage"
+            | "tools.findNext"
+            | "tools.findPrev"
             | "tools.globalLauncher"
             | "tab.search"
             | "tab.visual-switcher"
@@ -195,6 +197,8 @@ mod tests {
             "view.commandPalette",
             "ui.toggle-zen-mode",
             "tools.findInPage",
+            "tools.findNext",
+            "tools.findPrev",
             "tools.globalLauncher",
             "privacy.clear-data",
             "app.settings",

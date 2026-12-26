@@ -96,13 +96,11 @@ fn schedule_background_trim(pids: Vec<u32>) {
         return;
     }
     LAST_BG_TRIM_MS.store(now, Ordering::Release);
-    let spawned = std::thread::Builder::new()
-        .name("aether-bg-trim".into())
-        .spawn(move || {
-            let _guard = BgTrimGuard;
-            let _ = limiter::trim_process_memory_filtered(&pids, &[]);
-        });
-    if spawned.is_err() {
+    if let Err(err) = super::bg_pool::shared_bg_io_pool().submit(move || {
+        let _guard = BgTrimGuard;
+        let _ = limiter::trim_process_memory_filtered(&pids, &[]);
+    }) {
+        eprintln!("[aether] failed to submit background memory trim job: {err}");
         BG_TRIM_IN_FLIGHT.store(false, Ordering::Release);
     }
 }
@@ -337,14 +335,17 @@ impl BrowserEngine {
                     .map(|t| !t.is_hibernated)
                     .unwrap_or(false)
         });
-        self.runtime
-            .shared_has_background_tabs
-            .store(has_bg, Ordering::Release);
-        self.runtime.notify_ticker();
+        if update_bg_tabs_flag(&self.runtime.shared_has_background_tabs, has_bg) {
+            self.runtime.notify_ticker();
+        }
     }
 
     pub(super) fn apply_eco_throttle_for_tab(&self, tab_id: &str) {
         self.sync_shared_background_tabs_flag();
+        self.apply_eco_throttle_for_tab_inner(tab_id);
+    }
+
+    fn apply_eco_throttle_for_tab_inner(&self, tab_id: &str) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
@@ -384,7 +385,7 @@ impl BrowserEngine {
         self.sync_shared_background_tabs_flag();
         let tab_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         for tid in tab_ids {
-            self.apply_eco_throttle_for_tab(&tid);
+            self.apply_eco_throttle_for_tab_inner(&tid);
         }
     }
 
@@ -605,6 +606,10 @@ impl BrowserEngine {
             self.warm_spare_tab_if_idle(window);
         }
     }
+}
+
+fn update_bg_tabs_flag(flag: &AtomicBool, has_bg: bool) -> bool {
+    flag.swap(has_bg, Ordering::AcqRel) != has_bg
 }
 
 fn is_non_suspendable_url(url: &str) -> bool {
@@ -930,5 +935,17 @@ mod tests {
                 low_memory: true,
             })
         );
+    }
+
+    #[test]
+    fn update_bg_tabs_flag_only_signals_on_actual_transition() {
+        use super::update_bg_tabs_flag;
+        use std::sync::atomic::AtomicBool;
+
+        let flag = AtomicBool::new(false);
+        assert!(!update_bg_tabs_flag(&flag, false));
+        assert!(update_bg_tabs_flag(&flag, true));
+        assert!(!update_bg_tabs_flag(&flag, true));
+        assert!(update_bg_tabs_flag(&flag, false));
     }
 }

@@ -89,7 +89,12 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let _ = std::fs::create_dir_all(&data_dir);
+    if let Err(err) = std::fs::create_dir_all(&data_dir) {
+        eprintln!(
+            "[aether] failed to create data directory {}: {err}",
+            data_dir.display()
+        );
+    }
     let runtime = app_runtime::AppRuntime::initialize_for_profile(
         base_data_dir,
         data_dir,
@@ -160,17 +165,23 @@ fn main() {
 
     // Defer update artifact & orphan private profile process-table sweeps off the startup path.
     let cleanup_data_dir = runtime.data_dir.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        updater::cleanup_stale_update_artifacts(&cleanup_data_dir);
-        limiter::sweep_orphan_private_profiles();
-    });
+    if let Err(err) = browser::bg_pool::shared_timer_scheduler().schedule_after(
+        Duration::from_secs(3),
+        move || {
+            updater::cleanup_stale_update_artifacts(&cleanup_data_dir);
+            limiter::sweep_orphan_private_profiles();
+        },
+    ) {
+        eprintln!("[aether] failed to schedule deferred startup cleanup: {err}");
+    }
 
     // Single event-driven background ticker for coalesced UI/session flushes, telemetry, and hibernation sweeps.
     let tick_proxy = proxy.clone();
     let tick_dirty = Arc::clone(&runtime.shared_coalesced_dirty);
     let tick_telem = Arc::clone(&runtime.shared_telemetry_active);
     let tick_bg_tabs = Arc::clone(&runtime.shared_has_background_tabs);
+    let tick_vault = Arc::clone(&runtime.vault);
+    let tick_storage = Arc::clone(&runtime.storage);
     let tick_wake = Arc::clone(&runtime.ticker_wake);
     std::thread::spawn(move || {
         let mut last_telemetry = Instant::now();
@@ -183,11 +194,22 @@ fn main() {
                 let dirty = tick_dirty.load(Ordering::Acquire);
                 let is_telem_active = tick_telem.load(Ordering::Acquire);
                 let has_bg_tabs = tick_bg_tabs.load(Ordering::Acquire);
+                let vault_unlocked = match tick_vault.try_lock() {
+                    Ok(v) => v.is_unlocked() && v.auto_lock_minutes() > 0,
+                    Err(_) => true,
+                };
+                let theme_schedule_active = match tick_storage.try_lock() {
+                    Ok(s) => s.settings_ref().theme_schedule_enabled,
+                    Err(_) => true,
+                };
                 let wait_dur = next_ticker_wait_duration(
                     dirty,
                     is_telem_active,
                     has_bg_tabs,
+                    vault_unlocked,
+                    theme_schedule_active,
                     last_telemetry.elapsed(),
+                    last_hibernation.elapsed(),
                 );
                 if wait_dur > Duration::ZERO {
                     let deadline = Instant::now() + wait_dur;
@@ -212,7 +234,7 @@ fn main() {
                     break;
                 }
             }
-            if last_hibernation.elapsed() >= Duration::from_secs(20) {
+            if last_hibernation.elapsed() >= Duration::from_secs(BACKGROUND_TICK_SECS) {
                 last_hibernation = Instant::now();
                 if tick_proxy.send_event(UserEvent::TickHibernation).is_err() {
                     break;
@@ -510,19 +532,24 @@ fn dispatch_event_with_guards(
     event_dispatch::handle_event(event, target, control_flow, state);
 }
 
+const BACKGROUND_TICK_SECS: u64 = 20;
+const IDLE_TICK_SECS: u64 = 60;
+
 fn adaptive_ticker_sleep_duration(
     dirty: bool,
     telemetry_active: bool,
     has_background_tabs: bool,
+    vault_unlocked: bool,
+    theme_schedule_active: bool,
 ) -> Duration {
     if dirty {
         Duration::from_millis(120)
     } else if telemetry_active {
         Duration::from_millis(2_000)
-    } else if has_background_tabs {
-        Duration::from_millis(20_000)
+    } else if has_background_tabs || vault_unlocked || theme_schedule_active {
+        Duration::from_secs(BACKGROUND_TICK_SECS)
     } else {
-        Duration::from_millis(60_000)
+        Duration::from_secs(IDLE_TICK_SECS)
     }
 }
 
@@ -530,19 +557,36 @@ fn next_ticker_wait_duration(
     dirty: bool,
     telemetry_active: bool,
     has_background_tabs: bool,
+    vault_unlocked: bool,
+    theme_schedule_active: bool,
     telemetry_elapsed: Duration,
+    hibernation_elapsed: Duration,
 ) -> Duration {
-    let base = adaptive_ticker_sleep_duration(dirty, telemetry_active, has_background_tabs);
-    if !dirty && telemetry_active {
+    let base = adaptive_ticker_sleep_duration(
+        dirty,
+        telemetry_active,
+        has_background_tabs,
+        vault_unlocked,
+        theme_schedule_active,
+    );
+    if dirty {
+        return base;
+    }
+    let mut wait = if telemetry_active {
         base.saturating_sub(telemetry_elapsed)
     } else {
         base
+    };
+    if has_background_tabs || vault_unlocked || theme_schedule_active {
+        let hib_rem = Duration::from_secs(BACKGROUND_TICK_SECS).saturating_sub(hibernation_elapsed);
+        wait = wait.min(hib_rem);
     }
+    wait
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn ticker_sleep_duration(dirty: bool, telemetry_active: bool) -> Duration {
-    adaptive_ticker_sleep_duration(dirty, telemetry_active, true)
+    adaptive_ticker_sleep_duration(dirty, telemetry_active, true, false, false)
 }
 
 fn telemetry_tick_interval(active: bool) -> Duration {
@@ -586,31 +630,80 @@ mod tests {
     #[test]
     fn adaptive_ticker_sleep_duration_eliminates_idle_cpu_wakeups() {
         assert_eq!(
-            adaptive_ticker_sleep_duration(true, false, false),
+            adaptive_ticker_sleep_duration(true, false, false, false, false),
             Duration::from_millis(120)
         );
         assert_eq!(
-            adaptive_ticker_sleep_duration(true, true, true),
+            adaptive_ticker_sleep_duration(true, true, true, true, true),
             Duration::from_millis(120)
         );
         assert_eq!(
-            adaptive_ticker_sleep_duration(false, true, false),
+            adaptive_ticker_sleep_duration(false, true, false, false, false),
             Duration::from_millis(2_000)
         );
         assert_eq!(
-            adaptive_ticker_sleep_duration(false, false, true),
-            Duration::from_millis(20_000)
+            adaptive_ticker_sleep_duration(false, false, true, false, false),
+            Duration::from_secs(20)
+        );
+        // Vault unlocked or active theme schedule caps idle sleep to 20s so neither is delayed by 60s.
+        assert_eq!(
+            adaptive_ticker_sleep_duration(false, false, false, true, false),
+            Duration::from_secs(20)
         );
         assert_eq!(
-            adaptive_ticker_sleep_duration(false, false, false),
-            Duration::from_millis(60_000)
+            adaptive_ticker_sleep_duration(false, false, false, false, true),
+            Duration::from_secs(20)
         );
         assert_eq!(
-            next_ticker_wait_duration(false, true, false, Duration::from_millis(500)),
+            adaptive_ticker_sleep_duration(false, false, false, false, false),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            next_ticker_wait_duration(
+                false,
+                true,
+                false,
+                false,
+                false,
+                Duration::from_millis(500),
+                Duration::ZERO
+            ),
             Duration::from_millis(1_500)
         );
         assert_eq!(
-            next_ticker_wait_duration(false, true, false, Duration::from_millis(2_500)),
+            next_ticker_wait_duration(
+                false,
+                true,
+                false,
+                false,
+                false,
+                Duration::from_millis(2_500),
+                Duration::ZERO
+            ),
+            Duration::ZERO
+        );
+        assert_eq!(
+            next_ticker_wait_duration(
+                false,
+                false,
+                false,
+                true,
+                false,
+                Duration::ZERO,
+                Duration::from_secs(14)
+            ),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            next_ticker_wait_duration(
+                false,
+                false,
+                false,
+                false,
+                true,
+                Duration::ZERO,
+                Duration::from_secs(25)
+            ),
             Duration::ZERO
         );
     }

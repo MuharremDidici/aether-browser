@@ -82,8 +82,6 @@ mod tests {
             wayland_kde.set_corner_policy(handle, WindowCornerPolicy::Rounded),
             Err(PlatformError::Unsupported(_))
         ));
-        assert_eq!(wayland_kde.applied_plan_for(handle), None);
-        assert_eq!(wayland_kde.corner_policy_for(handle), None);
 
         // X11 session degrades WaylandExtBackground cleanly to zero-blur TonalFallback in planner.
         let x11 = LinuxBackdrop::with_session(

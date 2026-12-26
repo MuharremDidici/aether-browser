@@ -31,7 +31,12 @@ impl WindowManagerState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             storage.clear_history_since(None);
-            let _ = storage.save_downloads(Vec::new());
+            if let Err(err) = storage.save_downloads(Vec::new()) {
+                eprintln!(
+                    "[aether] failed to clear downloads in {} during panic burn: {err}",
+                    storage.data_dir().join("downloads.json").display()
+                );
+            }
             storage.clear_permissions(None);
             let boost_origins: Vec<String> = storage.list_boost_configs().into_keys().collect();
             for origin in boost_origins {
@@ -53,10 +58,15 @@ impl WindowManagerState {
             self.runtime
                 .origin_zooms_dirty
                 .store(false, std::sync::atomic::Ordering::Release);
-            let _ = aether_core::storage::write_json_atomic(
-                &self.runtime.data_dir.join("zoom-levels.json"),
-                &HashMap::<String, f64>::new(),
-            );
+            let zoom_path = self.runtime.data_dir.join("zoom-levels.json");
+            if let Err(err) =
+                aether_core::storage::write_json_atomic(&zoom_path, &HashMap::<String, f64>::new())
+            {
+                eprintln!(
+                    "[aether] failed to clear zoom levels in {} during panic burn: {err}",
+                    zoom_path.display()
+                );
+            }
         }
         if let Ok(mut boosts) = self.runtime.boost_css_map.lock() {
             boosts.clear();
@@ -163,12 +173,8 @@ impl WindowManagerState {
         let bw = self.windows.get(&target_wid)?;
         let (cx, cy, cw, ch) = browser::get_window_client_screen_rect(&bw.window)?;
         let ratio = browser::compute_redock_drop_ratio(
-            screen_x,
-            screen_y,
-            cx,
-            cy,
-            cw,
-            ch,
+            (screen_x, screen_y),
+            (cx, cy, cw, ch),
             bw.window.scale_factor(),
             bw.engine.insets.left as f64,
         )?;

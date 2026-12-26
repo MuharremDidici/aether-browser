@@ -4,92 +4,105 @@
 use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::window::Window;
 
-/// Clamps an existing window rectangle `(cur_x, cur_y, cur_w, cur_h)` strictly against a monitor's
+/// Physical rectangle in screen or work-area coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundsRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Inputs for positioning and clamping a detached browser window near a cursor.
+#[derive(Debug, Clone, Copy)]
+pub struct DetachedWindowSpec {
+    pub cursor: (i32, i32),
+    pub logical_size: (Option<f64>, Option<f64>),
+    pub work_area: BoundsRect,
+    pub scale: f64,
+}
+
+/// Clamps an existing window rectangle `current` strictly against a monitor's
 /// true usable work area (`rcWork`: excluding Windows taskbar & docked toolbars).
 /// Returns `None` when the window already fits inside `rcWork` without needing adjustment.
-#[allow(clippy::too_many_arguments)]
 pub fn compute_clamped_window_rect(
-    cur_x: i32,
-    cur_y: i32,
-    cur_w: u32,
-    cur_h: u32,
-    work_x: i32,
-    work_y: i32,
-    work_w: u32,
-    work_h: u32,
-    min_w: u32,
-    min_h: u32,
-) -> Option<(i32, i32, u32, u32)> {
-    if work_w == 0 || work_h == 0 {
+    current: BoundsRect,
+    work_area: BoundsRect,
+    min_size: (u32, u32),
+) -> Option<BoundsRect> {
+    if work_area.width == 0 || work_area.height == 0 {
         return None;
     }
 
-    let eff_min_w = min_w.min(work_w);
-    let eff_min_h = min_h.min(work_h);
-    let target_w = cur_w.max(eff_min_w).min(work_w);
-    let target_h = cur_h.max(eff_min_h).min(work_h);
+    let eff_min_w = min_size.0.min(work_area.width);
+    let eff_min_h = min_size.1.min(work_area.height);
+    let target_w = current.width.max(eff_min_w).min(work_area.width);
+    let target_h = current.height.max(eff_min_h).min(work_area.height);
 
-    let max_x = work_x.saturating_add(work_w.saturating_sub(target_w) as i32);
-    let max_y = work_y.saturating_add(work_h.saturating_sub(target_h) as i32);
+    let max_x = work_area
+        .x
+        .saturating_add(work_area.width.saturating_sub(target_w) as i32);
+    let max_y = work_area
+        .y
+        .saturating_add(work_area.height.saturating_sub(target_h) as i32);
 
-    let target_x = cur_x.max(work_x).min(max_x);
-    let target_y = cur_y.max(work_y).min(max_y);
+    let target_x = current.x.max(work_area.x).min(max_x);
+    let target_y = current.y.max(work_area.y).min(max_y);
 
-    if target_x == cur_x && target_y == cur_y && target_w == cur_w && target_h == cur_h {
+    if target_x == current.x
+        && target_y == current.y
+        && target_w == current.width
+        && target_h == current.height
+    {
         None
     } else {
-        Some((target_x, target_y, target_w, target_h))
+        Some(BoundsRect {
+            x: target_x,
+            y: target_y,
+            width: target_w,
+            height: target_h,
+        })
     }
 }
 
-/// Computes a safe physical `(x, y, width, height)` centered horizontally around `(cursor_x, cursor_y)`
+/// Computes a safe physical rectangle centered horizontally around `spec.cursor`
 /// and clamped within the monitor's `rcWork` work area.
-#[allow(clippy::too_many_arguments)]
-pub fn compute_detached_window_rect(
-    cursor_x: i32,
-    cursor_y: i32,
-    logical_w: Option<f64>,
-    logical_h: Option<f64>,
-    work_x: i32,
-    work_y: i32,
-    work_w: u32,
-    work_h: u32,
-    scale: f64,
-) -> (i32, i32, u32, u32) {
-    let eff_scale = if scale.is_finite() && scale > 0.0 {
-        scale
+pub fn compute_detached_window_rect(spec: DetachedWindowSpec) -> BoundsRect {
+    let eff_scale = if spec.scale.is_finite() && spec.scale > 0.0 {
+        spec.scale
     } else {
         1.0
     };
-    let want_w = (logical_w.unwrap_or(1180.0).max(520.0) * eff_scale).round() as u32;
-    let want_h = (logical_h.unwrap_or(780.0).max(420.0) * eff_scale).round() as u32;
+    let want_w = (spec.logical_size.0.unwrap_or(1180.0).max(520.0) * eff_scale).round() as u32;
+    let want_h = (spec.logical_size.1.unwrap_or(780.0).max(420.0) * eff_scale).round() as u32;
     let min_w = (520.0 * eff_scale).round() as u32;
     let min_h = (420.0 * eff_scale).round() as u32;
 
-    let raw_w = want_w.min(work_w.max(1));
-    let raw_h = want_h.min(work_h.max(1));
-    let raw_x = cursor_x.saturating_sub((raw_w / 2) as i32);
-    let raw_y = cursor_y.saturating_sub((18.0 * eff_scale).round() as i32);
+    let raw_w = want_w.min(spec.work_area.width.max(1));
+    let raw_h = want_h.min(spec.work_area.height.max(1));
+    let raw_rect = BoundsRect {
+        x: spec.cursor.0.saturating_sub((raw_w / 2) as i32),
+        y: spec
+            .cursor
+            .1
+            .saturating_sub((18.0 * eff_scale).round() as i32),
+        width: raw_w,
+        height: raw_h,
+    };
 
-    compute_clamped_window_rect(
-        raw_x, raw_y, raw_w, raw_h, work_x, work_y, work_w, work_h, min_w, min_h,
-    )
-    .unwrap_or((raw_x, raw_y, raw_w, raw_h))
+    compute_clamped_window_rect(raw_rect, spec.work_area, (min_w, min_h)).unwrap_or(raw_rect)
 }
 
 /// Computes normalized `[0.0, 1.0]` tab-strip insertion ratio when dragging a single-tab window
-/// over a target Aether window's client rect.
-#[allow(clippy::too_many_arguments)]
+/// over a target Aether window's client rect `(client_x, client_y, client_w, client_h)`.
 pub fn compute_redock_drop_ratio(
-    cursor_x: i32,
-    cursor_y: i32,
-    client_x: i32,
-    client_y: i32,
-    client_w: u32,
-    client_h: u32,
+    cursor: (i32, i32),
+    client_rect: (i32, i32, u32, u32),
     scale: f64,
     vertical_tabs_width: f64,
 ) -> Option<f64> {
+    let (cursor_x, cursor_y) = cursor;
+    let (client_x, client_y, client_w, client_h) = client_rect;
     if client_w == 0 || client_h == 0 {
         return None;
     }
@@ -148,6 +161,7 @@ mod win32_bounds {
         // `size_of::<MONITORINFO>()` and `dpi_x`/`dpi_y` point to valid stack locals.
         unsafe {
             let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
@@ -380,12 +394,20 @@ pub fn position_window_at_point(
     let Some((wx, wy, ww, wh, scale)) = work else {
         return;
     };
-    let (x, y, w, h) = compute_detached_window_rect(
-        screen_x, screen_y, logical_w, logical_h, wx, wy, ww, wh, scale,
-    );
+    let rect = compute_detached_window_rect(DetachedWindowSpec {
+        cursor: (screen_x, screen_y),
+        logical_size: (logical_w, logical_h),
+        work_area: BoundsRect {
+            x: wx,
+            y: wy,
+            width: ww,
+            height: wh,
+        },
+        scale,
+    });
     // Move before resize so Windows applies the target monitor's DPI before sizing client bounds.
-    window.set_outer_position(PhysicalPosition::new(x, y));
-    window.set_inner_size(PhysicalSize::new(w, h));
+    window.set_outer_position(PhysicalPosition::new(rect.x, rect.y));
+    window.set_inner_size(PhysicalSize::new(rect.width, rect.height));
 }
 
 /// Clamps an unmaximized window to its current monitor's `rcWork` without forcing arbitrary shrinking.
@@ -402,23 +424,26 @@ pub fn clamp_window_to_monitor(window: &Window) {
     let size = window.inner_size();
     let min_w = (520.0 * scale).round() as u32;
     let min_h = (360.0 * scale).round() as u32;
-    if let Some((nx, ny, nw, nh)) = compute_clamped_window_rect(
-        pos.x,
-        pos.y,
-        size.width,
-        size.height,
-        wx,
-        wy,
-        ww,
-        wh,
-        min_w,
-        min_h,
+    if let Some(next) = compute_clamped_window_rect(
+        BoundsRect {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        },
+        BoundsRect {
+            x: wx,
+            y: wy,
+            width: ww,
+            height: wh,
+        },
+        (min_w, min_h),
     ) {
-        if nx != pos.x || ny != pos.y {
-            window.set_outer_position(PhysicalPosition::new(nx, ny));
+        if next.x != pos.x || next.y != pos.y {
+            window.set_outer_position(PhysicalPosition::new(next.x, next.y));
         }
-        if nw != size.width || nh != size.height {
-            window.set_inner_size(PhysicalSize::new(nw, nh));
+        if next.width != size.width || next.height != size.height {
+            window.set_inner_size(PhysicalSize::new(next.width, next.height));
         }
     }
 }
@@ -427,90 +452,172 @@ pub fn clamp_window_to_monitor(window: &Window) {
 mod tests {
     use super::{
         compute_clamped_window_rect, compute_detached_window_rect, compute_redock_drop_ratio,
+        BoundsRect, DetachedWindowSpec,
     };
 
     #[test]
     fn compute_clamped_window_rect_respects_rc_work_without_forced_shrink() {
+        let primary = BoundsRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
         // Window fitting cleanly in rcWork needs no change (no forced 94%/92% shrink).
         assert_eq!(
-            compute_clamped_window_rect(100, 100, 1280, 820, 0, 0, 1920, 1032, 520, 360),
+            compute_clamped_window_rect(
+                BoundsRect {
+                    x: 100,
+                    y: 100,
+                    width: 1280,
+                    height: 820,
+                },
+                primary,
+                (520, 360),
+            ),
             None
         );
 
         // Off-screen negative origin is pulled onto rcWork.
         assert_eq!(
-            compute_clamped_window_rect(-300, -100, 1000, 700, 0, 0, 1920, 1032, 520, 360),
-            Some((0, 0, 1000, 700))
+            compute_clamped_window_rect(
+                BoundsRect {
+                    x: -300,
+                    y: -100,
+                    width: 1000,
+                    height: 700,
+                },
+                primary,
+                (520, 360),
+            ),
+            Some(BoundsRect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 700,
+            })
         );
 
         // Oversized window is clamped strictly to rcWork.
         assert_eq!(
-            compute_clamped_window_rect(200, 100, 2200, 1200, 0, 0, 1920, 1032, 520, 360),
-            Some((0, 0, 1920, 1032))
+            compute_clamped_window_rect(
+                BoundsRect {
+                    x: 200,
+                    y: 100,
+                    width: 2200,
+                    height: 1200,
+                },
+                primary,
+                (520, 360),
+            ),
+            Some(BoundsRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1032,
+            })
         );
 
         // Secondary monitor with positive offset rcWork.
+        let secondary = BoundsRect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
         assert_eq!(
-            compute_clamped_window_rect(3500, 900, 900, 600, 1920, 0, 1920, 1040, 520, 360),
-            Some((2940, 440, 900, 600))
+            compute_clamped_window_rect(
+                BoundsRect {
+                    x: 3500,
+                    y: 900,
+                    width: 900,
+                    height: 600,
+                },
+                secondary,
+                (520, 360),
+            ),
+            Some(BoundsRect {
+                x: 2940,
+                y: 440,
+                width: 900,
+                height: 600,
+            })
         );
     }
 
     #[test]
     fn compute_detached_window_rect_places_near_cursor_and_clamps_multimonitor() {
-        let (x, y, w, h) =
-            compute_detached_window_rect(960, 120, None, None, 0, 0, 1920, 1032, 1.0);
-        assert!(x >= 0 && x + w as i32 <= 1920);
-        assert!(y >= 0 && y + h as i32 <= 1032);
+        let r1 = compute_detached_window_rect(DetachedWindowSpec {
+            cursor: (960, 120),
+            logical_size: (None, None),
+            work_area: BoundsRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1032,
+            },
+            scale: 1.0,
+        });
+        assert!(r1.x >= 0 && r1.x + r1.width as i32 <= 1920);
+        assert!(r1.y >= 0 && r1.y + r1.height as i32 <= 1032);
 
-        let (x2, y2, w2, h2) = compute_detached_window_rect(
-            2500,
-            300,
-            Some(900.0),
-            Some(600.0),
-            1920,
-            0,
-            1920,
-            1040,
-            1.0,
-        );
-        assert!(x2 >= 1920 && x2 + w2 as i32 <= 3840);
-        assert!(y2 >= 0 && y2 + h2 as i32 <= 1040);
+        let r2 = compute_detached_window_rect(DetachedWindowSpec {
+            cursor: (2500, 300),
+            logical_size: (Some(900.0), Some(600.0)),
+            work_area: BoundsRect {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            },
+            scale: 1.0,
+        });
+        assert!(r2.x >= 1920 && r2.x + r2.width as i32 <= 3840);
+        assert!(r2.y >= 0 && r2.y + r2.height as i32 <= 1040);
     }
 
     #[test]
     fn compute_redock_drop_ratio_handles_horizontal_vertical_dpi_and_edge_forgiveness() {
         assert_eq!(
-            compute_redock_drop_ratio(600, 40, 100, 20, 1000, 800, 1.0, 0.0),
+            compute_redock_drop_ratio((600, 40), (100, 20, 1000, 800), 1.0, 0.0),
             Some(0.5)
         );
         assert_eq!(
-            compute_redock_drop_ratio(95, 40, 100, 20, 1000, 800, 1.0, 0.0),
+            compute_redock_drop_ratio((95, 40), (100, 20, 1000, 800), 1.0, 0.0),
             Some(0.0)
         );
         assert_eq!(
-            compute_redock_drop_ratio(500, -12, 0, 0, 1000, 800, 1.0, 0.0),
+            compute_redock_drop_ratio((500, -12), (0, 0, 1000, 800), 1.0, 0.0),
             Some(0.5)
         );
         assert_eq!(
-            compute_redock_drop_ratio(500, 144, 0, 0, 1000, 800, 1.5, 0.0),
+            compute_redock_drop_ratio((500, 144), (0, 0, 1000, 800), 1.5, 0.0),
             Some(0.5)
         );
         assert_eq!(
-            compute_redock_drop_ratio(500, 150, 0, 0, 1000, 800, 1.5, 0.0),
+            compute_redock_drop_ratio((500, 150), (0, 0, 1000, 800), 1.5, 0.0),
             None
         );
         assert_eq!(
-            compute_redock_drop_ratio(180, 450, 100, 50, 1200, 800, 1.0, 220.0),
+            compute_redock_drop_ratio((180, 450), (100, 50, 1200, 800), 1.0, 220.0),
             Some(0.5)
         );
         assert_eq!(
-            compute_redock_drop_ratio(700, 80, 100, 50, 1200, 800, 1.0, 220.0),
+            compute_redock_drop_ratio((700, 80), (100, 50, 1200, 800), 1.0, 220.0),
             None
         );
         assert_eq!(
-            compute_redock_drop_ratio(700, 450, 100, 50, 1200, 800, 1.0, 220.0),
+            compute_redock_drop_ratio((700, 450), (100, 50, 1200, 800), 1.0, 220.0),
             None
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn get_monitor_work_area_returns_valid_rc_work_on_windows() {
+        let (_wx, _wy, w, h, scale) = super::get_monitor_work_area_at_point(0, 0, 1.0)
+            .expect("GetMonitorInfoW must succeed with initialized MONITORINFO.cbSize");
+        assert!(w > 0 && h > 0, "expected positive work area, got {w}x{h}");
+        assert!(scale.is_finite() && scale > 0.0, "invalid scale: {scale}");
     }
 }

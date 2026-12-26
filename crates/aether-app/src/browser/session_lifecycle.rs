@@ -49,6 +49,13 @@ impl BrowserEngine {
         self.shutdown_window_only_inner(keep_private_profile_dir, false);
     }
 
+    pub(super) fn should_persist_session_on_window_only_shutdown(
+        persist_session: bool,
+        is_secondary_window: bool,
+    ) -> bool {
+        persist_session && !is_secondary_window
+    }
+
     fn shutdown_window_only_inner(
         &mut self,
         keep_private_profile_dir: bool,
@@ -59,7 +66,10 @@ impl BrowserEngine {
         }
         self.session.shutdown_done = true;
 
-        if persist_session && !self.is_secondary_window {
+        if Self::should_persist_session_on_window_only_shutdown(
+            persist_session,
+            self.is_secondary_window,
+        ) {
             self.persist_session_now();
         } else {
             self.session.coalesce.session_dirty = false;
@@ -355,7 +365,13 @@ impl BrowserEngine {
         }
         engines.extend_from_slice(other_engines);
         let session = super::ipc_data::build_session_data(self, &engines, &forgetful_domains, 25);
-        let _ = self.storage_lock().save_session(session);
+        let mut storage = self.storage_lock();
+        if let Err(err) = storage.save_session(session) {
+            eprintln!(
+                "[aether] failed to save multi-window session to {}: {err}",
+                storage.data_dir().join("session.json").display()
+            );
+        }
     }
 }
 
@@ -398,6 +414,78 @@ mod tests {
             folder_id: None,
             last_touched_at: 0,
         }
+    }
+
+    #[test]
+    fn demoted_primary_window_cannot_overwrite_survivor_session_on_close() {
+        let dir =
+            std::env::temp_dir().join(format!("aether-demote-session-{}", uuid::Uuid::new_v4()));
+        let mut storage = StorageManager::new(dir.clone());
+        let workspaces = default_workspaces();
+        let split_view = SplitViewState::default();
+        let primary_tabs = vec![mk_tab("t-closing", "https://closing.example", false)];
+        let survivor_tabs = vec![mk_tab("t-survivor", "https://survivor.example", false)];
+
+        // Simulate promote_primary_if_needed: survivor becomes primary and writes session.json.
+        let mut closing_is_secondary = false;
+        let mut survivor_is_secondary = true;
+        assert!(!closing_is_secondary && survivor_is_secondary);
+        closing_is_secondary = true;
+        survivor_is_secondary = false;
+
+        let survivor_session = build_session_data_from_parts(SessionBuildInput {
+            active_workspace_id: "ws-default",
+            active_tab_id: Some("t-survivor"),
+            split_view: &split_view,
+            workspaces: &workspaces,
+            tab_groups: &[],
+            primary_closed_tabs: &[],
+            primary_tabs: &survivor_tabs,
+            window_tab_lists: &[survivor_tabs.as_slice()],
+            forgetful_domains: &[],
+            closed_limit: 25,
+        });
+        storage.save_session(survivor_session).unwrap();
+
+        // Demoted closing primary must skip persisting its own tabs during shutdown_window_only.
+        let closing_should_persist =
+            super::BrowserEngine::should_persist_session_on_window_only_shutdown(
+                true,
+                closing_is_secondary,
+            );
+        assert!(!closing_should_persist);
+        assert!(!survivor_is_secondary);
+        assert!(
+            super::BrowserEngine::should_persist_session_on_window_only_shutdown(
+                true,
+                survivor_is_secondary,
+            )
+        );
+        if closing_should_persist {
+            let clobber = build_session_data_from_parts(SessionBuildInput {
+                active_workspace_id: "ws-default",
+                active_tab_id: Some("t-closing"),
+                split_view: &split_view,
+                workspaces: &workspaces,
+                tab_groups: &[],
+                primary_closed_tabs: &[],
+                primary_tabs: &primary_tabs,
+                window_tab_lists: &[primary_tabs.as_slice()],
+                forgetful_domains: &[],
+                closed_limit: 25,
+            });
+            storage.save_session(clobber).unwrap();
+        }
+        storage.flush();
+        drop(storage);
+
+        let reloaded = StorageManager::new(dir.clone());
+        let saved = reloaded.session().expect("survivor session persisted");
+        let urls: Vec<&str> = saved.tabs.iter().map(|t| t.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://survivor.example"]);
+        assert_eq!(saved.active_tab_id.as_deref(), Some("t-survivor"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
