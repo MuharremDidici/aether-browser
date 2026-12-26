@@ -1,0 +1,108 @@
+/* Keyframes, Declarative Aether Mods (--mod-*), Forced Colors & RTL Mirroring */
+@keyframes aether-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.aether-loading-bar {
+  width: 30%;
+  will-change: transform;
+  animation: aether-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes aether-download-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.06);
+  }
+}
+
+.download-pulse {
+  animation: aether-download-pulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes aether-cursor-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Opacity-only pop-in so Win32 WebView2 cutouts never drift */
+@keyframes aether-pop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.aether-pop-in {
+  animation: aether-pop-in 70ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (forced-colors: active) {
+  .aether-input:focus,
+  *:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* Declarative Aether Mods (--mod-*) surface hooks across tab variants, cards, and popovers */
+[data-aether-mods] .aether-tab-capsule {
+  min-height: var(--mod-tab-height, var(--aether-tab-h));
+  border-width: var(--mod-border-width, 1px);
+  border-radius: var(--mod-radius, calc(var(--r-md, 8px) * var(--mod-radius-scale, 1)));
+}
+
+[data-aether-mods] .tab-active-connected {
+  min-height: var(--mod-tab-height, var(--aether-tab-h));
+  border-top-width: var(--mod-border-width, 1px);
+  border-left-width: var(--mod-border-width, 1px);
+  border-right-width: var(--mod-border-width, 1px);
+  border-start-start-radius: var(--mod-radius, calc(var(--r-md, 8px) * var(--mod-radius-scale, 1)));
+  border-start-end-radius: var(--mod-radius, calc(var(--r-md, 8px) * var(--mod-radius-scale, 1)));
+}
+
+[data-aether-mods] :is(.aether-tab-row-active, .aether-tab-row-inactive) {
+  min-height: var(--mod-tab-height, var(--aether-tab-h));
+  border-width: var(--mod-border-width, 1px);
+  border-radius: var(--mod-radius, calc(var(--r-md, 8px) * var(--mod-radius-scale, 1)));
+}
+
+[data-aether-mods] :is(.aether-rail-card, .aether-split-card, .aether-group-card, .aether-quick-tile, .aether-glass-popover, .surface-popover) {
+  border-width: var(--mod-border-width, 1px);
+  border-radius: calc(var(--r-lg, 12px) * var(--mod-radius-scale, 1));
+}
+
+[data-aether-mods] .unified-frame {
+  background-image: linear-gradient(180deg, var(--mod-surface-tint, transparent), transparent);
+}
+
+/* RTL Logical Layout Mirroring Hooks (full 8-locale LTR+RTL support: tr, en, de, fr, es, ar, he, fa) */
+html[dir="rtl"] {
+  direction: rtl;
+}
+
+html[dir="rtl"] .aether-tab-actions-fade {
+  background: linear-gradient(
+    to left,
+    transparent 0%,
+    var(--aether-tab-fade-bg) 36%,
+    var(--aether-tab-fade-bg) 100%
+  );
+}

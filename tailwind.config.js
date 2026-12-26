@@ -20,6 +20,9 @@ export default {
           elevated: 'rgb(var(--aether-elevated-rgb) / <alpha-value>)',
           hover: 'rgb(var(--aether-hover-rgb) / <alpha-value>)',
           muted: 'rgb(var(--aether-text-muted-rgb) / <alpha-value>)',
+          hibernated: 'rgb(var(--aether-text-hibernated-rgb) / <alpha-value>)',
+          protocol: 'rgb(var(--aether-text-protocol-rgb) / <alpha-value>)',
+          sidebar: 'var(--aether-sidebar-bg)',
         },
         accent: {
           DEFAULT: 'rgb(var(--aether-accent-rgb) / <alpha-value>)',
@@ -49,6 +52,7 @@ export default {
           'warning-fg': 'rgb(var(--aether-status-warning-fg-rgb) / <alpha-value>)',
           'warning-bg': 'var(--aether-warning-bg)',
           'warning-border': 'var(--aether-warning-border)',
+          'warning-dot': 'rgb(var(--aether-warning-dot-rgb) / <alpha-value>)',
           'success-fg': 'rgb(var(--aether-status-success-fg-rgb) / <alpha-value>)',
           'success-bg': 'var(--aether-success-bg)',
           // Reserved for symmetric status.*-border scale (currently raw var() asserted in tests/tunnel-security-and-ui.test.ts)

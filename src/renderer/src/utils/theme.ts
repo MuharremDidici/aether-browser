@@ -174,9 +174,25 @@ export const SHARED_DIAL_COLORS = [
   '#475569',
 ] as const;
 
-export function getGroupColorHex(color?: TabGroupColor | string | null): string {
+export function getGroupColorHex(
+  color?: TabGroupColor | string | null,
+  darkPolarity?: boolean
+): string {
   if (!color) return DEFAULT_FALLBACK_COLOR;
-  return (TAB_GROUP_COLORS as Record<string, { hex: string }>)[color]?.hex ?? DEFAULT_FALLBACK_COLOR;
+  const entry = (TAB_GROUP_COLORS as Record<
+    string,
+    { hex: string; lightHex?: string; darkHex?: string }
+  >)[color];
+  if (!entry) return DEFAULT_FALLBACK_COLOR;
+  if (darkPolarity === false && entry.lightHex) return entry.lightHex;
+  if (darkPolarity === true && entry.darkHex) return entry.darkHex;
+  return entry.hex;
+}
+
+export function getGroupColorVar(color?: TabGroupColor | string | null): string {
+  if (!color) return 'var(--aether-group-blue, #6366f1)';
+  const entry = (TAB_GROUP_COLORS as Record<string, { cssVar?: string }>)[color];
+  return entry?.cssVar ?? 'var(--aether-group-blue, #6366f1)';
 }
 
 const RTL_LANG_CODES = new Set(['ar', 'he', 'fa', 'iw']);
@@ -375,24 +391,24 @@ export function getEffectiveSurfaceHex(theme: ThemeMode, highContrast = false): 
   return EFFECTIVE_SURFACE_HEX[effective] ?? (darkPolarity ? '#191c1f' : '#ffffff');
 }
 
-function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false): string {
+export function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false): string {
   const polarity = resolveThemePolarity(theme);
   const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
   const darkPolarity = polarity === 'dark';
   if (highContrast) {
     return darkPolarity ? '#14161f' : '#f1f5f9';
   }
-  return EFFECTIVE_ELEVATED_HEX[effective] ?? (darkPolarity ? '#272a2d' : '#edeef2');
+  return EFFECTIVE_ELEVATED_HEX[effective] ?? (darkPolarity ? '#272a2d' : '#ffffff');
 }
 
-function getEffectiveTonalSurfaceHighestHex(theme: ThemeMode, highContrast = false): string {
+export function getEffectiveTonalSurfaceHighestHex(theme: ThemeMode, highContrast = false): string {
   const polarity = resolveThemePolarity(theme);
   const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
   const darkPolarity = polarity === 'dark';
   if (highContrast) {
     return DESIGN_TOKENS.themes[darkPolarity ? 'high-contrast-dark' : 'high-contrast-light'].tonalSurfaceHighest;
   }
-  return DESIGN_TOKENS.themes[effective]?.tonalSurfaceHighest ?? (darkPolarity ? '#32363c' : '#d5d8e2');
+  return DESIGN_TOKENS.themes[effective]?.tonalSurfaceHighest ?? (darkPolarity ? '#32363c' : '#d6dae4');
 }
 
 let cachedMatchMediaRef: typeof window.matchMedia | null = null;
@@ -618,6 +634,14 @@ export function applyThemeToDocument(
       ? '#120e1f'
       : '#1b1823'
     : getEffectiveSurfaceHex(theme, resolvedHighContrast);
+  const elevatedHex = effectivePrivate
+    ? resolvedHighContrast
+      ? '#1c1630'
+      : '#282334'
+    : getEffectiveElevatedHex(theme, resolvedHighContrast);
+  const tonalSurfaceHighestHex = effectivePrivate
+    ? DESIGN_TOKENS.themes[resolvedHighContrast ? 'private-high-contrast' : 'private'].tonalSurfaceHighest
+    : getEffectiveTonalSurfaceHighestHex(theme, resolvedHighContrast);
 
   const useStudioOklch = Boolean(!effectivePrivate && resolvedStudioPalette?.customOklch);
   const studioTokens = useStudioOklch
@@ -627,7 +651,9 @@ export function applyThemeToDocument(
           wcagLevel: resolvedHighContrast ? 'AAA' : resolvedStudioPalette!.wcagLevel,
         },
         darkPolarity,
-        surfaceHex
+        surfaceHex,
+        elevatedHex,
+        tonalSurfaceHighestHex
       )
     : null;
 
@@ -637,32 +663,40 @@ export function applyThemeToDocument(
       : resolvedAccentId === 'custom'
         ? getSavedCustomAccentHex()
         : undefined;
+  const resolvedPresetAccent = resolveActiveAccent(resolvedAccentId, effectiveCustomHex, darkPolarity);
+  // Preserve signature authored accent (iris on rose-pine, mint on forest) when the default
+  // cobalt accent is active and no Private / High-Contrast / Studio / custom override applies.
+  const preserveThemeSignatureAccent =
+    !effectivePrivate &&
+    !resolvedHighContrast &&
+    !studioTokens &&
+    !resolvedPresetAccent.isCustom &&
+    resolvedPresetAccent.id === 'cobalt' &&
+    (effective === 'rose-pine' || effective === 'forest');
+  const authoredThemeTokens = preserveThemeSignatureAccent ? DESIGN_TOKENS.themes[effective] : null;
   const activeAccent = effectivePrivate
     ? { id: 'private', hex: resolvedHighContrast ? '#c4b5fd' : '#a78bfa', isCustom: false }
     : studioTokens
       ? { id: 'studio-oklch', hex: studioTokens.accentHex, isCustom: true }
-      : resolveActiveAccent(resolvedAccentId, effectiveCustomHex, darkPolarity);
-  const elevatedHex = effectivePrivate
-    ? resolvedHighContrast
-      ? '#1c1630'
-      : '#282334'
-    : getEffectiveElevatedHex(theme, resolvedHighContrast);
-  const tonalSurfaceHighestHex = effectivePrivate
-    ? DESIGN_TOKENS.themes[resolvedHighContrast ? 'private-high-contrast' : 'private'].tonalSurfaceHighest
-    : getEffectiveTonalSurfaceHighestHex(theme, resolvedHighContrast);
+      : authoredThemeTokens
+        ? { id: effective, hex: authoredThemeTokens.accent, isCustom: false }
+        : resolvedPresetAccent;
   const minContrast = resolvedHighContrast ? 7.0 : 4.5;
   const uiMinContrast = resolvedHighContrast ? 7.0 : 3.0;
-  const resolvedAccentHex = computeAccessibleAccentText(
-    activeAccent.hex,
-    darkPolarity,
-    surfaceHex,
-    uiMinContrast,
-    elevatedHex,
-    tonalSurfaceHighestHex
-  );
+  const resolvedAccentHex = authoredThemeTokens
+    ? authoredThemeTokens.accent
+    : computeAccessibleAccentText(
+        activeAccent.hex,
+        darkPolarity,
+        surfaceHex,
+        uiMinContrast,
+        elevatedHex,
+        tonalSurfaceHighestHex
+      );
   const { r, g, b } = hexToRgb(resolvedAccentHex);
-  const accentHover =
-    !resolvedHighContrast && studioTokens?.accentHover
+  const accentHover = authoredThemeTokens
+    ? authoredThemeTokens.accentHover
+    : !resolvedHighContrast && studioTokens?.accentHover
       ? studioTokens.accentHover
       : computeAccentHover(resolvedAccentHex, darkPolarity);
   const accentFg = resolvedHighContrast
@@ -671,35 +705,29 @@ export function applyThemeToDocument(
       : '#ffffff'
     : effectivePrivate
       ? '#0f0a1a'
-      : studioTokens?.accentFg ?? getContrastTextColor(resolvedAccentHex);
+      : authoredThemeTokens
+        ? authoredThemeTokens.accentFg
+        : studioTokens?.accentFg ?? getContrastTextColor(resolvedAccentHex);
   const accentText = effectivePrivate
     ? resolvedHighContrast
       ? '#ede9fe'
       : '#ddd6fe'
-    : computeAccessibleAccentText(
-        (!resolvedHighContrast && studioTokens?.accentText) || resolvedAccentHex,
-        darkPolarity,
-        surfaceHex,
-        minContrast,
-        elevatedHex,
-        tonalSurfaceHighestHex
-      );
+    : authoredThemeTokens
+      ? authoredThemeTokens.accentText
+      : computeAccessibleAccentText(
+          (!resolvedHighContrast && studioTokens?.accentText) || resolvedAccentHex,
+          darkPolarity,
+          surfaceHex,
+          minContrast,
+          elevatedHex,
+          tonalSurfaceHighestHex
+        );
   const accentTextRgb = hexToRgb(accentText);
 
   // Dynamically derive the entire tonal accent family from the active accent
   // so ToggleSwitch, Checkbox, CTAs, and badges harmonize with every preset/custom accent
   // while guaranteeing WCAG AA (>= 4.5:1) or AAA (>= 7.0:1 in High-Contrast) across both
   // base and elevated surfaces.
-  // Preserve theme-authored tonalIndigo on signature themes (rose-pine, forest)
-  // when the default cobalt accent is active and no Studio/custom/HC/private override applies.
-  const preserveThemeTonalPrimary =
-    !effectivePrivate &&
-    !resolvedHighContrast &&
-    !studioTokens &&
-    !activeAccent.isCustom &&
-    activeAccent.id === 'cobalt' &&
-    (effective === 'rose-pine' || effective === 'forest');
-  const authoredThemeTokens = preserveThemeTonalPrimary ? DESIGN_TOKENS.themes[effective] : null;
   const tonalPrimary = authoredThemeTokens
     ? authoredThemeTokens.tonalIndigo
     : computeAccessibleAccentText(

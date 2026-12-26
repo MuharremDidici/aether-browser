@@ -1,0 +1,205 @@
+/* Seamless connected active browser tab silhouette */
+.tab-active-connected {
+  position: relative;
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+  background-color: var(--aether-surface);
+  border-top: 1px solid var(--aether-border-strong);
+  border-left: 1px solid var(--aether-border);
+  border-right: 1px solid var(--aether-border);
+  border-bottom: 0;
+  box-shadow: var(--aether-specular), 0 -2px 8px rgba(0, 0, 0, 0.06);
+  z-index: 10;
+}
+
+/* Split View dividers and backdrop stay 100% opaque even under Windows 11 DWM Mica */
+[data-split-gutter],
+[data-aether-split-backdrop="true"] {
+  background-color: var(--aether-bg);
+  background-image: none;
+  opacity: 1;
+}
+
+.aether-stage-frame {
+  border-radius: var(--r-lg, 12px);
+  border: 1px solid var(--aether-stage-ring, var(--aether-border-strong));
+  background-clip: padding-box;
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+}
+
+html.aether-private-mode .aether-stage-frame {
+  border-color: var(--aether-private-border);
+}
+
+.aether-rail-card {
+  border-radius: var(--r-lg, 12px);
+  background-color: var(--aether-surface-glass-bg, var(--aether-glass-bg, var(--aether-surface)));
+  background-clip: padding-box;
+  border: 1px solid var(--aether-border);
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+}
+
+.aether-tab-capsule {
+  border-radius: var(--r-md, 8px);
+  background-color: var(--aether-glass-elevated, var(--aether-surface));
+  background-clip: padding-box;
+  border: 1px solid var(--aether-border-strong);
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+}
+
+@layer components {
+  /* Reusable Design-System Component Primitives (GPU-composited transitions only) */
+  .aether-input {
+    width: 100%;
+    border-radius: var(--r-lg, 12px);
+    background-color: var(--aether-input);
+    border: 1px solid var(--aether-border);
+    color: var(--aether-text);
+    font-size: 12.5px;
+    padding: 0.4375rem 0.75rem;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    transition: border-color var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      box-shadow var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  .aether-input::placeholder {
+    color: var(--aether-text-muted);
+  }
+
+  :where(.aether-input):hover:where(:not(:disabled)) {
+    border-color: var(--aether-border-strong);
+  }
+
+  .aether-input:focus {
+    border-color: var(--aether-accent);
+    background-color: var(--aether-surface);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: var(--aether-shadow-focus);
+  }
+
+  .aether-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--r-lg, 12px);
+    padding: 0.4375rem 0.875rem;
+    background-color: var(--aether-elevated);
+    border: 1px solid var(--aether-border);
+    color: var(--aether-text);
+    font-size: 12px;
+    font-weight: 500;
+    transition: background-color var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  :where(.aether-btn-secondary):hover:where(:not(:disabled)) {
+    background-color: var(--aether-hover);
+    border-color: var(--aether-border-strong);
+  }
+
+  .aether-btn-secondary:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .aether-btn-secondary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .aether-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--r-lg, 12px);
+    padding: 0.4375rem 0.875rem;
+    background-color: var(--aether-danger-bg);
+    border: 1px solid var(--aether-danger-border);
+    color: var(--aether-danger-fg);
+    font-size: 12px;
+    font-weight: 600;
+    transition: opacity var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--aether-dur-state, 160ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  :where(.aether-btn-danger):hover:where(:not(:disabled)) {
+    opacity: 0.9;
+  }
+
+  .aether-btn-danger:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .aether-btn-danger:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .aether-section-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--aether-text-muted);
+  }
+
+  .aether-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .aether-menu-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.4375rem 0.75rem;
+    border-radius: var(--r-md, 8px);
+    font-size: 12.5px;
+    color: var(--aether-text);
+    text-align: start;
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--aether-dur-micro, 120ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  :where(.aether-menu-item):hover:where(:not(:disabled)) {
+    background-color: var(--aether-hover);
+  }
+
+  .aether-menu-item:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .aether-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    padding: 1px 5px;
+    border-radius: var(--r-xs, 4px);
+    font-size: 11px;
+    font-weight: 500;
+    font-family: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    background-color: color-mix(in srgb, var(--aether-text) 5%, transparent);
+    border: 1px solid color-mix(in srgb, var(--aether-border) 85%, transparent);
+    box-shadow: none;
+    color: var(--aether-text-muted);
+  }
+}

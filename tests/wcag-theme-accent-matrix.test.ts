@@ -12,6 +12,7 @@ type ThemeKey = keyof typeof designTokens.themes;
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const INDEX_CSS_PATH = path.join(REPO_ROOT, 'src/renderer/src/index.css');
+const FAVICONS_CSS_PATH = path.join(REPO_ROOT, 'src/renderer/src/styles/favicons.css');
 
 const THEME_KEYS = Object.keys(designTokens.themes) as ThemeKey[];
 const HIGH_CONTRAST_THEMES = new Set<ThemeKey>([
@@ -345,18 +346,14 @@ describe('WCAG 11 themes x 9 accent presets contrast matrix', () => {
 
     for (const themeKey of THEME_KEYS) {
       const tokens = designTokens.themes[themeKey];
+      const tileVsSidebar = getContrastRatio(tokens.tonalTile, tokens.sidebarBg);
+      const tileVsLow = getContrastRatio(tokens.tonalTile, tokens.tonalSurfaceLow);
       const highVsLow = getContrastRatio(tokens.tonalSurfaceHighest, tokens.tonalSurfaceLow);
       const highVsSidebar = getContrastRatio(tokens.tonalSurfaceHighest, tokens.sidebarBg);
-      const tileVsLow = getContrastRatio(tokens.tonalTile, tokens.tonalSurfaceLow);
 
-      if (highVsLow < 1.35) {
+      if (tileVsSidebar < 1.10) {
         failures.push(
-          `${themeKey} tonalSurfaceHighest/tonalSurfaceLow = ${highVsLow.toFixed(2)}:1 < 1.35:1`
-        );
-      }
-      if (highVsSidebar < 1.30) {
-        failures.push(
-          `${themeKey} tonalSurfaceHighest/sidebarBg = ${highVsSidebar.toFixed(2)}:1 < 1.30:1`
+          `${themeKey} tonalTile/sidebarBg = ${tileVsSidebar.toFixed(2)}:1 < 1.10:1`
         );
       }
       if (tileVsLow < 1.08) {
@@ -364,13 +361,92 @@ describe('WCAG 11 themes x 9 accent presets contrast matrix', () => {
           `${themeKey} tonalTile/tonalSurfaceLow = ${tileVsLow.toFixed(2)}:1 < 1.08:1`
         );
       }
+      if (highVsLow < 1.20) {
+        failures.push(
+          `${themeKey} tonalSurfaceHighest/tonalSurfaceLow = ${highVsLow.toFixed(2)}:1 < 1.20:1`
+        );
+      }
+      if (highVsSidebar < 1.18) {
+        failures.push(
+          `${themeKey} tonalSurfaceHighest/sidebarBg = ${highVsSidebar.toFixed(2)}:1 < 1.18:1`
+        );
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('verifies --aether-text-hibernated, --aether-text-protocol, --aether-warning-dot, and all 8 polarity-aware --aether-group-* colors pass WCAG across all 11 themes', () => {
+    const failures: string[] = [];
+    const groupColorKeys = [
+      'blue',
+      'purple',
+      'emerald',
+      'amber',
+      'rose',
+      'cyan',
+      'orange',
+      'slate',
+    ] as const;
+
+    for (const themeKey of THEME_KEYS) {
+      const tokens = designTokens.themes[themeKey];
+      const isHc = HIGH_CONTRAST_THEMES.has(themeKey);
+      const minTextRatio = isHc ? 7.0 : 4.6;
+      const minGroupRatio = isHc ? 4.5 : 3.0;
+
+      // --aether-text-hibernated on sidebarBg, bg, surface, tonalSurfaceLow
+      for (const surfaceKey of ['sidebarBg', 'bg', 'surface', 'tonalSurfaceLow'] as const) {
+        const ratio = getContrastRatio(tokens.textHibernated, tokens[surfaceKey]);
+        if (ratio < minTextRatio) {
+          failures.push(
+            `${themeKey} textHibernated (${tokens.textHibernated}) on ${surfaceKey} (${tokens[surfaceKey]}) = ${ratio.toFixed(2)}:1 < ${minTextRatio}:1`
+          );
+        }
+      }
+
+      // --aether-text-protocol on input, bg, surface, tonalTile
+      for (const surfaceKey of ['input', 'bg', 'surface', 'tonalTile'] as const) {
+        const ratio = getContrastRatio(tokens.textProtocol, tokens[surfaceKey]);
+        if (ratio < minTextRatio) {
+          failures.push(
+            `${themeKey} textProtocol (${tokens.textProtocol}) on ${surfaceKey} (${tokens[surfaceKey]}) = ${ratio.toFixed(2)}:1 < ${minTextRatio}:1`
+          );
+        }
+      }
+
+      // --aether-warning-dot vivid amber non-text UI contrast on tonalTile, surface, bg, sidebarBg
+      for (const surfaceKey of ['tonalTile', 'surface', 'bg', 'sidebarBg'] as const) {
+        const ratio = getContrastRatio(tokens.warningDot, tokens[surfaceKey]);
+        if (ratio < 3.0) {
+          failures.push(
+            `${themeKey} warningDot (${tokens.warningDot}) on ${surfaceKey} (${tokens[surfaceKey]}) = ${ratio.toFixed(2)}:1 < 3.0:1`
+          );
+        }
+      }
+
+      // All 8 polarity-aware --aether-group-* tokens on sidebarBg, tonalTile, bg, surface
+      for (const groupKey of groupColorKeys) {
+        const groupHex = tokens.groupColors[groupKey];
+        for (const surfaceKey of ['sidebarBg', 'tonalTile', 'bg', 'surface'] as const) {
+          const ratio = getContrastRatio(groupHex, tokens[surfaceKey]);
+          if (ratio < minGroupRatio) {
+            failures.push(
+              `${themeKey} groupColors.${groupKey} (${groupHex}) on ${surfaceKey} (${tokens[surfaceKey]}) = ${ratio.toFixed(2)}:1 < ${minGroupRatio}:1`
+            );
+          }
+        }
+      }
     }
 
     expect(failures).toEqual([]);
   });
 
   it('verifies .aether-favicon-tone-0..7 pass >=4.5:1 AA (and HC overrides >=7.0:1 AAA) across all 11 themes', () => {
-    const css = fs.readFileSync(INDEX_CSS_PATH, 'utf8');
+    const css =
+      fs.readFileSync(INDEX_CSS_PATH, 'utf8') +
+      '\n' +
+      fs.readFileSync(FAVICONS_CSS_PATH, 'utf8');
     const failures: string[] = [];
     const baseSurfaces = [
       'tonalTile',

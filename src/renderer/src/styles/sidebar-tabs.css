@@ -1,0 +1,150 @@
+/* Vertical Sidebar Surface & Tab Primitives (zero-blur, Mica-safe) */
+
+/* Unlayered so --aether-sidebar-bg is never silently defeated by Tailwind background utilities */
+.aether-sidebar-surface {
+  background-color: var(--aether-sidebar-surface-bg, var(--aether-sidebar-bg));
+  background-image: linear-gradient(180deg, var(--aether-workspace-tint, transparent), transparent 42%);
+  border-inline-end: 1px solid var(--aether-border);
+}
+
+@layer components {
+  .aether-sidebar-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--aether-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .aether-sidebar-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--r-md, 8px);
+    border: 1px solid transparent;
+    background-color: transparent;
+    box-shadow: none;
+    color: var(--aether-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+  }
+
+  :where(.aether-sidebar-pill):hover:where(:not(:disabled)) {
+    background-color: var(--aether-tonal-tile, var(--aether-surface));
+    border-color: transparent;
+    color: var(--aether-text);
+  }
+
+  .aether-split-card {
+    border-radius: var(--r-lg, 12px);
+    border: 1px solid var(--aether-border);
+    background-color: var(--aether-tonal-surface);
+    box-shadow: var(--aether-specular), var(--aether-shadow-rest);
+  }
+
+  .aether-group-card {
+    border-radius: var(--r-lg, 12px);
+    border: 1px solid var(--aether-border);
+    background-color: var(--aether-tonal-surface-low);
+    transition: border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      box-shadow var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+  }
+
+  .aether-group-drop-active {
+    border-color: var(--aether-accent);
+    box-shadow: 0 0 0 2px var(--aether-accent),
+      var(--aether-shadow-rest);
+  }
+
+  .aether-quick-tile {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-lg, 12px);
+    border: 1px solid var(--aether-border);
+    background-color: color-mix(in srgb, var(--aether-tonal-tile) 72%, var(--aether-tonal-surface-low));
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      box-shadow var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      transform var(--aether-dur-instant, 80ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  :where(.aether-quick-tile):hover:where(:not(:disabled)) {
+    background-color: var(--aether-tonal-tile);
+    border-color: var(--aether-border-strong);
+    box-shadow: var(--aether-shadow-rest);
+  }
+
+  .aether-quick-tile:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  /* Vertical tab row surface-matched hover fade pill so long titles soften under action buttons */
+  .aether-tab-row-in-group:not(.aether-tab-row-active):not(.aether-tab-row-selected):not(.aether-tab-row-private):hover,
+  .aether-tab-row-in-group:not(.aether-tab-row-active):not(.aether-tab-row-selected):not(.aether-tab-row-private):focus-within {
+    background-color: color-mix(in srgb, var(--aether-tonal-tile) 82%, var(--aether-tonal-surface));
+  }
+
+  .aether-tab-row-selected:hover,
+  .aether-tab-row-selected:focus-within {
+    background-color: color-mix(in srgb, var(--aether-accent) 12%, var(--aether-tonal-tile));
+  }
+
+  .aether-tab-actions-fade {
+    --aether-tab-fade-bg: transparent;
+    padding-inline-start: 1.25rem;
+    background: linear-gradient(
+      to right,
+      transparent 0%,
+      var(--aether-tab-fade-bg) 36%,
+      var(--aether-tab-fade-bg) 100%
+    );
+  }
+
+  .aether-tab-row-active .aether-tab-actions-fade {
+    --aether-tab-fade-bg: var(--aether-tonal-tile);
+  }
+
+  .aether-tab-row-private.aether-tab-row-active .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-private-accent) 16%, var(--aether-sidebar-bg));
+  }
+
+  .aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: var(--aether-tonal-surface-high);
+  }
+
+  .aether-tab-row-in-group.aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-in-group.aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-tonal-tile) 82%, var(--aether-tonal-surface));
+  }
+
+  .aether-tab-row-selected:hover .aether-tab-actions-fade,
+  .aether-tab-row-selected:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-accent) 12%, var(--aether-tonal-tile));
+  }
+
+  .aether-tab-row-private.aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-private.aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-private-accent) 17%, var(--aether-sidebar-bg));
+  }
+}
+
+.aether-tab-row-private.aether-tab-row-active {
+  background-color: var(--aether-private-bg-active);
+  border-color: var(--aether-private-border);
+}
+
+.high-contrast :is(.aether-kbd, .aether-quick-tile, .aether-group-card) {
+  background-color: var(--aether-surface);
+  border-color: var(--aether-border);
+}
