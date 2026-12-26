@@ -81,20 +81,7 @@ pub(super) fn validate_and_pin_https_url_with_proxy(
         return Ok((parsed, host, vec![SocketAddr::new(ip, port)]));
     }
 
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host.ends_with(".arpa")
-        || matches!(
-            host.as_str(),
-            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
-        )
-        || host.ends_with(".metadata.google.internal")
-        || host.ends_with(".metadata.goog")
-        || host.ends_with(".instance-data")
-        || host.ends_with(".metadata.azure.com")
-    {
+    if aether_core::net::is_lan_or_local_host(&host) {
         return Err(format!("Blocked private/local host '{host}'"));
     }
 
@@ -678,6 +665,23 @@ mod tests {
         assert!(
             validate_and_pin_https_url_with_proxy("https://router.local/feed.xml", true).is_err()
         );
+        for blocked in [
+            "https://nas.lan/feed.xml",
+            "https://server.home/feed.xml",
+            "https://api.corp/feed.xml",
+            "https://portal.intranet/feed.xml",
+            "https://host.localdomain/feed.xml",
+            "https://intranet/feed.xml",
+        ] {
+            assert!(
+                validate_and_pin_https_url_with_proxy(blocked, true).is_err(),
+                "expected '{blocked}' to be blocked even when proxied"
+            );
+            assert!(
+                validate_and_pin_https_url_with_proxy(blocked, false).is_err(),
+                "expected '{blocked}' to be blocked directly"
+            );
+        }
         assert!(validate_and_pin_https_url_with_proxy(
             "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/feed.xml",
             true

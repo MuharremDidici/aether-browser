@@ -326,27 +326,11 @@ pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Returns true if `host` names or numerically addresses a cloud metadata endpoint.
+/// Returns true if `host` names or numerically addresses a cloud metadata endpoint
+/// (AWS/GCP/Azure `169.254.169.254`, ECS `169.254.170.2`, Alibaba `100.100.100.200`,
+/// AWS EC2 IPv6 `fd00:ec2::254`, or an IPv6 address embedding any of those IPv4s).
 pub fn is_cloud_metadata_target(host: &str) -> bool {
-    let trimmed = host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return is_cloud_metadata_ip(ip);
-    }
-    matches!(
-        trimmed.as_str(),
-        "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
-    ) || trimmed.ends_with(".metadata.google.internal")
-        || trimmed.ends_with(".metadata.goog")
-        || trimmed.ends_with(".instance-data")
-        || trimmed.ends_with(".metadata.azure.com")
+    aether_core::net::is_cloud_metadata_host(host)
 }
 
 /// Returns true if `ip` is a loopback (`127.0.0.0/8`, `::1`) or unspecified (`0.0.0.0`, `::`)
@@ -400,53 +384,7 @@ pub fn check_resolved_socket_addr(
 /// Returns true if the host is a loopback, private, link-local, or local/internal domain name.
 /// Allows `.onion` hidden services while blocking single-label and local-network suffixes.
 pub fn is_lan_or_local_host(host: &str) -> bool {
-    let trimmed = host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-
-    if trimmed.is_empty() {
-        return true;
-    }
-
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return is_blocked_ip(ip);
-    }
-
-    if is_cloud_metadata_target(&trimmed) {
-        return true;
-    }
-
-    if matches!(
-        trimmed.as_str(),
-        "localhost" | "ip6-localhost" | "ip6-loopback" | "localdomain"
-    ) {
-        return true;
-    }
-
-    const BLOCKED_SUFFIXES: &[&str] = &[
-        ".localhost",
-        ".local",
-        ".internal",
-        ".lan",
-        ".home",
-        ".home.arpa",
-        ".corp",
-        ".intranet",
-        ".localdomain",
-    ];
-    if BLOCKED_SUFFIXES.iter().any(|s| trimmed.ends_with(s)) {
-        return true;
-    }
-
-    // Single-label hostnames (no dot) cannot be public FQDNs and risk local search-domain resolution.
-    if !trimmed.contains('.') {
-        return true;
-    }
-
-    false
+    aether_core::net::is_lan_or_local_host(host)
 }
 
 /// Returns true if `(host, port)` targets any of Aether's bound local loopback proxy ports,

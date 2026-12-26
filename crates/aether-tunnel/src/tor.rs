@@ -95,6 +95,7 @@ pub struct TorEngine {
     exit_country: RwLock<String>,
     bridges: RwLock<Vec<String>>,
     bridge_warnings: RwLock<Vec<BridgeLineError>>,
+    pinned_pt_handles: Mutex<Vec<std::fs::File>>,
 }
 
 impl TorEngine {
@@ -119,6 +120,7 @@ impl TorEngine {
             exit_country: RwLock::new(String::new()),
             bridges: RwLock::new(Vec::new()),
             bridge_warnings: RwLock::new(Vec::new()),
+            pinned_pt_handles: Mutex::new(Vec::new()),
         }
     }
 
@@ -158,6 +160,9 @@ impl TorEngine {
             self.bootstrap_percent.store(0, Ordering::Release);
             if let Ok(mut client_guard) = self.client.write() {
                 *client_guard = None;
+            }
+            if let Ok(mut handles) = self.pinned_pt_handles.lock() {
+                handles.clear();
             }
             self.rotate_circuit();
         }
@@ -511,6 +516,9 @@ impl TorEngine {
         if let Ok(mut guard) = self.client.write() {
             *guard = None;
         }
+        if let Ok(mut handles) = self.pinned_pt_handles.lock() {
+            handles.clear();
+        }
     }
 }
 
@@ -520,9 +528,60 @@ pub fn build_tor_client_config(
     data_dir: &Path,
     bridge_lines: &[String],
 ) -> Result<(TorClientConfig, ParsedBridges), String> {
-    build_tor_client_config_with_verifier(data_dir, bridge_lines, |path, proto| {
-        bridges::verify_pt_binary_with_policy(path, proto)
-    })
+    build_tor_client_config_pinned(data_dir, bridge_lines)
+        .map(|(cfg, parsed, _handles)| (cfg, parsed))
+}
+
+fn build_tor_client_config_pinned(
+    data_dir: &Path,
+    bridge_lines: &[String],
+) -> Result<(TorClientConfig, ParsedBridges, Vec<std::fs::File>), String> {
+    let (state_dir, cache_dir) = prepare_tor_dirs(data_dir).map_err(|e| e.to_string())?;
+
+    let mut cfg_builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
+    cfg_builder
+        .address_filter()
+        .allow_local_addrs(false)
+        .allow_resolving_local_addrs(false)
+        .allow_onion_addrs(true);
+
+    let parsed_bridges = parse_tor_bridge_lines(bridge_lines);
+    let mut pinned_handles = Vec::new();
+    if !parsed_bridges.builders.is_empty() {
+        cfg_builder.bridges().enabled(BoolOrAuto::Explicit(true));
+        for bridge_builder in &parsed_bridges.builders {
+            cfg_builder.bridges().bridges().push(bridge_builder.clone());
+        }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        for proto in &parsed_bridges.transports {
+            let pt_name = proto
+                .parse::<PtTransportName>()
+                .map_err(|e| format!("invalid Tor pluggable transport '{proto}': {e}"))?;
+            let verified = bridges::resolve_pt_binary_path_pinned_with_verifier(
+                data_dir,
+                exe_dir.as_deref(),
+                proto,
+                |path, file| bridges::verify_pt_binary_with_policy_handle(file, path, proto),
+            )?;
+            let (pt_path, handle) = verified.into_parts();
+            pinned_handles.push(handle);
+            let mut tc = TransportConfigBuilder::default();
+            tc.protocols(vec![pt_name])
+                .path(CfgPath::new_literal(pt_path))
+                .run_on_startup(true);
+            cfg_builder.bridges().transports().push(tc);
+        }
+    } else {
+        cfg_builder.bridges().enabled(BoolOrAuto::Auto);
+    }
+
+    let tor_config = cfg_builder
+        .build()
+        .map_err(|e| format!("failed to build Tor configuration: {e}"))?;
+
+    Ok((tor_config, parsed_bridges, pinned_handles))
 }
 
 /// Variant of [`build_tor_client_config`] accepting a caller-supplied pluggable-transport
@@ -547,6 +606,7 @@ where
         .allow_onion_addrs(true);
 
     let parsed_bridges = parse_tor_bridge_lines(bridge_lines);
+    let mut pinned_handles = Vec::new();
     if !parsed_bridges.builders.is_empty() {
         cfg_builder.bridges().enabled(BoolOrAuto::Explicit(true));
         for bridge_builder in &parsed_bridges.builders {
@@ -559,12 +619,14 @@ where
             let pt_name = proto
                 .parse::<PtTransportName>()
                 .map_err(|e| format!("invalid Tor pluggable transport '{proto}': {e}"))?;
-            let pt_path = bridges::resolve_pt_binary_path_with_verifier(
+            let verified = bridges::resolve_pt_binary_path_pinned_with_verifier(
                 data_dir,
                 exe_dir.as_deref(),
                 proto,
-                |path| verifier(path, proto),
+                |path, _file| verifier(path, proto),
             )?;
+            let (pt_path, handle) = verified.into_parts();
+            pinned_handles.push(handle);
             let mut tc = TransportConfigBuilder::default();
             tc.protocols(vec![pt_name])
                 .path(CfgPath::new_literal(pt_path))
@@ -578,6 +640,7 @@ where
     let tor_config = cfg_builder
         .build()
         .map_err(|e| format!("failed to build Tor configuration: {e}"))?;
+    drop(pinned_handles);
 
     Ok((tor_config, parsed_bridges))
 }
@@ -585,12 +648,13 @@ where
 fn create_unbootstrapped_client_for(
     data_dir: &Path,
     bridge_lines: &[String],
-) -> Result<Arc<TorClient<PreferredRuntime>>, String> {
-    let (tor_config, _) = build_tor_client_config(data_dir, bridge_lines)?;
+) -> Result<(Arc<TorClient<PreferredRuntime>>, Vec<std::fs::File>), String> {
+    let (tor_config, _, pinned_handles) = build_tor_client_config_pinned(data_dir, bridge_lines)?;
 
-    TorClient::builder()
+    let client = TorClient::builder()
         .config(tor_config)
         .bootstrap_behavior(BootstrapBehavior::Manual)
         .create_unbootstrapped()
-        .map_err(|e| format!("failed to initialize Tor client: {e}"))
+        .map_err(|e| format!("failed to initialize Tor client: {e}"))?;
+    Ok((client, pinned_handles))
 }

@@ -211,6 +211,7 @@ impl TunnelManager {
             }),
             proxy_auth_token: RwLock::new(None),
             proxy_auth_realm: RwLock::new(None),
+            workspace_proxy_passwords: RwLock::new(HashMap::new()),
             proxy_config_error: RwLock::new(proxy_config_err),
             auth_failures: Mutex::new(HashMap::new()),
         });
@@ -408,6 +409,54 @@ impl TunnelManager {
             }
         }
         removed
+    }
+
+    /// Marks `workspace_id` fail-closed blocked (never falling back to `Direct` clearnet)
+    /// and ensures the loopback proxy runtime is started so requests receive HTTP 503.
+    pub fn mark_workspace_fail_closed(
+        &self,
+        workspace_id: &str,
+        reason: impl Into<String>,
+    ) -> Result<(), String> {
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return Err("tunnel manager has been shut down".into());
+        }
+        self.lane_router
+            .bind_blocked_workspace(workspace_id, reason)?;
+        self.slot.ensure_runtime_handle()?;
+        self.state.bump_mode_epoch();
+        self.emit_status();
+        Ok(())
+    }
+
+    /// Returns the fail-closed block reason for `workspace_id`, if currently blocked.
+    pub fn workspace_fail_closed_reason(&self, workspace_id: &str) -> Option<String> {
+        self.lane_router.blocked_reason_for(workspace_id)
+    }
+
+    /// Issues and binds a dedicated 256-bit `OsRng` proxy password for `ws-<workspace_id>`.
+    pub fn issue_workspace_proxy_password(&self, workspace_id: &str) -> Result<String, String> {
+        self.state.issue_workspace_proxy_password(workspace_id)
+    }
+
+    /// Binds a caller-supplied proxy password to `ws-<workspace_id>`.
+    pub fn set_workspace_proxy_password(
+        &self,
+        workspace_id: &str,
+        password: String,
+    ) -> Result<(), String> {
+        self.state
+            .set_workspace_proxy_password(workspace_id, password)
+    }
+
+    /// Returns the dedicated proxy password bound to `ws-<workspace_id>`, if any.
+    pub fn workspace_proxy_password(&self, workspace_id: &str) -> Option<String> {
+        self.state.workspace_proxy_password(workspace_id)
+    }
+
+    /// Removes any dedicated proxy password bound to `ws-<workspace_id>`.
+    pub fn remove_workspace_proxy_password(&self, workspace_id: &str) {
+        self.state.remove_workspace_proxy_password(workspace_id);
     }
 
     /// Returns the canonical `ws-<id>` circuit/proxy isolation key for `workspace_id`.

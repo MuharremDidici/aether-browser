@@ -174,7 +174,12 @@ pub(crate) fn sanitize_extension_id(raw: &str) -> String {
     if trimmed.is_empty() {
         format!("ext-{}", Uuid::new_v4().simple())
     } else {
-        trimmed.chars().take(64).collect()
+        let candidate: String = trimmed.chars().take(64).collect();
+        if aether_core::extensions_pkg::is_windows_reserved_name(&candidate) {
+            format!("ext-{}", candidate.chars().take(60).collect::<String>())
+        } else {
+            candidate
+        }
     }
 }
 

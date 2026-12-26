@@ -3,7 +3,6 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey as Ed25519VerifyingKey};
-use rsa::pkcs1::DecodeRsaPublicKey;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::{Pkcs1v15Sign, RsaPublicKey};
 use serde::{Deserialize, Serialize};
@@ -477,8 +476,7 @@ fn verify_rsa_sha256(
 ) -> Result<(), String> {
     use rsa::traits::PublicKeyParts;
     let pub_key = RsaPublicKey::from_public_key_der(public_key_der)
-        .or_else(|_| RsaPublicKey::from_pkcs1_der(public_key_der))
-        .map_err(|e| format!("Invalid RSA public key in CRX proof: {e}"))?;
+        .map_err(|e| format!("Invalid SPKI RSA public key in CRX proof: {e}"))?;
     let modulus_bits = pub_key.n().bits();
     if modulus_bits < 2048 {
         return Err(format!(
@@ -649,11 +647,23 @@ fn verify_crx_signature_inner(
                 .signed_header_data
                 .as_deref()
                 .ok_or_else(|| "CRX3 header missing SignedData (field 10000)".to_string())?;
-            let sid = extract_pb_field_bytes_strict(signed_hdr, 1)?
+            let crx_id_fields = extract_pb_field_bytes_strict(signed_hdr, 1)?;
+            if crx_id_fields.len() > 1 {
+                return Err("CRX3 SignedData contains duplicate crx_id fields".to_string());
+            }
+            let raw_id = crx_id_fields
                 .into_iter()
                 .next()
-                .and_then(chromium_id_from_raw_bytes);
-            (build_crx3_signed_payload(signed_hdr, zip_bytes)?, sid)
+                .ok_or_else(|| "CRX3 SignedData missing required crx_id (field 1)".to_string())?;
+            if raw_id.len() != 16 {
+                return Err(format!(
+                    "CRX3 SignedData crx_id must be 16 bytes, got {}",
+                    raw_id.len()
+                ));
+            }
+            let sid = chromium_id_from_raw_bytes(raw_id)
+                .ok_or_else(|| "CRX3 SignedData crx_id must be 16 bytes".to_string())?;
+            (build_crx3_signed_payload(signed_hdr, zip_bytes)?, Some(sid))
         }
         CrxFormat::Crx2 => (zip_bytes.to_vec(), None),
         CrxFormat::Zip => unreachable!(),

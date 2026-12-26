@@ -246,7 +246,7 @@ pub(super) fn get_with_validated_redirects(
             let next_url = current_url
                 .join(loc)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-            if !is_allowed_release_url(next_url.as_str()) {
+            if !is_allowed_release_redirect_url(next_url.as_str()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("Blocked untrusted redirect target: {next_url}"),
@@ -262,6 +262,9 @@ pub(super) fn get_with_validated_redirects(
     Err(std::io::Error::other("Too many redirects while fetching release asset").into())
 }
 
+/// Returns `true` only for entry-point GitHub release URLs (`github.com` and `api.github.com`
+/// scoped to `MuharremDidici/aether-browser/releases`). GitHub CDN asset hosts are permitted
+/// only as redirect targets via [`is_allowed_release_redirect_url`].
 pub fn is_allowed_release_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw.trim()) else {
         return false;
@@ -286,9 +289,37 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
             path_lower == "/repos/muharremdidici/aether-browser/releases"
                 || path_lower.starts_with("/repos/muharremdidici/aether-browser/releases/")
         }
-        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
         _ => false,
     }
+}
+
+/// Returns `true` for redirect targets reached from a validated GitHub release entry URL,
+/// allowing `objects.githubusercontent.com` and `release-assets.githubusercontent.com` in
+/// addition to [`is_allowed_release_url`].
+pub fn is_allowed_release_redirect_url(raw: &str) -> bool {
+    if is_allowed_release_url(raw) {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    matches!(
+        host.as_str(),
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {

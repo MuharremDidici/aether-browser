@@ -292,3 +292,88 @@ fn s1_16_rejects_clock_reserved_unicode_collision_bad_codebase_and_short_rsa() {
 
     let _ = std::fs::remove_dir_all(&dest);
 }
+
+#[test]
+fn zip_rejects_com0_lpt0_superscript_controls_wildcards_overlap_and_size_mismatch() {
+    for bad in [
+        "COM0",
+        "lpt0.txt",
+        "COM\u{00B9}",
+        "COM\u{00B2}.js",
+        "dir/COM\u{00B3}",
+        "LPT\u{00B9}",
+        "LPT\u{00B2}",
+        "LPT\u{00B3}",
+        "bad\x01name.js",
+        "bad\x1fname.js",
+        "bad<name>.js",
+        "bad\"name.js",
+        "bad|name.js",
+        "bad?name.js",
+        "bad*name.js",
+    ] {
+        assert!(
+            validate_zip_entry_path(bad).is_err(),
+            "expected '{bad}' to be rejected"
+        );
+    }
+
+    // Build a ZIP where two CD entries share the same LFH offset (overlapping span).
+    let mut overlap_zip = make_store_zip(&[("a.txt", b"hello", None), ("b.txt", b"hello", None)]);
+    // EOCD is last 22 bytes; cd_offset at len-6..len-2.
+    let len = overlap_zip.len();
+    let cd_off = u32::from_le_bytes(overlap_zip[len - 6..len - 2].try_into().unwrap()) as usize;
+    // Entry 1 local_offset = 0; Entry 2 starts right after entry 1 CD record (46 + 5 bytes).
+    let entry2_cd = cd_off + 46 + 5;
+    overlap_zip[entry2_cd + 42..entry2_cd + 46].copy_from_slice(&0u32.to_le_bytes());
+    let dest = std::env::temp_dir().join(format!("aether-zip-overlap-{}", uuid::Uuid::new_v4()));
+    assert!(extract_extension_archive(&overlap_zip, &dest).is_err());
+
+    // Build a ZIP where LFH has bit 3 set (data descriptor) and CD declared_uncompressed is wrong.
+    let mut mismatch_zip = make_store_zip(&[("a.txt", b"hello", None)]);
+    let mlen = mismatch_zip.len();
+    let mcd = u32::from_le_bytes(mismatch_zip[mlen - 6..mlen - 2].try_into().unwrap()) as usize;
+    mismatch_zip[6..8].copy_from_slice(&0x0008u16.to_le_bytes()); // LFH bit 3
+    mismatch_zip[mcd + 24..mcd + 28].copy_from_slice(&99u32.to_le_bytes()); // bogus CD uncompressed size
+    let err = extract_extension_archive(&mismatch_zip, &dest).unwrap_err();
+    assert!(err.contains("Uncompressed size mismatch"), "got: {err}");
+
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn crx3_requires_non_empty_crx_id_and_update_url_percent_encodes_version() {
+    let sk = SigningKey::from_bytes(&[0x44u8; 32]);
+    let pk = sk.verifying_key().to_bytes();
+    let signed_hdr = Vec::new(); // missing crx_id (field 1)
+    let zip = b"PK\x03\x04payload";
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"CRX3 SignedData\x00");
+    msg.extend_from_slice(&(signed_hdr.len() as u32).to_le_bytes());
+    msg.extend_from_slice(&signed_hdr);
+    msg.extend_from_slice(zip);
+    let sig = sk.sign(&msg);
+    let mut proof = Vec::new();
+    pb_bytes(&mut proof, 1, &pk);
+    pb_bytes(&mut proof, 2, &sig.to_bytes());
+    let mut hdr = Vec::new();
+    pb_bytes(&mut hdr, 4, &proof);
+    pb_bytes(&mut hdr, 10000, &signed_hdr);
+    let err = verify_crx_signature(&make_crx3(&hdr, zip)).unwrap_err();
+    assert!(err.contains("crx_id"), "got: {err}");
+
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    let url = build_update_check_url(
+        "https://updates.example/check",
+        id,
+        "1.2.3&installsource=evil",
+    )
+    .unwrap();
+    assert!(
+        url.contains("v%3D1.2.3%2526installsource%253Devil")
+            || url.contains("1.2.3%2526installsource%253Devil")
+            || url.contains("1.2.3%26installsource%3Devil"),
+        "expected percent-encoded version, got: {url}"
+    );
+    assert!(!url.contains("&installsource=evil"));
+}

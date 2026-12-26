@@ -116,7 +116,9 @@ impl BrowserEngine {
         let filters_dir = self.storage_lock().data_dir().join("filters");
         let shield = Arc::clone(&self.shield);
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        let reply_on_err = deferred_reply.as_ref().map(|(id, _)| id.clone());
+        let proxy_on_err = self.proxy.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             if disabled_changed {
                 let _ = aether_shield::updater::sync_disabled_filter_lists(
                     &filters_dir,
@@ -140,7 +142,16 @@ impl BrowserEngine {
                     payload,
                 });
             }
-        });
+        }) {
+            eprintln!("[aether-shield] background worker pool unavailable for rebuild: {err}");
+            if let Some(ipc_id) = reply_on_err {
+                let _ = proxy_on_err.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: false,
+                    payload: json!(format!("Background worker pool unavailable: {err}")),
+                });
+            }
+        }
     }
 
     pub(super) fn handle_shield_update_config_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
@@ -223,13 +234,19 @@ impl BrowserEngine {
         let shield = Arc::clone(&self.shield);
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let res = aether_shield::update_filter_lists_with_proxy_sync(
                 &filters_dir,
                 proxy_url.as_deref(),
             );
             apply_downloaded_filters_and_notify(&shield, &filters_dir, res, Some(ipc_id), &proxy);
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -264,7 +281,7 @@ impl BrowserEngine {
         let shield = Arc::clone(&self.shield);
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let _ = aether_shield::set_filter_list_enabled(&filters_dir, &id, enabled);
             let (total_rules, lists, cosmetic_js, stats, _) =
                 rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
@@ -275,7 +292,13 @@ impl BrowserEngine {
                 stats,
                 ipc_id: Some(ipc_id),
             });
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -304,7 +327,7 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let entry_id = entry.id;
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let (total_rules, lists, cosmetic_js, stats, _) =
                 rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
             let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -329,7 +352,13 @@ impl BrowserEngine {
                 proxy_url.as_deref(),
             );
             apply_downloaded_filters_and_notify(&shield, &filters_dir, res, None, &proxy);
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -359,7 +388,7 @@ impl BrowserEngine {
         let shield = Arc::clone(&self.shield);
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let (total_rules, lists, cosmetic_js, stats, _) =
                 rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
             let _ = proxy.send_event(UserEvent::FilterListsUpdated {
@@ -369,7 +398,13 @@ impl BrowserEngine {
                 stats,
                 ipc_id: Some(ipc_id),
             });
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 

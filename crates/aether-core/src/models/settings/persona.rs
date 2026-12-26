@@ -55,6 +55,12 @@ impl PersonaPreset {
             Self::Custom => "custom",
         }
     }
+
+    /// Applies the Shield defaults implied by this persona (for example, `privacy` enables
+    /// aggressive Shield defaults including strict origin isolation and strict tracking prevention).
+    pub fn apply_to_shield(self, shield: &mut crate::models::ShieldConfig) {
+        FeatureCapabilities::for_persona(self).apply_shield_defaults(shield);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -203,6 +209,23 @@ impl FeatureCapabilities {
             },
         }
     }
+
+    /// Returns the default `ShieldConfig` for this persona capability profile.
+    /// When `aggressive_shield_default` is `true` (e.g. `privacy`), enables aggressive Shield
+    /// defaults including strict origin isolation and strict tracking prevention.
+    pub fn default_shield_config(&self) -> crate::models::ShieldConfig {
+        let mut cfg = crate::models::ShieldConfig::default();
+        self.apply_shield_defaults(&mut cfg);
+        cfg
+    }
+
+    /// Applies aggressive Shield defaults onto `shield` when `aggressive_shield_default` is
+    /// `true`, leaving existing user lists, overrides, and DoH settings intact.
+    pub fn apply_shield_defaults(&self, shield: &mut crate::models::ShieldConfig) {
+        if self.aggressive_shield_default {
+            shield.apply_aggressive_defaults();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,5 +256,40 @@ impl Default for StudioPaletteConfig {
             grain_intensity: default_grain_intensity(),
             wcag_level: default_wcag_level(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_persona_applies_aggressive_shield_defaults() {
+        let privacy_caps = FeatureCapabilities::for_persona(PersonaPreset::Privacy);
+        assert!(privacy_caps.aggressive_shield_default);
+        let privacy_shield = privacy_caps.default_shield_config();
+        assert!(privacy_shield.strict_origin_isolation);
+        assert!(privacy_shield.strict_tracking_prevention);
+        assert!(privacy_shield.https_only);
+        assert!(privacy_shield.block_third_party_cookies);
+
+        let minimal_caps = FeatureCapabilities::for_persona(PersonaPreset::Minimal);
+        assert!(!minimal_caps.aggressive_shield_default);
+        let minimal_shield = minimal_caps.default_shield_config();
+        assert!(!minimal_shield.strict_origin_isolation);
+        assert!(!minimal_shield.strict_tracking_prevention);
+
+        let mut existing = crate::models::ShieldConfig {
+            custom_whitelist: vec!["safe.example".into()],
+            strict_origin_isolation: false,
+            strict_tracking_prevention: false,
+            ..crate::models::ShieldConfig::default()
+        };
+        PersonaPreset::Minimal.apply_to_shield(&mut existing);
+        assert!(!existing.strict_origin_isolation);
+        PersonaPreset::Privacy.apply_to_shield(&mut existing);
+        assert!(existing.strict_origin_isolation);
+        assert!(existing.strict_tracking_prevention);
+        assert_eq!(existing.custom_whitelist, vec!["safe.example".to_string()]);
     }
 }

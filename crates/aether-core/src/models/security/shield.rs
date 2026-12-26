@@ -118,6 +118,38 @@ impl Default for ShieldConfig {
     }
 }
 
+impl ShieldConfig {
+    /// Returns a `ShieldConfig` with aggressive privacy and isolation defaults enabled
+    /// (including `strict_origin_isolation` and `strict_tracking_prevention`).
+    pub fn aggressive_defaults() -> Self {
+        let mut cfg = Self::default();
+        cfg.apply_aggressive_defaults();
+        cfg
+    }
+
+    /// Enables aggressive Shield protection flags in place while preserving user-authored
+    /// whitelists, blocklists, site overrides, forgetful domains, and DoH provider settings.
+    pub fn apply_aggressive_defaults(&mut self) {
+        self.enabled = true;
+        self.block_ads = true;
+        self.block_trackers = true;
+        self.block_cryptominers = true;
+        self.block_malware = true;
+        self.https_only = true;
+        self.anti_fingerprint = true;
+        self.block_third_party_cookies = true;
+        self.strip_tracking_params = true;
+        self.block_annoyances = true;
+        self.block_cookie_banners = true;
+        self.safe_browsing = true;
+        self.block_popups = true;
+        self.doh_enabled = true;
+        self.smartscreen_enabled = true;
+        self.strict_origin_isolation = true;
+        self.strict_tracking_prevention = true;
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShieldStats {

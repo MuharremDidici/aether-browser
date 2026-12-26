@@ -32,6 +32,8 @@ pub use apply::{run_native_apply_update, spawn_windows_self_updater};
 pub(crate) use authenticode::compare_signer_thumbprints;
 pub use authenticode::verify_authenticode_signature;
 
+#[cfg(test)]
+pub use network::is_allowed_release_redirect_url;
 pub use network::parse_semver;
 #[cfg(test)]
 pub(crate) use network::{apply_proxy_to_builder, redact_url_userinfo};
@@ -648,9 +650,19 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
         .map_err(|e| format!("Failed finalizing staged update binary: {e}"))?;
     if let Some((sums_bytes, sig_bytes_opt)) = fetched_sidecar {
         let (sums_path, sig_path) = sums_sidecar_paths(&final_path);
-        let _ = fs::write(&sums_path, &sums_bytes);
+        if let Err(err) = fs::write(&sums_path, &sums_bytes) {
+            eprintln!(
+                "[aether-updater] warning: failed writing sidecar '{}': {err}",
+                sums_path.display()
+            );
+        }
         if let Some(sig_bytes) = sig_bytes_opt {
-            let _ = fs::write(&sig_path, &sig_bytes);
+            if let Err(err) = fs::write(&sig_path, &sig_bytes) {
+                eprintln!(
+                    "[aether-updater] warning: failed writing signature sidecar '{}': {err}",
+                    sig_path.display()
+                );
+            }
         } else {
             let _ = fs::remove_file(&sig_path);
         }

@@ -42,7 +42,10 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, String> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
+/// Returns `true` when `segment`'s stem matches a Windows reserved device name
+/// (`CON`, `CONIN$`, `CONOUT$`, `PRN`, `AUX`, `NUL`, `CLOCK$`, `COM0..=COM9`, `LPT0..=LPT9`,
+/// or superscript `COM¹²³` / `LPT¹²³`).
+pub fn is_windows_reserved_name(segment: &str) -> bool {
     let stem = segment.split('.').next().unwrap_or(segment).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(
@@ -54,6 +57,7 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             | "AUX"
             | "NUL"
             | "CLOCK$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -63,6 +67,10 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -72,23 +80,31 @@ fn is_windows_reserved_name(segment: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
     )
 }
 
 /// Validates a relative archive path against zip-slip (`..`), absolute paths, Windows drive
-/// prefixes, NUL bytes, empty segments, and Windows reserved/trailing-dot/space names.
+/// prefixes, NUL/ASCII control bytes, `<>"|?*`, empty segments, and Windows reserved/trailing-dot/space names.
 pub fn validate_zip_entry_path(raw: &str) -> Result<(PathBuf, bool), String> {
     if raw.is_empty() {
         return Err("Empty ZIP entry path".to_string());
     }
-    if raw.contains('\0') {
-        return Err("NUL byte in ZIP entry path".to_string());
+    if raw.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+        return Err("Control character or NUL byte in ZIP entry path".to_string());
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
         return Err(format!("Absolute ZIP entry path rejected: {raw}"));
     }
     if raw.contains(':') {
         return Err(format!("Drive/colon in ZIP entry path rejected: {raw}"));
+    }
+    if raw.contains(['<', '>', '"', '|', '?', '*']) {
+        return Err(format!(
+            "Disallowed Windows filename character in ZIP entry path rejected: {raw}"
+        ));
     }
 
     let is_dir = raw.ends_with('/') || raw.ends_with('\\');
@@ -230,6 +246,7 @@ pub fn extract_zip_bounded(
     let mut files_written: usize = 0;
     let mut seen_entries: usize = 0;
     let mut seen_entry_paths: HashSet<String> = HashSet::new();
+    let mut used_spans: Vec<(usize, usize)> = Vec::new();
 
     while pos < cd_end {
         seen_entries += 1;
@@ -358,6 +375,15 @@ pub fn extract_zip_bounded(
         if data_end > cd_offset {
             return Err("ZIP entry data overlaps Central Directory".to_string());
         }
+        if used_spans
+            .iter()
+            .any(|&(prev_start, prev_end)| local_offset < prev_end && prev_start < data_end)
+        {
+            return Err(format!(
+                "Overlapping ZIP Local File Header/data span detected for {raw_name}"
+            ));
+        }
+        used_spans.push((local_offset, data_end));
         let compressed_slice = &zip[data_start..data_end];
 
         if let Some(parent) = out_path.parent() {
@@ -421,6 +447,11 @@ pub fn extract_zip_bounded(
 
         if crc.sum() != expected_crc {
             return Err(format!("CRC-32 mismatch for {raw_name}"));
+        }
+        if written_for_file != declared_uncompressed {
+            return Err(format!(
+                "Uncompressed size mismatch for {raw_name}: wrote {written_for_file}, declared {declared_uncompressed}"
+            ));
         }
 
         total_uncompressed += written_for_file;

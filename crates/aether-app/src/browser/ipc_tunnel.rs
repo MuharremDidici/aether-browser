@@ -90,6 +90,42 @@ pub(crate) fn custom_proxy_url_has_redacted_credentials(raw: &str) -> bool {
         .is_ok_and(|parsed| parsed.username() == "***" || parsed.password() == Some("***"))
 }
 
+/// Redacts embedded userinfo credentials in a proxy URL to `***:***@` so raw secrets are
+/// never returned to the renderer over IPC.
+pub(crate) fn redact_proxy_url_credentials(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(scheme_end) = trimmed.find("://") {
+        let prefix = &trimmed[..scheme_end + 3];
+        let rest = &trimmed[scheme_end + 3..];
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        let suffix = &rest[auth_end..];
+        if let Some(at_idx) = authority.rfind('@') {
+            return format!("{prefix}***:***@{}{suffix}", &authority[at_idx + 1..]);
+        }
+    }
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(Some("***"));
+            return parsed.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+pub(crate) fn redact_workspace_lane_json(policy: &WorkspaceRoutePolicy) -> Value {
+    let mut redacted = policy.clone();
+    redacted.custom_proxy_url = redacted
+        .custom_proxy_url
+        .as_deref()
+        .map(redact_proxy_url_credentials);
+    json!(redacted)
+}
+
 pub(crate) fn should_reconcile_workspace_lane_change(
     had_active_lanes: bool,
     has_active_lanes: bool,
@@ -213,6 +249,10 @@ pub(crate) fn enrich_tunnel_status_json(status: &TunnelStatus) -> Value {
 pub(crate) fn enrich_tunnel_config_json(cfg: &TunnelConfig, active_mode: TunnelMode) -> Value {
     let mut val = json!(cfg);
     if let Some(obj) = val.as_object_mut() {
+        if let Some(raw_proxy) = obj.get("customProxyUrl").and_then(|v| v.as_str()) {
+            let redacted = redact_proxy_url_credentials(raw_proxy);
+            obj.insert("customProxyUrl".to_string(), json!(redacted));
+        }
         obj.insert(
             "onionSupported".to_string(),
             json!(aether_tunnel::is_onion_supported()),
@@ -394,7 +434,12 @@ impl BrowserEngine {
                 let Some(ref tunnel) = self.tunnel else {
                     return Some(Err("Tunnel engine is unavailable".into()));
                 };
-                Ok(json!(tunnel.list_workspace_lanes()))
+                let lanes: Vec<Value> = tunnel
+                    .list_workspace_lanes()
+                    .iter()
+                    .map(redact_workspace_lane_json)
+                    .collect();
+                Ok(json!(lanes))
             }
             "tunnel:set-workspace-lane" => {
                 let Some(tunnel) = self.tunnel.clone() else {
@@ -456,7 +501,7 @@ impl BrowserEngine {
                                 window,
                             );
                         }
-                        Ok(json!(policy))
+                        Ok(redact_workspace_lane_json(&policy))
                     }
                     Err(err) => Err(err),
                 }
@@ -835,5 +880,47 @@ mod tests {
             Some(WorkspaceRouteMode::Tor),
             Some(WorkspaceRouteMode::Tor)
         ));
+    }
+
+    #[test]
+    fn tunnel_config_and_workspace_lane_json_redact_proxy_credentials() {
+        assert_eq!(
+            redact_proxy_url_credentials("socks5h://alice:s3cr3t@proxy.example.net:1080"),
+            "socks5h://***:***@proxy.example.net:1080"
+        );
+        assert_eq!(
+            redact_proxy_url_credentials("http://onlyuser@proxy.example.net:8080/path"),
+            "http://***:***@proxy.example.net:8080/path"
+        );
+        assert_eq!(
+            redact_proxy_url_credentials("https://p:a@ss@proxy.example.net:8443"),
+            "https://***:***@proxy.example.net:8443"
+        );
+        assert_eq!(
+            redact_proxy_url_credentials("socks5h://proxy.example.net:1080"),
+            "socks5h://proxy.example.net:1080"
+        );
+        assert_eq!(redact_proxy_url_credentials("   "), "");
+
+        let cfg = TunnelConfig {
+            custom_proxy_url: "socks5h://bob:topsecret@proxy.example.net:1080".into(),
+            ..TunnelConfig::default()
+        };
+        let cfg_val = enrich_tunnel_config_json(&cfg, TunnelMode::Proxy);
+        let cfg_proxy = cfg_val["customProxyUrl"].as_str().unwrap();
+        assert_eq!(cfg_proxy, "socks5h://***:***@proxy.example.net:1080");
+        assert!(!cfg_proxy.contains("bob"));
+        assert!(!cfg_proxy.contains("topsecret"));
+        assert!(custom_proxy_url_has_redacted_credentials(cfg_proxy));
+
+        let mut lane =
+            WorkspaceRoutePolicy::new("ws-secret", WorkspaceRouteMode::CustomProxy).unwrap();
+        lane.custom_proxy_url = Some("http://user:pw@proxy.example.net:8080".into());
+        let lane_val = redact_workspace_lane_json(&lane);
+        let lane_proxy = lane_val["customProxyUrl"].as_str().unwrap();
+        assert_eq!(lane_proxy, "http://***:***@proxy.example.net:8080");
+        assert!(!lane_proxy.contains("user"));
+        assert!(!lane_proxy.contains("pw"));
+        assert!(custom_proxy_url_has_redacted_credentials(lane_proxy));
     }
 }
