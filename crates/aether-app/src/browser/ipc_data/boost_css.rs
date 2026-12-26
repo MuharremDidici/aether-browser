@@ -149,13 +149,10 @@ fn strip_comments_and_decode_unquoted(input: &str) -> (String, bool) {
     (out, changed)
 }
 
-/// Strips dangerous constructs (`</style`, `<style`, multiline `@import`, external/script
-/// `url(...)`, `expression(`, `javascript:`, `vbscript:`, `behavior:`, `-moz-binding`)
-/// in a multi-pass convergence loop, stripping `/*...*/` comments and decoding `\xx` escapes
-/// while preserving quoted `content: "..."` strings.
-pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
-    let mut s: String = raw
-        .chars()
+const MAX_BOOST_CSS_SANITIZE_PASSES: usize = 32;
+
+fn strip_css_control_chars(raw: &str) -> String {
+    raw.chars()
         .filter_map(|c| {
             if c == '\x0c' {
                 Some('\n')
@@ -165,468 +162,452 @@ pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
                 None
             }
         })
-        .collect();
+        .collect()
+}
 
-    fn strip_style_tags_once(input: &str) -> (String, bool) {
-        let bytes = input.as_bytes();
-        let lower = input.to_ascii_lowercase();
-        let mut out = String::with_capacity(input.len());
-        let mut pos = 0usize;
-        let mut changed = false;
-        while pos < bytes.len() {
-            let rest_lower = &lower.as_bytes()[pos..];
-            if rest_lower.starts_with(b"</style") || rest_lower.starts_with(b"<style") {
-                let tag_len = if rest_lower.starts_with(b"</style") {
-                    7
-                } else {
-                    6
-                };
-                let after = pos + tag_len;
-                let mut end = after;
-                if let Some(&nb) = bytes.get(after) {
-                    if nb == b'>' {
-                        end = after + 1;
-                    } else if nb.is_ascii_whitespace() || nb == b'/' {
-                        let mut cursor = after;
-                        while cursor < bytes.len() {
-                            if bytes[cursor] == b'>' {
-                                end = cursor + 1;
-                                break;
-                            }
-                            if bytes[cursor] == b'<' {
-                                break;
-                            }
-                            cursor += 1;
+fn strip_style_tags_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let rest_lower = &lower.as_bytes()[pos..];
+        if rest_lower.starts_with(b"</style") || rest_lower.starts_with(b"<style") {
+            let tag_len = if rest_lower.starts_with(b"</style") {
+                7
+            } else {
+                6
+            };
+            let after = pos + tag_len;
+            let mut end = after;
+            if let Some(&nb) = bytes.get(after) {
+                if nb == b'>' {
+                    end = after + 1;
+                } else if nb.is_ascii_whitespace() || nb == b'/' {
+                    let mut cursor = after;
+                    while cursor < bytes.len() {
+                        if bytes[cursor] == b'>' {
+                            end = cursor + 1;
+                            break;
                         }
+                        if bytes[cursor] == b'<' {
+                            break;
+                        }
+                        cursor += 1;
                     }
                 }
-                pos = end;
+            }
+            pos = end;
+            changed = true;
+            continue;
+        }
+        let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&input[pos..pos + ch_len]);
+        pos += ch_len;
+    }
+    (out, changed)
+}
+
+fn strip_multiline_at_import_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' || b == b'\'' {
+            let end = find_quoted_string_end(bytes, pos);
+            out.push_str(&input[pos..end]);
+            pos = end;
+            continue;
+        }
+        if lower.as_bytes()[pos..].starts_with(b"@import") {
+            let boundary = bytes
+                .get(pos + 7)
+                .map(|nb| !nb.is_ascii_alphanumeric() && *nb != b'-' && *nb != b'_')
+                .unwrap_or(true);
+            if !boundary {
+                // Nested obfuscation like `@im@importport`: strip inner `@import` so the next pass catches the outer rule.
+                pos += 7;
                 changed = true;
                 continue;
             }
-            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-            out.push_str(&input[pos..pos + ch_len]);
-            pos += ch_len;
-        }
-        (out, changed)
-    }
-
-    fn strip_multiline_at_import_once(input: &str) -> (String, bool) {
-        let bytes = input.as_bytes();
-        let lower = input.to_ascii_lowercase();
-        let mut out = String::with_capacity(input.len());
-        let mut pos = 0usize;
-        let mut changed = false;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, pos);
-                out.push_str(&input[pos..end]);
-                pos = end;
-                continue;
-            }
-            if lower.as_bytes()[pos..].starts_with(b"@import") {
-                let boundary = bytes
-                    .get(pos + 7)
-                    .map(|nb| !nb.is_ascii_alphanumeric() && *nb != b'-' && *nb != b'_')
-                    .unwrap_or(true);
-                if !boundary {
-                    // Nested obfuscation like `@im@importport`: strip inner `@import` so the next pass catches the outer rule.
-                    pos += 7;
-                    changed = true;
+            let mut cursor = pos + 7;
+            let mut paren_depth = 0usize;
+            while cursor < bytes.len() {
+                let cb = bytes[cursor];
+                if cb == b'"' || cb == b'\'' {
+                    cursor = find_quoted_string_end(bytes, cursor);
                     continue;
                 }
-                let mut cursor = pos + 7;
-                let mut paren_depth = 0usize;
-                while cursor < bytes.len() {
-                    let cb = bytes[cursor];
-                    if cb == b'"' || cb == b'\'' {
-                        cursor = find_quoted_string_end(bytes, cursor);
-                        continue;
-                    }
-                    if cb == b'(' {
-                        paren_depth += 1;
-                    } else if cb == b')' {
-                        paren_depth = paren_depth.saturating_sub(1);
-                    } else if cb == b';' && paren_depth == 0 {
-                        cursor += 1;
-                        break;
-                    } else if cb == b'}' && paren_depth == 0 {
-                        break;
-                    }
+                if cb == b'(' {
+                    paren_depth += 1;
+                } else if cb == b')' {
+                    paren_depth = paren_depth.saturating_sub(1);
+                } else if cb == b';' && paren_depth == 0 {
                     cursor += 1;
+                    break;
+                } else if cb == b'}' && paren_depth == 0 {
+                    break;
                 }
-                pos = cursor;
-                changed = true;
-                continue;
+                cursor += 1;
             }
-            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-            out.push_str(&input[pos..pos + ch_len]);
-            pos += ch_len;
+            pos = cursor;
+            changed = true;
+            continue;
         }
-        (out, changed)
+        let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&input[pos..pos + ch_len]);
+        pos += ch_len;
     }
+    (out, changed)
+}
 
-    fn is_safe_data_image_uri(compact_lower: &str) -> bool {
-        let Some(rest) = compact_lower.strip_prefix("data:") else {
-            return false;
-        };
-        ["image/png", "image/jpeg", "image/webp", "image/gif"]
-            .iter()
-            .any(|mime| {
-                rest.strip_prefix(mime)
-                    .is_some_and(|after| after.starts_with(';') || after.starts_with(','))
-            })
-    }
+fn is_safe_data_image_uri(compact_lower: &str) -> bool {
+    let Some(rest) = compact_lower.strip_prefix("data:") else {
+        return false;
+    };
+    ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        .iter()
+        .any(|mime| {
+            rest.strip_prefix(mime)
+                .is_some_and(|after| after.starts_with(';') || after.starts_with(','))
+        })
+}
 
-    fn is_dangerous_css_url(inner: &str) -> bool {
-        let trimmed = inner.trim();
-        let unquoted = if let Some(first) = trimmed.as_bytes().first().copied() {
-            if first == b'"' || first == b'\'' {
-                let rest = &trimmed[1..];
-                rest.strip_suffix(first as char).unwrap_or(rest)
-            } else {
-                trimmed
-            }
+fn is_dangerous_css_url(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    let unquoted = if let Some(first) = trimmed.as_bytes().first().copied() {
+        if first == b'"' || first == b'\'' {
+            let rest = &trimmed[1..];
+            rest.strip_suffix(first as char).unwrap_or(rest)
         } else {
             trimmed
-        };
-        let decoded = decode_css_escapes_str(unquoted);
-        let compact: String = decoded
-            .trim()
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
-            .map(|c| if c == '\\' { '/' } else { c })
-            .collect::<String>()
-            .to_ascii_lowercase();
-        if compact.starts_with("data:") {
-            return !is_safe_data_image_uri(&compact);
         }
-        if compact.starts_with("//") {
-            return true;
-        }
-        let before_delim = compact.split(['/', '?', '#']).next().unwrap_or(&compact);
-        before_delim.contains(':')
+    } else {
+        trimmed
+    };
+    let decoded = decode_css_escapes_str(unquoted);
+    let compact: String = decoded
+        .trim()
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if compact.starts_with("data:") {
+        return !is_safe_data_image_uri(&compact);
     }
+    if compact.starts_with("//") {
+        return true;
+    }
+    let before_delim = compact.split(['/', '?', '#']).next().unwrap_or(&compact);
+    before_delim.contains(':')
+}
 
-    fn image_set_contains_dangerous_source(inner: &str) -> bool {
-        let bytes = inner.as_bytes();
-        let lower = inner.to_ascii_lowercase();
-        let lower_bytes = lower.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, i);
-                if is_dangerous_css_url(&inner[i..end]) {
+fn find_matching_paren_end(input: &str, open_paren: usize) -> usize {
+    let bytes = input.as_bytes();
+    let mut depth = 1usize;
+    let mut cursor = open_paren + 1;
+    while cursor < bytes.len() && depth > 0 {
+        let cb = bytes[cursor];
+        if cb == b'"' || cb == b'\'' {
+            cursor = find_quoted_string_end(bytes, cursor);
+            continue;
+        }
+        if cb == b'(' {
+            depth += 1;
+        } else if cb == b')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        cursor += 1;
+    }
+    cursor
+}
+
+fn is_css_ident_start(bytes: &[u8], pos: usize) -> bool {
+    pos == 0
+        || (!bytes[pos - 1].is_ascii_alphanumeric()
+            && bytes[pos - 1] != b'-'
+            && bytes[pos - 1] != b'_')
+}
+
+fn image_set_contains_dangerous_source(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let lower = inner.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let end = find_quoted_string_end(bytes, i);
+            if is_dangerous_css_url(&inner[i..end]) {
+                return true;
+            }
+            i = end;
+            continue;
+        }
+        let rest = &lower_bytes[i..];
+        let nested_fn = if !is_css_ident_start(bytes, i) {
+            None
+        } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
+            Some((3usize, false))
+        } else if rest.starts_with(b"-webkit-image-set") {
+            Some((17usize, true))
+        } else if rest.starts_with(b"image-set") {
+            Some((9usize, true))
+        } else if rest.starts_with(b"image") {
+            Some((5usize, true))
+        } else {
+            None
+        };
+        if let Some((kw_len, is_nested_set)) = nested_fn {
+            let mut open = i + kw_len;
+            while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                open += 1;
+            }
+            if bytes.get(open) == Some(&b'(') {
+                let cursor = find_matching_paren_end(inner, open);
+                let arg = &inner[open + 1..cursor];
+                let is_bad = if is_nested_set {
+                    image_set_contains_dangerous_source(arg)
+                } else {
+                    is_dangerous_css_url(arg)
+                };
+                if is_bad {
                     return true;
                 }
-                i = end;
+                i = if bytes.get(cursor) == Some(&b')') {
+                    cursor + 1
+                } else {
+                    cursor
+                };
                 continue;
             }
-            let is_ident_start = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric()
-                    && bytes[i - 1] != b'-'
-                    && bytes[i - 1] != b'_');
-            let rest = &lower_bytes[i..];
-            let nested_fn = if !is_ident_start {
-                None
-            } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
-                Some((3usize, false))
-            } else if rest.starts_with(b"-webkit-image-set") {
-                Some((17usize, true))
-            } else if rest.starts_with(b"image-set") {
-                Some((9usize, true))
-            } else if rest.starts_with(b"image") {
-                Some((5usize, true))
-            } else {
-                None
-            };
-            if let Some((kw_len, is_nested_set)) = nested_fn {
-                let mut open = i + kw_len;
-                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
-                    open += 1;
-                }
-                if bytes.get(open) == Some(&b'(') {
-                    let mut depth = 1usize;
-                    let mut cursor = open + 1;
-                    while cursor < bytes.len() && depth > 0 {
-                        let cb = bytes[cursor];
-                        if cb == b'"' || cb == b'\'' {
-                            cursor = find_quoted_string_end(bytes, cursor);
-                            continue;
-                        }
-                        if cb == b'(' {
-                            depth += 1;
-                        } else if cb == b')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        cursor += 1;
-                    }
-                    let arg = &inner[open + 1..cursor];
-                    let is_bad = if is_nested_set {
-                        image_set_contains_dangerous_source(arg)
-                    } else {
-                        is_dangerous_css_url(arg)
-                    };
-                    if is_bad {
-                        return true;
-                    }
-                    i = if bytes.get(cursor) == Some(&b')') {
-                        cursor + 1
-                    } else {
-                        cursor
-                    };
-                    continue;
-                }
-            }
-            if !b.is_ascii_whitespace() && !matches!(b, b',' | b'(' | b')') {
-                let tok_start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b',' | b'"' | b'\'' | b'(' | b')')
-                {
-                    let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
-                    i += ch_len;
-                }
-                if i > tok_start {
-                    if is_dangerous_css_url(&inner[tok_start..i]) {
-                        return true;
-                    }
-                    continue;
-                }
-            }
-            let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
-            i += ch_len;
         }
-        false
-    }
-
-    fn strip_image_set_external_once(input: &str) -> (String, bool) {
-        let bytes = input.as_bytes();
-        let lower = input.to_ascii_lowercase();
-        let lower_bytes = lower.as_bytes();
-        let mut out = String::with_capacity(input.len());
-        let mut pos = 0usize;
-        let mut changed = false;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, pos);
-                out.push_str(&input[pos..end]);
-                pos = end;
+        if !b.is_ascii_whitespace() && !matches!(b, b',' | b'(' | b')') {
+            let tok_start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b',' | b'"' | b'\'' | b'(' | b')')
+            {
+                let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                i += ch_len;
+            }
+            if i > tok_start {
+                if is_dangerous_css_url(&inner[tok_start..i]) {
+                    return true;
+                }
                 continue;
             }
-            let is_ident_start = pos == 0
-                || (!bytes[pos - 1].is_ascii_alphanumeric()
-                    && bytes[pos - 1] != b'-'
-                    && bytes[pos - 1] != b'_');
-            let rest = &lower_bytes[pos..];
-            let matched_len = if !is_ident_start {
-                None
-            } else if rest.starts_with(b"-webkit-image-set") {
-                Some(17)
-            } else if rest.starts_with(b"image-set") {
-                Some(9)
-            } else if rest.starts_with(b"image") {
-                Some(5)
-            } else {
-                None
-            };
-            if let Some(kw_len) = matched_len {
-                let mut open = pos + kw_len;
-                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
-                    open += 1;
-                }
-                if bytes.get(open) == Some(&b'(') {
-                    let mut depth = 1usize;
-                    let mut cursor = open + 1;
-                    while cursor < bytes.len() && depth > 0 {
-                        let cb = bytes[cursor];
-                        if cb == b'"' || cb == b'\'' {
-                            cursor = find_quoted_string_end(bytes, cursor);
-                            continue;
-                        }
-                        if cb == b'(' {
-                            depth += 1;
-                        } else if cb == b')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        cursor += 1;
-                    }
-                    let inner = &input[open + 1..cursor];
-                    let end = if bytes.get(cursor) == Some(&b')') {
-                        cursor + 1
-                    } else {
-                        cursor
-                    };
-                    if image_set_contains_dangerous_source(inner) {
-                        pos = end;
-                        changed = true;
-                        continue;
-                    }
-                    out.push_str(&input[pos..end]);
+        }
+        let ch_len = inner[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        i += ch_len;
+    }
+    false
+}
+
+fn strip_image_set_external_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' || b == b'\'' {
+            let end = find_quoted_string_end(bytes, pos);
+            out.push_str(&input[pos..end]);
+            pos = end;
+            continue;
+        }
+        let rest = &lower_bytes[pos..];
+        let matched_len = if !is_css_ident_start(bytes, pos) {
+            None
+        } else if rest.starts_with(b"-webkit-image-set") {
+            Some(17)
+        } else if rest.starts_with(b"image-set") {
+            Some(9)
+        } else if rest.starts_with(b"image") {
+            Some(5)
+        } else {
+            None
+        };
+        if let Some(kw_len) = matched_len {
+            let mut open = pos + kw_len;
+            while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                open += 1;
+            }
+            if bytes.get(open) == Some(&b'(') {
+                let cursor = find_matching_paren_end(input, open);
+                let inner = &input[open + 1..cursor];
+                let end = if bytes.get(cursor) == Some(&b')') {
+                    cursor + 1
+                } else {
+                    cursor
+                };
+                if image_set_contains_dangerous_source(inner) {
                     pos = end;
-                    continue;
-                }
-            }
-            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-            out.push_str(&input[pos..pos + ch_len]);
-            pos += ch_len;
-        }
-        (out, changed)
-    }
-
-    fn strip_external_urls_once(input: &str) -> (String, bool) {
-        let bytes = input.as_bytes();
-        let lower = input.to_ascii_lowercase();
-        let lower_bytes = lower.as_bytes();
-        let mut out = String::with_capacity(input.len());
-        let mut pos = 0usize;
-        let mut changed = false;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, pos);
-                out.push_str(&input[pos..end]);
-                pos = end;
-                continue;
-            }
-            let is_ident_start = pos == 0
-                || (!bytes[pos - 1].is_ascii_alphanumeric()
-                    && bytes[pos - 1] != b'-'
-                    && bytes[pos - 1] != b'_');
-            let rest = &lower_bytes[pos..];
-            let matched_kw = if !is_ident_start {
-                None
-            } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
-                Some(3usize)
-            } else {
-                None
-            };
-            if let Some(kw_len) = matched_kw {
-                let mut open = pos + kw_len;
-                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
-                    open += 1;
-                }
-                if bytes.get(open) == Some(&b'(') {
-                    let mut depth = 1usize;
-                    let mut cursor = open + 1;
-                    while cursor < bytes.len() && depth > 0 {
-                        let cb = bytes[cursor];
-                        if cb == b'"' || cb == b'\'' {
-                            cursor = find_quoted_string_end(bytes, cursor);
-                            continue;
-                        }
-                        if cb == b'(' {
-                            depth += 1;
-                        } else if cb == b')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        cursor += 1;
-                    }
-                    let inner = &input[open + 1..cursor];
-                    let end = if bytes.get(cursor) == Some(&b')') {
-                        cursor + 1
-                    } else {
-                        cursor
-                    };
-                    if is_dangerous_css_url(inner) || image_set_contains_dangerous_source(inner) {
-                        pos = end;
-                        changed = true;
-                        continue;
-                    }
-                    out.push_str(&input[pos..end]);
-                    pos = end;
-                    continue;
-                }
-            }
-            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-            out.push_str(&input[pos..pos + ch_len]);
-            pos += ch_len;
-        }
-        (out, changed)
-    }
-
-    fn strip_ci_with_ws_delim_once(
-        input: &str,
-        keyword_lower: &str,
-        delim: u8,
-        delim_optional: bool,
-    ) -> (String, bool) {
-        let lower = input.to_ascii_lowercase();
-        let bytes = lower.as_bytes();
-        let kw_bytes = keyword_lower.as_bytes();
-        let mut out = String::with_capacity(input.len());
-        let mut pos = 0usize;
-        let mut changed = false;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' || b == b'\'' {
-                let end = find_quoted_string_end(bytes, pos);
-                out.push_str(&input[pos..end]);
-                pos = end;
-                continue;
-            }
-            if bytes[pos..].starts_with(kw_bytes) {
-                let mut end = pos + kw_bytes.len();
-                while end < bytes.len() && bytes[end].is_ascii_whitespace() {
-                    end += 1;
-                }
-                if bytes.get(end) == Some(&delim) {
-                    pos = end + 1;
-                    changed = true;
-                    continue;
-                } else if delim_optional {
-                    pos += kw_bytes.len();
                     changed = true;
                     continue;
                 }
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
             }
-            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-            out.push_str(&input[pos..pos + ch_len]);
-            pos += ch_len;
         }
-        (out, changed)
+        let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&input[pos..pos + ch_len]);
+        pos += ch_len;
     }
+    (out, changed)
+}
 
-    for _ in 0..32 {
-        let mut any_changed = false;
-        let (next, c0) = strip_comments_and_decode_unquoted(&s);
-        any_changed |= c0;
-        let (next, c1) = strip_style_tags_once(&next);
-        any_changed |= c1;
-        let (next, c2) = strip_multiline_at_import_once(&next);
-        any_changed |= c2;
-        let (next, c_img_set) = strip_image_set_external_once(&next);
-        any_changed |= c_img_set;
-        let (next, c_url) = strip_external_urls_once(&next);
-        any_changed |= c_url;
-        let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
-        any_changed |= c3;
-        let (next, c4) = strip_ci_with_ws_delim_once(&next, "javascript", b':', false);
-        any_changed |= c4;
-        let (next, c5) = strip_ci_with_ws_delim_once(&next, "vbscript", b':', false);
-        any_changed |= c5;
-        let (next, c6) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
-        any_changed |= c6;
-        let (next, c7) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
-        any_changed |= c7;
+fn strip_external_urls_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' || b == b'\'' {
+            let end = find_quoted_string_end(bytes, pos);
+            out.push_str(&input[pos..end]);
+            pos = end;
+            continue;
+        }
+        let rest = &lower_bytes[pos..];
+        let matched_kw = if !is_css_ident_start(bytes, pos) {
+            None
+        } else if rest.starts_with(b"url") || rest.starts_with(b"src") {
+            Some(3usize)
+        } else {
+            None
+        };
+        if let Some(kw_len) = matched_kw {
+            let mut open = pos + kw_len;
+            while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                open += 1;
+            }
+            if bytes.get(open) == Some(&b'(') {
+                let cursor = find_matching_paren_end(input, open);
+                let inner = &input[open + 1..cursor];
+                let end = if bytes.get(cursor) == Some(&b')') {
+                    cursor + 1
+                } else {
+                    cursor
+                };
+                if is_dangerous_css_url(inner) || image_set_contains_dangerous_source(inner) {
+                    pos = end;
+                    changed = true;
+                    continue;
+                }
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+        }
+        let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&input[pos..pos + ch_len]);
+        pos += ch_len;
+    }
+    (out, changed)
+}
+
+fn strip_ci_with_ws_delim_once(
+    input: &str,
+    keyword_lower: &str,
+    delim: u8,
+    delim_optional: bool,
+) -> (String, bool) {
+    let lower = input.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let kw_bytes = keyword_lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' || b == b'\'' {
+            let end = find_quoted_string_end(bytes, pos);
+            out.push_str(&input[pos..end]);
+            pos = end;
+            continue;
+        }
+        if bytes[pos..].starts_with(kw_bytes) {
+            let mut end = pos + kw_bytes.len();
+            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            if bytes.get(end) == Some(&delim) {
+                pos = end + 1;
+                changed = true;
+                continue;
+            } else if delim_optional {
+                pos += kw_bytes.len();
+                changed = true;
+                continue;
+            }
+        }
+        let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&input[pos..pos + ch_len]);
+        pos += ch_len;
+    }
+    (out, changed)
+}
+
+fn run_sanitize_boost_css_pass(input: &str) -> (String, bool) {
+    let mut any_changed = false;
+    let (next, c0) = strip_comments_and_decode_unquoted(input);
+    any_changed |= c0;
+    let (next, c1) = strip_style_tags_once(&next);
+    any_changed |= c1;
+    let (next, c2) = strip_multiline_at_import_once(&next);
+    any_changed |= c2;
+    let (next, c_img_set) = strip_image_set_external_once(&next);
+    any_changed |= c_img_set;
+    let (next, c_url) = strip_external_urls_once(&next);
+    any_changed |= c_url;
+    let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
+    any_changed |= c3;
+    let (next, c4) = strip_ci_with_ws_delim_once(&next, "javascript", b':', false);
+    any_changed |= c4;
+    let (next, c5) = strip_ci_with_ws_delim_once(&next, "vbscript", b':', false);
+    any_changed |= c5;
+    let (next, c6) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
+    any_changed |= c6;
+    let (next, c7) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
+    any_changed |= c7;
+    (next, any_changed)
+}
+
+/// Strips dangerous constructs (`</style`, `<style`, multiline `@import`, external/script
+/// `url(...)`, `expression(`, `javascript:`, `vbscript:`, `behavior:`, `-moz-binding`)
+/// in a multi-pass convergence loop, stripping `/*...*/` comments and decoding `\xx` escapes
+/// while preserving quoted `content: "..."` strings. Fails closed (returns `""`) if the
+/// sanitizer does not reach a fixed point within `MAX_BOOST_CSS_SANITIZE_PASSES`.
+pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
+    let mut s = strip_css_control_chars(raw);
+    let mut converged = false;
+    for _ in 0..MAX_BOOST_CSS_SANITIZE_PASSES {
+        let (next, any_changed) = run_sanitize_boost_css_pass(&s);
         s = next;
         if !any_changed {
+            converged = true;
             break;
         }
     }
-
+    if !converged {
+        return String::new();
+    }
     s.trim().to_string()
 }
 
@@ -1046,5 +1027,26 @@ mod tests {
         let continued = "a::before { content: \"hello\\\nworld\"; }";
         let clean_cont = sanitize_boost_css(continued);
         assert!(clean_cont.contains("hello\\\nworld"), "got `{clean_cont}`");
+    }
+
+    #[test]
+    fn sanitize_boost_css_fails_closed_on_deeply_nested_obfuscated_css() {
+        // Build nested `@im@importport` exceeding 32 convergence passes.
+        let mut nested = String::from("@import");
+        for _ in 0..40 {
+            nested = format!("@im{nested}port");
+        }
+        nested.push_str(" url(https://evil.example/deep.css); body { color: green; }");
+        assert_eq!(sanitize_boost_css(&nested), "");
+        // Ensure shallow nesting (< 32 passes) still sanitizes safely without discarding unrelated CSS.
+        let mut shallow = String::from("@import");
+        for _ in 0..3 {
+            shallow = format!("@im{shallow}port");
+        }
+        shallow.push_str(" url(https://evil.example/shallow.css); body { color: green; }");
+        let cleaned = sanitize_boost_css(&shallow);
+        assert!(!cleaned.contains("evil.example"));
+        assert!(!cleaned.to_ascii_lowercase().contains("@import"));
+        assert!(cleaned.contains("color: green;"));
     }
 }

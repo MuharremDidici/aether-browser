@@ -672,14 +672,11 @@ impl BrowserEngine {
                 .map(|d| (d.is_dangerous, d.save_path.clone()))
         });
         if let Some((is_dangerous, save_path)) = found {
-            if is_dangerous && !confirm_dangerous {
-                return Err(
-                    "Opening dangerous executable requires confirmDangerous: true".to_string(),
-                );
+            let path = Path::new(&save_path);
+            if !validate_download_open_target(is_dangerous, path, confirm_dangerous)? {
+                return Ok(json!(false));
             }
-            Ok(json!(
-                limiter::open_file_safely(Path::new(&save_path)).is_ok()
-            ))
+            Ok(json!(limiter::open_file_safely(path).is_ok()))
         } else {
             Ok(json!(false))
         }
@@ -707,5 +704,85 @@ impl BrowserEngine {
         .collect();
         is_canonical_file_within_roots(&canon, &allowed_roots)
             && limiter::reveal_in_explorer(&canon).is_ok()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn has_motw_zone_id(path: &Path) -> bool {
+    let mut ads_path = std::ffi::OsString::from(path.as_os_str());
+    ads_path.push(":Zone.Identifier");
+    std::fs::read_to_string(&ads_path)
+        .map(|body| body.contains("ZoneId=3"))
+        .unwrap_or(false)
+}
+
+/// Validates file existence, extension safety, and (on Windows) MOTW presence before opening a download.
+/// Returns `Ok(false)` when the file is missing/not a regular file, `Err` when dangerous/unverified
+/// without explicit `confirm_dangerous`, and `Ok(true)` when safe to open.
+fn validate_download_open_target(
+    is_dangerous_flag: bool,
+    save_path: &Path,
+    confirm_dangerous: bool,
+) -> Result<bool, String> {
+    if !save_path.is_file() {
+        return Ok(false);
+    }
+    let filename = save_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let (ext_dangerous, _) = webview2_hooks::downloads::inspect_download_safety(filename);
+    #[cfg(target_os = "windows")]
+    let motw_missing = !has_motw_zone_id(save_path);
+    #[cfg(not(target_os = "windows"))]
+    let motw_missing = false;
+    if (is_dangerous_flag || ext_dangerous || motw_missing) && !confirm_dangerous {
+        return Err(
+            "Opening dangerous or unverified download requires confirmDangerous: true".to_string(),
+        );
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_download_open_target;
+
+    #[test]
+    fn validate_download_open_target_checks_existence_extension_and_motw() {
+        let dir = std::env::temp_dir().join(format!("aether-dl-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.pdf");
+        assert_eq!(
+            validate_download_open_target(false, &missing, false),
+            Ok(false)
+        );
+        assert_eq!(validate_download_open_target(false, &dir, false), Ok(false));
+
+        let disguised_exe = dir.join("invoice.pdf.exe");
+        std::fs::write(&disguised_exe, b"stub").unwrap();
+        assert!(validate_download_open_target(false, &disguised_exe, false).is_err());
+        assert_eq!(
+            validate_download_open_target(false, &disguised_exe, true),
+            Ok(true)
+        );
+
+        let safe_pdf = dir.join("report.pdf");
+        std::fs::write(&safe_pdf, b"%PDF-1.4").unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            // Missing Zone.Identifier ADS fails closed until confirmed.
+            assert!(validate_download_open_target(false, &safe_pdf, false).is_err());
+            crate::limiter::write_motw(&safe_pdf, "https://example.com/report.pdf");
+        }
+        assert_eq!(
+            validate_download_open_target(false, &safe_pdf, false),
+            Ok(true)
+        );
+        assert!(validate_download_open_target(true, &safe_pdf, false).is_err());
+        assert_eq!(
+            validate_download_open_target(true, &safe_pdf, true),
+            Ok(true)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

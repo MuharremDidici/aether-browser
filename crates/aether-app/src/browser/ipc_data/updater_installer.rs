@@ -145,14 +145,21 @@ impl BrowserEngine {
     fn handle_importer_detect_deferred(&self, msg: &IpcMessage) -> IpcReply {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
             let detected = importer::detect_browsers();
             let _ = proxy.send_event(UserEvent::ResolveIpc {
                 id: ipc_id,
                 ok: true,
                 payload: json!(detected),
             });
-        });
+        }) {
+            eprintln!("[aether] failed to submit importer:detect job: {err}");
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -160,14 +167,21 @@ impl BrowserEngine {
         let (browser_id, options) = parse_importer_run_args(&msg.args);
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
             let result = importer::import_from_browser(&browser_id, &options);
             let _ = proxy.send_event(UserEvent::ImporterFinished {
                 ipc_id,
                 browser_id,
                 result,
             });
-        });
+        }) {
+            eprintln!("[aether] failed to submit importer:run job: {err}");
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -199,7 +213,7 @@ impl BrowserEngine {
         };
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match webview2_hooks::pick_folder_dialog_with_owner(
                 initial_dir.as_deref(),
                 owner_hwnd,
@@ -212,7 +226,14 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            eprintln!("[aether] failed to submit dialog:pick-folder job: {err}");
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -230,11 +251,21 @@ impl BrowserEngine {
                     self.emit("event:app-update-state", json!(self.session.update_state));
                     let proxy = self.proxy.clone();
                     let in_flight = self.session.update_check_in_flight.clone();
-                    std::thread::spawn(move || {
+                    if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
                         let next = updater::check_for_updates(APP_VERSION);
                         in_flight.store(false, Ordering::Release);
                         let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(next));
-                    });
+                    }) {
+                        self.session
+                            .update_check_in_flight
+                            .store(false, Ordering::Release);
+                        let msg = format!("Background pool unavailable: {err}");
+                        eprintln!("[aether] failed to submit updater:check job: {err}");
+                        self.session.update_state.status = "error".into();
+                        self.session.update_state.error = Some(msg.clone());
+                        self.emit("event:app-update-state", json!(self.session.update_state));
+                        return Some(Err(msg));
+                    }
                 }
                 Ok(json!(self.session.update_state))
             }
@@ -269,7 +300,7 @@ impl BrowserEngine {
             let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
             let proxy = self.proxy.clone();
             let in_flight = self.session.update_download_in_flight.clone();
-            std::thread::spawn(move || {
+            if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
                 let progress_base = snapshot.clone();
                 let result = updater::download_and_verify_update(
                     &snapshot,
@@ -296,7 +327,17 @@ impl BrowserEngine {
                     }
                 };
                 let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(final_state));
-            });
+            }) {
+                self.session
+                    .update_download_in_flight
+                    .store(false, Ordering::Release);
+                let msg = format!("Background pool unavailable: {err}");
+                eprintln!("[aether] failed to submit updater:download job: {err}");
+                self.session.update_state.status = "error".into();
+                self.session.update_state.error = Some(msg.clone());
+                self.emit("event:app-update-state", json!(self.session.update_state));
+                return Err(msg);
+            }
         }
         Ok(json!(self.session.update_state))
     }

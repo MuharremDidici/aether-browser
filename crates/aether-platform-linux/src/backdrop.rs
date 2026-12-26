@@ -2,8 +2,6 @@ use aether_platform::{
     AppearanceMode, BackdropCapabilities, BackdropMaterial, NativeWindowHandle, OsKind,
     PlatformBackdrop, PlatformError, WindowCornerPolicy,
 };
-use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// Active Linux display server protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +82,6 @@ pub struct LinuxBackdrop {
     session: LinuxDisplaySession,
     compositor: LinuxCompositorKind,
     supports_ext_background_effect_v1: bool,
-    applied: Mutex<HashMap<NativeWindowHandle, LinuxBackdropPlan>>,
-    corners: Mutex<HashMap<NativeWindowHandle, WindowCornerPolicy>>,
 }
 
 impl Default for LinuxBackdrop {
@@ -125,8 +121,6 @@ impl LinuxBackdrop {
             session,
             compositor,
             supports_ext_background_effect_v1,
-            applied: Mutex::new(HashMap::new()),
-            corners: Mutex::new(HashMap::new()),
         }
     }
 
@@ -166,22 +160,6 @@ impl LinuxBackdrop {
                 "{other:?} is not supported on Linux"
             ))),
         }
-    }
-
-    /// Returns the last planned backdrop action applied to `window`.
-    pub fn applied_plan_for(&self, window: NativeWindowHandle) -> Option<LinuxBackdropPlan> {
-        self.applied
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&window).cloned())
-    }
-
-    /// Returns the last corner policy applied to `window`.
-    pub fn corner_policy_for(&self, window: NativeWindowHandle) -> Option<WindowCornerPolicy> {
-        self.corners
-            .lock()
-            .ok()
-            .and_then(|map| map.get(&window).copied())
     }
 }
 
@@ -241,7 +219,6 @@ impl PlatformBackdrop for LinuxBackdrop {
         }
 
         let _plan = self.plan_backdrop(material, appearance)?;
-        let _ = (&self.applied, &self.corners);
         Err(PlatformError::Unsupported(
             "live Linux Wayland/X11 backdrop compositor binding is not implemented; use plan_backdrop() for protocol negotiation".to_string(),
         ))

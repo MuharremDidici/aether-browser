@@ -232,7 +232,7 @@ impl BrowserEngine {
         );
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = super::super::bg_pool::shared_bg_io_pool().submit(move || {
             let (trimmed_count, freed_kb) = if pids.is_empty() {
                 (0, 0)
             } else {
@@ -248,7 +248,14 @@ impl BrowserEngine {
                     "freedKB": freed_kb,
                 }),
             });
-        });
+        }) {
+            eprintln!("[aether] failed to submit perf:trim-memory job: {err}");
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -318,16 +325,31 @@ impl BrowserEngine {
         self.apply_eco_throttle_all();
         let active_effective =
             self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
-        let mica_enabled = self.storage_lock().settings_ref().mica_backdrop;
+        let (mica_enabled, theme_modifiers) = {
+            let storage = self.storage_lock();
+            let cfg = storage.settings_ref();
+            (
+                cfg.mica_backdrop,
+                crate::compositor::theme_modifiers_from_settings(
+                    cfg,
+                    self.is_private_window_context(),
+                ),
+            )
+        };
         if let Some(ref chrome_wv) = self.chrome.chrome_webview {
-            crate::compositor::apply_window_mica_policy(
+            crate::compositor::apply_window_mica_policy_with_modifiers(
                 window,
                 &**chrome_wv,
                 &active_effective,
+                theme_modifiers,
                 mica_enabled,
             );
         } else {
-            crate::compositor::apply_dwm_window_theme(window, &active_effective);
+            crate::compositor::apply_dwm_window_theme_with_live_modifiers(
+                window,
+                &active_effective,
+                Some(theme_modifiers),
+            );
         }
         self.layout_webviews(window);
         self.sweep_delayed_suspends();
@@ -356,16 +378,31 @@ impl BrowserEngine {
         if prev_reduce_motion != policy.reduce_motion {
             let active_effective =
                 self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
-            let mica_enabled = self.storage_lock().settings_ref().mica_backdrop;
+            let (mica_enabled, theme_modifiers) = {
+                let storage = self.storage_lock();
+                let cfg = storage.settings_ref();
+                (
+                    cfg.mica_backdrop,
+                    crate::compositor::theme_modifiers_from_settings(
+                        cfg,
+                        self.is_private_window_context(),
+                    ),
+                )
+            };
             if let Some(ref chrome_wv) = self.chrome.chrome_webview {
-                crate::compositor::apply_window_mica_policy(
+                crate::compositor::apply_window_mica_policy_with_modifiers(
                     window,
                     &**chrome_wv,
                     &active_effective,
+                    theme_modifiers,
                     mica_enabled,
                 );
             } else {
-                crate::compositor::apply_dwm_window_theme(window, &active_effective);
+                crate::compositor::apply_dwm_window_theme_with_live_modifiers(
+                    window,
+                    &active_effective,
+                    Some(theme_modifiers),
+                );
             }
             self.layout_webviews(window);
         }
@@ -630,7 +667,13 @@ impl BrowserEngine {
             .forgetful_domains
             .clone();
         let session = build_session_data(self, &[self], &forgetful_domains, 20);
-        let _ = self.storage_lock().save_session(session);
+        let mut storage = self.storage_lock();
+        if let Err(err) = storage.save_session(session) {
+            eprintln!(
+                "[aether] failed to save session to {}: {err}",
+                storage.data_dir().join("session.json").display()
+            );
+        }
     }
 }
 

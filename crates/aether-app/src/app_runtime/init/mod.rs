@@ -243,7 +243,12 @@ fn load_and_touch_profiles_manifest(
             p.last_used_at = now;
             profiles_manifest.active_profile_id = clean_profile_id.to_string();
         }
-        let _ = save_profiles_manifest(base_data_dir, &profiles_manifest);
+        if let Err(err) = save_profiles_manifest(base_data_dir, &profiles_manifest) {
+            eprintln!(
+                "[aether] failed to save profiles manifest to {}: {err}",
+                base_data_dir.join("profiles.json").display()
+            );
+        }
     }
     profiles_manifest
 }

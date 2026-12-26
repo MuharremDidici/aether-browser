@@ -10,6 +10,14 @@ use serde_json::json;
 use tao::window::Window;
 use uuid::Uuid;
 
+pub(crate) fn sanitize_zoom_factor(zoom: f64) -> f64 {
+    if zoom.is_finite() {
+        zoom.clamp(0.25, 3.0)
+    } else {
+        1.0
+    }
+}
+
 pub(crate) fn filter_startup_urls(urls: &[String]) -> Vec<String> {
     urls.iter()
         .filter_map(|raw| crate::installer::resolve_startup_arg_to_url(raw))
@@ -130,11 +138,7 @@ impl BrowserEngine {
                             is_pip: false,
                             can_go_back: false,
                             can_go_forward: false,
-                            zoom_factor: if st.zoom_factor.is_finite() {
-                                st.zoom_factor.clamp(0.25, 3.0)
-                            } else {
-                                1.0
-                            },
+                            zoom_factor: sanitize_zoom_factor(st.zoom_factor),
                             scroll_y: st.scroll_y,
                             last_active_at: now_millis(),
                             memory_kb: 0,
@@ -277,7 +281,7 @@ impl BrowserEngine {
                 t.is_muted = muted;
             }
             if let Some(zoom) = payload.zoom_factor {
-                t.zoom_factor = zoom.clamp(0.25, 3.0);
+                t.zoom_factor = sanitize_zoom_factor(zoom);
             }
             if let Some(scroll_y) = payload.scroll_y {
                 t.scroll_y = Some(scroll_y);
@@ -288,7 +292,7 @@ impl BrowserEngine {
                 webview2_hooks::set_webview_muted(wv, true);
             }
             if let Some(zoom) = payload.zoom_factor {
-                webview2_hooks::set_zoom_factor(wv, zoom.clamp(0.25, 3.0));
+                webview2_hooks::set_zoom_factor(wv, sanitize_zoom_factor(zoom));
             }
         }
         self.sync_window_title(window);
@@ -321,5 +325,15 @@ mod tests {
                 "aether://settings".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn sanitize_zoom_factor_guards_non_finite_values_and_clamps_range() {
+        assert_eq!(super::sanitize_zoom_factor(f64::NAN), 1.0);
+        assert_eq!(super::sanitize_zoom_factor(f64::INFINITY), 1.0);
+        assert_eq!(super::sanitize_zoom_factor(f64::NEG_INFINITY), 1.0);
+        assert_eq!(super::sanitize_zoom_factor(0.1), 0.25);
+        assert_eq!(super::sanitize_zoom_factor(5.0), 3.0);
+        assert_eq!(super::sanitize_zoom_factor(1.25), 1.25);
     }
 }

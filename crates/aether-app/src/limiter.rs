@@ -8,9 +8,9 @@
 use std::path::Path;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-    "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
-    "LPT9",
+    "CON", "CONIN$", "CONOUT$", "CLOCK$", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+    "LPT8", "LPT9",
 ];
 
 fn is_bidi_control(c: char) -> bool {
@@ -687,8 +687,10 @@ mod tests {
         assert_eq!(sanitize_filename("lpt1.tar.bz2"), "_lpt1.tar.bz2");
         assert_eq!(sanitize_filename("CONIN$"), "CONIN_");
         assert_eq!(sanitize_filename("conout$.log"), "conout_.log");
+        assert_eq!(sanitize_filename("CLOCK$"), "CLOCK_");
         assert!(WINDOWS_RESERVED_NAMES.contains(&"CONIN$"));
         assert!(WINDOWS_RESERVED_NAMES.contains(&"CONOUT$"));
+        assert!(WINDOWS_RESERVED_NAMES.contains(&"CLOCK$"));
         assert_eq!(sanitize_filename("nul"), "_nul");
         assert_eq!(sanitize_filename("   ...  "), "download.bin");
 

@@ -6,7 +6,7 @@ use crate::compositor;
 use crate::events::UserEvent;
 use crate::webview2_hooks::{self, AetherWebView, ChromeWebViewSpec};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use tao::window::{Window, WindowId};
 
@@ -286,51 +286,12 @@ pub(super) fn schedule_window_reveal_fallback(
     proxy: EventLoopProxy<UserEvent>,
     window_id: WindowId,
 ) {
-    use std::sync::{mpsc, Mutex, OnceLock};
-    type RevealEntry = (Instant, EventLoopProxy<UserEvent>, WindowId);
-    static REVEAL_TX: OnceLock<Mutex<mpsc::Sender<RevealEntry>>> = OnceLock::new();
-    let tx = REVEAL_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<RevealEntry>();
-        if let Err(err) = std::thread::Builder::new()
-            .name("aether-reveal-timer".into())
-            .spawn(move || {
-                let mut pending: Vec<RevealEntry> = Vec::new();
-                loop {
-                    let timeout = pending
-                        .iter()
-                        .map(|(due, _, _)| due.saturating_duration_since(Instant::now()))
-                        .min();
-                    let recv = match timeout {
-                        Some(wait) => rx.recv_timeout(wait),
-                        None => match rx.recv() {
-                            Ok(item) => Ok(item),
-                            Err(_) => return,
-                        },
-                    };
-                    match recv {
-                        Ok(item) => pending.push(item),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                    let now = Instant::now();
-                    let mut remaining = Vec::new();
-                    for (due, p, wid) in pending.drain(..) {
-                        if due <= now {
-                            let _ = p.send_event(UserEvent::ShowWindowFallback(wid));
-                        } else {
-                            remaining.push((due, p, wid));
-                        }
-                    }
-                    pending = remaining;
-                }
-            })
-        {
-            eprintln!("[aether-window] failed to spawn aether-reveal-timer thread: {err}");
-        }
-        Mutex::new(tx)
-    });
-    let due = Instant::now() + Duration::from_millis(50);
-    if let Ok(sender) = tx.lock() {
-        let _ = sender.send((due, proxy, window_id));
+    if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+        Duration::from_millis(50),
+        move || {
+            let _ = proxy.send_event(UserEvent::ShowWindowFallback(window_id));
+        },
+    ) {
+        eprintln!("[aether-window] failed to schedule window reveal fallback: {err}");
     }
 }

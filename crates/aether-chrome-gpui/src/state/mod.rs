@@ -337,6 +337,10 @@ impl GpuiShellState {
             } else {
                 self.omnibox.is_https = false;
             }
+        } else {
+            self.active_tab_id = None;
+            self.omnibox.input.clear();
+            self.omnibox.is_https = false;
         }
     }
 
