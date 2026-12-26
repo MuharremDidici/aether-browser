@@ -435,12 +435,22 @@ fn pt_binary_resolver_enforces_containment_and_rejects_missing_traversal_and_sym
     let _ = std::fs::remove_file(&valid_exe_bin);
     #[cfg(target_os = "windows")]
     {
-        // Under shared %TEMP% with inherited sandbox/group write ACEs, fallback fails closed.
+        // Deterministically grant an untrusted BUILTIN\Users (*S-1-5-32-545) write ACE rather
+        // than relying on host %TEMP% ACLs (GitHub windows-latest runners have clean user-only
+        // %TEMP% ACLs).
+        super::bridges::grant_untrusted_write_acl_for_test(&data_dir, true).unwrap();
+        super::bridges::grant_untrusted_write_acl_for_test(&pt_dir, true).unwrap();
+        super::bridges::grant_untrusted_write_acl_for_test(&valid_data_bin, false).unwrap();
+
+        // Untrusted write ACEs on <data_dir>, <data_dir>/pt, and binary -> must fail closed.
         assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").is_err());
+
         super::bridges::restrict_dir_acl_for_test(&pt_dir).unwrap();
         super::bridges::restrict_file_acl_for_test(&valid_data_bin).unwrap();
-        // Parent `<data_dir>` still has inherited untrusted write ACEs -> must fail closed!
+        // Parent `<data_dir>` still has an untrusted write ACE -> must still fail closed!
         assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").is_err());
+
+        // Restricting `<data_dir>` clears the last untrusted write ACE -> resolution succeeds.
         super::bridges::restrict_dir_acl_for_test(&data_dir).unwrap();
     }
     let resolved_data = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();

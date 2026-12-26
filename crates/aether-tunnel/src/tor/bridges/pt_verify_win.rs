@@ -456,7 +456,7 @@ pub(super) fn verify_pt_authenticode_windows_handle(
 pub(in crate::tor) fn restrict_dir_acl_for_test(dir: &Path) -> Result<(), String> {
     let out = std::process::Command::new("icacls")
         .arg(dir)
-        .args(["/inheritance:r", "/grant:r"])
+        .args(["/inheritance:r", "/remove", "*S-1-5-32-545", "/grant:r"])
         .arg(format!(
             "{}:(OI)(CI)F",
             std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
@@ -474,10 +474,34 @@ pub(in crate::tor) fn restrict_dir_acl_for_test(dir: &Path) -> Result<(), String
 }
 
 #[cfg(all(test, target_os = "windows"))]
+pub(in crate::tor) fn grant_untrusted_write_acl_for_test(
+    path: &Path,
+    is_dir: bool,
+) -> Result<(), String> {
+    let ace = if is_dir {
+        "*S-1-5-32-545:(OI)(CI)W"
+    } else {
+        "*S-1-5-32-545:W"
+    };
+    let out = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/grant", ace])
+        .output()
+        .map_err(|e| format!("failed invoking icacls: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "icacls failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
 pub(in crate::tor) fn restrict_file_acl_for_test(file: &Path) -> Result<(), String> {
     let out = std::process::Command::new("icacls")
         .arg(file)
-        .args(["/inheritance:r", "/grant:r"])
+        .args(["/inheritance:r", "/remove", "*S-1-5-32-545", "/grant:r"])
         .arg(format!(
             "{}:F",
             std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())

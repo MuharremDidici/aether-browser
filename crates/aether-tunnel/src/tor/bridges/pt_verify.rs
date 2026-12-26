@@ -542,7 +542,7 @@ impl VerifiedPtBinary {
 
 #[cfg(all(test, target_os = "windows"))]
 pub(in crate::tor) use super::pt_verify_win::{
-    restrict_dir_acl_for_test, restrict_file_acl_for_test,
+    grant_untrusted_write_acl_for_test, restrict_dir_acl_for_test, restrict_file_acl_for_test,
 };
 
 /// Strictly resolves an allowlisted pluggable transport binary, preferring installed
