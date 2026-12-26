@@ -22,15 +22,15 @@
 
 ## 2. Workspace & Verification Baseline (`v4.6.2`)
 
-| Metric | Verified Status (`v4.6.2` Wave 3 Sync — final pass count confirmed in Wave 4) |
+| Metric | Verified Status (`v4.6.2`) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`, edition 2024) |
-| **Rust Workspace (`cargo test --workspace`)** | Clean `check`, `clippy --all-targets -- -D warnings`, and `cargo test --workspace` (exact count confirmed by Wave 4 verifier) |
-| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **72** Vitest files (incl. `tests/v462-10of10-closure.test.tsx`; pre-Wave-3 baseline: `562` passed, `2` skipped across `71` files) · **`test:build`: `3/3`** |
-| **Sync-Relay Worker (`sync_relay.test.mjs`)** | Pre-auth IP rate limits, compaction race & grace delete checks verified |
-| **Static Checks** | `pnpm run tokens:check` (both `layout/mod.rs` & `theme/tokens.rs`), AST-backed `pnpm run lint` (`0` baseline caps), `pnpm run build:renderer`, `pnpm run typecheck` (all 4 tsconfigs) |
+| **Rust Workspace (`cargo test --workspace`)** | Clean `check`, `clippy --all-targets -- -D warnings`, and `cargo test --workspace` (`1,161` passed, `0` failed, `3` ignored live-WebView2 tests) |
+| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **72** Vitest files (`582` tests incl. `2` opt-in build-audit skips) · **`test:build`: `3/3`** |
+| **Sync-Relay Worker (`sync_relay.test.mjs`)** | **`19/19` passed** — pre-auth IP rate limits, compaction race & grace delete checks verified |
+| **Static Checks** | `pnpm run tokens:check` (both `layout/mod.rs` & `theme/tokens.rs`), AST-backed `pnpm run lint` (`435` files checked, `0` baseline caps), `pnpm run build:renderer` (Vite `manualChunks` splits `react-vendor` and per-locale `i18n-<locale>` chunks; final chunk sizes verified post-build), `pnpm run typecheck` (all 4 tsconfigs) |
 | **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`543` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
-| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, **`2,211` keys** each) verified by `tests/i18n-parity.test.ts` |
+| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, **`2,213` keys** each) verified by `tests/i18n-parity.test.ts` |
 
 *(For historical Windows 11 single-engine profiling methodology and resource governance notes, see [PERFORMANCE.md](PERFORMANCE.md).)*
 

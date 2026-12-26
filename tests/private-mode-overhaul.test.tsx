@@ -351,16 +351,21 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
   });
 
   describe('PrivateModeBadge', () => {
-    it('renders nothing when neither activeTab nor activeWorkspace is private', () => {
-      const { container } = render(
-        <PrivateTestWrapper options={{ tabs: [makeTab({ isPrivate: false })] }}>
-          <PrivateModeBadge />
-        </PrivateTestWrapper>
-      );
+    it('renders nothing when neither activeTab nor activeWorkspace is private', async () => {
+      let container!: HTMLElement;
+      await act(async () => {
+        const rendered = render(
+          <PrivateTestWrapper options={{ tabs: [makeTab({ isPrivate: false })] }}>
+            <PrivateModeBadge />
+          </PrivateTestWrapper>
+        );
+        container = rendered.container;
+        await Promise.resolve();
+      });
       expect(container.querySelector('[data-private-mode-badge="true"]')).toBeNull();
     });
 
-    it('renders default variant with badge label and live count when privateTabCount > 1', () => {
+    it('renders default variant with badge label and live count when privateTabCount > 1', async () => {
       const privateWs = DEFAULT_WORKSPACES.find((w) => w.isPrivate)!;
       const tabs = [
         makeTab({ id: 'norm-1', isPrivate: false }),
@@ -368,11 +373,16 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
         makeTab({ id: 'priv-2', isPrivate: false, workspaceId: privateWs.id }),
       ];
 
-      const { rerender } = render(
-        <PrivateTestWrapper options={{ tabs: [tabs[1]!], activeTabId: 'priv-1' }}>
-          <PrivateModeBadge />
-        </PrivateTestWrapper>
-      );
+      let rerender!: ReturnType<typeof render>['rerender'];
+      await act(async () => {
+        const rendered = render(
+          <PrivateTestWrapper options={{ tabs: [tabs[1]!], activeTabId: 'priv-1' }}>
+            <PrivateModeBadge />
+          </PrivateTestWrapper>
+        );
+        rerender = rendered.rerender;
+        await Promise.resolve();
+      });
 
       const singleBadge = screen.getByRole('button', {
         name: translateCached('en', 'private.badge'),
@@ -380,11 +390,14 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       expect(singleBadge.textContent).toContain(translateCached('en', 'private.badge'));
       expect(singleBadge.querySelector('[data-private-tab-count="true"]')).toBeNull();
 
-      rerender(
-        <PrivateTestWrapper options={{ tabs, activeTabId: 'priv-1' }}>
-          <PrivateModeBadge />
-        </PrivateTestWrapper>
-      );
+      await act(async () => {
+        rerender(
+          <PrivateTestWrapper options={{ tabs, activeTabId: 'priv-1' }}>
+            <PrivateModeBadge />
+          </PrivateTestWrapper>
+        );
+        await Promise.resolve();
+      });
 
       const multiBadge = screen.getByRole('button', {
         name: translateCached('en', 'private.badge'),
@@ -393,17 +406,20 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       expect(countEl?.textContent).toBe('2');
     });
 
-    it('renders compact variant as icon-only pill without label or inline count', () => {
+    it('renders compact variant as icon-only pill without label or inline count', async () => {
       const tabs = [
         makeTab({ id: 'priv-1', isPrivate: true }),
         makeTab({ id: 'priv-2', isPrivate: true }),
       ];
 
-      render(
-        <PrivateTestWrapper options={{ tabs, activeTabId: 'priv-1' }}>
-          <PrivateModeBadge variant="compact" />
-        </PrivateTestWrapper>
-      );
+      await act(async () => {
+        render(
+          <PrivateTestWrapper options={{ tabs, activeTabId: 'priv-1' }}>
+            <PrivateModeBadge variant="compact" />
+          </PrivateTestWrapper>
+        );
+        await Promise.resolve();
+      });
 
       const compactBtn = screen.getByRole('button', {
         name: translateCached('en', 'private.badge'),
@@ -426,22 +442,30 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
         makeTab({ id: 'priv-2', isPrivate: true }),
       ];
 
-      const { unmount } = render(
-        <PrivateTestWrapper
-          options={{
-            api: apiMixed,
-            tabs: mixedTabs,
-            activeTabId: 'priv-1',
-            focusOmnibox,
-          }}
-        >
-          <PrivateModeBadge />
-        </PrivateTestWrapper>
-      );
+      let unmount!: ReturnType<typeof render>['unmount'];
+      await act(async () => {
+        const rendered = render(
+          <PrivateTestWrapper
+            options={{
+              api: apiMixed,
+              tabs: mixedTabs,
+              activeTabId: 'priv-1',
+              focusOmnibox,
+            }}
+          >
+            <PrivateModeBadge />
+          </PrivateTestWrapper>
+        );
+        unmount = rendered.unmount;
+        await Promise.resolve();
+      });
 
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.badge') })
-      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.badge') })
+        );
+        await Promise.resolve();
+      });
 
       const dialog = screen.getByRole('dialog', {
         name: translateCached('en', 'newtab.privateBannerTitle'),
@@ -453,51 +477,75 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       );
       expect(dialog.textContent).toContain(translateCached('en', 'private.sessionDesc'));
 
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.newPrivateTab') })
-      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.newPrivateTab') })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await waitFor(() => {
         expect(createSpy).toHaveBeenCalledWith({ isPrivate: true, activate: true });
       });
       expect(focusOmnibox).toHaveBeenCalledTimes(1);
 
       // Reopen popover and close private session in mixed window -> closeMany(['priv-1', 'priv-2'])
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.badge') })
-      );
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.closePrivateSession') })
-      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.badge') })
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.closePrivateSession') })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await waitFor(() => {
         expect(closeManySpy).toHaveBeenCalledWith(['priv-1', 'priv-2']);
       });
       expect(closeWinMixedSpy).not.toHaveBeenCalled();
 
-      unmount();
+      await act(async () => {
+        unmount();
+        await Promise.resolve();
+      });
 
       // All-private window -> closes the window itself
       const apiAllPrivate = createPreviewFallbackAPI();
       const closeManyAllSpy = vi.spyOn(apiAllPrivate.tabs, 'closeMany');
       const closeWinAllSpy = vi.spyOn(apiAllPrivate.window, 'close');
 
-      render(
-        <PrivateTestWrapper
-          options={{
-            api: apiAllPrivate,
-            tabs: [makeTab({ id: 'priv-only-1', isPrivate: true })],
-            activeTabId: 'priv-only-1',
-          }}
-        >
-          <PrivateModeBadge />
-        </PrivateTestWrapper>
-      );
+      await act(async () => {
+        render(
+          <PrivateTestWrapper
+            options={{
+              api: apiAllPrivate,
+              tabs: [makeTab({ id: 'priv-only-1', isPrivate: true })],
+              activeTabId: 'priv-only-1',
+            }}
+          >
+            <PrivateModeBadge />
+          </PrivateTestWrapper>
+        );
+        await Promise.resolve();
+      });
 
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.badge') })
-      );
-      fireEvent.click(
-        screen.getByRole('button', { name: translateCached('en', 'private.closePrivateSession') })
-      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.badge') })
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: translateCached('en', 'private.closePrivateSession') })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await waitFor(() => {
         expect(closeWinAllSpy).toHaveBeenCalledTimes(1);
       });
@@ -545,7 +593,13 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
         window.clearTimeout(id);
       });
 
-      const { container } = render(<App />);
+      let container!: HTMLElement;
+      await act(async () => {
+        const rendered = render(<App />);
+        container = rendered.container;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
       await waitFor(() => {
         expect(setInsetsSpy).toHaveBeenCalled();
@@ -614,28 +668,34 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
   });
 
   describe('NewTabPage Private Mode', () => {
-    it('suppresses normal wallpaper, renders hero + 2-column transparency card, and opens tunnel popover', () => {
+    it('suppresses normal wallpaper, renders hero + 2-column transparency card, and opens tunnel popover', async () => {
       const setActivePopover = vi.fn();
       const privateTab = makeTab({ id: 'priv-ntp', url: 'aether://newtab', isPrivate: true });
 
-      const { container } = render(
-        <PrivateTestWrapper
-          options={{
-            tabs: [privateTab],
-            activeTabId: 'priv-ntp',
-            setActivePopover,
-            settings: {
-              newTabPage: 'blank',
-              ntpWidgets: {
-                ...DEFAULT_NTP_WIDGETS,
-                customWallpaperUrl: 'https://images.example.com/custom-wall.png',
+      let container!: HTMLElement;
+      await act(async () => {
+        const rendered = render(
+          <PrivateTestWrapper
+            options={{
+              tabs: [privateTab],
+              activeTabId: 'priv-ntp',
+              setActivePopover,
+              settings: {
+                newTabPage: 'blank',
+                ntpWidgets: {
+                  ...DEFAULT_NTP_WIDGETS,
+                  customWallpaperUrl: 'https://images.example.com/custom-wall.png',
+                },
               },
-            },
-          }}
-        >
-          <NewTabPage />
-        </PrivateTestWrapper>
-      );
+            }}
+          >
+            <NewTabPage />
+          </PrivateTestWrapper>
+        );
+        container = rendered.container;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
       const stage = container.querySelector('[data-private-ntp="true"]') as HTMLElement | null;
       expect(stage).not.toBeNull();
@@ -666,7 +726,10 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       const tunnelBtn = screen.getByRole('button', {
         name: translateCached('en', 'private.openTunnel'),
       });
-      fireEvent.click(tunnelBtn);
+      await act(async () => {
+        fireEvent.click(tunnelBtn);
+        await Promise.resolve();
+      });
       expect(setActivePopover).toHaveBeenCalledWith('tunnel');
     });
   });
@@ -680,33 +743,41 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
 
       const privateTab = makeTab({ id: 'priv-1', isPrivate: true, url: 'https://private.example' });
 
-      const { container, rerender } = render(
-        <PrivateTestWrapper
-          options={{
-            api,
-            tabs: [privateTab],
-            activeTabId: 'priv-1',
-            activePopover: 'menu',
-            commandPaletteOpen: true,
-          }}
-        >
-          <div>
-            <Omnibox />
-            <TabItem
-              tab={privateTab}
-              isActive={true}
-              isInSplit={false}
-              variant="horizontal"
-              onActivate={vi.fn()}
-              onClose={vi.fn()}
-              onToggleMute={vi.fn()}
-              onContextMenu={vi.fn()}
-            />
-            <BrowserMenuPopover />
-            <CommandPalette />
-          </div>
-        </PrivateTestWrapper>
-      );
+      let container!: HTMLElement;
+      let rerender!: ReturnType<typeof render>['rerender'];
+      await act(async () => {
+        const rendered = render(
+          <PrivateTestWrapper
+            options={{
+              api,
+              tabs: [privateTab],
+              activeTabId: 'priv-1',
+              activePopover: 'menu',
+              commandPaletteOpen: true,
+            }}
+          >
+            <div>
+              <Omnibox />
+              <TabItem
+                tab={privateTab}
+                isActive={true}
+                isInSplit={false}
+                variant="horizontal"
+                onActivate={vi.fn()}
+                onClose={vi.fn()}
+                onToggleMute={vi.fn()}
+                onContextMenu={vi.fn()}
+              />
+              <BrowserMenuPopover />
+              <CommandPalette />
+            </div>
+          </PrivateTestWrapper>
+        );
+        container = rendered.container;
+        rerender = rendered.rerender;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
       expect(container.querySelector('[data-omnibox-private-pill="true"]')).not.toBeNull();
       expect(container.querySelector('[data-tab-private="true"]')).not.toBeNull();
@@ -718,41 +789,53 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
 
       // Click CommandPalette's New Private Tab first (stays mounted because setCommandPaletteOpen is a spy),
       // then BrowserMenuPopover's New Private Window (which closes the popover on click).
-      fireEvent.click(newTabButtons[1]!);
+      await act(async () => {
+        fireEvent.click(newTabButtons[1]!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await waitFor(() => {
         expect(createTabSpy).toHaveBeenCalledWith({ isPrivate: true, activate: true });
       });
 
-      fireEvent.click(newWinButtons[0]!);
+      await act(async () => {
+        fireEvent.click(newWinButtons[0]!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       await waitFor(() => {
         expect(newWindowSpy).toHaveBeenCalledWith({ isPrivate: true });
       });
 
       // Normal tab omits Omnibox private pill and TabItem data-tab-private
       const normalTab = makeTab({ id: 'norm-1', isPrivate: false });
-      rerender(
-        <PrivateTestWrapper options={{ api, tabs: [normalTab], activeTabId: 'norm-1' }}>
-          <div>
-            <Omnibox />
-            <TabItem
-              tab={normalTab}
-              isActive={true}
-              isInSplit={false}
-              variant="horizontal"
-              onActivate={vi.fn()}
-              onClose={vi.fn()}
-              onToggleMute={vi.fn()}
-              onContextMenu={vi.fn()}
-            />
-          </div>
-        </PrivateTestWrapper>
-      );
+      await act(async () => {
+        rerender(
+          <PrivateTestWrapper options={{ api, tabs: [normalTab], activeTabId: 'norm-1' }}>
+            <div>
+              <Omnibox />
+              <TabItem
+                tab={normalTab}
+                isActive={true}
+                isInSplit={false}
+                variant="horizontal"
+                onActivate={vi.fn()}
+                onClose={vi.fn()}
+                onToggleMute={vi.fn()}
+                onContextMenu={vi.fn()}
+              />
+            </div>
+          </PrivateTestWrapper>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
       expect(container.querySelector('[data-omnibox-private-pill="true"]')).toBeNull();
       expect(container.querySelector('[data-tab-private="true"]')).toBeNull();
     });
 
-    it('renders PrivateModeBadge across every chrome bar layout when activeTab is private', () => {
+    it('renders PrivateModeBadge across every chrome bar layout when activeTab is private', async () => {
       const privateTab = makeTab({ id: 'priv-chrome-1', isPrivate: true });
 
       const layouts: Array<{
@@ -800,24 +883,35 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       ];
 
       for (const layout of layouts) {
-        const { container, unmount } = render(
-          <PrivateTestWrapper
-            options={{
-              tabs: [privateTab],
-              activeTabId: privateTab.id,
-              ...layout.opts,
-            }}
-          >
-            {layout.ui}
-          </PrivateTestWrapper>
-        );
+        let container!: HTMLElement;
+        let unmount!: ReturnType<typeof render>['unmount'];
+        await act(async () => {
+          const rendered = render(
+            <PrivateTestWrapper
+              options={{
+                tabs: [privateTab],
+                activeTabId: privateTab.id,
+                ...layout.opts,
+              }}
+            >
+              {layout.ui}
+            </PrivateTestWrapper>
+          );
+          container = rendered.container;
+          unmount = rendered.unmount;
+          await Promise.resolve();
+          await Promise.resolve();
+        });
         const badge = container.querySelector('[data-private-mode-badge="true"]');
         if (layout.expectAbsent) {
           expect(badge, `${layout.name} should dedupe PrivateModeBadge`).toBeNull();
         } else {
           expect(badge, `${layout.name} should render PrivateModeBadge`).not.toBeNull();
         }
-        unmount();
+        await act(async () => {
+          unmount();
+          await Promise.resolve();
+        });
       }
     });
   });

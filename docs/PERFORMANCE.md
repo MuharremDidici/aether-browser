@@ -14,7 +14,7 @@
 
 Aether eliminates Electron completely (`electron`, `electron-vite`, `src/main/`, `src/preload/` purged) and consolidates Chrome + Tab WebView2 environments onto `tao` + `http = "1"` + `webview2-com`, compiling into a **21.27 MB (`22,298,112` bytes)** native Windows executable (`target/release/aether-browser.exe`) using:
 - Workspace release profile (`Cargo.toml`): `opt-level = "z"`, `lto = "fat"`, `panic = "abort"`, `strip = "symbols"`, `codegen-units = 1`, paired with **`opt-level = 3`** for hot-path crates (`aether-shield`, `aether-tunnel`, `aether-core`, `adblock`, `serde_json`).
-- Pure Vite 6 embedded bundle (`out/renderer/` via `rust-embed`, **0** Vite warnings; `index` JS `334.37 kB` / `94.55 kB` gzip, CSS `102.88 kB` / `17.58 kB` gzip).
+- Pure Vite 6 embedded bundle (`out/renderer/` via `rust-embed`, configured with `rollupOptions.output.manualChunks` in `vite.config.ts` to split `react-vendor` and per-locale `i18n-<locale>` chunks; pre-Wave-5 baseline measured `index` JS `532.90 kB` / `149.97 kB` gzip and CSS `159.86 kB` / `24.47 kB` gzip with 1 `>500 kB` chunk warning — re-verify exact chunk sizes post-build).
 
 ### 1.1 Live Windows 11 Single-Engine Verification (vs. Legacy Dual-Env Baseline)
 

@@ -191,13 +191,16 @@ describe('Design Overhaul P0-P2 Regression Suite', () => {
       return null;
     };
 
-    render(
-      <BrowserProvider>
-        <I18nProvider>
-          <Spy />
-        </I18nProvider>
-      </BrowserProvider>
-    );
+    await act(async () => {
+      render(
+        <BrowserProvider>
+          <I18nProvider>
+            <Spy />
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
 
     await waitFor(() => {
       expect(isReady).toBe(true);
@@ -233,16 +236,19 @@ describe('Design Overhaul P0-P2 Regression Suite', () => {
       return null;
     };
 
-    render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <ShellShortcutController />
-            <Spy />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <ShellShortcutController />
+              <Spy />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
 
     await waitFor(() => expect(isReady).toBe(true));
 

@@ -1,17 +1,20 @@
 // @vitest-environment happy-dom
 import React, { act, useRef } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   BrowserSettings,
   CheckpointChallenge,
+  GlanceState,
   HistoryEntry,
   SearchEngine,
+  SyncTier,
   Tab,
   Workspace,
 } from '@shared/types';
 import type {
+  FolderPickResult,
   PermissionPromptPayload,
   SyncStatus,
   TunnelStatus,
@@ -42,7 +45,6 @@ import {
   SettingsCoreContext,
   ShieldStatsContext,
   SidebarStateContext,
-  TabsCoreContext,
   TabsRefContext,
   ToastActionsContext,
   ToastListContext,
@@ -327,7 +329,11 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
       pendingCount: 1,
       respondPermissionPrompt: vi.fn(async () => {}),
       dismissPermissionPrompt: vi.fn(),
-      toggleForgetfulDomain: vi.fn(async () => ({ ok: true, isForgetful: false, forgetfulDomains: [] })),
+      toggleForgetfulDomain: vi.fn(async () => ({
+        domain: 'example.com',
+        enabled: false,
+        forgetfulDomains: [],
+      })),
     };
 
     const overlayRef = React.createRef<HTMLDivElement>();
@@ -525,26 +531,46 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     cleanup();
     setSidebarPanel.mockClear();
 
-    const makeSidebarWrap = (panel: SidebarStateContextValue['sidebarPanel']) => (
-      <BrowserProvider>
-        <SettingsCoreContext.Provider value={pureSettings}>
-          <SidebarStateContext.Provider
-            value={{
-              ...islandSidebar,
-              sidebarPanel: panel,
-            }}
-          >
-            <I18nProvider>
-              <Sidebar />
-            </I18nProvider>
-          </SidebarStateContext.Provider>
-        </SettingsCoreContext.Provider>
-      </BrowserProvider>
-    );
+    let setControlledPanel!: React.Dispatch<
+      React.SetStateAction<SidebarStateContextValue['sidebarPanel']>
+    >;
+    const SidebarHarness: React.FC = () => {
+      const [panel, setPanel] = React.useState<SidebarStateContextValue['sidebarPanel']>('none');
+      setControlledPanel = setPanel;
+      const handleSetSidebarPanel = React.useCallback(
+        (next: SidebarStateContextValue['sidebarPanel']) => {
+          setSidebarPanel(next);
+          setPanel(next);
+        },
+        []
+      );
+      return (
+        <BrowserProvider>
+          <SettingsCoreContext.Provider value={pureSettings}>
+            <SidebarStateContext.Provider
+              value={{
+                ...islandSidebar,
+                sidebarPanel: panel,
+                setSidebarPanel: handleSetSidebarPanel,
+              }}
+            >
+              <I18nProvider>
+                <Sidebar />
+              </I18nProvider>
+            </SidebarStateContext.Provider>
+          </SettingsCoreContext.Provider>
+        </BrowserProvider>
+      );
+    };
 
-    const { container, rerender } = render(makeSidebarWrap('none'));
+    let container!: HTMLElement;
     await act(async () => {
-      rerender(makeSidebarWrap('ai'));
+      const rendered = render(<SidebarHarness />);
+      container = rendered.container;
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setControlledPanel('ai');
       await Promise.resolve();
     });
 
@@ -716,9 +742,12 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     expect(updateSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: en['settings.shortcutResetAll'] }));
-    const confirmButtons = screen.getAllByRole('button', { name: en['settings.shortcutResetAll'] });
+    const confirmDialog = screen.getByRole('alertdialog');
+    const confirmButton = within(confirmDialog).getByRole('button', {
+      name: en['settings.shortcutResetAll'],
+    });
     await act(async () => {
-      fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+      fireEvent.click(confirmButton);
       await Promise.resolve();
     });
     expect(updateSpy).toHaveBeenCalledWith({ shortcutOverrides: {} });
@@ -735,7 +764,12 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
                 entriesCount={2}
                 actionError=""
                 autoLockMinutes={15}
-                helloStatus={{ available: true, enabled: false, protection: 'tpm-cng' }}
+                helloStatus={{
+                  available: true,
+                  enabled: false,
+                  biometricType: 'windows-hello',
+                  hardwareBacked: true,
+                }}
                 helloBusy={false}
                 onAdd={vi.fn()}
                 onLock={vi.fn()}
@@ -775,6 +809,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     fireEvent.keyDown(vaultMenu, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(vaultItems[vaultItems.length - 2]);
 
+    outerKeySpy.mockClear();
     const vaultEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     vaultMenu.dispatchEvent(vaultEsc);
     expect(vaultEsc.defaultPrevented).toBe(true);
@@ -841,6 +876,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     fireEvent.keyDown(engineMenu, { key: 'Home' });
     expect(document.activeElement).toBe(engineItems[0]);
 
+    ntpOuterSpy.mockClear();
     const ntpEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     engineMenu.dispatchEvent(ntpEsc);
     expect(ntpEsc.defaultPrevented).toBe(true);
@@ -858,7 +894,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
       workspaceId: DEFAULT_WORKSPACES[0]!.id,
     };
     const baseApi = createPreviewFallbackAPI();
-    const deleteSpy = vi.fn(async () => {});
+    const deleteSpy = vi.fn(async (_id: string) => true);
     const showToast = vi.fn();
     const api: AetherAPI = {
       ...baseApi,
@@ -902,14 +938,18 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     let emitSync: ((status: SyncStatus) => void) | null = null;
     let resolvePick!: (val: { canceled: boolean; path?: string }) => void;
     let resolveDisconnect!: (val: SyncStatus) => void;
-    const setTierSpy = vi.fn(async (_tier, cfg) =>
-      makeSyncStatus({
-        configured: true,
-        tier: 'tier2-byoc',
-        byocProvider: 'onedrive',
-        byocPath: cfg?.byocPath ?? null,
-        revision: 5,
-      })
+    const setTierSpy = vi.fn(
+      async (
+        _tier: SyncTier,
+        cfg?: Parameters<NonNullable<AetherAPI['sync']['setTier']>>[1]
+      ) =>
+        makeSyncStatus({
+          configured: true,
+          tier: 'tier2-byoc',
+          byocProvider: 'onedrive',
+          byocPath: cfg?.byocPath ?? null,
+          revision: 5,
+        })
     );
     const api: AetherAPI = {
       ...baseApi,
@@ -918,7 +958,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
         getStatus: vi.fn(async () => makeSyncStatus({ configured: true, revision: 1 })),
         byocPickFolder: vi.fn(
           () =>
-            new Promise((resolve) => {
+            new Promise<FolderPickResult>((resolve) => {
               resolvePick = resolve;
             })
         ),
@@ -949,13 +989,15 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
 
     await act(async () => {
       render(
-        <ApiContext.Provider value={api}>
-          <ToastActionsContext.Provider value={{ showToast: vi.fn(), dismissToast: vi.fn() }}>
-            <I18nProvider>
-              <Probe />
-            </I18nProvider>
-          </ToastActionsContext.Provider>
-        </ApiContext.Provider>
+        <BrowserProvider>
+          <ApiContext.Provider value={api}>
+            <ToastActionsContext.Provider value={{ showToast: vi.fn(), dismissToast: vi.fn() }}>
+              <I18nProvider>
+                <Probe />
+              </I18nProvider>
+            </ToastActionsContext.Provider>
+          </ApiContext.Provider>
+        </BrowserProvider>
       );
       await Promise.resolve();
     });
@@ -1011,7 +1053,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
         ...baseApi.glance!,
         open: vi.fn(
           () =>
-            new Promise(() => {
+            new Promise<GlanceState>(() => {
               // stay pending to prove synchronous ref update before resolve/commit
             })
         ),
@@ -1049,13 +1091,18 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     api.on.tunnelStatusChanged((s) => tunnelEvents.push(s));
 
     // (1) Persistent workspace lanes
-    await api.tunnel.setWorkspaceLane({
+    const { setWorkspaceLane, getWorkspaceLanes } = api.tunnel;
+    const pilot = api.pilot;
+    if (!setWorkspaceLane || !getWorkspaceLanes || !pilot) {
+      throw new Error('Expected optional previewFallback tunnel/pilot APIs to be defined');
+    }
+    await setWorkspaceLane({
       workspaceId: 'ws-work',
       mode: 'tor',
       torExitCountry: 'CH',
       customProxyUrl: 'socks5://user:pass@proxy.test:1080',
     });
-    const lanes = await api.tunnel.getWorkspaceLanes();
+    const lanes = await getWorkspaceLanes();
     expect(lanes).toHaveLength(1);
     expect(lanes[0]?.customProxyUrl).toBe('socks5://proxy.test:1080');
     expect(lanes[0]?.customProxyUrl).not.toContain('pass');
@@ -1067,12 +1114,12 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     // (3) pilot.tidyTabs(apply=true) groups matching hosts & rejects private/read-only workspaces
     await api.tabs.create({ url: 'https://docs.example/a' });
     await api.tabs.create({ url: 'https://docs.example/b' });
-    const tidyApplied = await api.pilot.tidyTabs('ws-default', true);
+    const tidyApplied = await pilot.tidyTabs('ws-default', true);
     expect(tidyApplied.ok).toBe(true);
     expect(tidyApplied.applied).toBe(true);
     expect(tidyApplied.groups.length).toBeGreaterThanOrEqual(1);
     const readOnlyWs = await api.workspaces.create('ReadOnly', 'shield', 'indigo');
-    const tidyBlocked = await api.pilot.tidyTabs(readOnlyWs.id, true);
+    const tidyBlocked = await pilot.tidyTabs(readOnlyWs.id, true);
     expect(tidyBlocked.ok).toBe(false);
     expect(tidyBlocked.applied).toBe(false);
 
@@ -1139,7 +1186,7 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     );
   });
 
-  it('13. exposes Extensions, Glance, and Sync discoverability in BrowserMenuPopover and CommandPalette', () => {
+  it('13. exposes Extensions, Glance, and Sync discoverability in BrowserMenuPopover and CommandPalette', async () => {
     const webTab = makeTab({ url: 'https://example.com', title: 'Example' });
     const settingsCore = makeSettingsCore({
       personaPreset: 'spatial',
@@ -1196,32 +1243,36 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
     expect(screen.getByText(en['settings.sync']!)).toBeTruthy();
     unmountMenu();
 
-    render(
-      <ApiContext.Provider value={createPreviewFallbackAPI()}>
-        <BrowserProvider>
-          <SettingsCoreContext.Provider value={settingsCore}>
-            <TabsCoreTestProvider value={tabsCore}>
-              <TabsRefContext.Provider value={{ current: [webTab] }}>
-                <OmniboxOverlayContext.Provider
-                  value={{
-                    omniboxDropdownOpen: false,
-                    setOmniboxDropdownOpen: vi.fn(),
-                    omniboxFocusTrigger: 0,
-                    focusOmnibox: vi.fn(),
-                  }}
-                >
-                  <OverlayContext.Provider value={makeOverlayValue({ commandPaletteOpen: true })}>
-                    <I18nProvider>
-                      <CommandPalette />
-                    </I18nProvider>
-                  </OverlayContext.Provider>
-                </OmniboxOverlayContext.Provider>
-              </TabsRefContext.Provider>
-            </TabsCoreTestProvider>
-          </SettingsCoreContext.Provider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={createPreviewFallbackAPI()}>
+          <BrowserProvider>
+            <SettingsCoreContext.Provider value={settingsCore}>
+              <TabsCoreTestProvider value={tabsCore}>
+                <TabsRefContext.Provider value={{ current: [webTab] }}>
+                  <OmniboxOverlayContext.Provider
+                    value={{
+                      omniboxDropdownOpen: false,
+                      setOmniboxDropdownOpen: vi.fn(),
+                      omniboxFocusTrigger: 0,
+                      focusOmnibox: vi.fn(),
+                    }}
+                  >
+                    <OverlayContext.Provider value={makeOverlayValue({ commandPaletteOpen: true })}>
+                      <I18nProvider>
+                        <CommandPalette />
+                      </I18nProvider>
+                    </OverlayContext.Provider>
+                  </OmniboxOverlayContext.Provider>
+                </TabsRefContext.Provider>
+              </TabsCoreTestProvider>
+            </SettingsCoreContext.Provider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(screen.getByText(en['extensions.title']!)).toBeTruthy();
     expect(screen.getByText(en['glance.title']!)).toBeTruthy();
     expect(screen.getByText(en['settings.sync']!)).toBeTruthy();
