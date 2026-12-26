@@ -388,7 +388,7 @@ const AiAssistantPanelInner: React.FC = () => {
 
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
-      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest/75 space-y-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest space-y-2 shrink-0">
         <AiPanelIdentityRow
           api={api}
           switcherRef={controls.switcherRef}

@@ -113,8 +113,8 @@ export const Toolbar: React.FC = React.memo(() => {
       onMouseDown={handleUnifiedBarMouseDown}
       className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-x-clip overflow-y-visible ${
         isVerticalLayout
-          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] ps-2.5 pe-0`
-          : `h-[44px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] px-2 sm:px-3`
+          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] ps-2.5 pe-0`
+          : `h-[44px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -261,7 +261,7 @@ export const Toolbar: React.FC = React.memo(() => {
               }}
             />
           )}
-          <div className="my-1 h-px bg-[var(--aether-tonal-surface-high)]" />
+          <div className="my-1 h-px bg-tonal-surface-high" />
           <OverflowItem
             icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('ai.title')}

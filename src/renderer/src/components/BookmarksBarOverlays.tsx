@@ -52,7 +52,7 @@ export const BookmarksBarContextMenu: React.FC<{
           aria-label={ctxMenu.bm.title || t('bookmarks.title')}
           data-aether-cutout="true"
           data-cutout-interactive="true"
-          className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-1.5 space-y-0.5 text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-ae-2xl bg-tonal-surface-low p-1.5 space-y-0.5 text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           style={{ left: menuLeft, top: menuTop }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={onKeyDown}
@@ -62,7 +62,7 @@ export const BookmarksBarContextMenu: React.FC<{
             role="menuitem"
             tabIndex={-1}
             onClick={() => onOpenNewTab(ctxMenu.bm.url)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high focus-visible:bg-tonal-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5 text-chrome-muted" />
             {t('bookmarks.openNewTab')}
@@ -72,7 +72,7 @@ export const BookmarksBarContextMenu: React.FC<{
             role="menuitem"
             tabIndex={-1}
             onClick={() => onEdit(ctxMenu.bm)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high focus-visible:bg-tonal-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
           >
             <Pencil className="w-3.5 h-3.5 text-chrome-muted" />
             {t('common.edit')}
@@ -82,12 +82,12 @@ export const BookmarksBarContextMenu: React.FC<{
             role="menuitem"
             tabIndex={-1}
             onClick={() => onCopyUrl(ctxMenu.bm.url)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high focus-visible:bg-tonal-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-start transition-colors"
           >
             <Copy className="w-3.5 h-3.5 text-chrome-muted" />
             {t('bookmarks.copyUrl')}
           </button>
-          <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+          <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
           <button
             type="button"
             role="menuitem"

@@ -85,7 +85,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
   if (items.length === 0) {
     return (
       <div className="space-y-2.5">
-        <p className="text-micro text-chrome-secondary px-1 py-1">
+        <p className="text-caption text-chrome-secondary px-1 py-1">
           {kind === 'card'
             ? t('vault.cardsEmpty')
             : kind === 'address'
@@ -97,7 +97,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
             <button
               type="button"
               onClick={onGeneratePassword}
-              className="flex-1 h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="flex-1 h-8 px-3 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <Wand2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
@@ -106,7 +106,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
             <button
               type="button"
               onClick={() => onFillItem()}
-              className="flex-1 h-8 px-3 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="flex-1 h-8 px-3 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <ItemIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{fallbackFillLabel}</span>
@@ -115,7 +115,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
           <button
             type="button"
             onClick={onManageVault}
-            className="h-8 px-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome text-micro font-medium inline-flex items-center gap-1 shadow-ae-rest shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="h-8 px-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary hover:text-chrome text-micro font-medium inline-flex items-center gap-1 shadow-ae-rest shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <ExternalLink className="w-3 h-3" aria-hidden="true" />
             <span>{t('vault.inlineManageVault')}</span>
@@ -138,7 +138,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
               className={`flex items-center gap-1.5 rounded-ae-lg px-2 py-1.5 transition-colors ${
                 isActive
                   ? 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_45%,transparent)] shadow-ae-rest'
-                  : 'hover:bg-tonal-tile/80'
+                  : 'hover:bg-tonal-tile'
               }`}
             >
               <button
@@ -146,7 +146,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
                 onClick={() => onFillItem(item.id)}
                 className="flex-1 min-w-0 flex items-center gap-2 text-start rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               >
-                <span className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+                <span className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
                   <ItemIcon className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -173,7 +173,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
                   className={`h-7 px-2 rounded-ae-md text-micro font-mono font-semibold inline-flex items-center gap-1 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                     isTotpCopied
                       ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
-                      : 'bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome-secondary hover:text-chrome'
+                      : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
                   }`}
                 >
                   {isTotpCopied ? (
@@ -189,7 +189,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
       </div>
 
       {kind === 'password' && (
-        <div className="pt-1.5 border-t border-[var(--aether-border)] flex items-center justify-between gap-2">
+        <div className="pt-1.5 border-t border-chrome flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onGeneratePassword}

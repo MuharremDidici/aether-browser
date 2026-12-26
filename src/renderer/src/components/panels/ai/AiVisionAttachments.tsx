@@ -246,7 +246,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   className="w-full h-full object-cover"
                 />
                 {(dims || att.sourceTabId) && (
-                  <div className="absolute bottom-0 inset-x-0 px-1 py-0.5 bg-tonal-surface-lowest/90 flex items-center justify-between gap-0.5 text-micro font-mono leading-none text-chrome">
+                  <div className="absolute bottom-0 inset-x-0 px-1 py-0.5 bg-tonal-surface-lowest flex items-center justify-between gap-0.5 text-micro font-mono leading-none text-chrome">
                     <span className="truncate">{dims ?? tabBadgeLabel}</span>
                   </div>
                 )}
@@ -258,7 +258,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   aria-label={`${removeLabel} ${idx + 1}`}
                   title={removeLabel}
                   onClick={() => onRemove(idx)}
-                  className="absolute top-0.5 end-0.5 min-w-6 min-h-6 w-6 h-6 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
+                  className="absolute top-0.5 end-0.5 min-w-6 min-h-6 w-6 h-6 rounded-ae-xs bg-tonal-surface-lowest text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
                 >
                   <X aria-hidden="true" className="w-3 h-3" />
                 </button>

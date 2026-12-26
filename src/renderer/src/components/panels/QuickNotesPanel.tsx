@@ -343,7 +343,7 @@ export const QuickNotesPanel: React.FC = () => {
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
       {/* Header */}
-      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest/75 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
             <StickyNote className="w-3.5 h-3.5" />

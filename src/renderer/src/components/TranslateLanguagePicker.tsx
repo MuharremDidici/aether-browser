@@ -215,7 +215,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                   setQuery('');
                   searchInputRef.current?.focus();
                 }}
-                className="min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -237,8 +237,8 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                       onClick={() => selectCode(info.code)}
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-micro font-medium transition-colors ${
                         isSelected
-                          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                          : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+                          ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
+                          : 'bg-tonal-surface text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
                       }`}
                     >
                       <span dir={info.rtl ? 'rtl' : 'ltr'}>{info.nativeName}</span>
@@ -273,10 +273,10 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
                     onClick={() => selectCode(opt.code)}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-md text-start text-caption transition-colors ${
                       isSelected
-                        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
+                        ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-semibold'
                         : isActive
-                          ? 'bg-[var(--aether-tonal-surface-high)] text-chrome'
-                          : 'text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                          ? 'bg-tonal-surface-high text-chrome'
+                          : 'text-chrome hover:bg-tonal-surface'
                     }`}
                   >
                     {opt.info ? (

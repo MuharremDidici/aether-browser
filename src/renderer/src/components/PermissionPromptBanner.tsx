@@ -115,10 +115,10 @@ export const PermissionPromptBanner: React.FC = () => {
       data-aether-permission-banner="true"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] start-[calc(var(--aether-left-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3 text-chrome"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] start-[calc(var(--aether-left-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-tonal-surface-low p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
-        <div className="w-8 h-8 rounded-ae-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+        <div className="w-8 h-8 rounded-ae-xl bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
           {icon}
         </div>
         <div className="min-w-0 flex-1">
@@ -129,7 +129,7 @@ export const PermissionPromptBanner: React.FC = () => {
             {pendingCount > 1 && (
               <span
                 title={t('permissions.pendingCount', { count: pendingCount })}
-                className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold tabular-nums shrink-0"
+                className="px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold tabular-nums shrink-0"
               >
                 1 / {pendingCount}
               </span>
@@ -144,7 +144,7 @@ export const PermissionPromptBanner: React.FC = () => {
           disabled={busy}
           aria-label={t('permissions.deny')}
           onClick={() => void handleRespond('deny', false)}
-          className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0 disabled:opacity-45"
+          className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-tonal-surface-high shrink-0 disabled:opacity-45"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -153,7 +153,7 @@ export const PermissionPromptBanner: React.FC = () => {
       <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption font-medium">
         <span className="truncate">{displayLabel}</span>
         {currentPrompt.permission === 'openExternal' && currentPrompt.protocolScheme && (
-          <span className="px-1.5 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-micro shrink-0">
+          <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-surface text-chrome-muted font-mono text-micro shrink-0">
             {currentPrompt.protocolScheme}://
           </span>
         )}
@@ -171,7 +171,7 @@ export const PermissionPromptBanner: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={() => void handleRespond('deny', remember)}
-          className="px-3 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+          className="px-3 py-1.5 rounded-ae-xl bg-tonal-surface hover:bg-tonal-surface-high text-caption font-medium text-chrome disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
         >
           {t('permissions.deny')}
         </button>
@@ -179,7 +179,7 @@ export const PermissionPromptBanner: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={() => void handleRespond('allow', remember)}
-          className="px-3.5 py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
+          className="px-3.5 py-1.5 rounded-ae-xl bg-tonal-indigo hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-caption font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
         >
           {t('permissions.allow')}
         </button>

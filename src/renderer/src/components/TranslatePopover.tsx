@@ -307,7 +307,7 @@ export const TranslatePopover: React.FC = () => {
       size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Languages className="w-3.5 h-3.5" />
         </div>
       }
@@ -386,7 +386,7 @@ export const TranslatePopover: React.FC = () => {
             <div
               role="group"
               aria-label={t('translate.modeBilingualHint')}
-              className="grid grid-cols-2 gap-1 p-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)]"
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-ae-md bg-tonal-surface"
             >
               <button
                 type="button"
@@ -426,7 +426,7 @@ export const TranslatePopover: React.FC = () => {
               <button
                 type="button"
                 disabled
-                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold opacity-75"
+                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold opacity-75"
               >
                 <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                 {t('translate.translating')}
@@ -446,7 +446,7 @@ export const TranslatePopover: React.FC = () => {
                 type="button"
                 disabled={!canTranslatePage || localBusy}
                 onClick={() => void handleTranslatePage()}
-                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
+                className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-md bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
               >
                 {localBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />

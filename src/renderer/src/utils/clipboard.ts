@@ -1,6 +1,6 @@
 import { logIgnoredError } from './logIgnoredError';
 
-const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
+export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
 
 /** Reads the user-configured vault clipboard auto-clear timeout (clamped to 15–120s, default 30s). */
 export function getClipboardTimeoutSecs(): number {

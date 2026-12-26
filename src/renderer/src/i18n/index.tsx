@@ -10,7 +10,6 @@ import React, {
 import { detectBrowserLanguage } from '@shared/constants';
 import {
   SUPPORTED_LANGUAGES,
-  TRANSLATE_TARGET_LANGUAGES,
   isRtlLocaleCode,
   type LanguageCode,
   type LanguageOption,

@@ -35,7 +35,7 @@ const POMODORO_COUNT_KEY = 'aether.focusTimer.completedCount';
 const CHIME_ENABLED_KEY = 'aether.focusTimer.chimeEnabled';
 
 function playFocusChime(
-  onRegisterTimer?: (timer: ReturnType<typeof setTimeout>, close: () => void) => () => void
+  onRegisterTimer?: (timer: number, close: () => void) => () => void
 ): void {
   try {
     if (typeof window === 'undefined') return;
@@ -214,7 +214,7 @@ export const TelemetryProvider: React.FC<{
           if (localStorage.getItem(CHIME_ENABLED_KEY) !== 'false') {
             playFocusChime((timer, closeCtx) => {
               const cleanup = () => {
-                clearTimeout(timer);
+                window.clearTimeout(timer);
                 chimeCleanupsRef.current.delete(cleanup);
                 closeCtx();
               };

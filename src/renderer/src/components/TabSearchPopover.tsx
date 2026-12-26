@@ -290,7 +290,7 @@ export const TabSearchPopover: React.FC = () => {
                         ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_45%,transparent)]'
                         : isActive
                           ? 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_80%,transparent)]'
-                          : 'hover:bg-[var(--aether-tonal-surface)]'
+                          : 'hover:bg-tonal-surface'
                     }`}
                   >
                     <button
@@ -441,7 +441,7 @@ export const TabSearchPopover: React.FC = () => {
                     className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-ae-lg text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       isSelected
                         ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_45%,transparent)]'
-                        : 'hover:bg-[var(--aether-tonal-surface)]'
+                        : 'hover:bg-tonal-surface'
                     }`}
                   >
                     <TabSearchFavicon

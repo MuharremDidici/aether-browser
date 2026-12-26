@@ -140,12 +140,12 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             <AlertTriangle className="w-3 h-3" />
             {t('pilot.checkpointRiskTier', { tier: activeChallenge.riskTier })}
           </span>
-          <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-micro font-mono font-semibold text-chrome">
+          <span className="px-2.5 py-0.5 rounded-full bg-tonal-surface border border-chrome text-micro font-mono font-semibold text-chrome">
             {activeChallenge.actionKind}
           </span>
         </div>
 
-        <div className="p-3 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
+        <div className="p-3 rounded-ae-xl bg-tonal-surface border border-chrome space-y-1.5">
           <div className="text-micro font-mono text-chrome-muted break-all">
             {activeChallenge.origin}
           </div>

@@ -357,7 +357,7 @@ export const BoostPopover: React.FC = () => {
       size="sm"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Wand2 className="w-3.5 h-3.5" />
         </div>
       }
@@ -392,8 +392,8 @@ export const BoostPopover: React.FC = () => {
               onClick={() => applyPreset('dark')}
               className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.forceDark && !current.sepiaTint
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                  ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
               }`}
             >
               <Moon className="w-3.5 h-3.5 shrink-0" />
@@ -405,8 +405,8 @@ export const BoostPopover: React.FC = () => {
               onClick={() => applyPreset('warm')}
               className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.sepiaTint && !current.forceDark
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                  ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
               }`}
             >
               <Sun className="w-3.5 h-3.5 shrink-0" />
@@ -418,8 +418,8 @@ export const BoostPopover: React.FC = () => {
               onClick={() => applyPreset('focus')}
               className={`min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-ae-lg shadow-ae-rest text-caption font-semibold transition-colors ${
                 current.grayscale && current.hideImages
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                  ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
               }`}
             >
               <EyeOff className="w-3.5 h-3.5 shrink-0" />
@@ -505,7 +505,7 @@ export const BoostPopover: React.FC = () => {
               disabled={isDisabled || current.fontScale === 100}
               onClick={() => patchBoost({ fontScale: 100 })}
               title={t('common.reset')}
-              className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums hover:opacity-90 disabled:opacity-75"
+              className="aether-badge bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums hover:opacity-90 disabled:opacity-75"
             >
               {current.fontScale}%
             </button>
@@ -521,7 +521,7 @@ export const BoostPopover: React.FC = () => {
             onChange={(e) => patchBoost({ fontScale: Number(e.target.value) })}
             className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
           />
-          <label className="block space-y-1 pt-1 border-t border-[var(--aether-border)]">
+          <label className="block space-y-1 pt-1 border-t border-chrome">
             <span className="text-caption font-medium text-chrome-secondary block">
               {t('boost.fontFamily')}
             </span>

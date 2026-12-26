@@ -330,7 +330,7 @@ export const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> 
             tasks.map((item) => (
               <div
                 key={item.id}
-                className="group flex items-center justify-between gap-2.5 px-1.5 py-2 hover:bg-tonal-surface/70 rounded-ae-sm transition-colors"
+                className="group flex items-center justify-between gap-2.5 px-1.5 py-2 hover:bg-tonal-surface rounded-ae-sm transition-colors"
               >
                 <button
                   type="button"

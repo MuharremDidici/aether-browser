@@ -168,7 +168,7 @@ export const GlanceOverlay: React.FC = () => {
       maxWidthClassName="max-w-3xl"
       scrim={true}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center overflow-hidden">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center overflow-hidden">
           {view.faviconUrl ? (
             <img
               src={view.faviconUrl}
@@ -267,7 +267,7 @@ export const GlanceOverlay: React.FC = () => {
               )}
             </div>
 
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-ae-xl bg-tonal-surface/65">
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-ae-xl bg-tonal-surface">
               <div
                 className={`w-11 h-11 rounded-ae-xl flex items-center justify-center mb-3 ${
                   safeUrl
@@ -284,7 +284,7 @@ export const GlanceOverlay: React.FC = () => {
                 {safeUrl ? host || safeUrl : targetUrl}
               </p>
               {safeUrl && (
-                <p className="text-micro text-chrome-muted mt-3 max-w-md">
+                <p className="text-caption text-chrome-muted mt-3 max-w-md">
                   {view.loading ? t('glance.loading') : t('glance.previewNote')}
                 </p>
               )}

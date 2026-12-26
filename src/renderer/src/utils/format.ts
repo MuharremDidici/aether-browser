@@ -165,7 +165,7 @@ export function formatNumber(value: number, locale?: string): string {
   }
 }
 
-function normalizeTimestampMs(ts: number): number {
+export function normalizeTimestampMs(ts: number): number {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return 0;
   return ts < 1_000_000_000_000 ? ts * 1000 : ts;
 }
