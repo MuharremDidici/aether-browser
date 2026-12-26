@@ -12,7 +12,7 @@ use super::boost_css::{
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::models::{BrowserSettings, EcoMode};
+use aether_core::models::{BrowserSettings, EcoMode, FeatureCapabilities};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use tao::window::Window;
@@ -32,6 +32,11 @@ pub(crate) fn apply_browser_settings_patch(
     let explicit_clear_feature_override = patch_obj
         .and_then(|o| o.get("featureCapabilitiesOverride"))
         .is_some_and(Value::is_null);
+
+    let explicit_shield_override = patch_obj
+        .and_then(|o| o.get("shield"))
+        .and_then(Value::as_object)
+        .is_some_and(|s| !s.is_empty());
 
     let explicit_tunnel_mode = patch_obj
         .and_then(|o| o.get("tunnel"))
@@ -72,6 +77,10 @@ pub(crate) fn apply_browser_settings_patch(
         } else {
             next.ai_api_key = prev.ai_api_key.clone();
         }
+    }
+    if prev.persona_preset != next.persona_preset && !explicit_shield_override {
+        FeatureCapabilities::for_persona(next.persona_preset)
+            .apply_shield_defaults(&mut next.shield);
     }
     next.resource_limiter = next.resource_limiter.clone().clamped();
     next.tunnel = next.tunnel.clone().sanitized();
@@ -786,5 +795,65 @@ mod tests {
             Some(&json!({ "tunnel": { "mode": "proxy" } }))
         )
         .is_ok());
+    }
+
+    #[test]
+    fn persona_preset_change_applies_aggressive_shield_defaults_unless_overridden() {
+        use aether_core::models::PersonaPreset;
+
+        let mut prev = BrowserSettings {
+            persona_preset: PersonaPreset::Minimal,
+            ..Default::default()
+        };
+        prev.shield.strict_origin_isolation = false;
+        prev.shield.strict_tracking_prevention = false;
+        prev.shield.https_only = false;
+        prev.shield.block_third_party_cookies = false;
+        prev.shield.custom_whitelist = vec!["keep.example".into()];
+
+        // Switching to Privacy without explicit shield fields enables aggressive defaults.
+        let (privacy, _) =
+            apply_browser_settings_patch(&prev, Some(&json!({ "personaPreset": "privacy" })))
+                .unwrap();
+        assert_eq!(privacy.persona_preset, PersonaPreset::Privacy);
+        assert!(privacy.shield.strict_origin_isolation);
+        assert!(privacy.shield.strict_tracking_prevention);
+        assert!(privacy.shield.https_only);
+        assert!(privacy.shield.block_third_party_cookies);
+        assert_eq!(privacy.shield.custom_whitelist, vec!["keep.example"]);
+
+        // Empty shield object still counts as no explicit overrides.
+        let (privacy_empty_shield, _) = apply_browser_settings_patch(
+            &prev,
+            Some(&json!({ "personaPreset": "privacy", "shield": {} })),
+        )
+        .unwrap();
+        assert!(privacy_empty_shield.shield.strict_origin_isolation);
+        assert!(privacy_empty_shield.shield.strict_tracking_prevention);
+
+        // Explicit shield fields in the same patch take precedence.
+        let (overridden, _) = apply_browser_settings_patch(
+            &prev,
+            Some(&json!({
+                "personaPreset": "privacy",
+                "shield": {
+                    "strictOriginIsolation": false,
+                    "strictTrackingPrevention": false
+                }
+            })),
+        )
+        .unwrap();
+        assert_eq!(overridden.persona_preset, PersonaPreset::Privacy);
+        assert!(!overridden.shield.strict_origin_isolation);
+        assert!(!overridden.shield.strict_tracking_prevention);
+
+        // Unchanged persona does not clobber user-disabled shield toggles.
+        let (unchanged, _) = apply_browser_settings_patch(
+            &overridden,
+            Some(&json!({ "personaPreset": "privacy", "theme": "nord" })),
+        )
+        .unwrap();
+        assert!(!unchanged.shield.strict_origin_isolation);
+        assert!(!unchanged.shield.strict_tracking_prevention);
     }
 }

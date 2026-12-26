@@ -316,33 +316,6 @@ pub fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
     aether_core::net::is_ssrf_blocked_ip(ip)
 }
 
-/// Blocks loopback, `.local`, `.lan`, `.home`, `.corp`, `.intranet`, `.localdomain`, `.internal`,
-/// `.arpa`, cloud metadata hostnames, and single-label domain names (even when proxied).
-fn is_lan_or_local_host(host_lower: &str) -> bool {
-    if host_lower.is_empty() || !host_lower.contains('.') {
-        return true;
-    }
-    host_lower == "localhost"
-        || host_lower == "localdomain"
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".lan")
-        || host_lower.ends_with(".home")
-        || host_lower.ends_with(".corp")
-        || host_lower.ends_with(".intranet")
-        || host_lower.ends_with(".localdomain")
-        || host_lower.ends_with(".internal")
-        || host_lower.ends_with(".arpa")
-        || matches!(
-            host_lower,
-            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
-        )
-        || host_lower.ends_with(".metadata.google.internal")
-        || host_lower.ends_with(".metadata.goog")
-        || host_lower.ends_with(".instance-data")
-        || host_lower.ends_with(".metadata.azure.com")
-}
-
 pub(super) fn is_loopback_url_host(parsed: &url::Url) -> bool {
     match parsed.host() {
         Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
@@ -407,8 +380,7 @@ pub(super) fn validate_public_http_url_with_proxy(
         _ => {}
     }
 
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if is_lan_or_local_host(&host_lower) {
+    if aether_core::net::is_lan_or_local_host(host) {
         return Err("Blocked private/local host".into());
     }
 

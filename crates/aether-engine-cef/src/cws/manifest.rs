@@ -4,50 +4,12 @@
 use super::{is_valid_chromium_id, CwsError};
 pub use aether_core::extensions_pkg::{
     parse_cws_update_manifest_xml, plan_extension_updates, CwsUpdateManifestEntry,
-    ExtensionManifest, ExtensionUpdateCheck, TrackedExtension,
+    ExtensionManifest, ExtensionUpdateCheck, Mv2Policy, TrackedExtension,
 };
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// Parses and validates an extension's `manifest.json` (MV2 or MV3).
 pub fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, CwsError> {
     aether_core::extensions_pkg::parse_manifest_json(raw).map_err(CwsError::InvalidManifest)
-}
-
-/// Explicit opt-in policy governing legacy Manifest V2 extensions (e.g. uBlock Origin).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mv2Policy {
-    /// Whether legacy MV2 extensions are opted in (`false` by default).
-    pub enabled: bool,
-    /// Optional explicit allowlist of MV2 32-char Chromium IDs. Empty = allow any MV2 when `enabled`.
-    pub allowlist_ids: BTreeSet<String>,
-}
-
-impl Mv2Policy {
-    /// Creates an opt-in MV2 policy allowing all MV2 extensions.
-    pub fn opt_in_all() -> Self {
-        Self {
-            enabled: true,
-            allowlist_ids: BTreeSet::new(),
-        }
-    }
-
-    /// Validates whether `manifest_version` for `chromium_id` is permitted.
-    pub fn validate(&self, manifest_version: u8, chromium_id: &str) -> Result<(), CwsError> {
-        let core_policy = aether_core::extensions_pkg::Mv2Policy {
-            enabled: self.enabled,
-            allowlist_ids: self.allowlist_ids.clone(),
-        };
-        core_policy
-            .validate(manifest_version, chromium_id)
-            .map_err(|msg| {
-                if manifest_version == 2 {
-                    CwsError::Mv2Disabled(msg)
-                } else {
-                    CwsError::InvalidManifest(msg)
-                }
-            })
-    }
 }
 
 /// Validates and builds an extension update-check URL from `update_url`, `chromium_id`, and `version`.

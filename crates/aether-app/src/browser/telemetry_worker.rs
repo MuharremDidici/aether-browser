@@ -195,9 +195,8 @@ pub(crate) fn aggregate_tab_process_metrics(tabs: &mut [Tab], processes: &[Proce
     !collect_tab_metric_deltas(tabs, processes).is_empty()
 }
 
-// Note: keeps `is_minimized` to preserve the 2-arg contract tested in `browser/tests/theme_eco_perf.rs:437-439`
-// (outside this slice's owned files); minimized windows still sweep delayed suspends.
-pub(crate) fn should_run_delayed_suspend_on_tick(shutdown_done: bool, _is_minimized: bool) -> bool {
+// Minimized windows still sweep delayed suspends so idle background tabs release RAM/CPU.
+pub(crate) fn should_run_delayed_suspend_on_tick(shutdown_done: bool) -> bool {
     !shutdown_done
 }
 
@@ -208,7 +207,7 @@ pub(crate) fn should_collect_metrics_for_window(shutdown_done: bool, is_minimize
 impl super::BrowserEngine {
     pub fn request_background_metrics(&mut self, window: &tao::window::Window) {
         let is_minimized = window.is_minimized();
-        if !should_run_delayed_suspend_on_tick(self.session.shutdown_done, is_minimized) {
+        if !should_run_delayed_suspend_on_tick(self.session.shutdown_done) {
             return;
         }
         // Minimized windows still sweep delayed suspends so idle background tabs release RAM/CPU.
