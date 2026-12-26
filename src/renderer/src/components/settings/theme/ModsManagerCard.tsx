@@ -277,7 +277,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                 }}
                 placeholder={spec?.placeholder ?? '1.15'}
                 className={`aether-input text-caption font-mono flex-1 min-w-0 ${
-                  rowErr?.value ? 'border-[var(--aether-danger-border)]' : ''
+                  rowErr?.value ? 'border-status-danger-border' : ''
                 }`}
               />
               {rows.length > 1 && (
@@ -341,7 +341,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
       }
     >
       {safeMode && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-caption">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border text-[var(--aether-warning-fg)] text-caption">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>{t('mods.safeModeActive')}</span>
         </div>
@@ -369,7 +369,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
                         onChange={(e) => setEditName(e.target.value)}
                         placeholder={t('mods.namePlaceholder')}
                         className={`aether-input text-caption ${
-                          editErrors?.name ? 'border-[var(--aether-danger-border)]' : ''
+                          editErrors?.name ? 'border-status-danger-border' : ''
                         }`}
                       />
                       {editErrors?.name && (
@@ -508,7 +508,7 @@ export const ModsManagerCard: React.FC<ModsManagerCardProps> = ({
             }}
             placeholder={t('mods.namePlaceholder')}
             className={`aether-input text-caption ${
-              createErrors?.name ? 'border-[var(--aether-danger-border)]' : ''
+              createErrors?.name ? 'border-status-danger-border' : ''
             }`}
           />
           {createErrors?.name && (

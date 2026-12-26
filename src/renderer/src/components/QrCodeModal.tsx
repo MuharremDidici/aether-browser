@@ -428,7 +428,7 @@ export const QrCodeModal: React.FC = () => {
           </div>
         ) : exceeded ? (
           <div className="space-y-3">
-            <div className="py-4 px-3 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-start text-[var(--aether-warning-fg)]">
+            <div className="py-4 px-3 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border space-y-2 text-start text-[var(--aether-warning-fg)]">
               <div className="flex items-start gap-2 text-caption font-semibold">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{t('qr.capacityExceeded', { max: MAX_QR_PAYLOAD_BYTES })}</span>

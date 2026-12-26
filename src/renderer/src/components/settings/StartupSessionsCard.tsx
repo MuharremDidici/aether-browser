@@ -97,7 +97,7 @@ export const StartupSessionsCard: React.FC = () => {
       {sessionsLoadError ? (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-caption text-[var(--aether-danger-fg)]"
+          className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-caption text-[var(--aether-danger-fg)]"
         >
           <span>{t('common.actionFailed')}</span>
           <button

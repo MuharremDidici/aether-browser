@@ -14,18 +14,18 @@ export const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, str
   'paused-checkpoint': [
     'tasks.statusPausedCheckpoint',
     'Checkpoint',
-    'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+    'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-status-warning-border',
   ],
   completed: ['tasks.statusCompleted', 'Completed', 'bg-tonal-teal-soft text-tonal-on-teal-soft'],
   'budget-exhausted': [
     'tasks.statusBudgetExhausted',
     'Budget Reached',
-    'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+    'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-status-warning-border',
   ],
   failed: [
     'tasks.statusFailed',
     'Failed',
-    'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-[var(--aether-danger-border)]',
+    'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-status-danger-border',
   ],
   paused: ['tasks.statusPaused', 'Paused', 'bg-tonal-tile text-chrome-muted border border-chrome'],
   idle: [

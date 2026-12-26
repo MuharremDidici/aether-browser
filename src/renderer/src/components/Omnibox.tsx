@@ -392,19 +392,19 @@ export const Omnibox: React.FC<{
           captionInline
             ? isCaptionActive
               ? isPrivateMode
-                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface ring-2 ring-[var(--aether-private-border)]'
+                ? 'h-[28px] px-2.5 gap-1.5 border-status-private-border bg-chrome-surface ring-2 ring-[var(--aether-private-border)]'
                 : 'h-[28px] px-2.5 gap-1.5 border-accent bg-tonal-tile shadow-ae-focus'
               : isPrivateMode
-                ? 'group h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
+                ? 'group h-[28px] px-2.5 gap-1.5 border-status-private-border bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
                 : 'group h-[28px] px-2.5 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
             : `h-[32px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
-                    ? 'border-[var(--aether-private-border)] ring-2 ring-[var(--aether-private-border)] bg-chrome-surface'
+                    ? 'border-status-private-border ring-2 ring-[var(--aether-private-border)] bg-chrome-surface'
                     : 'border-accent shadow-ae-focus bg-tonal-tile'
                   : isPrivateMode
-                    ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-ae-rest'
-                    : 'bg-tonal-tile border-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-tonal-surface-highest)] shadow-ae-rest'
+                    ? 'bg-chrome-input border-status-private-border hover:border-chrome-strong shadow-ae-rest'
+                    : 'bg-tonal-tile border-tonal-surface-high hover:border-tonal-surface-highest shadow-ae-rest'
               }`
         }`}
       >

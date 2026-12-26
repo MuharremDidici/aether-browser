@@ -116,7 +116,7 @@ export const ClearDataModal: React.FC = () => {
           {(clearCookies || range === 'all') && (
             <div
               role="note"
-              className="space-y-1.5 rounded-ae-lg border border-[var(--aether-warning-border)] bg-[var(--aether-warning-bg)] p-3 text-micro text-[var(--aether-warning-fg)]"
+              className="space-y-1.5 rounded-ae-lg border border-status-warning-border bg-[var(--aether-warning-bg)] p-3 text-micro text-[var(--aether-warning-fg)]"
             >
               {clearCookies && (
                 <div className="flex items-start gap-2">

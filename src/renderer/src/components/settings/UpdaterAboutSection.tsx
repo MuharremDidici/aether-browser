@@ -260,7 +260,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         )}
 
         {(updateState.status === 'error' || Boolean(updateState.error)) && (
-          <div className="p-3.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption space-y-2">
+          <div className="p-3.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] text-caption space-y-2">
             <div>{updateState.error || t('common.actionFailed')}</div>
             <p className="text-caption opacity-90">
               {tl(

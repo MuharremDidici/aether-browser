@@ -420,7 +420,7 @@ export const OnboardingStepImport: React.FC<{
     ) : detectError ? (
       <div
         role="alert"
-        className="py-6 px-4 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-center space-y-3 shadow-ae-rest"
+        className="py-6 px-4 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-center space-y-3 shadow-ae-rest"
       >
         <p className="text-caption font-medium text-[var(--aether-danger-fg)]">
           {t('common.actionFailed')}

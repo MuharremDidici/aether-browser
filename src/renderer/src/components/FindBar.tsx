@@ -608,7 +608,7 @@ export const FindBar: React.FC = () => {
           handleClose();
         }
       }}
-      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-tonal-surface-low border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
+      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-tonal-surface-low border-t border-tonal-surface-high shrink-0 select-none"
     >
       <div
         className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-ae-xl bg-tonal-tile shadow-ae-rest transition-[box-shadow] ${

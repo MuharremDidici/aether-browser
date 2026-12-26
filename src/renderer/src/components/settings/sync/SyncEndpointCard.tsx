@@ -95,7 +95,7 @@ export const SyncEndpointCard: React.FC<{
           <div
             role="status"
             data-testid="sync-unauthenticated-warning"
-            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-caption border border-[var(--aether-warning-border)]"
+            className="flex items-start gap-2 rounded-ae-lg px-3 py-2 bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-caption border border-status-warning-border"
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{t('sync.unauthenticatedWarning')}</span>

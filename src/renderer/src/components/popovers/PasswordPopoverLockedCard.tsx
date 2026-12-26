@@ -53,7 +53,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
           >
             {errorMsg}
           </div>
@@ -77,7 +77,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
           >
             {errorMsg}
           </div>
@@ -105,7 +105,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
       {errorMsg && (
         <div
           role="alert"
-          className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
+          className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
         >
           {errorMsg}
         </div>

@@ -89,10 +89,10 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
         className={`relative flex items-center justify-center h-11 rounded-ae-lg border cursor-pointer transition-colors duration-ae-micro ease-ae-out ${
           tab.isPrivate
             ? isActive
-              ? 'bg-[var(--aether-private-bg-active)] border-[var(--aether-private-border)] surface-specular shadow-ae-rest'
+              ? 'bg-[var(--aether-private-bg-active)] border-status-private-border surface-specular shadow-ae-rest'
               : isSelected
                 ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
-                : 'bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+                : 'bg-[var(--aether-private-bg)] border-status-private-border text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
             : isActive
               ? 'bg-tonal-tile border-chrome-strong shadow-ae-rest ring-1 ring-inset ring-accent/25 surface-specular'
               : isSelected
@@ -193,10 +193,10 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
     : '';
   const verticalRowStateClass = tab.isPrivate
     ? isActive
-      ? 'aether-tab-row-private aether-tab-row-active bg-[var(--aether-private-bg-active)] text-chrome surface-specular border-[var(--aether-private-border)] shadow-ae-rest'
+      ? 'aether-tab-row-private aether-tab-row-active bg-[var(--aether-private-bg-active)] text-chrome surface-specular border-status-private-border shadow-ae-rest'
       : isSelected
         ? 'aether-tab-row-private aether-tab-row-selected bg-accent-soft/40 text-chrome border-transparent ring-1 ring-inset ring-accent/70'
-        : 'aether-tab-row-private aether-tab-row-inactive bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+        : 'aether-tab-row-private aether-tab-row-inactive bg-[var(--aether-private-bg)] border-status-private-border text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
     : isActive
       ? 'aether-tab-row-active bg-tonal-tile text-chrome surface-specular border-chrome shadow-ae-rest'
       : isSelected

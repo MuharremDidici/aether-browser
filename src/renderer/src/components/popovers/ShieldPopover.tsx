@@ -367,7 +367,7 @@ export const ShieldPopover: React.FC = () => {
       </button>
     </div>
   ) : (
-    <div className="p-2.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2">
+    <div className="p-2.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-status-danger-border space-y-2">
       <div className="text-caption font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
         <Flame className="w-3.5 h-3.5 shrink-0" />
         <span>{t('panic.title')}</span>

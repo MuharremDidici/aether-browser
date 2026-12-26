@@ -55,7 +55,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {bootstrapError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-[var(--aether-danger-border)] text-caption shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-status-danger-border text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
@@ -80,7 +80,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {showHungTabBanner && activeTab && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-caption shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-status-warning-border text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
@@ -113,7 +113,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
         {showCrashBanner && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-[var(--aether-warning-border)] text-caption shrink-0"
+            className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-status-warning-border text-caption shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />

@@ -229,7 +229,7 @@ export const PasswordPopover: React.FC = () => {
                     {renderRecoveryUnlock()}
                   </div>
                 ) : (
-                  <div className="p-2.5 rounded-ae-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2">
+                  <div className="p-2.5 rounded-ae-xl bg-[var(--aether-warning-bg)] border border-status-warning-border space-y-2">
                     <div className="flex items-center gap-1.5 text-caption font-semibold text-[var(--aether-warning-fg)]">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
                       <span>
@@ -257,7 +257,7 @@ export const PasswordPopover: React.FC = () => {
               {s.errorMsg && (
                 <div
                   role="alert"
-                  className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
+                  className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
                 >
                   {s.errorMsg}
                 </div>

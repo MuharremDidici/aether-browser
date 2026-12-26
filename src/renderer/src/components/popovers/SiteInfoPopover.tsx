@@ -264,7 +264,7 @@ export const SiteInfoPopover: React.FC = () => {
             current === 'allow'
               ? 'border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-teal'
               : current === 'deny'
-                ? 'border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+                ? 'border-status-danger-border text-[var(--aether-danger-fg)]'
                 : 'border-chrome text-chrome'
           }`}
         >

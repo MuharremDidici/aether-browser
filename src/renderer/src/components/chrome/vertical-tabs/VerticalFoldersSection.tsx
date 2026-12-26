@@ -275,7 +275,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
           </div>
 
           {!verticalTabsCollapsed && isConfirmingDelete && (
-            <div className="flex items-center justify-end gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)]">
+            <div className="flex items-center justify-end gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] border border-status-danger-border">
               <button
                 type="button"
                 onClick={() => void handleDeleteFolder(folder.id)}

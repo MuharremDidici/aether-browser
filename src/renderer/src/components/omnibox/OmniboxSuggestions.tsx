@@ -119,7 +119,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         // Keep focus on the Omnibox input when interacting with the suggestions scrollbar
         if (e.button === 0) e.preventDefault();
       }}
-      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-omnibox min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-ae-2xl bg-tonal-surface-low border border-[var(--aether-tonal-surface-high)]`}
+      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-omnibox min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-ae-2xl bg-tonal-surface-low border border-tonal-surface-high`}
     >
       <div className="max-h-[50vh] overflow-y-auto p-1.5 space-y-0.5">
         {suggestions.map((item, idx) => {
@@ -202,7 +202,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] text-micro font-mono text-chrome-muted select-none">
+      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-tonal-surface-high bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] text-micro font-mono text-chrome-muted select-none">
         <div className="flex items-center gap-3 min-w-0 truncate">
           <span className="inline-flex items-center gap-1">
             <kbd className="aether-kbd">↑↓</kbd>

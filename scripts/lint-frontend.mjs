@@ -629,10 +629,10 @@ const RULES = [
   },
   {
     id: 'no-raw-border-var',
-    description: 'Prefer `border-chrome` Tailwind utility over verbose `border-[var(--aether-border)]`',
+    description: 'Prefer semantic Tailwind `border-*` utilities over `border-[var(--aether-*)]`',
     scanRaw: false,
     codeOnly: false,
-    pattern: /\bborder-\[var\(--aether-border\)\]/g,
+    pattern: /\bborder(?:-[tblrxyse])?-\[var\(--aether-[^\]\s]+\)\]/g,
   },
 ];
 

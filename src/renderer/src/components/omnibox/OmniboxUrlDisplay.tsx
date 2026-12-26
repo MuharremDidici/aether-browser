@@ -65,7 +65,7 @@ export const OmniboxPrivatePill: React.FC<{
     data-omnibox-private-pill="true"
     title={label}
     aria-label={label}
-    className={`inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] shrink-0 ${
+    className={`inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-status-private-border shrink-0 ${
       compact ? 'w-5 h-5' : 'gap-1 h-5 px-2 text-micro font-semibold'
     }`}
   >

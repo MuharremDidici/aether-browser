@@ -201,7 +201,7 @@ export const SidebarFallback: React.FC<{ label?: string }> = ({ label = 'Loading
   >
     <div
       aria-hidden="true"
-      className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin motion-reduce:animate-none"
+      className="w-4 h-4 rounded-full border-2 border-accent border-t-transparent animate-spin motion-reduce:animate-none"
     />
     <span className="sr-only">{label}</span>
   </div>
@@ -413,7 +413,7 @@ export const DockedSidebarAppPanel: React.FC<{
           value={urlInput}
           onChange={(e) => onChangeUrlInput(e.target.value)}
           placeholder={t('sidebarPanel.urlPlaceholder')}
-          className="w-full h-7 px-2.5 py-0.5 rounded-ae-md bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest"
+          className="w-full h-7 px-2.5 py-0.5 rounded-ae-md bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest"
         />
       </form>
 
