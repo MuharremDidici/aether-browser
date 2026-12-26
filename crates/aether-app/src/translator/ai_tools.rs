@@ -386,10 +386,21 @@ fn parse_function_tool_calls(
     Ok(calls)
 }
 
+fn is_valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// Extracts fallback `<tool_call>{...}</tool_call>` blocks emitted in plain text
-/// by local models (such as `qwen3.5:9b`) when `message.tool_calls` is empty.
+/// by local models (such as `qwen3.5:9b`) ONLY when the caller opts into structured-tool
+/// fallback mode. Validates tool name syntax, optional declared-tool allowlist membership,
+/// and enforces object-shaped `arguments`.
 fn parse_xml_tool_call_fallback(
     visible_text: &str,
+    allowed_tool_names: Option<&[&str]>,
 ) -> Result<(Option<String>, Vec<PilotToolCall>), String> {
     let lower = visible_text.to_ascii_lowercase();
     let mut pos = 0usize;
@@ -424,19 +435,33 @@ fn parse_xml_tool_call_fallback(
             .get("name")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Fallback <tool_call> block missing tool name".to_string())?;
+            .filter(|s| is_valid_tool_name(s))
+            .ok_or_else(|| "Fallback <tool_call> block missing valid tool name".to_string())?;
+        // Ignore echoed `<tool_call>` blocks naming undeclared tools so page text cannot
+        // synthesize arbitrary tool invocations.
+        if let Some(allowed) = allowed_tool_names {
+            if !allowed.contains(&name) {
+                remaining.push_str(&visible_text[pos..next_pos]);
+                pos = next_pos;
+                continue;
+            }
+        }
         let id = parsed
             .get("id")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s.len() <= 128)
             .map(str::to_string)
             .unwrap_or_else(|| format!("ollama-xml-call-{}", calls.len() + 1));
         let arguments = parse_tool_arguments_value(
             target.get("arguments").or_else(|| target.get("parameters")),
             name,
         )?;
+        if !arguments.is_object() {
+            return Err(format!(
+                "Fallback <tool_call> arguments for '{name}' must be a JSON object"
+            ));
+        }
 
         remaining.push_str(&visible_text[pos..start]);
         calls.push(PilotToolCall {
@@ -470,7 +495,21 @@ fn extract_text_blocks(blocks: &[Value]) -> Option<String> {
 }
 
 /// Parses a JSON response body from Ollama, OpenAI-compatible, or Anthropic into [`LlmTurnOutcome`].
+/// Fail-closed by default: plain-text `<tool_call>` XML echoes are never executed unless the caller
+/// explicitly opts in via [`parse_tool_response_with_options`].
+#[cfg(test)]
 pub fn parse_tool_response(provider: &str, parsed: &Value) -> Result<LlmTurnOutcome, String> {
+    parse_tool_response_with_options(provider, parsed, false, None)
+}
+
+/// Parses a JSON response body with explicit opt-in control over Ollama's plain-text
+/// `<tool_call>{...}</tool_call>` fallback and an optional declared tool-name allowlist.
+pub fn parse_tool_response_with_options(
+    provider: &str,
+    parsed: &Value,
+    allow_xml_fallback: bool,
+    allowed_tool_names: Option<&[&str]>,
+) -> Result<LlmTurnOutcome, String> {
     let prov = provider.trim().to_ascii_lowercase();
     match prov.as_str() {
         "ollama" => {
@@ -490,8 +529,9 @@ pub fn parse_tool_response(provider: &str, parsed: &Value) -> Result<LlmTurnOutc
                 return Ok(LlmTurnOutcome::ToolCalls { text, calls });
             }
 
-            if !visible.is_empty() {
-                let (remaining, xml_calls) = parse_xml_tool_call_fallback(&visible)?;
+            if allow_xml_fallback && !visible.is_empty() {
+                let (remaining, xml_calls) =
+                    parse_xml_tool_call_fallback(&visible, allowed_tool_names)?;
                 if !xml_calls.is_empty() {
                     return Ok(LlmTurnOutcome::ToolCalls {
                         text: remaining,
@@ -729,5 +769,7 @@ pub fn ai_chat_with_tools_cancellable(
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid AI response JSON: {e}"))?;
 
-    parse_tool_response(provider, &parsed)
+    let declared_names: Vec<&str> = tools.iter().map(|t| t.name).collect();
+    let allow_xml_fallback = !tools.is_empty() && provider.trim().eq_ignore_ascii_case("ollama");
+    parse_tool_response_with_options(provider, &parsed, allow_xml_fallback, Some(&declared_names))
 }

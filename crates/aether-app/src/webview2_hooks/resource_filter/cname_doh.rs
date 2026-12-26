@@ -103,6 +103,15 @@ impl CnameCache {
     pub(crate) fn len(&self) -> usize {
         self.entries.read().map(|g| g.len()).unwrap_or(0)
     }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.in_flight.lock() {
+            guard.clear();
+        }
+    }
 }
 
 /// Tracks hosts tagged `should_strip_set_cookie` by CNAME uncloaking so outgoing `Cookie`
@@ -148,11 +157,24 @@ impl CloakedCookieHostSet {
             .and_then(|g| g.get(&key).copied())
             .is_some_and(|exp| exp > now)
     }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.hosts.write() {
+            guard.clear();
+        }
+    }
 }
 
 pub(super) static CNAME_CACHE: LazyLock<CnameCache> = LazyLock::new(CnameCache::default);
 pub(super) static CLOAKED_COOKIE_HOSTS: LazyLock<CloakedCookieHostSet> =
     LazyLock::new(CloakedCookieHostSet::default);
+
+/// Clears the shared global CNAME resolution and cloaked-cookie host caches.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn clear_cname_caches() {
+    CNAME_CACHE.clear();
+    CLOAKED_COOKIE_HOSTS.clear();
+}
 
 struct CnameLookupJob {
     host: String,
@@ -225,24 +247,55 @@ pub(crate) fn extract_uri_host(uri: &str) -> Option<String> {
     }
 }
 
-/// Parses a DoH JSON response (`application/dns-json`) into a sanitized CNAME chain.
+fn chain_cname_edges(origin_host: &str, edges: &[(String, String)]) -> Vec<String> {
+    let mut cursor = normalize_lookup_host(origin_host);
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(cursor.clone());
+    while let Some((_, target)) = edges.iter().find(|(owner, _)| owner == &cursor) {
+        if target.is_empty()
+            || target.contains(['/', '?', '#', '@', ' ', ':'])
+            || !seen.insert(target.clone())
+        {
+            break;
+        }
+        chain.push(target.clone());
+        cursor = target.clone();
+        if chain.len() >= MAX_CNAME_CHAIN_LEN {
+            break;
+        }
+    }
+    chain
+}
+
+/// Parses a DoH JSON response (`application/dns-json`) into a sanitized CNAME chain,
+/// requiring `Status == 0`, `TC != true`, and contiguous owner-name edge chaining from `origin_host`.
 pub(crate) fn parse_doh_json_cname_chain(origin_host: &str, json_body: &str) -> Vec<String> {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(json_body) else {
         return Vec::new();
     };
+    if val.get("Status").and_then(|v| v.as_u64()) != Some(0) {
+        return Vec::new();
+    }
+    if val.get("TC").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Vec::new();
+    }
     let Some(answers) = val.get("Answer").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
-    let mut raw = Vec::new();
+    let mut edges = Vec::new();
     for ans in answers {
         let rr_type = ans.get("type").and_then(|v| v.as_u64()).unwrap_or(0);
-        if rr_type == 5 {
-            if let Some(target) = ans.get("data").and_then(|v| v.as_str()) {
-                raw.push(target.to_string());
+        if rr_type == u64::from(aether_tunnel::doh::DNS_RECORD_TYPE_CNAME) {
+            if let (Some(owner), Some(target)) = (
+                ans.get("name").and_then(|v| v.as_str()),
+                ans.get("data").and_then(|v| v.as_str()),
+            ) {
+                edges.push((normalize_lookup_host(owner), normalize_lookup_host(target)));
             }
         }
     }
-    sanitize_cname_chain(&normalize_lookup_host(origin_host), raw)
+    chain_cname_edges(origin_host, &edges)
 }
 
 const MAX_DNS_ANSWERS: usize = 256;
@@ -324,7 +377,7 @@ pub(crate) fn parse_dns_wire_cname_chain(
     }
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
     let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
-    if qdcount == 0 || ancount > MAX_DNS_ANSWERS {
+    if qdcount != 1 || ancount > MAX_DNS_ANSWERS {
         return Vec::new();
     }
     let expected_origin = normalize_lookup_host(origin_host);
@@ -370,21 +423,7 @@ pub(crate) fn parse_dns_wire_cname_chain(
         }
         pos = rdata_end;
     }
-    let mut cursor = expected_origin;
-    let mut chain = Vec::new();
-    let mut seen = HashSet::new();
-    seen.insert(cursor.clone());
-    while let Some((_, target)) = edges.iter().find(|(owner, _)| owner == &cursor) {
-        if !seen.insert(target.clone()) {
-            break;
-        }
-        chain.push(target.clone());
-        cursor = target.clone();
-        if chain.len() >= MAX_CNAME_CHAIN_LEN {
-            break;
-        }
-    }
-    chain
+    chain_cname_edges(&expected_origin, &edges)
 }
 
 const MAX_DOH_RESPONSE_BYTES: u64 = 65_536;
@@ -424,6 +463,71 @@ pub(crate) fn should_skip_cname_doh_for_proxy() -> bool {
         .is_some_and(|router| router.has_active_tor_or_proxy_lane())
 }
 
+/// Pins a `ureq::Agent` strictly to `DohEndpoint::bootstrap_ips` when configured (filtering
+/// SSRF-blocked addresses) so built-in DoH providers and IP-literal custom URLs never leak
+/// provider hostnames over OS DNS while preserving TLS SNI and certificate verification.
+pub(super) struct BootstrapDohResolver {
+    expected_host: String,
+    port: u16,
+    ips: Vec<std::net::IpAddr>,
+}
+
+impl BootstrapDohResolver {
+    pub(super) fn from_endpoint(endpoint: &aether_tunnel::doh::DohEndpoint) -> Option<Self> {
+        let ips: Vec<std::net::IpAddr> = endpoint
+            .bootstrap_ips
+            .iter()
+            .copied()
+            .filter(|ip| !aether_core::net::is_ssrf_blocked_ip(*ip))
+            .collect();
+        if ips.is_empty() {
+            return None;
+        }
+        Some(Self {
+            expected_host: normalize_lookup_host(&endpoint.hostname),
+            port: endpoint.port,
+            ips,
+        })
+    }
+}
+
+impl ureq::Resolver for BootstrapDohResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        let host_part = if let Some(rest) = netloc.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("")
+        } else {
+            netloc.rsplit_once(':').map(|(h, _)| h).unwrap_or(netloc)
+        };
+        if normalize_lookup_host(host_part) != self.expected_host {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Blocked unexpected host for bootstrapped DoH resolver",
+            ));
+        }
+        Ok(self
+            .ips
+            .iter()
+            .copied()
+            .map(|ip| std::net::SocketAddr::new(ip, self.port))
+            .collect())
+    }
+}
+
+fn build_doh_agent(endpoint: &aether_tunnel::doh::DohEndpoint) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(3))
+        .timeout(Duration::from_secs(4))
+        .redirects(0);
+    if let Some(bootstrap) = BootstrapDohResolver::from_endpoint(endpoint) {
+        builder.resolver(bootstrap).build()
+    } else {
+        builder
+            .resolver(crate::translator::SsrfSafePublicResolver)
+            .build()
+    }
+}
+
 pub(super) fn resolve_cname_chain_via_doh(
     host: &str,
     doh_enabled: bool,
@@ -437,17 +541,10 @@ pub(super) fn resolve_cname_chain_via_doh(
         return None;
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .resolver(crate::translator::SsrfSafePublicResolver)
-        .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(3))
-        .timeout(Duration::from_secs(4))
-        .redirects(0)
-        .build();
-
     let provider = doh_provider.trim().to_ascii_lowercase();
     let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
     if provider.is_empty() || provider == "cloudflare" {
+        let agent = build_doh_agent(&aether_tunnel::doh::DohEndpoint::cloudflare());
         let url = format!("https://cloudflare-dns.com/dns-query?name={encoded_host}&type=CNAME");
         let resp = agent
             .get(&url)
@@ -458,6 +555,7 @@ pub(super) fn resolve_cname_chain_via_doh(
         return Some(parse_doh_json_cname_chain(host, &body));
     }
     if provider == "google" {
+        let agent = build_doh_agent(&aether_tunnel::doh::DohEndpoint::google());
         let url = format!("https://dns.google/resolve?name={encoded_host}&type=CNAME");
         let resp = agent
             .get(&url)
@@ -469,6 +567,7 @@ pub(super) fn resolve_cname_chain_via_doh(
     }
 
     let endpoint = aether_tunnel::doh::DohEndpoint::from_config(&provider, doh_custom_url).ok()?;
+    let agent = build_doh_agent(&endpoint);
     let tx_id: u16 = random_dns_tx_id();
     let query = aether_tunnel::doh::encode_dns_query(
         host,

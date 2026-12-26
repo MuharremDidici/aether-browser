@@ -7,7 +7,7 @@ use super::policy::{
 };
 use super::protocol::{launch_external_uri_safely, lookup_registered_protocol_app};
 use crate::events::UserEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -56,6 +56,7 @@ struct TabEventContext {
 
 static PENDING_PERMISSIONS: OnceLock<Mutex<HashMap<String, PendingPermission>>> = OnceLock::new();
 static TAB_EVENT_CONTEXTS: OnceLock<Mutex<HashMap<usize, TabEventContext>>> = OnceLock::new();
+static EXTERNAL_URI_INTERCEPTOR_TABS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn pending_registry() -> &'static Mutex<HashMap<String, PendingPermission>> {
     PENDING_PERMISSIONS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -63,6 +64,29 @@ fn pending_registry() -> &'static Mutex<HashMap<String, PendingPermission>> {
 
 fn tab_context_registry() -> &'static Mutex<HashMap<usize, TabEventContext>> {
     TAB_EVENT_CONTEXTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn external_uri_interceptor_registry() -> &'static Mutex<HashSet<String>> {
+    EXTERNAL_URI_INTERCEPTOR_TABS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn set_external_uri_interceptor_active(tab_id: &str, active: bool) {
+    if let Ok(mut set) = external_uri_interceptor_registry().lock() {
+        if active {
+            set.insert(tab_id.to_string());
+        } else {
+            set.remove(tab_id);
+        }
+    }
+}
+
+/// Returns `true` only when `ICoreWebView2_18::add_LaunchingExternalUriScheme` was
+/// successfully registered for `tab_id`; fails closed (`false`) otherwise.
+pub(in crate::webview2_hooks) fn is_external_uri_interceptor_active(tab_id: &str) -> bool {
+    external_uri_interceptor_registry()
+        .lock()
+        .ok()
+        .is_some_and(|set| set.contains(tab_id))
 }
 
 /// Associates a WebView2 `ICoreWebView2` raw pointer with its `(tab_id, proxy, current_top_url)`
@@ -88,6 +112,7 @@ pub(in crate::webview2_hooks) fn register_tab_context(
 }
 
 pub(in crate::webview2_hooks) fn unregister_tab_context(tab_id: &str) {
+    set_external_uri_interceptor_active(tab_id, false);
     if let Ok(mut map) = tab_context_registry().lock() {
         map.retain(|_, ctx| ctx.tab_id != tab_id);
     }
@@ -486,8 +511,13 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
         let mut token = 0i64;
         let _ = core.add_PermissionRequested(&handler, &mut token);
 
+        if let Some(ref ctx) = tab_ctx_ext {
+            set_external_uri_interceptor_active(&ctx.tab_id, false);
+        }
+        let mut ext_interceptor_registered = false;
         if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
             let perms_ext = permissions_store;
+            let tab_ctx_ext_cb = tab_ctx_ext.clone();
             let ext_handler =
                 LaunchingExternalUriSchemeEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else {
@@ -517,7 +547,7 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                     let top_frame_url = if canonical_permission_origin(&sender_source).is_some() {
                         sender_source
                     } else {
-                        tab_ctx_ext
+                        tab_ctx_ext_cb
                             .as_ref()
                             .and_then(|c| c.current_top_url.lock().ok().map(|s| s.clone()))
                             .unwrap_or_default()
@@ -526,7 +556,7 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                     let _ = args.IsUserInitiated(&mut user_initiated);
                     let is_user_initiated = user_initiated.as_bool();
                     handle_external_uri_launch(
-                        tab_ctx_ext.as_ref(),
+                        tab_ctx_ext_cb.as_ref(),
                         &perms_ext,
                         is_private,
                         is_user_initiated,
@@ -537,7 +567,21 @@ pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
                     Ok(())
                 }));
             let mut ext_token = 0i64;
-            let _ = core18.add_LaunchingExternalUriScheme(&ext_handler, &mut ext_token);
+            if core18
+                .add_LaunchingExternalUriScheme(&ext_handler, &mut ext_token)
+                .is_ok()
+            {
+                ext_interceptor_registered = true;
+            }
+        }
+        if let Some(ref ctx) = tab_ctx_ext {
+            if ext_interceptor_registered {
+                set_external_uri_interceptor_active(&ctx.tab_id, true);
+            } else {
+                eprintln!(
+                    "[aether-webview2] ICoreWebView2_18 LaunchingExternalUriScheme unavailable; external URI schemes will fail closed"
+                );
+            }
         }
 
         if let Some(ctx) = tab_ctx_nav {

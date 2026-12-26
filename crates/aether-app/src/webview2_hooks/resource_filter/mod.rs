@@ -5,6 +5,8 @@ mod filters;
 #[cfg(test)]
 mod tests;
 
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use cname_doh::clear_cname_caches;
 pub(crate) use cname_doh::{bind_cname_doh_lane_router, set_workspace_private_lane_active};
 #[cfg(any(target_os = "windows", test))]
 use cname_doh::{build_blocked_204_headers, should_skip_cname_lookup};
@@ -15,7 +17,8 @@ use cname_doh::{
 #[cfg(test)]
 use cname_doh::{
     parse_dns_wire_cname_chain, parse_doh_json_cname_chain, random_dns_tx_id,
-    resolve_cname_chain_via_doh, should_skip_cname_doh_for_proxy, CloakedCookieHostSet, CnameCache,
+    resolve_cname_chain_via_doh, should_skip_cname_doh_for_proxy, BootstrapDohResolver,
+    CloakedCookieHostSet, CnameCache,
 };
 pub use filters::set_shield_enabled_hint;
 #[cfg(test)]
@@ -202,6 +205,11 @@ mod imp {
         HeavyMediaBlock,
     }
 
+    /// Builds and assigns a synthetic `204 No Content` response on `args_ref`.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with valid, live `env_ref` and `args_ref`
+    /// COM interface references.
     unsafe fn send_204_blocked(
         env_ref: &ICoreWebView2Environment,
         args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
@@ -213,6 +221,10 @@ mod imp {
         }
     }
 
+    /// Registers narrowed `WebResourceRequested` URL patterns on `core`.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with a valid, initialized `ICoreWebView2`.
     unsafe fn register_web_resource_filters(core: &ICoreWebView2) {
         // Narrow WebResourceRequested filters so data:/blob:/about: never cross the COM STA boundary.
         let core22_opt = core.cast::<ICoreWebView2_22>().ok();
@@ -233,6 +245,10 @@ mod imp {
         }
     }
 
+    /// Attaches `WebResourceResponseReceived` to track main-frame HTTP redirect chains.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with a valid, initialized `ICoreWebView2`.
     unsafe fn attach_response_redirect_tracker(
         core: &ICoreWebView2,
         current_top_url: Arc<Mutex<String>>,
@@ -298,6 +314,12 @@ mod imp {
         let _ = core2.add_WebResourceResponseReceived(&resp_handler, &mut resp_tok);
     }
 
+    /// Determines whether a `WebResourceRequested` call is a main-frame document request and
+    /// resolves the effective source URL for Shield matching.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with valid `sender` and `request` COM pointers
+    /// from an active `WebResourceRequested` callback.
     unsafe fn resolve_frame_and_source<'a>(
         sender: &Option<ICoreWebView2>,
         request: &ICoreWebView2WebResourceRequest,
@@ -396,32 +418,39 @@ mod imp {
         (is_main_frame, source_url)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_shield_request(
-        shield_req: &SharedShield,
-        https_loop_guard: &Mutex<HttpsUpgradeLoopGuard>,
-        tab_id_req: &str,
-        uri: &str,
+    struct ShieldEvalInput<'a> {
+        shield_req: &'a SharedShield,
+        https_loop_guard: &'a Mutex<HttpsUpgradeLoopGuard>,
+        tab_id_req: &'a str,
+        is_private: bool,
+        uri: &'a str,
         is_http: bool,
         is_main_frame: bool,
-        res_type: &str,
-        source_url: &str,
+        res_type: &'a str,
+        source_url: &'a str,
         is_heavy_media: bool,
-        req_host: Option<&str>,
-        cached_cname_chain: Option<&[String]>,
-        mut strip_cookie_hdr: bool,
+        req_host: Option<&'a str>,
+        cached_cname_chain: Option<&'a [String]>,
+        strip_cookie_hdr: bool,
         now_instant: Instant,
+    }
+
+    fn evaluate_shield_request(
+        input: ShieldEvalInput<'_>,
     ) -> (bool, bool, Option<(String, String, String)>, ReqAction) {
+        let mut strip_cookie_hdr = input.strip_cookie_hdr;
         let mut cname_miss_doh = None;
-        let (send_gpc, action) = shield_req
+        let (send_gpc, action) = input
+            .shield_req
             .read()
             .ok()
             .map(|s| {
-                let gpc = res_type == "document" && s.should_send_gpc_for(uri);
-                if is_main_frame && is_http && s.is_https_only_for(uri) {
-                    let allow_upgrade = https_loop_guard
+                let gpc = input.res_type == "document" && s.should_send_gpc_for(input.uri);
+                if input.is_main_frame && input.is_http && s.is_https_only_for(input.uri) {
+                    let allow_upgrade = input
+                        .https_loop_guard
                         .lock()
-                        .map(|mut lg| lg.allow_upgrade_at(uri, now_instant))
+                        .map(|mut lg| lg.allow_upgrade_at(input.uri, input.now_instant))
                         .unwrap_or(false);
                     if allow_upgrade {
                         s.record_https_upgrade();
@@ -429,41 +458,54 @@ mod imp {
                     }
                 }
                 let dec = s.check_request_with_frame(
-                    uri,
-                    res_type,
-                    source_url,
-                    Some(tab_id_req),
-                    is_main_frame,
+                    input.uri,
+                    input.res_type,
+                    input.source_url,
+                    Some(input.tab_id_req),
+                    input.is_main_frame,
                 );
                 if dec.blocked {
                     return (gpc, ReqAction::Block(dec));
                 }
-                if let Some(host) = req_host.filter(|h| !should_skip_cname_lookup(h)) {
-                    match cached_cname_chain {
-                        Some(chain) if !chain.is_empty() => {
-                            let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
-                            let cname_dec =
-                                s.evaluate_cname_chain(uri, source_url, res_type, &refs);
-                            if cname_dec.should_strip_set_cookie {
-                                strip_cookie_hdr = true;
-                                CLOAKED_COOKIE_HOSTS.mark_at(host, CNAME_CACHE_TTL, now_instant);
+                if !input.is_private {
+                    if let Some(host) = input.req_host.filter(|h| !should_skip_cname_lookup(h)) {
+                        match input.cached_cname_chain {
+                            Some(chain) if !chain.is_empty() => {
+                                let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
+                                let cname_dec = s.evaluate_cname_chain(
+                                    input.uri,
+                                    input.source_url,
+                                    input.res_type,
+                                    &refs,
+                                );
+                                if cname_dec.should_strip_set_cookie {
+                                    strip_cookie_hdr = true;
+                                    CLOAKED_COOKIE_HOSTS.mark_at(
+                                        host,
+                                        CNAME_CACHE_TTL,
+                                        input.now_instant,
+                                    );
+                                }
+                                if cname_dec.blocked {
+                                    return (gpc, ReqAction::CnameBlock(cname_dec));
+                                }
                             }
-                            if cname_dec.blocked {
-                                return (gpc, ReqAction::CnameBlock(cname_dec));
+                            Some(_) => {}
+                            None if s.config().doh_enabled => {
+                                cname_miss_doh = Some((
+                                    host.to_string(),
+                                    s.config().doh_provider.clone(),
+                                    s.config().doh_custom_url.clone(),
+                                ));
                             }
+                            None => {}
                         }
-                        Some(_) => {}
-                        None if s.config().doh_enabled => {
-                            cname_miss_doh = Some((
-                                host.to_string(),
-                                s.config().doh_provider.clone(),
-                                s.config().doh_custom_url.clone(),
-                            ));
-                        }
-                        None => {}
                     }
                 }
-                if is_heavy_media && !s.is_whitelisted(source_url) && !s.is_whitelisted(uri) {
+                if input.is_heavy_media
+                    && !s.is_whitelisted(input.source_url)
+                    && !s.is_whitelisted(input.uri)
+                {
                     return (gpc, ReqAction::HeavyMediaBlock);
                 }
                 (gpc, ReqAction::Allow)
@@ -472,19 +514,35 @@ mod imp {
         (send_gpc, strip_cookie_hdr, cname_miss_doh, action)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn apply_request_action(
-        action: ReqAction,
-        env: Option<&ICoreWebView2Environment>,
-        args: &ICoreWebView2WebResourceRequestedEventArgs,
-        pending_nav_req: &Mutex<PendingMainFrameNav>,
-        main_nav_active_req: &AtomicBool,
-        proxy_req: &EventLoopProxy<UserEvent>,
-        tab_id_req: &str,
+    struct RequestActionCtx<'a> {
+        env: Option<&'a ICoreWebView2Environment>,
+        args: &'a ICoreWebView2WebResourceRequestedEventArgs,
+        pending_nav_req: &'a Mutex<PendingMainFrameNav>,
+        main_nav_active_req: &'a AtomicBool,
+        proxy_req: &'a EventLoopProxy<UserEvent>,
+        tab_id_req: &'a str,
         uri: String,
-        res_type: &str,
+        res_type: &'a str,
         is_main_frame: bool,
-    ) {
+    }
+
+    /// Applies the resolved Shield `ReqAction` to the live `WebResourceRequested` COM event.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with valid `ctx.env` and `ctx.args` COM
+    /// references scoped to the active `WebResourceRequested` callback.
+    unsafe fn apply_request_action(action: ReqAction, ctx: RequestActionCtx<'_>) {
+        let RequestActionCtx {
+            env,
+            args,
+            pending_nav_req,
+            main_nav_active_req,
+            proxy_req,
+            tab_id_req,
+            uri,
+            res_type,
+            is_main_frame,
+        } = ctx;
         let emit_resource_type = || {
             if !is_main_frame && res_type == "document" {
                 "subdocument".to_string()
@@ -575,22 +633,35 @@ mod imp {
         }
     }
 
-    /// and fast-gated `WebResourceResponseReceived` COM handlers on a tab WebView2.
+    pub(crate) struct ResourceFilterCtx {
+        pub(crate) tab_id: String,
+        pub(crate) is_private: bool,
+        pub(crate) shield: Arc<SharedShield>,
+        pub(crate) current_top_url: Arc<Mutex<String>>,
+        pub(crate) pending_main_nav: Arc<Mutex<PendingMainFrameNav>>,
+        pub(crate) main_nav_active: Arc<AtomicBool>,
+        pub(crate) https_loop_guard: Arc<Mutex<HttpsUpgradeLoopGuard>>,
+        pub(crate) block_heavy_media: Arc<AtomicBool>,
+        pub(crate) proxy: EventLoopProxy<UserEvent>,
+    }
+
+    /// Attaches narrowed `WebResourceRequested` and fast-gated `WebResourceResponseReceived`
+    /// COM handlers on a tab WebView2.
     ///
     /// # Safety
     /// Must be called on the WebView2 UI STA thread with a valid `ICoreWebView2` interface pointer.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn attach_resource_filter(
-        core: &ICoreWebView2,
-        tab_id: &str,
-        shield: Arc<SharedShield>,
-        current_top_url: Arc<Mutex<String>>,
-        pending_main_nav: Arc<Mutex<PendingMainFrameNav>>,
-        main_nav_active: Arc<AtomicBool>,
-        https_loop_guard: Arc<Mutex<HttpsUpgradeLoopGuard>>,
-        block_heavy_media: Arc<AtomicBool>,
-        proxy: EventLoopProxy<UserEvent>,
-    ) {
+    pub(crate) unsafe fn attach_resource_filter(core: &ICoreWebView2, ctx: ResourceFilterCtx) {
+        let ResourceFilterCtx {
+            tab_id,
+            is_private,
+            shield,
+            current_top_url,
+            pending_main_nav,
+            main_nav_active,
+            https_loop_guard,
+            block_heavy_media,
+            proxy,
+        } = ctx;
         if let Ok(guard) = shield.read() {
             set_shield_enabled_hint(guard.config().enabled);
         }
@@ -606,7 +677,7 @@ mod imp {
             main_nav_active.clone(),
         );
 
-        let tab_id_req = tab_id.to_string();
+        let tab_id_req = tab_id;
         let req_handler =
             WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
@@ -639,8 +710,13 @@ mod imp {
                 if !shield_enabled && !heavy_media_enabled {
                     return Ok(());
                 }
-                let is_http = uri.starts_with("http://");
-                if !is_http && !uri.starts_with("https://") {
+                let is_http = uri
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"));
+                let is_https = uri
+                    .get(..8)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+                if !is_http && !is_https {
                     return Ok(());
                 }
                 if is_fast_bypass_uri(&uri) {
@@ -677,31 +753,41 @@ mod imp {
                     heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
                 let req_host = extract_uri_host(&uri);
                 let now_instant = Instant::now();
-                let cached_cname_chain = req_host
-                    .as_deref()
-                    .filter(|h| !should_skip_cname_lookup(h))
-                    .and_then(|h| CNAME_CACHE.lookup_at(h, now_instant));
-                let initial_strip_cookie = req_host
-                    .as_deref()
-                    .is_some_and(|h| CLOAKED_COOKIE_HOSTS.is_marked_at(h, now_instant));
+                // Private/Tor tabs never read or populate shared CNAME/cloaked-cookie caches.
+                let cached_cname_chain = if is_private {
+                    None
+                } else {
+                    req_host
+                        .as_deref()
+                        .filter(|h| !should_skip_cname_lookup(h))
+                        .and_then(|h| CNAME_CACHE.lookup_at(h, now_instant))
+                };
+                let initial_strip_cookie = !is_private
+                    && req_host
+                        .as_deref()
+                        .is_some_and(|h| CLOAKED_COOKIE_HOSTS.is_marked_at(h, now_instant));
 
-                let (send_gpc, strip_cookie_hdr, cname_miss_doh, action) = evaluate_shield_request(
-                    &shield,
-                    &https_loop_guard,
-                    &tab_id_req,
-                    &uri,
-                    is_http,
-                    is_main_frame,
-                    res_type,
-                    &source_url,
-                    is_heavy_media,
-                    req_host.as_deref(),
-                    cached_cname_chain.as_deref(),
-                    initial_strip_cookie,
-                    now_instant,
-                );
-                if let Some((host, provider, custom_url)) = cname_miss_doh {
-                    enqueue_cname_lookup(&host, true, provider, custom_url);
+                let (send_gpc, strip_cookie_hdr, cname_miss_doh, action) =
+                    evaluate_shield_request(ShieldEvalInput {
+                        shield_req: &shield,
+                        https_loop_guard: &https_loop_guard,
+                        tab_id_req: &tab_id_req,
+                        is_private,
+                        uri: &uri,
+                        is_http,
+                        is_main_frame,
+                        res_type,
+                        source_url: &source_url,
+                        is_heavy_media,
+                        req_host: req_host.as_deref(),
+                        cached_cname_chain: cached_cname_chain.as_deref(),
+                        strip_cookie_hdr: initial_strip_cookie,
+                        now_instant,
+                    });
+                if !is_private {
+                    if let Some((host, provider, custom_url)) = cname_miss_doh {
+                        enqueue_cname_lookup(&host, true, provider, custom_url);
+                    }
                 }
                 if send_gpc || strip_cookie_hdr {
                     if let Some(hdrs) = req_headers_cache
@@ -718,15 +804,17 @@ mod imp {
                 }
                 apply_request_action(
                     action,
-                    env.as_ref(),
-                    &args,
-                    &pending_main_nav,
-                    &main_nav_active,
-                    &proxy,
-                    &tab_id_req,
-                    uri,
-                    res_type,
-                    is_main_frame,
+                    RequestActionCtx {
+                        env: env.as_ref(),
+                        args: &args,
+                        pending_nav_req: &pending_main_nav,
+                        main_nav_active_req: &main_nav_active,
+                        proxy_req: &proxy,
+                        tab_id_req: &tab_id_req,
+                        uri,
+                        res_type,
+                        is_main_frame,
+                    },
                 );
                 Ok(())
             }));
@@ -748,4 +836,4 @@ mod imp {
 
 pub use imp::refresh_tab_shield_script_with_js;
 #[cfg(target_os = "windows")]
-pub(crate) use imp::{attach_resource_filter, cleanup_tab_generic_script};
+pub(crate) use imp::{attach_resource_filter, cleanup_tab_generic_script, ResourceFilterCtx};

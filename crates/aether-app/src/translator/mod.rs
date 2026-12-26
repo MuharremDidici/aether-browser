@@ -34,7 +34,9 @@ pub use ai_stream::ai_chat_stream_cancellable_with_images;
 pub(crate) use ai_stream::StreamingThinkFilter;
 pub use ai_tools::{ai_chat_with_tools_cancellable, LlmTurnMessage, LlmTurnOutcome};
 #[cfg(test)]
-pub use ai_tools::{build_tool_request_body, parse_tool_response};
+pub use ai_tools::{
+    build_tool_request_body, parse_tool_response, parse_tool_response_with_options,
+};
 pub use cache::clear_translation_cache;
 pub use image_download::download_image_to_dir;
 #[cfg(test)]

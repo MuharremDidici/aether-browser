@@ -1,7 +1,7 @@
 //! Proxy configuration, persistent `ureq::Agent` pool, DNS resolvers, and SSRF validators.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
@@ -268,18 +268,18 @@ pub(super) fn ai_public_tags_agent() -> &'static ureq::Agent {
     })
 }
 
-pub(super) fn active_translate_agent() -> ureq::Agent {
+pub(super) fn active_translate_agent_and_proxy_flag() -> (ureq::Agent, bool) {
     let timeout_secs = if active_proxy_is_tor() { 28 } else { 12 };
     match active_proxy_url() {
-        Some(p) => build_proxy_ureq_agent(Some(&p), timeout_secs, 0),
-        None => translate_agent().clone(),
+        Some(p) => (build_proxy_ureq_agent(Some(&p), timeout_secs, 0), true),
+        None => (translate_agent().clone(), false),
     }
 }
 
-pub(super) fn active_image_download_agent() -> ureq::Agent {
+pub(super) fn active_image_download_agent_and_proxy_flag() -> (ureq::Agent, bool) {
     match active_proxy_url() {
-        Some(p) => build_proxy_ureq_agent(Some(&p), 20, 0),
-        None => image_download_agent().clone(),
+        Some(p) => (build_proxy_ureq_agent(Some(&p), 20, 0), true),
+        None => (image_download_agent().clone(), false),
     }
 }
 
@@ -294,97 +294,53 @@ pub(super) fn active_ai_agent(is_loopback: bool) -> ureq::Agent {
 }
 
 pub(super) fn apply_no_lan_header(req: ureq::Request, is_loopback: bool) -> ureq::Request {
-    if is_loopback {
+    apply_no_lan_header_for_mode(req, is_loopback, active_proxy_url().is_some())
+}
+
+pub(super) fn apply_no_lan_header_for_mode(
+    req: ureq::Request,
+    is_loopback: bool,
+    proxied: bool,
+) -> ureq::Request {
+    if is_loopback || !proxied {
         req
     } else {
         req.set("X-Aether-No-Lan", "1")
     }
 }
 
-fn is_forbidden_ssrf_v4(ip: Ipv4Addr) -> bool {
-    let oct = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        // 0.0.0.0/8 ("this network")
-        || oct[0] == 0
-        // Carrier-grade NAT 100.64.0.0/10
-        || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
-        // IETF protocol assignments 192.0.0.0/24 & TEST-NET-1 192.0.2.0/24
-        || (oct[0] == 192 && oct[1] == 0 && (oct[2] == 0 || oct[2] == 2))
-        // Benchmarking 198.18.0.0/15
-        || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
-        // TEST-NET-2 198.51.100.0/24 & TEST-NET-3 203.0.113.0/24
-        || (oct[0] == 198 && oct[1] == 51 && oct[2] == 100)
-        || (oct[0] == 203 && oct[1] == 0 && oct[2] == 113)
-        // Reserved / Future use 240.0.0.0/4
-        || oct[0] >= 240
-}
-
-fn is_forbidden_ssrf_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_forbidden_ssrf_v4(v4);
-    }
-    let seg = ip.segments();
-    let seg0 = seg[0];
-    // IPv4-compatible / loopback / unspecified ::/96
-    if seg[0..6] == [0, 0, 0, 0, 0, 0] {
-        return true;
-    }
-    // NAT64 well-known prefix 64:ff9b::/96 (check embedded IPv4)
-    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
-        let embedded = Ipv4Addr::new(
-            (seg[6] >> 8) as u8,
-            seg[6] as u8,
-            (seg[7] >> 8) as u8,
-            seg[7] as u8,
-        );
-        return is_forbidden_ssrf_v4(embedded);
-    }
-    // NAT64 local-use prefix 64:ff9b:1::/48
-    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001 {
-        return true;
-    }
-    // 6to4 prefix 2002::/16 (check embedded IPv4)
-    if seg0 == 0x2002 {
-        let embedded = Ipv4Addr::new(
-            (seg[1] >> 8) as u8,
-            seg[1] as u8,
-            (seg[2] >> 8) as u8,
-            seg[2] as u8,
-        );
-        return is_forbidden_ssrf_v4(embedded);
-    }
-    // Teredo 2001:0000::/32
-    if seg0 == 0x2001 && seg[1] == 0x0000 {
-        return true;
-    }
-    // Documentation 2001:db8::/32 & Benchmarking 2001:2::/48 & Discard 0100::/64
-    if (seg0 == 0x2001 && (seg[1] == 0x0db8 || (seg[1] == 0x0002 && seg[2] == 0x0000)))
-        || (seg0 == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
-    {
-        return true;
-    }
-
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        // Unique local fc00::/7
-        || (seg0 & 0xFE00) == 0xFC00
-        // Link-local fe80::/10
-        || (seg0 & 0xFFC0) == 0xFE80
-        // Deprecated site-local fec0::/10
-        || (seg0 & 0xFFC0) == 0xFEC0
-}
-
+/// Delegates SSRF IP validation directly to the canonical `aether_core::net::is_ssrf_blocked_ip`
+/// covering IPv4 private/CGNAT/reserved ranges, `::ffff:0:a.b.c.d`, ORCHID/v2, `3fff::/20`,
+/// NAT64, 6to4, and Teredo.
 pub fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ssrf_v4(v4),
-        IpAddr::V6(v6) => is_forbidden_ssrf_v6(v6),
+    aether_core::net::is_ssrf_blocked_ip(ip)
+}
+
+/// Blocks loopback, `.local`, `.lan`, `.home`, `.corp`, `.intranet`, `.localdomain`, `.internal`,
+/// `.arpa`, cloud metadata hostnames, and single-label domain names (even when proxied).
+fn is_lan_or_local_host(host_lower: &str) -> bool {
+    if host_lower.is_empty() || !host_lower.contains('.') {
+        return true;
     }
+    host_lower == "localhost"
+        || host_lower == "localdomain"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".lan")
+        || host_lower.ends_with(".home")
+        || host_lower.ends_with(".corp")
+        || host_lower.ends_with(".intranet")
+        || host_lower.ends_with(".localdomain")
+        || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".arpa")
+        || matches!(
+            host_lower,
+            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
+        )
+        || host_lower.ends_with(".metadata.google.internal")
+        || host_lower.ends_with(".metadata.goog")
+        || host_lower.ends_with(".instance-data")
+        || host_lower.ends_with(".metadata.azure.com")
 }
 
 pub(super) fn is_loopback_url_host(parsed: &url::Url) -> bool {
@@ -434,38 +390,26 @@ pub(super) fn validate_public_http_url_with_proxy(
     let host = parsed
         .host_str()
         .ok_or_else(|| "URL missing host".to_string())?;
-    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-        || host_lower.ends_with(".arpa")
-        || matches!(
-            host_lower.as_str(),
-            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
-        )
-        || host_lower.ends_with(".metadata.google.internal")
-        || host_lower.ends_with(".metadata.goog")
-        || host_lower.ends_with(".instance-data")
-        || host_lower.ends_with(".metadata.azure.com")
-    {
-        return Err("Blocked private/local host".into());
-    }
 
     match parsed.host() {
         Some(url::Host::Ipv4(v4)) => {
-            if is_forbidden_ssrf_v4(v4) {
+            if is_forbidden_ssrf_ip(IpAddr::V4(v4)) {
                 return Err("Blocked private/loopback/link-local IPv4".into());
             }
             return Ok(parsed);
         }
         Some(url::Host::Ipv6(v6)) => {
-            if is_forbidden_ssrf_v6(v6) {
-                return Err("Blocked private/loopback/link-local/NAT64 IPv6".into());
+            if is_forbidden_ssrf_ip(IpAddr::V6(v6)) {
+                return Err("Blocked private/loopback/link-local/transition IPv6".into());
             }
             return Ok(parsed);
         }
         _ => {}
+    }
+
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if is_lan_or_local_host(&host_lower) {
+        return Err("Blocked private/local host".into());
     }
 
     // Whenever ANY proxy is configured, skip local OS DNS resolution (literal IP checks above
@@ -525,5 +469,50 @@ mod fail_closed_proxy_tests {
         // Valid proxy URL and None still succeed normally.
         assert!(try_build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 5, 0).is_ok());
         assert!(try_build_proxy_ureq_agent(None, 5, 0).is_ok());
+    }
+
+    #[test]
+    fn ssrf_validator_delegates_ipv6_transition_and_blocks_lan_even_when_proxied() {
+        for blocked_ip in [
+            "::ffff:0:1.1.1.1",
+            "2001:10::1",
+            "2001:20::1",
+            "3fff::1",
+            "64:ff9b::1.1.1.1",
+            "64:ff9b:1::1",
+            "2002:0101:0101::1",
+            "2001::1",
+        ] {
+            let ip: IpAddr = blocked_ip.parse().unwrap();
+            assert!(
+                is_forbidden_ssrf_ip(ip),
+                "{blocked_ip} must be SSRF-blocked"
+            );
+            let url = format!("https://[{blocked_ip}]/x");
+            assert!(
+                validate_public_http_url_with_proxy(&url, true).is_err(),
+                "{url} must be blocked even when proxied"
+            );
+        }
+
+        for blocked_host in [
+            "https://router.lan/api",
+            "https://nas.home/api",
+            "https://git.corp/api",
+            "https://wiki.intranet/api",
+            "https://box.localdomain/api",
+            "https://intranet/api",
+            "https://LOCALHOST./api",
+        ] {
+            assert!(
+                validate_public_http_url_with_proxy(blocked_host, true).is_err(),
+                "{blocked_host} must be blocked even in proxied mode"
+            );
+            assert!(
+                validate_public_http_url_with_proxy(blocked_host, false).is_err(),
+                "{blocked_host} must be blocked in direct mode"
+            );
+        }
+        assert!(validate_public_http_url_with_proxy("https://example.com/api", true).is_ok());
     }
 }

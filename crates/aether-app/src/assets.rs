@@ -606,7 +606,9 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
 fn forbidden_response() -> Response<std::borrow::Cow<'static, [u8]>> {
     Response::builder()
         .status(StatusCode::FORBIDDEN)
-        .header(header::CONTENT_TYPE, "text/plain")
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", CHROME_CSP)
         .body(std::borrow::Cow::Borrowed(b"Forbidden" as &[u8]))
         .unwrap_or_else(|_| internal_error_response())
@@ -615,6 +617,10 @@ fn forbidden_response() -> Response<std::borrow::Cow<'static, [u8]>> {
 fn internal_error_response() -> Response<std::borrow::Cow<'static, [u8]>> {
     Response::builder()
         .status(StatusCode::INTERNAL_SERVER_ERROR)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", CHROME_CSP)
         .body(std::borrow::Cow::Borrowed(b"Internal error" as &[u8]))
         .expect("static 500 response is valid")
 }
@@ -661,6 +667,33 @@ mod tests {
         assert!(!is_allowed_chrome_uri("javascript:alert(1)"));
         assert!(!super::CHROME_CSP.contains("https:"));
         assert!(super::CHROME_CSP.contains("frame-src 'none'"));
+    }
+
+    #[test]
+    fn error_responses_include_nosniff_no_store_and_csp_headers() {
+        for resp in [
+            super::forbidden_response(),
+            super::internal_error_response(),
+        ] {
+            assert_eq!(
+                resp.headers()
+                    .get("X-Content-Type-Options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("Content-Security-Policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some(super::CHROME_CSP)
+            );
+        }
     }
 
     #[test]

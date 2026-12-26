@@ -19,8 +19,12 @@ mod win_chrome;
 mod win_lifecycle;
 #[cfg(target_os = "windows")]
 mod win_manager;
+#[cfg(all(target_os = "windows", test))]
+mod win_manager_sync;
 #[cfg(target_os = "windows")]
 mod win_tab;
+#[cfg(target_os = "windows")]
+mod win_unlocked;
 #[cfg(target_os = "windows")]
 mod win_webview;
 
@@ -49,9 +53,11 @@ pub(crate) use profile::{
 #[cfg(target_os = "windows")]
 pub use win_lifecycle::wait_for_browser_pid_exit;
 #[cfg(target_os = "windows")]
-pub use win_manager::{
-    create_chrome_webview_unlocked, take_or_create_tab_webview_unlocked, wait_for_envs_shutdown,
-    warm_spare_if_idle_unlocked, SharedTabEnvManager,
+pub use win_manager::{wait_for_envs_shutdown, SharedTabEnvManager};
+#[cfg(target_os = "windows")]
+pub use win_unlocked::{
+    create_chrome_webview_unlocked, take_or_create_tab_webview_unlocked,
+    warm_spare_if_idle_unlocked,
 };
 #[cfg(target_os = "windows")]
 pub use win_webview::{set_webview_transparent_background, AetherWebView};

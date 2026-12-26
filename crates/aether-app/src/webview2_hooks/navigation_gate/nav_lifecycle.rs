@@ -67,6 +67,13 @@ pub(super) struct NavigationCompletedCtx {
     pub(super) fallback_gen: Arc<AtomicU64>,
 }
 
+pub(super) fn should_cancel_external_navigation_without_interceptor(
+    uri: &str,
+    interceptor_active: bool,
+) -> bool {
+    should_passthrough_external_navigation(uri) && !interceptor_active
+}
+
 pub(super) fn is_http_or_https_uri(uri: &str) -> bool {
     uri.get(..7)
         .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
@@ -323,6 +330,11 @@ pub(super) unsafe fn attach_navigation_starting_handler(
             *pending = (nav_id, uri.clone());
         }
         if should_passthrough_external_navigation(&uri) {
+            let interceptor_active =
+                super::super::permissions::is_external_uri_interceptor_active(&ctx.tab_id);
+            if should_cancel_external_navigation_without_interceptor(&uri, interceptor_active) {
+                let _ = args.SetCancel(true);
+            }
             return Ok(());
         }
 
@@ -649,5 +661,33 @@ pub(super) unsafe fn attach_navigation_completed_handler(
     let mut token = 0i64;
     if let Err(err) = core.add_NavigationCompleted(&nav_completed_handler, &mut token) {
         eprintln!("[aether-webview2] add_NavigationCompleted failed: {err}");
+    }
+}
+
+#[cfg(test)]
+mod external_uri_fail_closed_tests {
+    use super::should_cancel_external_navigation_without_interceptor;
+
+    #[test]
+    fn allowlisted_external_schemes_fail_closed_without_webview2_18_interceptor() {
+        for uri in [
+            "mailto:alice@example.com",
+            "zoommtg://zoom.us/join?confno=123",
+            "slack://open",
+            "tel:+15551234567",
+        ] {
+            assert!(
+                should_cancel_external_navigation_without_interceptor(uri, false),
+                "{uri} must be canceled when ICoreWebView2_18 interceptor is missing"
+            );
+            assert!(
+                !should_cancel_external_navigation_without_interceptor(uri, true),
+                "{uri} may pass to ICoreWebView2_18 handler when interceptor is active"
+            );
+        }
+        assert!(!should_cancel_external_navigation_without_interceptor(
+            "https://example.com/",
+            false
+        ));
     }
 }

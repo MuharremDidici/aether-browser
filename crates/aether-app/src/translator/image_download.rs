@@ -1,6 +1,9 @@
 //! Hardened raster image downloader with hop-by-hop SSRF checks, MIME/extension validation, and MOTW.
 
-use super::net::{active_image_download_agent, validate_public_http_url};
+use super::net::{
+    active_image_download_agent_and_proxy_flag, apply_no_lan_header_for_mode,
+    validate_public_http_url,
+};
 use crate::limiter;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -54,27 +57,26 @@ pub fn download_image_to_dir(
     download_dir: &Path,
 ) -> Result<(PathBuf, u64), String> {
     const MAX_REDIRECTS: usize = 5;
-    let agent = active_image_download_agent();
+    let (agent, proxied) = active_image_download_agent_and_proxy_flag();
 
     let mut current_url = validate_public_http_url(image_url)?;
     let mut final_resp = None;
 
     for _hop in 0..=MAX_REDIRECTS {
-        let resp = match agent
-            .get(current_url.as_str())
-            .set(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            )
-            .set("X-Aether-No-Lan", "1")
-            .call()
-        {
-            Ok(r) => r,
-            Err(ureq::Error::Status(code, _)) => {
-                return Err(format!("Image download failed with HTTP {code}"));
-            }
-            Err(e) => return Err(format!("Image download failed: {e}")),
-        };
+        let resp =
+            match apply_no_lan_header_for_mode(agent.get(current_url.as_str()), false, proxied)
+                .set(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
+                .call()
+            {
+                Ok(r) => r,
+                Err(ureq::Error::Status(code, _)) => {
+                    return Err(format!("Image download failed with HTTP {code}"));
+                }
+                Err(e) => return Err(format!("Image download failed: {e}")),
+            };
 
         let status = resp.status();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {

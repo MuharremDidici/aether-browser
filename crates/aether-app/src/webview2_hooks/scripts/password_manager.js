@@ -88,11 +88,34 @@
   let lastUser = '';
   let lastPass = '';
   let passEditedByUser = false;
+  let lastPassIdleTimer = 0;
+  let lastPassBlurTimer = 0;
   let lastSubmitSig = '';
   let lastSubmitAt = 0;
   let lastDetectedHref = '';
   let lastFormPresent = false;
   let lastFocusNotifyAt = 0;
+
+  const PASSWORD_CACHE_IDLE_MS = 60000;
+  const clearCachedPassword = (clearSig = false) => {
+    if (lastPassIdleTimer) {
+      clearTimeout(lastPassIdleTimer);
+      lastPassIdleTimer = 0;
+    }
+    if (lastPassBlurTimer) {
+      clearTimeout(lastPassBlurTimer);
+      lastPassBlurTimer = 0;
+    }
+    lastPass = '';
+    passEditedByUser = false;
+    if (clearSig) lastSubmitSig = '';
+  };
+  const schedulePasswordIdleClear = () => {
+    if (lastPassIdleTimer) clearTimeout(lastPassIdleTimer);
+    lastPassIdleTimer = setTimeout(() => {
+      clearCachedPassword(true);
+    }, PASSWORD_CACHE_IDLE_MS);
+  };
 
   const encodeField = (val, maxLen) => {
     const s = strSlice.call(strFn(val || ''), 0, maxLen);
@@ -115,7 +138,7 @@
     if (sig === lastSubmitSig && now - lastSubmitAt < 1500) return;
     lastSubmitSig = sig;
     lastSubmitAt = now;
-    passEditedByUser = false;
+    clearCachedPassword(false);
     const originEnc = encodeField(location.origin, 256);
     const titleEnc = encodeField(document.title || '', 256);
     const userEnc = encodeField(username, 256);
@@ -192,6 +215,8 @@
       if (e.isTrusted) {
         lastPass = el.value || '';
         passEditedByUser = lastPass.length > 0;
+        if (passEditedByUser) schedulePasswordIdleClear();
+        else clearCachedPassword(false);
       }
     } else if (isUsernameLike(el)) {
       if (e.isTrusted && el.value && el.value.trim()) lastUser = el.value.trim();
@@ -205,6 +230,7 @@
       if (e.isTrusted && el.value) {
         lastPass = el.value;
         passEditedByUser = true;
+        schedulePasswordIdleClear();
       }
     } else if (isUsernameLike(el)) {
       if (e.isTrusted && el.value && el.value.trim()) lastUser = el.value.trim();
@@ -241,9 +267,14 @@
   window.addEventListener('pagehide', () => {
     if (passEditedByUser && lastPass) {
       sendSubmitted(lastUser, lastPass);
-    } else {
-      passEditedByUser = false;
     }
+    clearCachedPassword(true);
+  }, true);
+  window.addEventListener('beforeunload', () => {
+    clearCachedPassword(true);
+  }, true);
+  window.addEventListener('unload', () => {
+    clearCachedPassword(true);
   }, true);
 
   let pillHost = null;
@@ -448,7 +479,14 @@
     }
   }, true);
 
-  document.addEventListener('focusout', () => {
+  document.addEventListener('focusout', (e) => {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (isPasswordInput(el)) {
+      if (lastPassBlurTimer) clearTimeout(lastPassBlurTimer);
+      lastPassBlurTimer = setTimeout(() => {
+        clearCachedPassword(true);
+      }, 250);
+    }
     setTimeout(() => {
       const active = document.activeElement;
       if (!active || active !== pillTarget) {
@@ -478,9 +516,8 @@
   const onSpaNavigate = () => {
     if (passEditedByUser && lastPass) {
       sendSubmitted(lastUser, lastPass);
-    } else {
-      passEditedByUser = false;
     }
+    clearCachedPassword(true);
     lastDetectedHref = '';
     lastFormPresent = false;
     setTimeout(scanForPasswordForm, 80);
