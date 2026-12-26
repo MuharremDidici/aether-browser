@@ -27,11 +27,11 @@ export const OmniboxSecurityButton: React.FC<OmniboxSecurityButtonProps> = ({
     secState === 'internal' ? (
       <AetherPageMark className="w-3.5 h-3.5 text-accent" />
     ) : secState === 'secure' ? (
-      <Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+      <Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" strokeWidth={1.75} />
     ) : secState === 'warning' || secState === 'insecure' ? (
-      <AlertTriangle className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
+      <AlertTriangle className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" strokeWidth={1.75} />
     ) : (
-      <Globe className="w-3.5 h-3.5 text-chrome-muted" />
+      <Globe className="w-3.5 h-3.5 text-chrome-muted" strokeWidth={1.75} />
     );
 
   return (
@@ -69,7 +69,7 @@ export const OmniboxPrivatePill: React.FC<{
       compact ? 'w-5 h-5' : 'gap-1 h-5 px-2 text-micro font-semibold'
     }`}
   >
-    <EyeOff className="w-3 h-3 text-[var(--aether-private-fg)] shrink-0" />
+    <EyeOff className="w-3 h-3 text-[var(--aether-private-fg)] shrink-0" strokeWidth={1.75} />
     {!compact && <span>{label}</span>}
   </span>
 );
@@ -115,7 +115,9 @@ export const OmniboxUrlOverlay: React.FC<{
       style={{ unicodeBidi: 'isolate' }}
       className="pointer-events-none absolute inset-0 flex items-center text-body truncate select-none"
     >
-      <span className="text-chrome-muted/65">{displayParts.protocol}</span>
+      <span style={{ color: 'var(--aether-text-protocol, var(--aether-text-muted))' }}>
+        {displayParts.protocol}
+      </span>
       <span className="font-medium text-chrome">{displayParts.host}</span>
       <span className="text-chrome-muted truncate">{displayParts.rest}</span>
     </div>
@@ -143,6 +145,6 @@ export const OmniboxClearButton: React.FC<{
     }}
     className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high shrink-0 transition-colors"
   >
-    <X className="w-3.5 h-3.5" />
+    <X className="w-3.5 h-3.5" strokeWidth={1.75} />
   </button>
 );

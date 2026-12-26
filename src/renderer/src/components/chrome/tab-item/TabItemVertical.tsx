@@ -86,7 +86,7 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`relative flex items-center justify-center h-11 rounded-ae-lg border cursor-pointer transition-colors duration-ae-micro ease-ae-out ${
+        className={`relative flex items-center justify-center h-10 rounded-ae-lg border cursor-pointer transition-colors duration-ae-micro ease-ae-out ${
           tab.isPrivate
             ? isActive
               ? 'bg-[var(--aether-private-bg-active)] border-status-private-border surface-specular shadow-ae-rest'
@@ -98,7 +98,7 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
               : isSelected
                 ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
                 : 'bg-tonal-surface-low border-chrome hover:bg-tonal-surface-high hover:border-chrome-strong'
-        } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+        } ${
           isDragging && !isDetaching
             ? 'z-chromeOverlay shadow-ae-raised ring-1 ring-accent/50 opacity-100'
             : ''
@@ -115,7 +115,10 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
           onClick={() => onActivate(tab.id)}
           className="w-full h-full flex items-center justify-center rounded-ae-lg cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
-          {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'lg', true)}
+          {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'lg', true, {
+            borderless: true,
+            dimFavicon: isSleeping && !isDragging,
+          })}
         </button>
         {dropIndicator === 'before' && (
           <span
@@ -226,9 +229,9 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
         }
       }}
       onContextMenu={(e) => onContextMenu(e, tab.id)}
-      className={`group relative flex items-center h-9 rounded-ae-lg border cursor-pointer transition-colors duration-ae-micro ease-ae-out ${
+      className={`group relative flex items-center h-[var(--aether-vertical-row-h,36px)] rounded-ae-lg border cursor-pointer transition-colors duration-ae-micro ease-ae-out ${
         collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full ps-3 pe-1.5 overflow-hidden'
-      } ${verticalRowStateClass} ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+      } ${verticalRowStateClass} ${
         isDragging && !isDetaching
           ? 'z-chromeOverlay shadow-ae-raised ring-1 ring-accent/50 bg-tonal-tile text-chrome opacity-100'
           : ''
@@ -247,11 +250,18 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
           collapsed ? 'w-full justify-center' : `flex-1 ${verticalTitlePadClass}`
         }`}
       >
-        {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'md', true)}
+        {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'md', true, {
+          dimFavicon: isSleeping && !isDragging,
+        })}
 
         {!collapsed && (
           <>
             <span
+              style={
+                isSleeping && !isActive && !isDragging
+                  ? { color: 'var(--aether-text-hibernated, var(--aether-text-secondary))' }
+                  : undefined
+              }
               className={`truncate min-w-0 text-caption flex-1 leading-[1.35] py-[1px] ${
                 isActive ? 'font-semibold text-chrome' : 'font-medium'
               }`}

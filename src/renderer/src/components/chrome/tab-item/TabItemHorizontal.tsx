@@ -14,7 +14,8 @@ export function renderTabStatusIconSlot(
   tab: Tab,
   helpers: TabStatusHelpers,
   size: SiteFaviconSize = 'sm',
-  framed = false
+  framed = false,
+  opts?: { borderless?: boolean; dimFavicon?: boolean }
 ): React.ReactNode {
   return (
     <div
@@ -25,7 +26,7 @@ export function renderTabStatusIconSlot(
         !framed && tab.isSuspended && !tab.isHibernated
           ? 'rounded-ae-sm ring-1 ring-dashed ring-chrome-muted/45'
           : ''
-      }`}
+      } ${opts?.dimFavicon ? 'opacity-70' : ''}`}
     >
       <SiteFavicon
         src={tab.favicon}
@@ -33,6 +34,7 @@ export function renderTabStatusIconSlot(
         title={helpers.title}
         size={size}
         framed={framed}
+        borderless={opts?.borderless}
         isLoading={tab.isLoading}
         isHibernated={tab.isHibernated}
         isSuspended={tab.isSuspended}
@@ -192,7 +194,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
                   ? 'border border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
                   : 'text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome'
             }`
-    } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+    } ${
       isDragging && !isDetaching
         ? 'z-chromeOverlay shadow-ae-raised ring-1 ring-accent/50 bg-tonal-tile text-chrome opacity-100'
         : ''
@@ -211,7 +213,9 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
         tab.isPinned ? 'w-full justify-center' : 'flex-1'
       }`}
     >
-      {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'sm', false)}
+      {renderTabStatusIconSlot(tab, { t, title, sleepTooltip, reducedMotion }, 'sm', false, {
+        dimFavicon: isSleeping && !isDragging,
+      })}
       {!tab.isPinned && (
         <>
           {tab.isPrivate && (
@@ -223,6 +227,11 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
             </span>
           )}
           <span
+            style={
+              isSleeping && !isActive && !isDragging
+                ? { color: 'var(--aether-text-hibernated, var(--aether-text-secondary))' }
+                : undefined
+            }
             className={`truncate min-w-0 text-caption flex-1 leading-[1.35] py-[1px] ${
               isActive ? 'font-semibold text-chrome' : 'font-medium'
             }`}

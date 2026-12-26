@@ -68,7 +68,7 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
       >
         <span className="flex items-center gap-2.5">
-          <Layers className="w-3.5 h-3.5 text-tonal-teal" />
+          <Layers className="w-3.5 h-3.5 text-tonal-teal" strokeWidth={1.75} />
           <span>{t('containers.title')}</span>
         </span>
         <span className={`text-caption text-chrome-muted ${showContainers ? '' : 'inline-block rtl:rotate-180'}`}>
@@ -129,7 +129,7 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
                     }}
                     className="min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-accent shrink-0"
                   >
-                    <ExternalLink className="w-3 h-3" />
+                    <ExternalLink className="w-3 h-3" strokeWidth={1.75} />
                   </button>
                 )}
               </div>
@@ -182,7 +182,7 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
       >
         <span className="flex items-center gap-2.5">
-          <Folder className="w-3.5 h-3.5 text-chrome-muted" />
+          <Folder className="w-3.5 h-3.5 text-chrome-muted" strokeWidth={1.75} />
           <span>{tl(t, 'tabs.moveToFolder', 'Move to Folder')}</span>
         </span>
         <span className={`text-caption text-chrome-muted ${showFolders ? '' : 'inline-block rtl:rotate-180'}`}>
@@ -232,7 +232,7 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
           })}
           {tab.folderId && (
             <TabContextMenuItem
-              icon={<XCircle className="w-3.5 h-3.5" />}
+              icon={<XCircle className="w-3.5 h-3.5" strokeWidth={1.75} />}
               label={tl(t, 'tabs.removeFromFolder', 'Remove from Folder')}
               role={itemRole}
               onClick={() => {
@@ -325,7 +325,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
 
     {tab.groupId && (
       <TabContextMenuItem
-        icon={<XCircle className="w-3.5 h-3.5" />}
+        icon={<XCircle className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('tabs.removeFromGroup')}
         role={itemRole}
         onClick={() => {
@@ -340,7 +340,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
 
     {!creatingGroup ? (
       <TabContextMenuItem
-        icon={<FolderPlus className="w-3.5 h-3.5" />}
+        icon={<FolderPlus className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('tabs.newGroup')}
         role={itemRole}
         onClick={() => setCreatingGroup(true)}

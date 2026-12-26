@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Shield, ShieldOff } from 'lucide-react';
+import { Settings2, Shield, ShieldOff, Star } from 'lucide-react';
 import {
   useActiveTab,
   useApi,
@@ -65,6 +65,7 @@ export const Omnibox: React.FC<{
   const omniboxContainerRef = useRef<HTMLDivElement>(null);
   const urlSlotRef = useRef<HTMLDivElement>(null);
   const bookmarkBtnRef = useRef<HTMLButtonElement>(null);
+  const pageActionsBtnRef = useRef<HTMLButtonElement>(null);
   const [inputValue, setInputValue] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
@@ -384,19 +385,33 @@ export const Omnibox: React.FC<{
           e.preventDefault();
           void submitCurrentInput();
         }}
+        onClick={(e) => {
+          if (
+            captionInline &&
+            !isCaptionActive &&
+            !(e.target as HTMLElement | null)?.closest('button')
+          ) {
+            setIsEditing(true);
+            inputRef.current?.focus();
+          }
+        }}
         onBlur={scheduleBlurCheck}
         data-private-mode={isPrivateMode ? 'true' : undefined}
         data-caption-inline={captionInline ? 'true' : undefined}
         data-no-drag={captionInline ? 'true' : undefined}
-        className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-ae-state ease-ae-out ${
+        className={`aether-omnibox app-no-drag rounded-full border transition-[background-color,border-color,box-shadow] duration-ae-state ease-ae-out ${
+          captionInline && !isCaptionActive
+            ? 'grid grid-cols-[1fr_minmax(0,auto)_1fr] items-center cursor-text'
+            : 'flex items-center'
+        } ${
           captionInline
             ? isCaptionActive
               ? isPrivateMode
                 ? 'h-[28px] px-2.5 gap-1.5 border-status-private-border bg-chrome-surface ring-2 ring-[var(--aether-private-border)]'
                 : 'h-[28px] px-2.5 gap-1.5 border-accent bg-tonal-tile shadow-ae-focus'
               : isPrivateMode
-                ? 'group h-[28px] px-2.5 gap-1.5 border-status-private-border bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
-                : 'group h-[28px] px-2.5 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
+                ? 'group h-[28px] px-2 gap-1.5 border-status-private-border bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
+                : 'group h-[28px] px-2 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
             : `h-[32px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
@@ -408,30 +423,53 @@ export const Omnibox: React.FC<{
               }`
         }`}
       >
-        {isPrivateMode && (
-          <OmniboxPrivatePill compact={captionInline || compactIsland} label={t('private.badge')} />
-        )}
-        <OmniboxSecurityButton
-          secState={secState}
-          isSiteInfoOpen={activePopover === 'site-info'}
-          siteSecurityLabel={t('omnibox.siteSecurity')}
-          permissionsTitle={t('siteInfo.permissions')}
-          onClick={() => {
-            cancelPendingBlur();
-            setOmniboxDropdownOpen(false);
-            setBookmarkPopoverOpen(false);
-            setPageActionsOpen(false);
-            setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info');
-          }}
-        />
-        {isEditing && activeCustomEngine && (
-          <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
-            {activeCustomEngine.name}
-          </span>
+        {captionInline && !isCaptionActive ? (
+          <div className="flex items-center gap-1 justify-self-start shrink-0">
+            {isPrivateMode && <OmniboxPrivatePill compact label={t('private.badge')} />}
+            <OmniboxSecurityButton
+              secState={secState}
+              isSiteInfoOpen={false}
+              siteSecurityLabel={t('omnibox.siteSecurity')}
+              permissionsTitle={t('siteInfo.permissions')}
+              onClick={() => {
+                cancelPendingBlur();
+                setOmniboxDropdownOpen(false);
+                setBookmarkPopoverOpen(false);
+                setPageActionsOpen(false);
+                setActivePopover('site-info');
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            {isPrivateMode && (
+              <OmniboxPrivatePill compact={captionInline || compactIsland} label={t('private.badge')} />
+            )}
+            <OmniboxSecurityButton
+              secState={secState}
+              isSiteInfoOpen={activePopover === 'site-info'}
+              siteSecurityLabel={t('omnibox.siteSecurity')}
+              permissionsTitle={t('siteInfo.permissions')}
+              onClick={() => {
+                cancelPendingBlur();
+                setOmniboxDropdownOpen(false);
+                setBookmarkPopoverOpen(false);
+                setPageActionsOpen(false);
+                setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info');
+              }}
+            />
+            {isEditing && activeCustomEngine && (
+              <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
+                {activeCustomEngine.name}
+              </span>
+            )}
+          </>
         )}
         <div
           ref={urlSlotRef}
-          className="relative flex-1 min-w-0 h-full flex items-center cursor-text"
+          className={`relative min-w-0 h-full flex items-center cursor-text ${
+            captionInline && !isCaptionActive ? 'justify-self-center justify-center max-w-full' : 'flex-1'
+          }`}
           onClick={() => {
             setIsEditing(true);
             inputRef.current?.focus();
@@ -444,9 +482,6 @@ export const Omnibox: React.FC<{
             activeTabUrl={activeTab?.url}
             captionIdleText={captionIdleText}
             displayParts={displayParts}
-            balanceRightShield={Boolean(
-              captionInline && !isCaptionActive && !isInternalTab && (activeTab?.blockedCount ?? 0) > 0
-            )}
           />
           <input
             ref={inputRef}
@@ -532,55 +567,108 @@ export const Omnibox: React.FC<{
             <OmniboxClearButton label={t('common.clear')} hasValue={inputValue.length > 0} onClear={handleClearInput} />
           )}
         </div>
-        {captionInline &&
-          !isCaptionActive &&
-          !isInternalTab &&
-          (settings.shield.enabled || (activeTab?.blockedCount ?? 0) > 0) && (
-            <button
-              type="button"
-              data-popover-trigger="shield"
-              aria-label={t('shield.title')}
-              aria-expanded={false}
-              title={`${t('shield.title')} · ${
-                settings.shield.enabled ? t('shell.shieldActive') : t('shield.paused')
-              }${
-                (activeTab?.blockedCount ?? 0) > 0
-                  ? ` · ${t('shell.blockedCount', { count: String(activeTab?.blockedCount ?? 0) })}`
-                  : ''
-              }`}
-              onMouseDown={(e) => {
-                if (e.button === 0) e.preventDefault();
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                cancelPendingBlur();
-                setOmniboxDropdownOpen(false);
-                setBookmarkPopoverOpen(false);
-                setPageActionsOpen(false);
-                setActivePopover('shield');
-              }}
-              className={`inline-flex items-center justify-center h-6 min-h-6 rounded-full shrink-0 transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                (activeTab?.blockedCount ?? 0) > 0 ? 'px-1.5 gap-1' : 'w-6 min-w-6'
-              } ${
-                settings.shield.enabled
-                  ? (activeTab?.blockedCount ?? 0) > 0
-                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90'
-                    : 'text-tonal-teal hover:bg-tonal-surface-high'
-                  : 'text-status-danger-fg hover:bg-status-danger-bg'
-              }`}
-            >
-              {settings.shield.enabled ? (
-                <Shield className="w-3 h-3 text-tonal-teal shrink-0" />
-              ) : (
-                <ShieldOff className="w-3 h-3 text-status-danger-fg shrink-0" />
-              )}
-              {(activeTab?.blockedCount ?? 0) > 0 && (
-                <span className="font-mono text-micro font-semibold tabular-nums leading-none">
-                  {activeTab?.blockedCount}
-                </span>
-              )}
-            </button>
-          )}
+        {captionInline && !isCaptionActive && (
+          <div className="flex items-center gap-0.5 justify-self-end shrink-0">
+            {!isInternalTab ? (
+              <>
+                <button
+                  ref={pageActionsBtnRef}
+                  type="button"
+                  aria-label={`${t('toolbar.moreTools')}: ${t('boost.title')}`}
+                  aria-expanded={pageActionsOpen}
+                  title={`${t('reader.title')} · ${t('toolbar.translate')} · ${t('boost.title')} · ${t('qr.title')}`}
+                  onMouseDown={(e) => {
+                    if (e.button === 0) e.preventDefault();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleBeforeActionOpen();
+                    setActivePopover('none');
+                    setPageActionsOpen(true);
+                  }}
+                  className={`flex items-center justify-center w-6 h-6 rounded-full transition-[opacity,background-color,color] duration-ae-micro ease-ae-out shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:opacity-100 ${
+                    hasActiveBoost || isTranslated
+                      ? 'bg-tonal-teal-soft text-tonal-on-teal-soft opacity-100'
+                      : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high opacity-60 group-hover:opacity-100 group-focus-within:opacity-100'
+                  }`}
+                >
+                  <Settings2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                </button>
+                <button
+                  ref={bookmarkBtnRef}
+                  type="button"
+                  aria-label={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
+                  aria-expanded={bookmarkPopoverOpen}
+                  title={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
+                  onMouseDown={(e) => {
+                    if (e.button === 0) e.preventDefault();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleBeforeActionOpen();
+                    handleOpenBookmarkPopover();
+                  }}
+                  className={`flex items-center justify-center w-6 h-6 rounded-full transition-[opacity,background-color,color] duration-ae-micro ease-ae-out shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:opacity-100 ${
+                    isBookmarked
+                      ? 'text-[var(--aether-warning-fg)] hover:bg-tonal-surface-high opacity-100'
+                      : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high opacity-60 group-hover:opacity-100 group-focus-within:opacity-100'
+                  }`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`}
+                    strokeWidth={1.75}
+                  />
+                </button>
+                <button
+                  type="button"
+                  data-popover-trigger="shield"
+                  aria-label={t('shield.title')}
+                  aria-expanded={false}
+                  title={`${t('shield.title')} · ${
+                    settings.shield.enabled ? t('shell.shieldActive') : t('shield.paused')
+                  }${
+                    (activeTab?.blockedCount ?? 0) > 0
+                      ? ` · ${t('shell.blockedCount', { count: String(activeTab?.blockedCount ?? 0) })}`
+                      : ''
+                  }`}
+                  onMouseDown={(e) => {
+                    if (e.button === 0) e.preventDefault();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    cancelPendingBlur();
+                    setOmniboxDropdownOpen(false);
+                    setBookmarkPopoverOpen(false);
+                    setPageActionsOpen(false);
+                    setActivePopover('shield');
+                  }}
+                  className={`inline-flex items-center justify-center h-6 min-h-6 rounded-full shrink-0 transition-colors duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    (activeTab?.blockedCount ?? 0) > 0 ? 'px-1.5 gap-1' : 'w-6 min-w-6'
+                  } ${
+                    settings.shield.enabled
+                      ? (activeTab?.blockedCount ?? 0) > 0
+                        ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90'
+                        : 'text-tonal-teal hover:bg-tonal-surface-high'
+                      : 'text-status-danger-fg hover:bg-status-danger-bg'
+                  }`}
+                >
+                  {settings.shield.enabled ? (
+                    <Shield className="w-3.5 h-3.5 text-tonal-teal shrink-0" strokeWidth={1.75} />
+                  ) : (
+                    <ShieldOff className="w-3.5 h-3.5 text-status-danger-fg shrink-0" strokeWidth={1.75} />
+                  )}
+                  {(activeTab?.blockedCount ?? 0) > 0 && (
+                    <span className="font-mono text-micro font-semibold tabular-nums leading-none">
+                      {activeTab?.blockedCount}
+                    </span>
+                  )}
+                </button>
+              </>
+            ) : (
+              <span aria-hidden="true" className="w-6 h-6 shrink-0" />
+            )}
+          </div>
+        )}
         {(!captionInline || isCaptionActive) && (
           <OmniboxActions
             activeTab={activeTab}
@@ -594,6 +682,7 @@ export const Omnibox: React.FC<{
             hasActiveBoost={hasActiveBoost}
             bookmarkPopoverOpen={bookmarkPopoverOpen}
             bookmarkBtnRef={bookmarkBtnRef}
+            pageActionsBtnRef={pageActionsBtnRef}
             pageActionsOpen={pageActionsOpen}
             onPageActionsOpenChange={setPageActionsOpen}
             onBeforeActionOpen={handleBeforeActionOpen}

@@ -6,6 +6,7 @@ import { moveTabByOffset } from '../../hooks/useTabDrag';
 import { getSplitPaneTabIds } from '../../utils/splitView';
 import { TabDragGhost, TabHoverCard } from '../TabHoverCard';
 import { TabGroupContextMenu } from '../TabGroupContextMenu';
+import { TabIslandContextMenu } from './TabIslandContextMenu';
 import { useHorizontalTabStrip } from './horizontal-tabs/useHorizontalTabStrip';
 import {
   buildHorizontalPinnedTabs,
@@ -62,6 +63,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
           onContextMenu: s.handleContextMenu,
           setTabContextMenu: s.setTabContextMenu,
           setGroupContextMenu: s.setGroupContextMenu,
+          setIslandContextMenu: s.setIslandContextMenu,
           dragState: s.dragState,
           onPointerDownTab: s.handleTabPointerDown,
           onHoverStart: s.handleHoverStart,
@@ -94,6 +96,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
         s.handleContextMenu,
         s.setTabContextMenu,
         s.setGroupContextMenu,
+        s.setIslandContextMenu,
         s.dragState,
         s.handleTabPointerDown,
         s.handleHoverStart,
@@ -154,7 +157,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
       <>
         <div
           className={`relative flex flex-1 h-full ${
-            capsule ? 'items-center min-w-[96px] gap-1' : 'items-end min-w-0 gap-0.5'
+            capsule ? 'items-center min-w-[120px] gap-1' : 'items-end min-w-0 gap-0.5'
           } ${className}`}
         >
           {(isRtl ? s.scrollState.canRight : s.scrollState.canLeft) && (
@@ -172,7 +175,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
-              <ChevronLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+              <ChevronLeft className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
             </button>
           )}
           <div
@@ -304,7 +307,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-7px)] mb-[3px]'
                 }`}
               >
-                <Layers className="w-3 h-3 text-tonal-teal" />
+                <Layers className="w-3 h-3 text-tonal-teal" strokeWidth={1.75} />
                 {!capsule && <span className="hidden xl:inline">{t('islands.regroupAll')}</span>}
               </button>
             )}
@@ -321,7 +324,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 capsule ? 'ms-0.5' : 'mb-[3px] ms-1'
               }`}
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4" strokeWidth={1.75} />
             </button>
             {capsule && (
               <button
@@ -339,7 +342,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
-                <ChevronDown className="w-3.5 h-3.5" />
+                <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             )}
           </div>
@@ -358,10 +361,10 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
-              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
             </button>
           )}
-          <div className={`${capsule ? 'min-w-[16px]' : 'min-w-[28px]'} h-full shrink-0`} />
+          <div className="min-w-[32px] h-full shrink-0" />
         </div>
 
         {s.hoveredTab && s.hoverInfo && !s.dragState && (
@@ -388,6 +391,12 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
         <TabGroupContextMenu
           state={s.groupContextMenu}
           onClose={() => s.setGroupContextMenu(null)}
+        />
+        <TabIslandContextMenu
+          state={s.islandContextMenu}
+          onClose={() => s.setIslandContextMenu(null)}
+          onToggleCollapsed={s.toggleIslandCollapsed}
+          onUngroup={s.ungroupIslandDomain}
         />
       </>
     );

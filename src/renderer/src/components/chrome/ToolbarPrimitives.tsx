@@ -67,7 +67,7 @@ export const FocusTimerPill: React.FC = () => {
       }
       className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest text-micro font-mono font-semibold tabular-nums shrink-0 transition-colors"
     >
-      <Timer className="w-3 h-3" />
+      <Timer className="w-3.5 h-3.5" strokeWidth={1.75} />
       {formatCountdown(focusTimer.secondsLeft)}
     </button>
   );
@@ -89,7 +89,7 @@ export function renderProfileAvatar(
         : trimmed.slice(0, 2).toUpperCase();
     return <span className="text-micro font-semibold tracking-tight leading-none">{monogram}</span>;
   }
-  return <User className="w-3.5 h-3.5" />;
+  return <User className="w-3.5 h-3.5" strokeWidth={1.75} />;
 }
 
 export const TunnelStatusButton: React.FC<{
@@ -190,12 +190,15 @@ export const TunnelStatusButton: React.FC<{
       aria-expanded={isOpen}
       title={tooltip}
       onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
-      className={`app-no-drag inline-flex items-center gap-1.5 ${size === 'sm' ? 'h-6' : 'h-7'} rounded-full border text-micro font-semibold transition-[background-color,border-color,color,opacity] duration-ae-state ease-ae-out shrink-0 ${pillClasses} ${className}`}
+      className={`app-no-drag inline-flex items-center gap-1.5 ${size === 'sm' ? 'h-7' : 'h-7'} rounded-full border font-sans text-caption font-medium transition-[background-color,border-color,color,opacity] duration-ae-state ease-ae-out shrink-0 ${pillClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
-      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse motion-reduce:animate-none' : ''}`} />
+      <GlobeLock
+        className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse motion-reduce:animate-none' : ''}`}
+        strokeWidth={1.75}
+      />
       {isActive ? (
-        <span className={`font-mono ${showLabelClass}`}>{label}</span>
+        <span className={`font-sans ${showLabelClass}`}>{label}</span>
       ) : (
         <span className="sr-only">{label}</span>
       )}
@@ -241,7 +244,7 @@ export const DownloadsBadgeButton: React.FC<{
         clearUnreadDownload();
         setActivePopover(isOpen ? 'none' : 'downloads');
       }}
-      className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-6' : 'h-8'} rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-6' : 'w-8'} ${
+      className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-7' : 'h-8'} rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-7' : 'w-8'} ${
         isOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome'
       } ${className}`}
     >
@@ -289,7 +292,10 @@ export const DownloadsBadgeButton: React.FC<{
             )}
           </svg>
         )}
-        <Download className={`w-4 h-4 ${hasActive ? `${ecoReducedMotion ? '' : 'download-pulse '}text-accent` : ''}`} />
+        <Download
+          className={`w-4 h-4 ${hasActive ? `${ecoReducedMotion ? '' : 'download-pulse '}text-accent` : ''}`}
+          strokeWidth={1.75}
+        />
       </span>
       {hasActive && (
         <span className="text-micro font-mono font-semibold tabular-nums text-accent">
@@ -325,10 +331,12 @@ export const OverflowItem: React.FC<{
 export const NavButton: React.FC<{
   buttonRef?: React.RefObject<HTMLButtonElement | null>;
   label: string;
+  size?: 'sm' | 'md';
   disabled?: boolean;
   active?: boolean;
   ariaExpanded?: boolean;
   ariaPressed?: boolean;
+  dataPopoverTrigger?: string;
   className?: string;
   onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onMouseDown?: (e: React.MouseEvent<HTMLButtonElement>) => void;
@@ -342,10 +350,12 @@ export const NavButton: React.FC<{
 }> = ({
   buttonRef,
   label,
+  size = 'md',
   disabled,
   active,
   ariaExpanded,
   ariaPressed,
+  dataPopoverTrigger,
   className = '',
   onClick,
   onMouseDown,
@@ -360,6 +370,7 @@ export const NavButton: React.FC<{
   <button
     ref={buttonRef}
     type="button"
+    data-popover-trigger={dataPopoverTrigger}
     aria-label={label}
     aria-expanded={ariaExpanded}
     aria-pressed={ariaPressed}
@@ -373,7 +384,7 @@ export const NavButton: React.FC<{
     onPointerLeave={onPointerLeave}
     onPointerCancel={onPointerCancel}
     onContextMenu={onContextMenu}
-    className={`btn-ghost w-8 h-8 rounded-ae-md transition-colors duration-ae-micro ease-ae-out ${className} ${
+    className={`btn-ghost ${size === 'sm' ? 'w-7 h-7' : 'w-8 h-8'} rounded-ae-md transition-colors duration-ae-micro ease-ae-out ${className} ${
       disabled
         ? 'opacity-30 cursor-not-allowed'
         : active
@@ -393,14 +404,14 @@ export function getControlCenterDotClass(
   reducedMotion: boolean
 ): string {
   if (tunnelState === 'error') return 'bg-[var(--aether-danger-fg)]';
-  if (!shieldEnabled) return 'bg-[var(--aether-warning-fg)]';
+  if (!shieldEnabled) return 'bg-[var(--aether-warning-dot,#d97706)]';
   if (tunnelMode !== 'off') {
     if (tunnelState === 'connecting') {
-      return `bg-[var(--aether-warning-fg)] ${reducedMotion ? '' : 'animate-pulse motion-reduce:animate-none'}`;
+      return `bg-[var(--aether-warning-dot,#d97706)] ${reducedMotion ? '' : 'animate-pulse motion-reduce:animate-none'}`;
     }
     return 'bg-[var(--aether-info-fg)]';
   }
-  if (ecoMode === 'ultra-eco') return 'bg-[var(--aether-warning-fg)]';
+  if (ecoMode === 'ultra-eco') return 'bg-[var(--aether-warning-dot,#d97706)]';
   return 'bg-tonal-teal';
 }
 
@@ -464,7 +475,7 @@ const PinnedExtensionActionButton: React.FC<{
             onError={() => setImgFailed(true)}
           />
         ) : (
-          <Puzzle className="w-3.5 h-3.5" />
+          <Puzzle className="w-3.5 h-3.5" strokeWidth={1.75} />
         )}
         <span
           aria-hidden="true"
@@ -499,6 +510,7 @@ const PinnedExtensionActionButton: React.FC<{
                 className={`w-3.5 h-3.5 ${
                   ext.enabled ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
                 }`}
+                strokeWidth={1.75}
               />
             }
             label={ext.enabled ? t('extensions.disabled') : t('extensions.enabled')}
@@ -508,7 +520,13 @@ const PinnedExtensionActionButton: React.FC<{
             }}
           />
           <OverflowItem
-            icon={ext.pinnedToToolbar ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            icon={
+              ext.pinnedToToolbar ? (
+                <PinOff className="w-3.5 h-3.5" strokeWidth={1.75} />
+              ) : (
+                <Pin className="w-3.5 h-3.5" strokeWidth={1.75} />
+              )
+            }
             label={ext.pinnedToToolbar ? t('tabs.unpin') : t('tabs.pin')}
             onClick={() => {
               setMenuOpen(false);
@@ -516,7 +534,7 @@ const PinnedExtensionActionButton: React.FC<{
             }}
           />
           <OverflowItem
-            icon={<Puzzle className="w-3.5 h-3.5 text-accent" />}
+            icon={<Puzzle className="w-3.5 h-3.5 text-accent" strokeWidth={1.75} />}
             label={t('extensions.title')}
             onClick={() => {
               setMenuOpen(false);

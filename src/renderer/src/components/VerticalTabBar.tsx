@@ -1,6 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MoreHorizontal, Search, X } from 'lucide-react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftDashed,
+  PanelLeftOpen,
+  Search,
+  X,
+} from 'lucide-react';
 import { LAYOUT_TOKENS } from '@shared/generatedTokens';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { Tab, TabGroup } from '@shared/types';
 import {
   useActiveTab,
@@ -15,12 +23,12 @@ import {
   useTabsActions,
   useTabsList,
   useToast,
+  WindowStateContext,
 } from '../store/useBrowserStore';
 import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { useTabDrag, type TabDropTarget } from '../hooks/useTabDrag';
-import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { getSplitPaneTabIds } from '../utils/splitView';
 import { shouldReduceMotionForEco } from '../utils/theme';
@@ -35,7 +43,6 @@ import {
 import { useVerticalTabHover } from './chrome/vertical-tabs/useVerticalTabHover';
 import { useVerticalTabListState } from './chrome/vertical-tabs/useVerticalTabListState';
 import { useVerticalTabResize } from './chrome/vertical-tabs/useVerticalTabResize';
-import { VerticalNavButtons } from './chrome/vertical-tabs/VerticalNavButtons';
 import { VerticalNowPlayingCard } from './chrome/vertical-tabs/VerticalNowPlayingCard';
 import { VerticalRailFooter } from './chrome/vertical-tabs/VerticalRailFooter';
 import { VerticalTabScrollBody } from './chrome/vertical-tabs/VerticalTabScrollBody';
@@ -53,6 +60,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
+  const windowStateCtx = useContext(WindowStateContext);
+  const windowState = windowStateCtx?.windowState;
   const {
     tabs,
     workspaceTabs,
@@ -337,7 +346,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     ]
   );
 
-  const framedCanvas = settings.framedCanvas ?? true;
+  const useFramedCanvas =
+    (settings.framedCanvas ?? true) && !windowState?.isMaximized && !windowState?.isFullScreen;
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isNarrowWidth = widthPx < 220;
   const tabCountByWorkspace = useMemo(() => {
@@ -350,16 +360,26 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const isClassicVertical =
     (settings.chromeStyle ?? 'island') === 'classic' && settings.tabLayout === 'vertical';
-  const handleHeaderMouseDown = useWindowDragHandle({
-    onToggleMaximize: () => api.window.toggleMaximize(),
-    tabId: activeTabId ?? undefined,
-    disabled: isClassicVertical,
-  });
+  const sidebarAutoHide = Boolean(settings.sidebarAutoHide);
+  const tabSearchShortcut = useMemo(
+    () => resolveEffectiveShortcuts(settings.shortcutOverrides)['tab.search'] || 'Ctrl+Shift+A',
+    [settings.shortcutOverrides]
+  );
 
   const commitWidth = (nextWidth: number) => {
     setWidthPx(nextWidth);
     persistVerticalWidth(nextWidth);
     syncInsetsAndCutouts();
+  };
+
+  const handleToggleFilter = () => {
+    if (filterOpen || filter.trim()) {
+      setFilter('');
+      setFilterOpen(false);
+    } else {
+      setFilterOpen(true);
+      window.requestAnimationFrame(() => filterInputRef.current?.focus());
+    }
   };
 
   return (
@@ -368,55 +388,81 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         width: `${verticalTabsCollapsed ? LAYOUT_TOKENS.verticalRailCollapsedWidth : widthPx}px`,
       }}
       className={`aether-sidebar-surface relative flex flex-col min-h-0 shrink-0 select-none ${
-        framedCanvas
-          ? `rounded-b-ae-xl rounded-t-ae-md border border-t-0 border-chrome ${ecoReducedMotion ? 'bg-tonal-surface-low surface-specular' : 'aether-glass bg-tonal-surface-low'}`
-          : `${ecoReducedMotion ? 'bg-tonal-surface-low' : 'aether-glass bg-tonal-surface-low'} border-e border-chrome`
+        useFramedCanvas
+          ? `rounded-ae-lg border border-chrome ${ecoReducedMotion ? 'surface-specular' : 'aether-glass'}`
+          : `${ecoReducedMotion ? '' : 'aether-glass'} border-e border-chrome`
       } ${verticalTabsCollapsed ? 'w-14' : ''}`}
     >
-      <div
-        onMouseDown={isClassicVertical ? undefined : handleHeaderMouseDown}
-        className={`flex items-center gap-1 border-b border-chrome shrink-0 ${
-          verticalTabsCollapsed ? 'py-1.5 px-1.5 justify-center' : 'h-9'
-        } ${
-          !verticalTabsCollapsed
-            ? `${isClassicVertical ? 'justify-end' : 'justify-between'} ${isNarrowWidth ? 'px-1.5' : 'px-2.5'}`
-            : ''
-        }`}
-      >
-        <VerticalNavButtons
-          activeTab={activeTab}
-          activeTabId={activeTabId}
-          verticalTabsCollapsed={verticalTabsCollapsed}
-          isClassicVertical={isClassicVertical}
-          isPrivateMode={isPrivateMode}
-          filter={filter}
-          filterOpen={filterOpen}
-          activePopover={activePopover}
-          sidebarAutoHide={Boolean(settings.sidebarAutoHide)}
-          onToggleFilter={() => {
-            if (filterOpen || filter.trim()) {
-              setFilter('');
-              setFilterOpen(false);
-            } else {
-              setFilterOpen(true);
-              window.requestAnimationFrame(() => filterInputRef.current?.focus());
+      {/* Top Workspace Rail — anchored consistently at top in BOTH expanded & collapsed states */}
+      {verticalTabsCollapsed ? (
+        <div className="border-b border-chrome px-1.5 py-2 shrink-0 flex flex-col items-center gap-1.5">
+          {isClassicVertical && (
+            <button
+              type="button"
+              title={t('tabs.expandVertical')}
+              aria-label={t('tabs.expandVertical')}
+              aria-expanded={false}
+              onClick={() => {
+                userToggledRef.current = true;
+                setVerticalTabsCollapsed(false);
+              }}
+              className="btn-ghost w-8 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
+            >
+              <PanelLeftOpen className="w-4 h-4 rtl:scale-x-[-1]" strokeWidth={1.75} />
+            </button>
+          )}
+          <div className="w-full rounded-ae-xl bg-tonal-surface border border-chrome p-1 flex flex-col items-center gap-1">
+            <VerticalWorkspaceRail
+              workspaces={workspaces}
+              activeWorkspaceId={activeWorkspaceId}
+              tabCountByWorkspace={tabCountByWorkspace}
+              verticalTabsCollapsed={true}
+              isNarrowWidth={isNarrowWidth}
+              onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
+            />
+            <span aria-hidden="true" className="w-5 h-px bg-[var(--aether-border)] shrink-0" />
+            <button
+              type="button"
+              data-popover-trigger="workspace"
+              aria-label={t('workspace.title')}
+              aria-expanded={activePopover === 'workspace'}
+              title={t('workspace.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
+              }
+              className={`w-8 h-6 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                activePopover === 'workspace'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              }`}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+          <button
+            type="button"
+            data-tab-search-trigger="true"
+            aria-label={t('tabs.searchTabs')}
+            aria-expanded={activePopover === 'tab-search'}
+            title={`${t('tabs.searchTabs')} (${tabSearchShortcut})`}
+            onClick={() =>
+              setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
             }
-          }}
-          onToggleCollapse={() => {
-            userToggledRef.current = true;
-            setVerticalTabsCollapsed(!verticalTabsCollapsed);
-          }}
-          onToggleTabSearch={() =>
-            setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
-          }
-        />
-      </div>
-
-      {!verticalTabsCollapsed && (
+            className={`btn-ghost w-8 h-7 rounded-ae-md shrink-0 active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out ${
+              activePopover === 'tab-search'
+                ? 'bg-accent-soft text-accent'
+                : 'text-chrome-secondary hover:text-chrome'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+          {isPrivateMode && <PrivateModeBadge variant="compact" align="start" />}
+        </div>
+      ) : (
         <div
           className={`${isNarrowWidth ? 'px-1.5' : 'px-2.5'} pt-2 pb-1.5 space-y-1.5 relative shrink-0`}
         >
-          <div className="rounded-ae-lg bg-tonal-surface p-0.5 flex items-center gap-1">
+          <div className="rounded-ae-lg bg-tonal-surface p-0.5 flex items-center gap-0.5">
             <VerticalWorkspaceRail
               workspaces={workspaces}
               activeWorkspaceId={activeWorkspaceId}
@@ -425,7 +471,57 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               isNarrowWidth={isNarrowWidth}
               onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
             />
-            <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] shrink-0" />
+            <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] shrink-0 mx-0.5" />
+            <button
+              type="button"
+              data-tab-search-trigger="true"
+              aria-label={t('tabs.filterTabs')}
+              aria-expanded={filterOpen || filter.trim().length > 0}
+              title={t('tabs.filterTabs')}
+              onClick={handleToggleFilter}
+              className={`w-7 h-7 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                filterOpen || filter.trim()
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
+            {!isClassicVertical && (
+              <button
+                type="button"
+                aria-label={t('compact.autoHideSidebar')}
+                aria-pressed={sidebarAutoHide}
+                title={t('compact.autoHideSidebarDesc')}
+                onClick={() =>
+                  fireAndForgetIpc(api.settings.update({ sidebarAutoHide: !sidebarAutoHide }), {
+                    label: 'VerticalTabBar.toggleAutoHide',
+                  })
+                }
+                className={`w-7 h-7 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  sidebarAutoHide
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                }`}
+              >
+                <PanelLeftDashed className="w-3.5 h-3.5 rtl:scale-x-[-1]" strokeWidth={1.75} />
+              </button>
+            )}
+            {isClassicVertical && (
+              <button
+                type="button"
+                title={t('tabs.collapseVertical')}
+                aria-label={t('tabs.collapseVertical')}
+                aria-expanded={true}
+                onClick={() => {
+                  userToggledRef.current = true;
+                  setVerticalTabsCollapsed(true);
+                }}
+                className="w-7 h-7 rounded-ae-md shrink-0 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5 rtl:scale-x-[-1]" strokeWidth={1.75} />
+              </button>
+            )}
             <button
               type="button"
               data-popover-trigger="workspace"
@@ -535,39 +631,6 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           onActivateTab={handleActivate}
           onToggleMute={handleToggleMute}
         />
-      )}
-
-      {verticalTabsCollapsed && (
-        <div className="border-t border-chrome px-1.5 py-1.5 shrink-0 flex flex-col items-center">
-          <div className="w-full rounded-ae-xl bg-tonal-surface border border-chrome p-1 flex flex-col items-center gap-1">
-            <VerticalWorkspaceRail
-              workspaces={workspaces}
-              activeWorkspaceId={activeWorkspaceId}
-              tabCountByWorkspace={tabCountByWorkspace}
-              verticalTabsCollapsed={true}
-              isNarrowWidth={isNarrowWidth}
-              onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
-            />
-            <span aria-hidden="true" className="w-5 h-px bg-[var(--aether-border)] shrink-0" />
-            <button
-              type="button"
-              data-popover-trigger="workspace"
-              aria-label={t('workspace.title')}
-              aria-expanded={activePopover === 'workspace'}
-              title={t('workspace.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
-              }
-              className={`w-8 h-6 rounded-ae-md shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                activePopover === 'workspace'
-                  ? 'bg-accent-soft text-accent'
-                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-              }`}
-            >
-              <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
-            </button>
-          </div>
-        </div>
       )}
 
       <VerticalRailFooter

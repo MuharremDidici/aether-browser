@@ -1,13 +1,19 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ungroup } from 'lucide-react';
 import type { SplitViewState, Tab, TabGroup } from '@shared/types';
 import type { AetherAPI } from '@shared/ipc';
-import { getIslandColor, getTabIslandKey } from '../../../store/tabIslands';
+import { tl } from '../../../i18n';
+import {
+  deriveIslandDisplayLabel,
+  getIslandColor,
+  getTabIslandKey,
+} from '../../../store/tabIslands';
 import { getTabDragTransformStyle, type ActiveTabDragState } from '../../../hooks/useTabDrag';
 import { getSplitPaneTabIds } from '../../../utils/splitView';
 import { getGroupColorHex } from '../../../utils/theme';
 import { TabItem } from '../../TabItem';
 import type { GroupContextMenuState } from '../../TabGroupContextMenu';
+import type { IslandContextMenuState } from '../TabIslandContextMenu';
 
 interface SharedTabItemHandlers {
   capsule: boolean;
@@ -42,6 +48,7 @@ export interface BuildHorizontalUnpinnedArgs extends SharedTabItemHandlers {
   ungroupIslandDomain: (domain: string) => void;
   setTabContextMenu: (menu: { tabId: string; x: number; y: number } | null) => void;
   setGroupContextMenu: (menu: GroupContextMenuState | null) => void;
+  setIslandContextMenu?: (menu: IslandContextMenuState | null) => void;
   t: (key: string) => string;
 }
 
@@ -77,6 +84,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
     onContextMenu,
     setTabContextMenu,
     setGroupContextMenu,
+    setIslandContextMenu,
     dragState,
     onPointerDownTab,
     onHoverStart,
@@ -154,8 +162,8 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                 : 'mb-[4px] transition-opacity'
             }`}
             style={{
-              backgroundColor: `${hex}24`,
-              borderColor: `${hex}4d`,
+              backgroundColor: `color-mix(in srgb, ${hex} 14%, transparent)`,
+              borderColor: `color-mix(in srgb, ${hex} 30%, transparent)`,
             }}
             title={`${grp.name} (${totalGroupCount})`}
           >
@@ -164,7 +172,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               className="w-2 h-2 rounded-full shrink-0"
               style={{ backgroundColor: hex }}
             />
-            <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
+            <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" strokeWidth={1.75} />
             <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
               {grp.name}
             </span>
@@ -211,8 +219,8 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               : 'mb-[4px] transition-opacity'
           }`}
           style={{
-            backgroundColor: `${hex}24`,
-            borderColor: `${hex}4d`,
+            backgroundColor: `color-mix(in srgb, ${hex} 14%, transparent)`,
+            borderColor: `color-mix(in srgb, ${hex} 30%, transparent)`,
             ...groupHeaderDragStyle,
           }}
           title={`${grp.name} (${totalGroupCount})`}
@@ -222,7 +230,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: hex }}
           />
-          <ChevronDown className="w-3 h-3 text-chrome-muted" />
+          <ChevronDown className="w-3 h-3 text-chrome-muted" strokeWidth={1.75} />
           <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
             {grp.name}
           </span>
@@ -285,9 +293,10 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
         const islandTabs = unpinnedTabs.slice(i, j);
         const islandId = `island-${islandKey}-${i}`;
         const colorHex = getIslandColor(islandKey);
+        const displayLabel = deriveIslandDisplayLabel(islandKey, islandTabs);
+        const ungroupLabel = tl(t, 'islands.ungroupAction', t('islands.ungroup'));
         const hasActive = islandTabs.some((x) => x.id === activeTabId);
         const isCollapsed = Boolean(collapsedIslands[islandKey]) && !hasActive;
-        const shortLabel = islandKey.split('.')[0] || islandKey;
         const firstIslandTabId = !isCollapsed ? islandTabs[0]?.id : undefined;
         const islandHeaderDragStyle =
           dragState &&
@@ -304,19 +313,36 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               )
             : undefined;
 
+        const openIslandContext = (e: React.MouseEvent) => {
+          if (!setIslandContextMenu) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setTabContextMenu(null);
+          setGroupContextMenu(null);
+          setIslandContextMenu({
+            islandKey,
+            displayLabel,
+            colorHex,
+            tabs: islandTabs,
+            isCollapsed,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        };
+
         nodes.push(
           <div
             key={islandId}
             role="group"
-            aria-label={islandKey}
+            aria-label={displayLabel}
             className={`relative flex gap-0.5 px-1 shrink-0 ${
               capsule
                 ? 'items-center py-0.5 rounded-ae-xl border'
                 : 'items-end pt-0.5 rounded-t-ae-xl border-x border-t border-transparent'
             }`}
             style={{
-              backgroundColor: `${colorHex}14`,
-              borderColor: `${colorHex}45`,
+              backgroundColor: `color-mix(in srgb, ${colorHex} 8%, transparent)`,
+              borderColor: `color-mix(in srgb, ${colorHex} 26%, var(--aether-border))`,
             }}
           >
             {!capsule && (
@@ -327,20 +353,22 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
               />
             )}
             <div
-              className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] ps-1.5 pe-1 rounded-ae-md text-micro font-semibold shrink-0 border text-chrome ${
+              onContextMenu={openIslandContext}
+              className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] ps-1.5 pe-0.5 rounded-ae-md text-micro font-semibold shrink-0 border text-chrome ${
                 capsule ? '' : 'mb-[4px]'
               }`}
               style={{
-                backgroundColor: `${colorHex}24`,
-                borderColor: `${colorHex}4d`,
+                backgroundColor: `color-mix(in srgb, ${colorHex} 14%, transparent)`,
+                borderColor: `color-mix(in srgb, ${colorHex} 30%, transparent)`,
                 ...islandHeaderDragStyle,
               }}
             >
               <button
                 type="button"
                 aria-expanded={!isCollapsed}
-                title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${islandKey} (${islandTabs.length})`}
+                title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${displayLabel} (${islandTabs.length})`}
                 onClick={() => toggleIslandCollapsed(islandKey)}
+                onContextMenu={openIslandContext}
                 className="flex items-center gap-1 hover:text-accent"
               >
                 <span
@@ -349,28 +377,29 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                   style={{ backgroundColor: colorHex }}
                 />
                 {isCollapsed ? (
-                  <ChevronRight className="w-2.5 h-2.5 text-chrome-muted rtl:rotate-180" />
+                  <ChevronRight
+                    className="w-2.5 h-2.5 text-chrome-muted rtl:rotate-180"
+                    strokeWidth={1.75}
+                  />
                 ) : (
-                  <ChevronDown className="w-2.5 h-2.5 text-chrome-muted" />
+                  <ChevronDown className="w-2.5 h-2.5 text-chrome-muted" strokeWidth={1.75} />
                 )}
-                <span
-                  className={`${capsule ? 'max-w-[58px]' : 'max-w-[64px]'} truncate capitalize`}
-                >
-                  {shortLabel}
+                <span className={`${capsule ? 'max-w-[72px]' : 'max-w-[84px]'} truncate`}>
+                  {displayLabel}
                 </span>
                 <span className="font-mono text-chrome-muted tabular-nums">{islandTabs.length}</span>
               </button>
               <button
                 type="button"
-                aria-label={t('islands.ungroup')}
-                title={t('islands.ungroup')}
+                aria-label={ungroupLabel}
+                title={ungroupLabel}
                 onClick={(e) => {
                   e.stopPropagation();
                   ungroupIslandDomain(islandKey);
                 }}
                 className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
               >
-                <X className="w-2.5 h-2.5" />
+                <Ungroup className="w-3 h-3" strokeWidth={1.75} />
               </button>
             </div>
             {!isCollapsed &&

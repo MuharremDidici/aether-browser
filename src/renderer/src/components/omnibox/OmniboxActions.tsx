@@ -63,6 +63,7 @@ interface OmniboxActionsProps {
   hasActiveBoost: boolean;
   bookmarkPopoverOpen: boolean;
   bookmarkBtnRef?: React.RefObject<HTMLButtonElement | null>;
+  pageActionsBtnRef?: React.RefObject<HTMLButtonElement | null>;
   pageActionsOpen?: boolean;
   onPageActionsOpenChange?: (open: boolean) => void;
   onBeforeActionOpen?: () => void;
@@ -82,6 +83,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   hasActiveBoost,
   bookmarkPopoverOpen,
   bookmarkBtnRef,
+  pageActionsBtnRef: pageActionsBtnRefProp,
   pageActionsOpen: pageActionsOpenProp,
   onPageActionsOpenChange,
   onBeforeActionOpen,
@@ -109,7 +111,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     },
     [onPageActionsOpenChange, pageActionsOpen]
   );
-  const pageActionsBtnRef = useRef<HTMLButtonElement>(null);
+  const fallbackPageActionsBtnRef = useRef<HTMLButtonElement>(null);
+  const pageActionsBtnRef = pageActionsBtnRefProp ?? fallbackPageActionsBtnRef;
 
   useEffect(() => {
     setLocalPageActionsOpen(false);
@@ -211,8 +214,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           }}
           className="hidden sm:inline-flex items-center gap-1 h-5 px-2 me-0.5 rounded-full text-micro font-semibold border shrink-0"
           style={{
-            borderColor: `${activeWorkspaceHex}66`,
-            backgroundColor: `${activeWorkspaceHex}1c`,
+            borderColor: `color-mix(in srgb, ${activeWorkspaceHex} 40%, transparent)`,
+            backgroundColor: `color-mix(in srgb, ${activeWorkspaceHex} 11%, transparent)`,
             color: activeWorkspaceTextColor,
           }}
         >
@@ -260,7 +263,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               }}
               className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
             >
-              <Minus className="w-2.5 h-2.5" />
+              <Minus className="w-2.5 h-2.5" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -292,7 +295,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               }}
               className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
             >
-              <Plus className="w-2.5 h-2.5" />
+              <Plus className="w-2.5 h-2.5" strokeWidth={1.75} />
             </button>
           </div>
         )
@@ -311,7 +314,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           }}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft transition-colors shrink-0"
         >
-          <Wand2 className="w-3.5 h-3.5" />
+          <Wand2 className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       )}
 
@@ -338,9 +341,9 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           }`}
         >
           {translateStatus === 'translating' ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
           ) : (
-            <Languages className="w-3.5 h-3.5" />
+            <Languages className="w-3.5 h-3.5" strokeWidth={1.75} />
           )}
           {translateLangBadge && (
             <span className="font-mono text-micro font-semibold leading-none tabular-nums">
@@ -359,7 +362,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           onClick={onToggleReaderMode}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft transition-colors shrink-0"
         >
-          <BookOpen className="w-3.5 h-3.5" />
+          <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       )}
 
@@ -384,7 +387,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                   : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
-          <KeyRound className="w-3.5 h-3.5" />
+          <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
           {passwordPrompt && (
             <span className="absolute top-0.5 end-0.5 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]" />
           )}
@@ -413,7 +416,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
-          <Settings2 className="w-3.5 h-3.5" />
+          <Settings2 className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       )}
 
@@ -435,7 +438,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
-          <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} />
+          <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} strokeWidth={1.75} />
         </button>
       )}
 
@@ -584,7 +587,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
       size="sm"
       ariaLabel={t('bookmarks.editBookmark')}
       title={t('bookmarks.editBookmark')}
-      icon={<Star className="w-4 h-4 text-[var(--aether-warning-fg)] fill-current shrink-0" />}
+      icon={<Star className="w-4 h-4 text-[var(--aether-warning-fg)] fill-current shrink-0" strokeWidth={1.75} />}
       closeLabel={t('common.close')}
       initialFocusRef={titleInputRef}
     >
@@ -621,7 +624,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                 }}
                 className="inline-flex items-center gap-1 text-caption text-tonal-teal hover:underline"
               >
-                <FolderPlus className="w-3 h-3" />
+                <FolderPlus className="w-3 h-3" strokeWidth={1.75} />
                 {t('bookmarks.folderPlaceholder')}
               </button>
             </div>
@@ -666,7 +669,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                   disabled={!newFolderName.trim()}
                   className="aether-btn-primary p-1.5 rounded-ae-xl"
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
                 <button
                   type="button"
@@ -677,7 +680,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                   }}
                   className="aether-btn-secondary p-1.5 rounded-ae-xl"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </div>
             )}
@@ -689,7 +692,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
             onClick={onRemove}
             className="aether-btn-danger px-2.5 py-1.5 text-caption"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             {t('bookmarks.deleteBookmark')}
           </button>
           <button type="submit" className="aether-btn-primary px-3.5 py-1.5 text-caption">

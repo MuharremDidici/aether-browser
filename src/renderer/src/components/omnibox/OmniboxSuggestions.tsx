@@ -49,21 +49,21 @@ function renderHighlightedText(text: string, rawQuery: string): React.ReactNode 
 function renderSuggestionIcon(type: OmniboxSuggestion['type']): React.ReactNode {
   switch (type) {
     case 'ai':
-      return <Bot className="w-4 h-4 text-accent" />;
+      return <Bot className="w-4 h-4 text-accent" strokeWidth={1.75} />;
     case 'calculator':
-      return <Calculator className="w-4 h-4 text-[var(--aether-success-fg)]" />;
+      return <Calculator className="w-4 h-4 text-[var(--aether-success-fg)]" strokeWidth={1.75} />;
     case 'bang':
-      return <Zap className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
+      return <Zap className="w-4 h-4 text-[var(--aether-warning-fg)]" strokeWidth={1.75} />;
     case 'tab':
-      return <Globe className="w-4 h-4 text-accent" />;
+      return <Globe className="w-4 h-4 text-accent" strokeWidth={1.75} />;
     case 'url':
-      return <Globe className="w-4 h-4 text-accent" />;
+      return <Globe className="w-4 h-4 text-accent" strokeWidth={1.75} />;
     case 'bookmark':
-      return <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
+      return <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" strokeWidth={1.75} />;
     case 'history':
-      return <Clock className="w-4 h-4 text-chrome-muted" />;
+      return <Clock className="w-4 h-4 text-chrome-muted" strokeWidth={1.75} />;
     default:
-      return <Search className="w-4 h-4 text-chrome-muted" />;
+      return <Search className="w-4 h-4 text-chrome-muted" strokeWidth={1.75} />;
   }
 }
 
@@ -182,7 +182,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
 
               {item.type === 'calculator' && (
                 <span className="flex items-center gap-1 text-micro px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-medium shrink-0">
-                  <Copy className="w-3 h-3" /> {t('omnibox.copy')}
+                  <Copy className="w-3 h-3" strokeWidth={1.75} /> {t('omnibox.copy')}
                 </span>
               )}
 

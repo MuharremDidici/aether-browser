@@ -33,6 +33,7 @@ import {
   useSelectedTabIds,
 } from '../../TabItem';
 import type { GroupContextMenuState } from '../../TabGroupContextMenu';
+import type { IslandContextMenuState } from '../TabIslandContextMenu';
 
 export function useHorizontalTabStrip() {
   const api = useApi();
@@ -62,6 +63,7 @@ export function useHorizontalTabStrip() {
   const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
   const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
+  const [islandContextMenu, setIslandContextMenu] = useState<IslandContextMenuState | null>(null);
   const [externalDropPreview, setExternalDropPreview] = useState<{
     active: boolean;
     ratio?: number;
@@ -176,6 +178,7 @@ export function useHorizontalTabStrip() {
         activePopover !== 'none' ||
         tabContextMenu !== null ||
         groupContextMenu !== null ||
+        islandContextMenu !== null ||
         omniboxDropdownOpen
     )
   );
@@ -186,6 +189,7 @@ export function useHorizontalTabStrip() {
       activePopover !== 'none' ||
       tabContextMenu !== null ||
       groupContextMenu !== null ||
+      islandContextMenu !== null ||
       omniboxDropdownOpen
     ) {
       clearHoverTimer();
@@ -196,6 +200,7 @@ export function useHorizontalTabStrip() {
     activePopover,
     tabContextMenu,
     groupContextMenu,
+    islandContextMenu,
     omniboxDropdownOpen,
     clearHoverTimer,
   ]);
@@ -438,6 +443,7 @@ export function useHorizontalTabStrip() {
     (e: React.MouseEvent, tabId: string) => {
       e.preventDefault();
       setGroupContextMenu(null);
+      setIslandContextMenu(null);
       setTabContextMenu({ tabId, x: e.clientX, y: e.clientY });
     },
     [setTabContextMenu]
@@ -463,6 +469,8 @@ export function useHorizontalTabStrip() {
     hoveredTab,
     groupContextMenu,
     setGroupContextMenu,
+    islandContextMenu,
+    setIslandContextMenu,
     externalDropPreview,
     isUnifiedStrip,
     ungroupedDomains,

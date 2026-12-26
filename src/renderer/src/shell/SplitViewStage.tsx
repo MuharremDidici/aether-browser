@@ -106,9 +106,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
               ? `aether-stage-frame ${
                   isPrivateMode ? 'border-status-private-border' : ''
                 }`
-              : isPrivateMode
-                ? 'border-t border-status-private-border'
-                : 'border-t border-chrome'
+              : ''
         }`}
       >
         <div

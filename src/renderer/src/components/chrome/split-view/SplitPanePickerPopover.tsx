@@ -83,7 +83,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
       closeLabel={t('common.close')}
       title={t('split.selectTabForPane')}
       subtitle={pickerCurrentTab ? getDisplayTabTitle(pickerCurrentTab, t) : undefined}
-      icon={<Columns2 className="w-4 h-4 text-accent" />}
+      icon={<Columns2 className="w-4 h-4 text-accent" strokeWidth={1.75} />}
       headerExtra={
         <span className="px-1.5 py-0.5 rounded-full bg-tonal-surface-high text-micro font-mono tabular-nums text-chrome-muted">
           {filteredTabs.length}
@@ -97,7 +97,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
             onClick={() => onCreateTabInPane(pickerPaneIndex)}
             className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-accent-soft text-accent text-caption font-semibold hover:opacity-90"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{t('split.newTabInPane')}</span>
           </button>
         ) : null
@@ -105,7 +105,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
     >
       <div className="p-2 border-b border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] shrink-0">
         <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-ae-xl bg-tonal-tile border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
-          <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" aria-hidden="true" />
+          <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <input
             ref={searchInputRef}
             type="text"
@@ -185,6 +185,8 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
                   />
                   <SiteFavicon
                     src={candidate.favicon}
+                    url={candidate.url}
+                    title={title}
                     className="w-4 h-4 rounded-ae-sm object-contain shrink-0"
                   />
                   <div className="min-w-0 flex-1">
@@ -198,12 +200,12 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
                 </div>
                 {isCurrentPaneTab ? (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold shrink-0">
-                    <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                     <span>{t('split.currentPaneBadge')}</span>
                   </span>
                 ) : isOtherPaneTab ? (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-tonal-surface-lowest border border-chrome text-chrome-secondary text-micro font-medium shrink-0">
-                    <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <ArrowLeftRight className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                     <span>{t('split.swapWithOtherPane')}</span>
                   </span>
                 ) : candidate.isHibernated ? (

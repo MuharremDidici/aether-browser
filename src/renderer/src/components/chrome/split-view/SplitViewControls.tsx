@@ -19,13 +19,13 @@ export interface SplitLayoutMeta {
 }
 
 export const SPLIT_LAYOUT_PRESETS: ReadonlyArray<SplitLayoutMeta> = [
-  { id: 'cols-2', paneCount: 2, labelKey: 'split.layoutCols2', icon: <Columns2 className="w-3 h-3" /> },
-  { id: 'rows-2', paneCount: 2, labelKey: 'split.layoutRows2', icon: <Rows2 className="w-3 h-3" /> },
-  { id: 'cols-3', paneCount: 3, labelKey: 'split.layoutCols3', icon: <Columns3 className="w-3 h-3" /> },
-  { id: 'rows-3', paneCount: 3, labelKey: 'split.layoutRows3', icon: <Rows3 className="w-3 h-3" /> },
-  { id: 'main-left-3', paneCount: 3, labelKey: 'split.layoutMainLeft3', icon: <LayoutGrid className="w-3 h-3" /> },
-  { id: 'main-top-3', paneCount: 3, labelKey: 'split.layoutMainTop3', icon: <LayoutGrid className="w-3 h-3" /> },
-  { id: 'grid-4', paneCount: 4, labelKey: 'split.layoutGrid4', icon: <Grid2x2 className="w-3 h-3" /> },
+  { id: 'cols-2', paneCount: 2, labelKey: 'split.layoutCols2', icon: <Columns2 className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'rows-2', paneCount: 2, labelKey: 'split.layoutRows2', icon: <Rows2 className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'cols-3', paneCount: 3, labelKey: 'split.layoutCols3', icon: <Columns3 className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'rows-3', paneCount: 3, labelKey: 'split.layoutRows3', icon: <Rows3 className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'main-left-3', paneCount: 3, labelKey: 'split.layoutMainLeft3', icon: <LayoutGrid className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'main-top-3', paneCount: 3, labelKey: 'split.layoutMainTop3', icon: <LayoutGrid className="w-3 h-3" strokeWidth={1.75} /> },
+  { id: 'grid-4', paneCount: 4, labelKey: 'split.layoutGrid4', icon: <Grid2x2 className="w-3 h-3" strokeWidth={1.75} /> },
 ];
 
 export function getRequiredPaneCount(layout: SplitLayoutPreset): number {
@@ -89,7 +89,7 @@ export const SplitViewRightControls: React.FC<{
             hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
           }`}
         >
-          <Bot className="w-3 h-3" />
+          <Bot className="w-3 h-3" strokeWidth={1.75} />
           <span className="hidden md:inline">{t('split.synthesize')}</span>
         </button>
         {hasProtectedPane && (
@@ -156,7 +156,7 @@ export const SplitViewRightControls: React.FC<{
       onClick={onExit}
       className={`inline-flex items-center gap-1 min-w-6 min-h-6 px-2 py-1 rounded-full hover:bg-[var(--aether-danger-bg)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] transition-colors ${focusInsetClass}`}
     >
-      <X className="w-3.5 h-3.5" />
+      <X className="w-3.5 h-3.5" strokeWidth={1.75} />
       <span className="hidden sm:inline font-medium">{t('split.exit')}</span>
     </button>
   </div>

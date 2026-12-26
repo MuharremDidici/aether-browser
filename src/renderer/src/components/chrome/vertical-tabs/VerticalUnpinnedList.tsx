@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { TabGroup } from '@shared/types';
 import { getTabDragTransformStyle } from '../../../hooks/useTabDrag';
 import { useApi } from '../../../store/useBrowserStore';
 import { getGroupColorHex } from '../../../utils/theme';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
+import { TabIslandContextMenu, type IslandContextMenuState } from '../TabIslandContextMenu';
 import {
   VERTICAL_ROW_CONTAINMENT,
   type VerticalTabRowSharedProps,
@@ -34,6 +35,7 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
   }) => {
     const api = useApi();
     const { activeTabId, verticalTabsCollapsed, dragState, isUnifiedStrip } = shared;
+    const [islandContextMenu, setIslandContextMenu] = useState<IslandContextMenuState | null>(null);
 
     const getDropIndicator = (tabId: string): 'before' | 'after' | null => {
       if (!dragState || dragState.isDetaching || dragState.dropTarget?.targetTabId !== tabId) {
@@ -178,41 +180,98 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
           return (
             <div
               key={entry.key}
-              className={`space-y-1 rounded-ae-xl border ${
-                verticalTabsCollapsed ? 'p-0.5' : 'p-1'
+              role="group"
+              aria-label={entry.displayLabel}
+              className={`aether-group-card rounded-ae-xl border transition-[background-color,border-color,box-shadow] ${
+                verticalTabsCollapsed ? 'p-0.5 space-y-1' : 'p-1 space-y-1'
               }`}
               style={{
-                backgroundColor: `${entry.colorHex}10`,
-                borderColor: `${entry.colorHex}38`,
+                backgroundColor: `color-mix(in srgb, ${entry.colorHex} 7%, var(--aether-tonal-surface-low))`,
+                borderColor: `color-mix(in srgb, ${entry.colorHex} 26%, var(--aether-border))`,
               }}
             >
-              {!verticalTabsCollapsed && (
-                <VerticalIslandHeader
-                  islandKey={entry.islandKey}
-                  count={entry.tabs.length}
-                  colorHex={entry.colorHex}
-                  isCollapsed={isCollapsed}
-                  dragStyle={getHeaderDragStyle(firstIslandTabId)}
-                  onToggleCollapsed={() => onToggleIslandCollapsed(entry.islandKey)}
-                  onUngroup={() => onUngroupIslandDomain(entry.islandKey)}
-                />
-              )}
+              <VerticalIslandHeader
+                islandKey={entry.islandKey}
+                displayLabel={entry.displayLabel}
+                count={entry.tabs.length}
+                colorHex={entry.colorHex}
+                memberTabs={entry.tabs}
+                isCollapsed={isCollapsed}
+                verticalTabsCollapsed={verticalTabsCollapsed}
+                dragStyle={getHeaderDragStyle(firstIslandTabId)}
+                onToggleCollapsed={() => onToggleIslandCollapsed(entry.islandKey)}
+                onUngroup={() => onUngroupIslandDomain(entry.islandKey)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIslandContextMenu({
+                    islandKey: entry.islandKey,
+                    displayLabel: entry.displayLabel,
+                    colorHex: entry.colorHex,
+                    tabs: entry.tabs,
+                    isCollapsed,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+                onOpenMenu={(x, y) =>
+                  setIslandContextMenu({
+                    islandKey: entry.islandKey,
+                    displayLabel: entry.displayLabel,
+                    colorHex: entry.colorHex,
+                    tabs: entry.tabs,
+                    isCollapsed,
+                    x,
+                    y,
+                  })
+                }
+              />
 
-              {(!isCollapsed || verticalTabsCollapsed) &&
-                entry.tabs.map((tab) => (
-                  <VerticalTabRow
-                    key={tab.id}
-                    tab={tab}
-                    shared={shared}
-                    islandColorHex={entry.colorHex}
-                    unifiedMode={isUnifiedStrip}
-                    dragStyle={getRowDragStyle(tab.id)}
-                    dropIndicator={getDropIndicator(tab.id)}
-                  />
-                ))}
+              {(!isCollapsed || verticalTabsCollapsed) && (
+                <>
+                  {!verticalTabsCollapsed && (
+                    <div
+                      aria-hidden="true"
+                      className="mx-1.5 h-px"
+                      style={{
+                        backgroundColor: `color-mix(in srgb, ${entry.colorHex} 20%, var(--aether-border))`,
+                      }}
+                    />
+                  )}
+                  <div className={`relative space-y-0.5 ${verticalTabsCollapsed ? '' : 'ps-3'}`}>
+                    {!verticalTabsCollapsed && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute start-[5px] top-1.5 bottom-1.5 w-[2px] rounded-full"
+                        style={{
+                          backgroundColor: `color-mix(in srgb, ${entry.colorHex} 42%, transparent)`,
+                        }}
+                      />
+                    )}
+                    {entry.tabs.map((tab) => (
+                      <VerticalTabRow
+                        key={tab.id}
+                        tab={tab}
+                        shared={shared}
+                        islandColorHex={entry.colorHex}
+                        inGroupContainer={true}
+                        unifiedMode={isUnifiedStrip}
+                        dragStyle={getRowDragStyle(tab.id)}
+                        dropIndicator={getDropIndicator(tab.id)}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           );
         })}
+        <TabIslandContextMenu
+          state={islandContextMenu}
+          onClose={() => setIslandContextMenu(null)}
+          onToggleCollapsed={onToggleIslandCollapsed}
+          onUngroup={onUngroupIslandDomain}
+        />
       </>
     );
   }

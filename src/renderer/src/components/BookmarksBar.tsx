@@ -29,14 +29,24 @@ export function validateBookmarkUrl(raw: string): string | null {
   return normalizeHttpUrl(raw, { allowAether: true });
 }
 
-const BookmarkFavicon: React.FC<{ src?: string; className?: string }> = ({
+const BookmarkFavicon: React.FC<{
+  src?: string;
+  url?: string;
+  title?: string;
+  className?: string;
+}> = ({
   src,
+  url,
+  title,
   className = 'w-3.5 h-3.5 rounded-ae-sm shrink-0',
 }) => (
   <SiteFavicon
     src={src}
+    url={url}
+    title={title}
+    size="sm"
     className={`${className} object-contain`}
-    fallback={<BookmarkIcon className="w-3 h-3 text-accent shrink-0" />}
+    fallback={<BookmarkIcon className="w-3 h-3 text-accent shrink-0" strokeWidth={1.75} />}
   />
 );
 
@@ -307,7 +317,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   return (
     <div
       ref={barRef}
-      className="aether-bookmarks-bar relative flex items-center h-8 px-2.5 gap-1 bg-tonal-surface-low border-b border-tonal-surface-high overflow-hidden shrink-0"
+      className="aether-bookmarks-bar relative flex items-center h-[var(--aether-bookmarks-bar-h,32px)] px-2.5 gap-1 bg-tonal-surface-low border-b border-chrome overflow-hidden shrink-0"
     >
       {(allBarBookmarks.length > 0 || folderNames.length > 0) && (
         <div
@@ -364,7 +374,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
               className="flex items-center gap-1.5 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high shrink-0 max-w-[160px] transition-colors"
             >
-              <BookmarkFavicon src={bm.favicon} />
+              <BookmarkFavicon src={bm.favicon} url={bm.url} title={bm.title} />
               <span className="truncate">{bm.title}</span>
             </button>
           ))}
@@ -395,9 +405,10 @@ export const BookmarksBar: React.FC = React.memo(() => {
                       ? 'text-tonal-on-teal-soft'
                       : 'text-tonal-teal'
                   }`}
+                  strokeWidth={1.75}
                 />
                 <span className="truncate">{folderName}</span>
-                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" strokeWidth={1.75} />
               </button>
             );
           })}
@@ -418,7 +429,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
-          <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" />
+          <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
           <span className="font-mono tabular-nums font-medium">{totalOverflowCount}</span>
         </button>
       )}
@@ -431,7 +442,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
           onClick={() => openInternalPage('bookmarks')}
           className="flex items-center gap-1 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
         >
-          <FolderOpen className="w-3 h-3 shrink-0" />
+          <FolderOpen className="w-3 h-3 shrink-0" strokeWidth={1.75} />
           <span className="hidden sm:inline">{t('bookmarks.allBookmarks')}</span>
         </button>
       </div>
@@ -477,7 +488,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
               >
-                <BookmarkFavicon src={bm.favicon} />
+                <BookmarkFavicon src={bm.favicon} url={bm.url} title={bm.title} />
                 <span className="truncate">{bm.title}</span>
               </button>
             ))
@@ -523,7 +534,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
               className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
             >
-              <BookmarkFavicon src={bm.favicon} />
+              <BookmarkFavicon src={bm.favicon} url={bm.url} title={bm.title} />
               <span className="truncate">{bm.title}</span>
             </button>
           ))}
@@ -541,9 +552,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
               }}
               className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
             >
-              <Folder className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
+              <Folder className="w-3.5 h-3.5 text-tonal-teal shrink-0" strokeWidth={1.75} />
               <span className="truncate flex-1">{folderName}</span>
-              <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+              <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
             </button>
           ))}
         </div>

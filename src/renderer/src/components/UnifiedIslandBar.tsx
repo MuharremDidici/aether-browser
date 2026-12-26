@@ -146,13 +146,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className={`aether-island-bar relative app-drag flex items-center min-w-0 ps-2 pe-0 select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible ${
+      className={`aether-island-bar relative app-drag flex items-center min-w-0 ps-2 pe-0 select-none shrink-0 gap-1 overflow-x-clip overflow-y-visible ${
         isEcoSurface
-          ? 'bg-tonal-surface-low border-b border-tonal-surface-high'
-          : 'aether-glass border-b border-tonal-surface-high'
+          ? 'bg-tonal-surface-low border-b border-chrome'
+          : 'aether-glass border-b border-chrome'
       } ${settings.compactMode ? 'h-[38px]' : 'h-[44px]'}`}
     >
-      <NavigationCluster />
+      <NavigationCluster size="sm" />
 
       {/* Workspace Orb Pill (scroll wheel cycles workspaces) */}
       <button
@@ -164,7 +164,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative flex items-center gap-1.5 h-7 px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+        className={`app-no-drag relative flex items-center gap-1 h-7 px-2 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
           activePopover === 'workspace'
             ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest'
             : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-tonal-surface-high'
@@ -180,13 +180,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         <span className="hidden 2xl:inline max-w-[84px] truncate">
           {getLocalizedWorkspaceName(activeWorkspace, t)}
         </span>
-        <ChevronDown className="w-3 h-3 text-chrome-muted" />
+        <ChevronDown className="w-3 h-3 text-chrome-muted" strokeWidth={1.75} />
       </button>
 
       {isPrivateMode && <PrivateModeBadge className="relative" />}
 
-      {/* Steady-Width Address Capsule (calibrated for 1280–1366px Island tab headroom) */}
-      <div className="w-[clamp(160px,21vw,320px)] min-w-0 shrink">
+      {/* Steady-Width Address Capsule (calibrated for 1280px horizontal tab headroom) */}
+      <div className="w-[clamp(144px,18vw,280px)] min-w-0 shrink">
         <Omnibox compactIsland />
       </div>
 
@@ -194,7 +194,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <HorizontalTabStrip capsule />
 
       {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
-      <div className="relative flex items-center gap-1 shrink-0">
+      <div className="relative flex items-center gap-0.5 shrink-0">
         <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
         <MediaHubToolbarButton
@@ -209,7 +209,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             <TunnelStatusButton compactLabelBreakpoint="2xl" />
           </span>
         )}
-        <DownloadsBadgeButton hideWhenIdle className="hidden min-[1080px]:inline-flex" />
+        <DownloadsBadgeButton size="sm" hideWhenIdle className="hidden min-[1080px]:inline-flex" />
 
         <ToolbarOverflowButton
           buttonRef={overflowBtnRef}
@@ -222,6 +222,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         <ControlCenterPill anchorSource="island" size="md" labelBreakpoint="2xl" />
 
         <NavButton
+          size="sm"
           label={t('toolbar.sidebar')}
           active={sidebarPanel !== 'none'}
           ariaExpanded={sidebarPanel !== 'none'}
@@ -232,7 +233,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             setSidebarPanel(sidebarPanel !== 'none' ? 'none' : defaultPanel);
           }}
         >
-          <PanelRight className="w-4 h-4 rtl:rotate-180" />
+          <PanelRight className="w-4 h-4 rtl:rotate-180" strokeWidth={1.75} />
         </NavButton>
 
         {hasMultipleProfiles && (
@@ -250,6 +251,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         )}
 
         <NavButton
+          size="sm"
+          dataPopoverTrigger="menu"
           label={t('toolbar.menu')}
           active={activePopover === 'menu'}
           ariaExpanded={activePopover === 'menu'}
@@ -257,7 +260,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             setActivePopover(activePopover === 'menu' ? 'none' : 'menu')
           }
         >
-          <MoreHorizontal className="w-4 h-4" />
+          <MoreHorizontal className="w-4 h-4" strokeWidth={1.75} />
         </NavButton>
       </div>
 
@@ -274,7 +277,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
           <OverflowItem
-            icon={<Search className="w-4 h-4 text-tonal-indigo" />}
+            icon={<Search className="w-4 h-4 text-tonal-indigo" strokeWidth={1.75} />}
             label={t('tabs.searchTabs')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -283,7 +286,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-tonal-teal" />}
+              icon={<Headphones className="w-4 h-4 text-tonal-teal" strokeWidth={1.75} />}
               label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
@@ -292,7 +295,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             />
           )}
           <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-tonal-indigo" />}
+            icon={<GlobeLock className="w-4 h-4 text-tonal-indigo" strokeWidth={1.75} />}
             label={`${t('tunnel.title')}${tunnelStatus.mode !== 'off' ? ` (${tunnelStatus.mode})` : ''}`}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -300,7 +303,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Leaf className="w-4 h-4 text-tonal-teal" />}
+            icon={<Leaf className="w-4 h-4 text-tonal-teal" strokeWidth={1.75} />}
             label={t('eco.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -308,7 +311,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Download className="w-4 h-4" />}
+            icon={<Download className="w-4 h-4" strokeWidth={1.75} />}
             label={t('toolbar.downloads')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -317,7 +320,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           <div className="my-1 h-px bg-tonal-surface-high" />
           <OverflowItem
-            icon={<Bot className="w-4 h-4 text-tonal-indigo" />}
+            icon={<Bot className="w-4 h-4 text-tonal-indigo" strokeWidth={1.75} />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -325,7 +328,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Columns2 className="w-4 h-4" />}
+            icon={<Columns2 className="w-4 h-4" strokeWidth={1.75} />}
             label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -341,7 +344,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Camera className="w-4 h-4" />}
+            icon={<Camera className="w-4 h-4" strokeWidth={1.75} />}
             label={t('screenshot.title')}
             onClick={() => {
               setOverflowMenuOpen(false);

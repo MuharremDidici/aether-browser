@@ -319,7 +319,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                         }`}
                       />
                       <span className="truncate flex-1">{item.title}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                      <ExternalLink className="w-3 h-3 shrink-0 opacity-60" strokeWidth={1.75} />
                     </button>
                   );
                 })}
