@@ -17,8 +17,8 @@
 
 import {
   type Env,
+  isValidRelaySegment,
   jsonResponse,
-  SAFE_SEGMENT_RE,
   ServerMisconfiguredError,
 } from "./auth.ts";
 import {
@@ -67,7 +67,7 @@ export default {
       const pairMsgMatch = path.match(/^\/v2\/pair\/([^/]+)\/msg$/);
       if (pairMsgMatch && pairMsgMatch[1] !== undefined) {
         const roomId = pairMsgMatch[1];
-        if (!SAFE_SEGMENT_RE.test(roomId)) {
+        if (!isValidRelaySegment(roomId)) {
           return jsonResponse(400, { error: "invalid room_id" });
         }
         if (method === "POST") {
@@ -82,7 +82,7 @@ export default {
       const pairRoomMatch = path.match(/^\/v2\/pair\/([^/]+)$/);
       if (pairRoomMatch && pairRoomMatch[1] !== undefined) {
         const roomId = pairRoomMatch[1];
-        if (!SAFE_SEGMENT_RE.test(roomId)) {
+        if (!isValidRelaySegment(roomId)) {
           return jsonResponse(400, { error: "invalid room_id" });
         }
         if (method === "DELETE") {
@@ -95,7 +95,7 @@ export default {
       if (nsMatch && nsMatch[1] !== undefined && nsMatch[2] !== undefined) {
         const ns = nsMatch[1];
         const resource = nsMatch[2];
-        if (!SAFE_SEGMENT_RE.test(ns)) {
+        if (!isValidRelaySegment(ns)) {
           return jsonResponse(400, { error: "invalid namespace_id" });
         }
 

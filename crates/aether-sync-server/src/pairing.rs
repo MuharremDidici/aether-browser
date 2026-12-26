@@ -45,15 +45,6 @@ pub(super) async fn handle_pair_create(
     };
 
     let now = state.now_ms();
-    if let Err(retry_secs) = state.check_pair_create_ip_rate_limit(req.peer_ip, now) {
-        let mut resp = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "pairing room creation rate limit exceeded",
-        );
-        resp.headers
-            .push(("Retry-After".to_string(), retry_secs.to_string()));
-        return resp;
-    }
 
     let ttl_secs = body
         .ttl_secs

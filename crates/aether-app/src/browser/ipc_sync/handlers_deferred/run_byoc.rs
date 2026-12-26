@@ -60,7 +60,10 @@ impl BrowserEngine {
             let window_id = self.window_id;
             let ipc_id = msg.id.clone();
 
-            std::thread::spawn(move || {
+            let err_proxy = self.proxy.clone();
+            let err_data_dir = self.runtime.data_dir.clone();
+            let err_ipc_id = msg.id.clone();
+            if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                 let _in_flight = SyncInFlightGuard;
                 let start_status = load_sync_state(&data_dir).to_status(true);
                 emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
@@ -129,7 +132,25 @@ impl BrowserEngine {
                     ok: true,
                     payload,
                 });
-            });
+            }) {
+                SYNC_IN_FLIGHT.store(false, Ordering::Release);
+                let status = load_sync_state(&err_data_dir).to_status(false);
+                let mut err_val = json!(error_operation_result(
+                    status.clone(),
+                    format!("Sync background worker unavailable: {pool_err}"),
+                ));
+                if let Some(obj) = err_val.as_object_mut() {
+                    obj.insert(
+                        "status".to_string(),
+                        enrich_sync_status_json(&err_data_dir, &status),
+                    );
+                }
+                let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                    id: err_ipc_id,
+                    ok: true,
+                    payload: err_val,
+                });
+            }
             return IpcReply::Deferred;
         }
 
@@ -175,7 +196,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let picked =
                 crate::webview2_hooks::pick_folder_dialog_with_owner(initial_dir.as_deref(), None);
             let payload = match picked {
@@ -191,7 +215,9 @@ impl BrowserEngine {
                                     cfg.tier = "tier2-byoc".to_string();
                                 }
                                 cfg.byoc_path = Some(clean.clone());
-                                let _ = save_sync_tier_config(&data_dir, &cfg);
+                                if let Err(err) = save_sync_tier_config(&data_dir, &cfg) {
+                                    eprintln!("[aether-sync] warning: failed to save picked BYOC folder config: {err}");
+                                }
                                 let status = load_sync_state(&data_dir)
                                     .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
                                 emit_sync_status_event_enriched(
@@ -210,7 +236,17 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let _ = err_data_dir;
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: json!({
+                    "canceled": true,
+                    "error": format!("Sync background worker unavailable: {pool_err}"),
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 
@@ -277,7 +313,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let _in_flight = SyncInFlightGuard;
             let start_status = load_sync_state(&data_dir).to_status(true);
             emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
@@ -327,7 +366,25 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            SYNC_IN_FLIGHT.store(false, Ordering::Release);
+            let status = load_sync_state(&err_data_dir).to_status(false);
+            let mut err_val = json!(error_operation_result(
+                status.clone(),
+                format!("Sync background worker unavailable: {pool_err}"),
+            ));
+            if let Some(obj) = err_val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: err_val,
+            });
+        }
         IpcReply::Deferred
     }
 }

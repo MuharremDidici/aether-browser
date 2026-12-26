@@ -15,6 +15,7 @@ export interface Env {
   PAIR_CREATE_RATE_WINDOW_SECS?: string;
   PAIR_CREATE_RATE_LIMIT?: string;
   PAIR_CREATE_PER_IP_LIMIT?: string;
+  PAIR_OPS_PER_IP_LIMIT?: string;
   MAX_DELTA_BYTES?: string;
   MAX_CHECKPOINT_BYTES?: string;
   MAX_PULL_RAW_BYTES?: string;
@@ -29,6 +30,45 @@ export interface Env {
 }
 
 export const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const WINDOWS_RESERVED_SEGMENTS = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "CLOCK$",
+  "CONIN$",
+  "CONOUT$",
+  "COM0",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT0",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+export function isWindowsReservedSegment(seg: string): boolean {
+  const base = seg.split(".")[0] ?? seg;
+  return WINDOWS_RESERVED_SEGMENTS.has(base.toUpperCase());
+}
+
+export function isValidRelaySegment(seg: string): boolean {
+  return SAFE_SEGMENT_RE.test(seg) && !isWindowsReservedSegment(seg);
+}
+
 export const DEFAULT_PAIR_TTL_SECS = 180;
 export const DEFAULT_PAIR_MAX_ATTEMPTS = 3;
 export const DEFAULT_MAX_PAIR_MSG_BYTES = 16 * 1024;
@@ -36,6 +76,7 @@ export const DEFAULT_MAX_ACTIVE_PAIR_ROOMS = 1000;
 export const DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS = 60;
 export const DEFAULT_PAIR_CREATE_RATE_LIMIT = 120;
 export const DEFAULT_PAIR_CREATE_PER_IP_LIMIT = 20;
+export const DEFAULT_PAIR_OPS_PER_IP_LIMIT = 120;
 export const MAX_PAIR_ROOM_MESSAGES = 16;
 export const DEFAULT_MAX_DELTA_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;

@@ -171,7 +171,9 @@ pub(crate) fn poll_sent_tabs_relay_core(
     }
     if max_seq > since_seq {
         tier_cfg.relay_last_send_tab_seq = Some(max_seq);
-        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+            eprintln!("[aether-sync] warning: failed to persist send-tab cursor: {err}");
+        }
     }
 
     Ok(json!({

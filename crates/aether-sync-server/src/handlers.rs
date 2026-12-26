@@ -66,6 +66,12 @@ async fn prevalidate_request_head(
         if head.method != Method::POST {
             return Err(method_not_allowed("POST"));
         }
+        if let Err(retry_secs) = state.check_pair_create_ip_rate_limit(client_ip, state.now_ms()) {
+            return Err(rate_limited_response(
+                "pairing room creation rate limit exceeded",
+                retry_secs,
+            ));
+        }
         let max_body =
             max_body_limit_for_route(&state.config, &head.method, &head.path, &head.headers);
         if head.content_length > max_body {
@@ -228,7 +234,7 @@ pub(crate) async fn handle_connection(
                     write_http_response(&mut write_half, err_resp, false).await?;
                     break;
                 }
-                match read_http_body(&mut reader, head, &state.config, client_ip).await {
+                match read_http_body(&mut reader, head, &state.config).await {
                     Ok(req) => {
                         let keep_alive = req.keep_alive;
                         let resp = dispatch_request(req, &state).await;

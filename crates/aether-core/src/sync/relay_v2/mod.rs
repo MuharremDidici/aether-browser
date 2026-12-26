@@ -71,16 +71,52 @@ fn is_loopback_hostname(host: &str) -> bool {
     clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let base = seg.split('.').next().unwrap_or(seg);
+    let upper = base.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CLOCK$"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub(super) fn validate_relay_segment(seg: &str, label: &str) -> Result<String, String> {
     let trimmed = seg.trim();
     if trimmed.len() < 4
         || trimmed.len() > 128
+        || is_windows_reserved_name(trimmed)
         || !trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(format!(
-            "Invalid relay {label}: expected 4..=128 [A-Za-z0-9_-] chars"
+            "Invalid relay {label}: expected 4..=128 [A-Za-z0-9_-] non-reserved chars"
         ));
     }
     Ok(trimmed.to_string())

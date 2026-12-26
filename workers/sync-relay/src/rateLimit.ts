@@ -12,6 +12,7 @@ import {
   DEFAULT_PAIR_CREATE_PER_IP_LIMIT,
   DEFAULT_PAIR_CREATE_RATE_LIMIT,
   DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
+  DEFAULT_PAIR_OPS_PER_IP_LIMIT,
   type Env,
   hmacSha256Hex,
   MAX_NS_RATE_LIMIT_ROWS,
@@ -147,6 +148,44 @@ export async function checkPairCreateIpRateLimitD1(
     "aether-sync:v2:pair-ip-missing",
     windowSecs,
     Math.max(perIpLimit, globalLimit),
+    nowMs,
+  );
+}
+
+export async function checkPairOpsIpRateLimitD1(
+  request: Request,
+  env: Env,
+  pepper: string,
+  nowMs: number,
+): Promise<{ allowed: true } | { allowed: false; retryAfterSecs: number }> {
+  const windowSecs = parsePositiveInt(
+    env.PAIR_CREATE_RATE_WINDOW_SECS,
+    DEFAULT_PAIR_CREATE_RATE_WINDOW_SECS,
+  );
+  const perIpLimit = parsePositiveInt(
+    env.PAIR_OPS_PER_IP_LIMIT,
+    DEFAULT_PAIR_OPS_PER_IP_LIMIT,
+  );
+  // Trust only Cloudflare edge-injected CF-Connecting-IP (never client-spoofable X-Forwarded-For).
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim() ?? "";
+  if (cfIp.length > 0) {
+    return checkScopedRateLimitD1(
+      env,
+      PAIR_RATE_SQL,
+      pepper,
+      `aether-sync:v2:pair-ops-ip:${cfIp}`,
+      windowSecs,
+      perIpLimit,
+      nowMs,
+    );
+  }
+  return checkScopedRateLimitD1(
+    env,
+    PAIR_RATE_SQL,
+    pepper,
+    "aether-sync:v2:pair-ops-ip-missing",
+    windowSecs,
+    perIpLimit * 4,
     nowMs,
   );
 }

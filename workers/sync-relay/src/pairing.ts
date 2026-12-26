@@ -21,7 +21,7 @@ import {
   requireHmacPepper,
   toArrayBuffer,
 } from "./auth.ts";
-import { checkPairCreateIpRateLimitD1 } from "./rateLimit.ts";
+import { checkPairCreateIpRateLimitD1, checkPairOpsIpRateLimitD1 } from "./rateLimit.ts";
 
 async function deletePairingRoomExplicit(env: Env, roomId: string): Promise<void> {
   await env.SYNC_DB.prepare("DELETE FROM pairing_messages WHERE room_id = ?")
@@ -241,6 +241,15 @@ export async function handlePairDelete(
   roomId: string,
   nowMs: number,
 ): Promise<Response> {
+  const pepper = requireHmacPepper(env);
+  const rateCheck = await checkPairOpsIpRateLimitD1(request, env, pepper, nowMs);
+  if (!rateCheck.allowed) {
+    return jsonResponse(
+      429,
+      { error: "pairing API rate limit exceeded" },
+      { "Retry-After": String(rateCheck.retryAfterSecs) },
+    );
+  }
   const check = await verifyRoomAndToken(request, env, roomId, nowMs);
   if (!check.ok) return check.response;
   await deletePairingRoomExplicit(env, roomId);
@@ -253,6 +262,15 @@ export async function handlePairPostMsg(
   roomId: string,
   nowMs: number,
 ): Promise<Response> {
+  const pepper = requireHmacPepper(env);
+  const rateCheck = await checkPairOpsIpRateLimitD1(request, env, pepper, nowMs);
+  if (!rateCheck.allowed) {
+    return jsonResponse(
+      429,
+      { error: "pairing API rate limit exceeded" },
+      { "Retry-After": String(rateCheck.retryAfterSecs) },
+    );
+  }
   const check = await verifyRoomAndToken(request, env, roomId, nowMs);
   if (!check.ok) return check.response;
 
@@ -354,6 +372,15 @@ export async function handlePairGetMsg(
   roomId: string,
   nowMs: number,
 ): Promise<Response> {
+  const pepper = requireHmacPepper(env);
+  const rateCheck = await checkPairOpsIpRateLimitD1(request, env, pepper, nowMs);
+  if (!rateCheck.allowed) {
+    return jsonResponse(
+      429,
+      { error: "pairing API rate limit exceeded" },
+      { "Retry-After": String(rateCheck.retryAfterSecs) },
+    );
+  }
   const check = await verifyRoomAndToken(request, env, roomId, nowMs);
   if (!check.ok) return check.response;
 

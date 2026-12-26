@@ -216,7 +216,9 @@ impl BrowserEngine {
                     tier_cfg.relay_last_send_tab_seq = None;
                     tier_cfg.encrypted_webdav_password = None;
                     tier_cfg.encrypted_webdav_token = None;
-                    let _ = save_sync_tier_config(&self.runtime.data_dir, &tier_cfg);
+                    if let Err(err) = save_sync_tier_config(&self.runtime.data_dir, &tier_cfg) {
+                        eprintln!("[aether-sync] warning: failed to persist cleared sync tier config: {err}");
+                    }
                     set_auto_sync_configured_cache(false);
                     if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
                         sched.reset_runtime_state(Instant::now());

@@ -192,6 +192,27 @@ pub(super) fn zeroize_vault_entry(entry: &mut VaultEntry) {
     }
 }
 
+pub(super) fn zeroize_vault_card(card: &mut VaultCard) {
+    aether_vault::zeroize_string(&mut card.cardholder_name);
+    aether_vault::zeroize_string(&mut card.card_number);
+    aether_vault::zeroize_string(&mut card.cvc);
+    aether_vault::zeroize_string(&mut card.last4);
+    card.exp_month = 0;
+    card.exp_year = 0;
+}
+
+pub(super) fn zeroize_vault_address(addr: &mut VaultAddress) {
+    aether_vault::zeroize_string(&mut addr.full_name);
+    aether_vault::zeroize_string(&mut addr.email);
+    aether_vault::zeroize_string(&mut addr.phone);
+    aether_vault::zeroize_string(&mut addr.line1);
+    aether_vault::zeroize_string(&mut addr.line2);
+    aether_vault::zeroize_string(&mut addr.city);
+    aether_vault::zeroize_string(&mut addr.state);
+    aether_vault::zeroize_string(&mut addr.postal_code);
+    aether_vault::zeroize_string(&mut addr.country);
+}
+
 pub(super) fn vault_profile_dir(vault_file_path: &Path) -> std::path::PathBuf {
     vault_file_path
         .parent()

@@ -762,3 +762,14 @@ fn x25519_pairing_relay_cannot_decrypt_and_mitm_tampering_fails() {
         "wrong room_id must fail unsealing"
     );
 }
+
+#[test]
+fn relay_segment_rejects_windows_reserved_names() {
+    for reserved in ["COM1", "com9", "LPT0", "CLOCK$", "CONIN$", "CONOUT$"] {
+        assert!(
+            validate_relay_segment(reserved, "namespace_id").is_err(),
+            "expected {reserved} to be rejected"
+        );
+    }
+    assert!(validate_relay_segment("ns_valid_01", "namespace_id").is_ok());
+}

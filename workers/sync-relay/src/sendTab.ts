@@ -25,13 +25,6 @@ export async function handlePostSendTab(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
-  if (!preAuth.ok) return preAuth.response;
-
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -40,6 +33,12 @@ export async function handlePostSendTab(
       { "Retry-After": String(rate.retryAfterSecs) },
     );
   }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
 
   const maxBytes = parsePositiveInt(env.MAX_SEND_TAB_BYTES, DEFAULT_MAX_SEND_TAB_BYTES);
   const rawBody = await readBoundedBody(request, maxBytes);
@@ -243,14 +242,6 @@ export async function handleGetSendTab(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok || !auth.row) {
-    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
-  }
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -258,6 +249,14 @@ export async function handleGetSendTab(
       { error: "namespace API rate limit exceeded" },
       { "Retry-After": String(rate.retryAfterSecs) },
     );
+  }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
   }
 
   const sinceSeq = Math.max(0, Number.parseInt(url.searchParams.get("since_seq") ?? "0", 10) || 0);

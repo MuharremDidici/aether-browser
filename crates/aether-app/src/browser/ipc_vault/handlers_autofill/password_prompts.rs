@@ -328,6 +328,191 @@ impl BrowserEngine {
         }))
     }
 
+    pub(in crate::browser::ipc_vault) fn handle_vault_fill_tab_deferred(
+        &mut self,
+        msg: &super::super::super::IpcMessage,
+    ) -> super::super::super::IpcReply {
+        use super::super::super::IpcReply;
+        use super::inline_autofill::{
+            consume_verified_autofill_ticket, issue_verified_autofill_ticket,
+        };
+        use crate::events::UserEvent;
+
+        self.check_vault_auto_lock();
+        let (raw_tab_id, entry_id, verified_ticket) =
+            if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                (
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    obj.get("entryId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    obj.get("_verifiedTicket")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                )
+            } else {
+                (arg_str(&msg.args, 0), arg_str(&msg.args, 1), None)
+            };
+
+        let target_tab_id = if raw_tab_id.is_empty() {
+            self.tab_state.active_tab_id.clone().unwrap_or_default()
+        } else {
+            raw_tab_id
+        };
+        let reply = |proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+                     ipc_id: &str,
+                     payload: Value,
+                     deferred: bool| {
+            if deferred {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id.to_string(),
+                    ok: true,
+                    payload,
+                });
+                IpcReply::Deferred
+            } else {
+                IpcReply::Immediate(ipc_id.to_string(), true, payload)
+            }
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
+            return reply(
+                &self.proxy,
+                &msg.id,
+                json!({ "ok": false }),
+                verified_ticket.is_some(),
+            );
+        };
+        if is_password_autofill_blocked(
+            tab.is_private,
+            self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id),
+        ) || !is_autofill_origin_allowed(&tab.url, "password")
+        {
+            return reply(
+                &self.proxy,
+                &msg.id,
+                json!({ "ok": false }),
+                verified_ticket.is_some(),
+            );
+        }
+        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+            return reply(
+                &self.proxy,
+                &msg.id,
+                json!({ "ok": false }),
+                verified_ticket.is_some(),
+            );
+        };
+
+        let item_opt = (!entry_id.is_empty()).then(|| entry_id.clone());
+        if let Some(ref ticket) = verified_ticket {
+            if !consume_verified_autofill_ticket(
+                ticket,
+                &msg.id,
+                "vault:fill-tab",
+                &target_tab_id,
+                &item_opt,
+                &tab_origin,
+            ) {
+                return reply(
+                    &self.proxy,
+                    &msg.id,
+                    json!({ "ok": false, "reason": "invalid-or-expired-ticket" }),
+                    true,
+                );
+            }
+            let payload = self.fill_vault_tab_verified(&target_tab_id, &entry_id, &tab_origin);
+            return reply(&self.proxy, &msg.id, payload, true);
+        }
+
+        let profile_dir = self.runtime.data_dir.clone();
+        let (is_unlocked, need_verify) = {
+            let mut vault = self.vault_lock();
+            vault.touch(now_millis());
+            if !vault.is_unlocked() {
+                (false, false)
+            } else {
+                (
+                    true,
+                    super::super::handlers_core::requires_reveal_verification(&profile_dir, &vault),
+                )
+            }
+        };
+        if !is_unlocked {
+            return IpcReply::Immediate(msg.id.clone(), true, json!({ "ok": false }));
+        }
+        if !need_verify {
+            let payload = self.fill_vault_tab_verified(&target_tab_id, &entry_id, &tab_origin);
+            return IpcReply::Immediate(msg.id.clone(), true, payload);
+        }
+
+        let Some(window_id) = self.window_id else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({
+                    "ok": false,
+                    "reason": "window-unavailable",
+                    "error": "Active window unavailable for verified credential fill.",
+                }),
+            );
+        };
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let outcome = crate::vault_hello::request_os_verification(
+                crate::vault_hello::localized_hello_prompt_message(),
+            );
+            if outcome != crate::vault_hello::HelloVerificationOutcome::Verified {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "reason": "verification-required",
+                        "error": "Identity verification required to fill saved credentials.",
+                    }),
+                });
+                return;
+            }
+            let Some(ticket) = issue_verified_autofill_ticket(
+                ipc_id.clone(),
+                "vault:fill-tab".to_string(),
+                target_tab_id.clone(),
+                item_opt,
+                tab_origin,
+            ) else {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "reason": "ticket-store-full",
+                        "error": "Too many pending autofill verifications; retry shortly.",
+                    }),
+                });
+                return;
+            };
+            let raw = json!({
+                "id": ipc_id,
+                "channel": "vault:fill-tab",
+                "args": [{
+                    "tabId": target_tab_id,
+                    "entryId": entry_id,
+                    "_verifiedTicket": ticket,
+                }],
+            })
+            .to_string();
+            let _ = proxy.send_event(UserEvent::IpcRequest { window_id, raw });
+        });
+        IpcReply::Deferred
+    }
+
     pub(in crate::browser::ipc_vault) fn fill_vault_tab(&mut self, args: &[Value]) -> Value {
         self.check_vault_auto_lock();
         let (raw_tab_id, entry_id) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
@@ -363,30 +548,61 @@ impl BrowserEngine {
         let Some(tab_origin) = extract_origin_strict(&tab.url) else {
             return json!({ "ok": false });
         };
+        let profile_dir = self.runtime.data_dir.clone();
+        let (is_unlocked, need_verify) = {
+            let mut vault = self.vault_lock();
+            vault.touch(now_millis());
+            if !vault.is_unlocked() {
+                (false, false)
+            } else {
+                (
+                    true,
+                    super::super::handlers_core::requires_reveal_verification(&profile_dir, &vault),
+                )
+            }
+        };
+        if !is_unlocked {
+            return json!({ "ok": false });
+        }
+        if need_verify {
+            return json!({
+                "ok": false,
+                "reason": "verification-required",
+                "error": "Identity verification required to fill saved credentials.",
+            });
+        }
+        self.fill_vault_tab_verified(&target_tab_id, &entry_id, &tab_origin)
+    }
 
+    fn fill_vault_tab_verified(
+        &mut self,
+        target_tab_id: &str,
+        entry_id: &str,
+        tab_origin: &str,
+    ) -> Value {
         let mut entry = {
             let mut vault = self.vault_lock();
             vault.touch(now_millis());
             if !vault.is_unlocked() {
                 return json!({ "ok": false });
             }
-            let Some(e) = vault.get(&entry_id) else {
+            let Some(e) = vault.get(entry_id) else {
                 return json!({ "ok": false });
             };
             e
         };
-        if !aether_vault::origins_match(&entry.origin, &tab_origin) {
+        if !aether_vault::origins_match(&entry.origin, tab_origin) {
             zeroize_vault_entry(&mut entry);
             return json!({ "ok": false });
         }
-        if self.tab_state.tab_webviews.contains_key(&target_tab_id) {
-            let resumed = self.resume_suspended_tab_if_needed(&target_tab_id);
-            if let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) {
+        if self.tab_state.tab_webviews.contains_key(target_tab_id) {
+            let resumed = self.resume_suspended_tab_if_needed(target_tab_id);
+            if let Some(wv) = self.tab_state.tab_webviews.get(target_tab_id) {
                 if webview2_hooks::fill_credentials_in_tab_for_origin(
                     wv,
                     &entry.username,
                     &entry.password,
-                    &tab_origin,
+                    tab_origin,
                 )
                 .is_err()
                 {
@@ -400,7 +616,7 @@ impl BrowserEngine {
                 .vault_pw_change_in_flight
                 .load(Ordering::Acquire)
             {
-                let _ = self.vault_lock().touch_last_used(&entry_id, now_millis());
+                let _ = self.vault_lock().touch_last_used(entry_id, now_millis());
             }
             if resumed {
                 self.emit_tabs_throttled();

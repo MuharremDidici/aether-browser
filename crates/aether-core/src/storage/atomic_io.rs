@@ -1,4 +1,4 @@
-use crate::secrets::{harden_path_user_only_acl, harden_path_user_only_acl_if_needed};
+use crate::secrets::harden_path_user_only_acl;
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -12,6 +12,14 @@ pub(crate) fn backup_corrupt_file(path: &Path) {
     let _ = fs::remove_file(&bak_path);
     if fs::rename(path, &bak_path).is_err() {
         let _ = fs::copy(path, &bak_path);
+    }
+    if bak_path.exists() {
+        if let Err(err) = harden_sensitive_file(&bak_path) {
+            eprintln!(
+                "[aether-storage] warning: could not harden ACL on {}: {err}",
+                bak_path.display()
+            );
+        }
     }
 }
 
@@ -82,6 +90,8 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
     };
     let lower = name.to_ascii_lowercase();
     name.eq_ignore_ascii_case("vault.enc.json")
+        || name.eq_ignore_ascii_case("vault.enc.json.bak")
+        || name.eq_ignore_ascii_case("vault.enc.json.pre-sync.bak")
         || name.eq_ignore_ascii_case("vault.hello.json")
         || name.eq_ignore_ascii_case("vault.lockout.json")
         || name.eq_ignore_ascii_case("vault.lockout.key")
@@ -95,6 +105,7 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
         || name.eq_ignore_ascii_case("mcp-bridge.json")
         || name.eq_ignore_ascii_case("pilot_memory.json")
         || name.eq_ignore_ascii_case("pilot_rag_index.json")
+        || lower.ends_with(".corrupt.bak")
         || lower.ends_with(".aethersync")
         || lower.ends_with(".v2bak")
 }
@@ -143,6 +154,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .unwrap_or_else(|| format!("{}.tmp", Uuid::new_v4()));
     let tmp = path.with_extension(ext);
 
+    let sensitive = is_sensitive_filename(path);
     let write_res = (|| -> std::io::Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -154,6 +166,13 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
+        if sensitive {
+            // Harden ACL on the temp file BEFORE atomic rename and fail closed on error
+            // so sensitive files are never briefly exposed at their final path.
+            harden_path_user_only_acl(&tmp)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
+        }
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -164,14 +183,6 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(err) = replace_file_atomic(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
-    }
-    if is_sensitive_filename(path) {
-        if let Err(err) = harden_path_user_only_acl_if_needed(path) {
-            eprintln!(
-                "[aether-storage] warning: could not harden ACL on {}: {err}",
-                path.display()
-            );
-        }
     }
     Ok(())
 }
@@ -198,6 +209,10 @@ mod tests {
             "MCP-BRIDGE.JSON",
             "pilot_memory.json",
             "pilot_rag_index.json",
+            "vault.enc.json.bak",
+            "vault.enc.json.pre-sync.bak",
+            "settings.json.corrupt.bak",
+            "VAULT.ENC.JSON.CORRUPT.BAK",
             "vault.enc.json.v2bak",
             "backup.V2BAK",
             "profile.aethersync",
