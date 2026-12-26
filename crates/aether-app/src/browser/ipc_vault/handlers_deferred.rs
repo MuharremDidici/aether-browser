@@ -15,6 +15,20 @@ use aether_core::models::{now_millis, VaultBreachReport};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
+fn submit_vault_bg_job(
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: &str,
+    job: impl FnOnce() + Send + 'static,
+) {
+    if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(job) {
+        let _ = proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id.to_string(),
+            ok: false,
+            payload: json!(format!("Vault background worker unavailable: {pool_err}")),
+        });
+    }
+}
+
 impl BrowserEngine {
     pub(in crate::browser) fn vault_status_payload(&mut self) -> Value {
         self.check_vault_auto_lock();
@@ -42,7 +56,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (vault_path, auto_lock_min, start_gen, already_status) = {
                 let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -108,7 +124,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (vault_path, auto_lock_min, start_gen, prev_salt) = {
                 let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,7 +187,9 @@ impl BrowserEngine {
         let pw_change_in_flight = self.runtime.vault_pw_change_in_flight.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             let (res, status) = rotate_master_password_off_lock(
                 &vault,
                 &kdf_lock,
@@ -198,7 +218,9 @@ impl BrowserEngine {
         let vault = self.runtime.vault.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             let (profile_dir, initialized, is_v2, salt, locked_out) = {
                 let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
                 let st = guard.status();
@@ -256,7 +278,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_hello_enable_worker(
                 &vault,
                 &kdf_lock,
@@ -280,7 +304,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_unlock_hello_worker(&vault, &kdf_lock, &write_gen, &proxy, ipc_id);
         });
         IpcReply::Deferred
@@ -317,7 +343,9 @@ impl BrowserEngine {
         let proxy_url = self.runtime.active_http_proxy_url();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             let agent = crate::translator::build_proxy_ureq_agent(proxy_url.as_deref(), 10, 0);
             let report = run_hibp_breach_check_bounded(hashes, MAX_HIBP_CONCURRENCY, |prefix| {
                 fetch_hibp_range(&agent, prefix)
@@ -359,7 +387,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_setup_mode_worker(
                 &vault,
                 &kdf_lock,
@@ -404,7 +434,9 @@ impl BrowserEngine {
         let pw_change_in_flight = self.runtime.vault_pw_change_in_flight.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_switch_mode_worker(
                 &vault,
                 &kdf_lock,
@@ -438,7 +470,9 @@ impl BrowserEngine {
         let write_gen = self.runtime.vault_write_gen.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_unlock_device_worker(
                 &vault,
                 &kdf_lock,
@@ -464,7 +498,9 @@ impl BrowserEngine {
         let vault = self.runtime.vault.clone();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_ipc_id = msg.id.clone();
+        submit_vault_bg_job(&err_proxy, &err_ipc_id, move || {
             run_vault_export_passwords_worker(&vault, &proxy, ipc_id, format);
         });
         IpcReply::Deferred

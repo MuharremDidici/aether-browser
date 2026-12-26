@@ -92,7 +92,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let res = (|| -> Result<SyncSetupResult, SyncTaskErr> {
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let mut state = load_sync_state(&data_dir);
@@ -178,7 +181,26 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let status = load_sync_state(&err_data_dir).to_status(false);
+            let mut val = json!(SyncSetupResult {
+                ok: false,
+                status: status.clone(),
+                recovery_secret: None,
+                error: Some(format!("Sync background worker unavailable: {pool_err}")),
+            });
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: val,
+            });
+        }
         IpcReply::Deferred
     }
 
@@ -193,7 +215,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let chosen_path = if raw_path.is_empty() {
                 pick_sync_bundle_path(true, dirs::document_dir().as_deref())
             } else {
@@ -337,7 +362,24 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let status = load_sync_state(&err_data_dir).to_status(false);
+            let mut val = json!(error_operation_result(
+                status.clone(),
+                format!("Sync background worker unavailable: {pool_err}"),
+            ));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: val,
+            });
+        }
         IpcReply::Deferred
     }
 
@@ -352,7 +394,10 @@ impl BrowserEngine {
         let window_id = self.window_id;
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = self.proxy.clone();
+        let err_data_dir = self.runtime.data_dir.clone();
+        let err_ipc_id = msg.id.clone();
+        if let Err(pool_err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let chosen_path = if raw_path.is_empty() {
                 pick_sync_bundle_path(false, dirs::document_dir().as_deref())
             } else {
@@ -522,7 +567,24 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let status = load_sync_state(&err_data_dir).to_status(false);
+            let mut val = json!(error_operation_result(
+                status.clone(),
+                format!("Sync background worker unavailable: {pool_err}"),
+            ));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: val,
+            });
+        }
         IpcReply::Deferred
     }
 }

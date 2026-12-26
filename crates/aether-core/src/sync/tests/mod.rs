@@ -536,19 +536,73 @@ fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
         .vault_envelope_json
         .is_none());
 
-    // Valid encrypted vault envelope with bounded scrypt KDF params is preserved
-    payload.vault_envelope_json = Some(
-        r#"{"version":2,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
-            .into(),
-    );
+    // Valid encrypted vault envelope with bounded scrypt KDF params (v2/v4, keyLen=32, base64 fields) is preserved
+    let valid_salt = "c2FsdC0wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OTA=";
+    let valid_iv = "MDEyMzQ1Njc4OWFi";
+    let valid_ct = "Y2lwaGVydGV4dC0wMTIzNDU2Nzg5YWJjZGVm";
+    payload.vault_envelope_json = Some(format!(
+        r#"{{"version":2,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[{{"id":"1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+    ));
     let sanitized_ok = sanitize_snapshot_on_import(&payload);
     assert!(sanitized_ok.vault_envelope_json.is_some());
 
+    // v1, unknown version, missing keyLen, non-base64 fields, and plaintext v2/v4 collection fields must fail closed
+    for bad_env in [
+        format!(
+            r#"{{"version":1,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+        format!(
+            r#"{{"version":3,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":16}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"cards":[{{"id":"c1","cardNumber":"4242","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"addresses":[{{"id":"a1","line1":"123 Main","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"passkeys":[{{"id":"p1","privateKey":"RAW","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"sshKeys":[{{"id":"s1","privateKeyPem":"RAW","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"apiSecrets":[{{"id":"k1","value":"sk-leak","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"not-base64!","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+        format!(
+            r#"{{"version":4,"kdf":{{"salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"short","ciphertext":"{valid_ct}"}},"entries":[]}}"#
+        ),
+    ] {
+        payload.vault_envelope_json = Some(bad_env);
+        assert!(
+            sanitize_snapshot_on_import(&payload)
+                .vault_envelope_json
+                .is_none(),
+            "expected invalid vault envelope to be rejected"
+        );
+    }
+
+    // Valid v4 envelope with all encrypted collections passes
+    payload.vault_envelope_json = Some(format!(
+        r#"{{"version":4,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[],"cards":[{{"id":"c1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}],"addresses":[{{"id":"a1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}],"passkeys":[{{"id":"p1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}],"sshKeys":[{{"id":"s1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}],"apiSecrets":[{{"id":"k1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+    ));
+    assert!(sanitize_snapshot_on_import(&payload)
+        .vault_envelope_json
+        .is_some());
+
     // Oversized KDF bounds (logN=19) must fail closed
-    payload.vault_envelope_json = Some(
-        r#"{"version":2,"kdf":{"salt":"abc","logN":19,"r":8,"p":1},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
-            .into(),
-    );
+    payload.vault_envelope_json = Some(format!(
+        r#"{{"version":2,"kdf":{{"salt":"{valid_salt}","logN":19,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}},"entries":[{{"id":"1","encrypted":{{"iv":"{valid_iv}","ciphertext":"{valid_ct}"}}}}]}}"#
+    ));
     assert!(sanitize_snapshot_on_import(&payload)
         .vault_envelope_json
         .is_none());
@@ -1175,9 +1229,27 @@ fn s1_14_tunnel_shield_floors_vault_backup_and_proxy_loopback_rejection() {
     settings.shield.forgetful_domains = vec!["bank.local".into()];
     storage.update_settings(settings);
 
-    let old_vault = r#"{"version":2,"updatedAt":10,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv1","ciphertext":"ct1"},"entries":[]}"#;
-    let new_vault = r#"{"version":2,"updatedAt":20,"kdf":{"salt":"abc","logN":17,"r":8,"p":1},"verifier":{"iv":"iv2","ciphertext":"ct2"},"entries":[]}"#;
-    fs::write(dir.join("vault.enc.json"), old_vault).unwrap();
+    let valid_salt = "c2FsdC0wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OTA=";
+    let valid_iv = "MDEyMzQ1Njc4OWFi";
+    let valid_ct1 = "Y2lwaGVydGV4dC0wMTIzNDU2Nzg5YWJjZGVmMQ==";
+    let valid_ct2 = "Y2lwaGVydGV4dC0wMTIzNDU2Nzg5YWJjZGVmMg==";
+    let valid_ct3 = "Y2lwaGVydGV4dC0wMTIzNDU2Nzg5YWJjZGVmMw==";
+    let old_vault = format!(
+        r#"{{"version":4,"updatedAt":10,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct1}"}},"entries":[]}}"#
+    );
+    let new_vault = format!(
+        r#"{{"version":4,"updatedAt":20,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct2}"}},"entries":[]}}"#
+    );
+    let newer_vault = format!(
+        r#"{{"version":4,"updatedAt":30,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct3}"}},"entries":[]}}"#
+    );
+    let downgrade_ver_vault = format!(
+        r#"{{"version":2,"updatedAt":99,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":17,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct3}"}},"entries":[]}}"#
+    );
+    let downgrade_kdf_vault = format!(
+        r#"{{"version":4,"updatedAt":99,"kdf":{{"algorithm":"scrypt","salt":"{valid_salt}","logN":15,"r":8,"p":1,"keyLen":32}},"verifier":{{"iv":"{valid_iv}","ciphertext":"{valid_ct3}"}},"entries":[]}}"#
+    );
+    fs::write(dir.join("vault.enc.json"), &old_vault).unwrap();
 
     let mut snap = SyncSnapshot::default();
     snap.settings.insert(
@@ -1219,7 +1291,7 @@ fn s1_14_tunnel_shield_floors_vault_backup_and_proxy_loopback_rejection() {
             })),
         },
     );
-    snap.vault_envelope_json = Some(new_vault.into());
+    snap.vault_envelope_json = Some(new_vault.clone());
 
     storage.apply_synced_snapshot(
         &snap,
@@ -1246,6 +1318,10 @@ fn s1_14_tunnel_shield_floors_vault_backup_and_proxy_loopback_rejection() {
     assert_eq!(applied.shield.forgetful_domains, vec!["bank.local"]);
 
     assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json.pre-sync.bak")).unwrap(),
+        old_vault
+    );
+    assert_eq!(
         fs::read_to_string(dir.join("vault.enc.json.bak")).unwrap(),
         old_vault
     );
@@ -1253,6 +1329,45 @@ fn s1_14_tunnel_shield_floors_vault_backup_and_proxy_loopback_rejection() {
         fs::read_to_string(dir.join("vault.enc.json")).unwrap(),
         new_vault
     );
+
+    // Second sync overwrite preserves original pre-sync.bak while rotating .bak.
+    snap.vault_envelope_json = Some(newer_vault.clone());
+    storage.apply_synced_snapshot(
+        &snap,
+        &SyncCollectionsConfig {
+            vault: true,
+            ..SyncCollectionsConfig::default()
+        },
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json.pre-sync.bak")).unwrap(),
+        old_vault
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json.bak")).unwrap(),
+        new_vault
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("vault.enc.json")).unwrap(),
+        newer_vault
+    );
+
+    // Version downgrade (v4 -> v2) and KDF cost downgrade (logN 17 -> 15) must be rejected.
+    for downgraded in [downgrade_ver_vault, downgrade_kdf_vault] {
+        snap.vault_envelope_json = Some(downgraded);
+        let counts = storage.apply_synced_snapshot(
+            &snap,
+            &SyncCollectionsConfig {
+                vault: true,
+                ..SyncCollectionsConfig::default()
+            },
+        );
+        assert_eq!(counts.vault, 0);
+        assert_eq!(
+            fs::read_to_string(dir.join("vault.enc.json")).unwrap(),
+            newer_vault
+        );
+    }
 
     // Reject allow_loopback_http=true when proxy_url is configured.
     assert!(

@@ -41,7 +41,11 @@ const SENTINEL_FILENAME: &str = "session.active";
 const PROFILE_LOCK_FILENAME: &str = "profile.lock";
 const STARTUP_SENSITIVE_FILES: &[&str] = &[
     "settings.json",
+    "settings.json.corrupt.bak",
     "vault.enc.json",
+    "vault.enc.json.bak",
+    "vault.enc.json.pre-sync.bak",
+    "vault.enc.json.corrupt.bak",
     "vault.hello.json",
     "vault.lockout.json",
     "vault.lockout.key",
@@ -127,6 +131,26 @@ fn harden_data_dir_and_sensitive_files(data_dir: &Path) {
             }
         }
     }
+    if let Ok(entries) = fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".corrupt.bak")
+            {
+                let file_path = entry.path();
+                if file_path.is_file() {
+                    if let Err(err) = harden_path_user_only_acl_if_needed(&file_path) {
+                        eprintln!(
+                            "[aether-storage] warning: could not harden ACL on {}: {err}",
+                            file_path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl StorageManager {
@@ -188,7 +212,19 @@ impl StorageManager {
                     }
                 }
             } else {
-                migrate_plaintext_secret = true;
+                #[cfg(all(not(windows), not(test)))]
+                {
+                    use zeroize::Zeroize;
+                    eprintln!(
+                        "[aether-storage] refusing to load plaintext ai_api_key on non-Windows release build"
+                    );
+                    settings.ai_api_key.zeroize();
+                    settings.ai_api_key_configured = false;
+                }
+                #[cfg(any(windows, test))]
+                {
+                    migrate_plaintext_secret = true;
+                }
             }
         }
         if !settings.tunnel.custom_proxy_url.is_empty() {
@@ -202,7 +238,18 @@ impl StorageManager {
                     }
                 }
             } else {
-                migrate_plaintext_secret = true;
+                #[cfg(all(not(windows), not(test)))]
+                {
+                    use zeroize::Zeroize;
+                    eprintln!(
+                        "[aether-storage] refusing to load plaintext custom_proxy_url on non-Windows release build"
+                    );
+                    settings.tunnel.custom_proxy_url.zeroize();
+                }
+                #[cfg(any(windows, test))]
+                {
+                    migrate_plaintext_secret = true;
+                }
             }
         }
         if has_lock && migrate_plaintext_secret {

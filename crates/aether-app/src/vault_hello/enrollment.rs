@@ -244,8 +244,11 @@ pub fn seal_hello_key_with_policy(
     };
     let json_bytes = serde_json::to_vec_pretty(&record)
         .map_err(|e| format!("Failed to serialize vault.hello.json: {e}"))?;
-    write_bytes_atomic(&hello_file_path(profile_dir), &json_bytes)
-        .map_err(|e| format!("Failed to atomically persist vault.hello.json: {e}"))
+    let hello_path = hello_file_path(profile_dir);
+    write_bytes_atomic(&hello_path, &json_bytes)
+        .map_err(|e| format!("Failed to atomically persist vault.hello.json: {e}"))?;
+    aether_core::storage::harden_sensitive_file(&hello_path)
+        .map_err(|e| format!("Failed to harden ACL on vault.hello.json: {e}"))
 }
 
 pub fn unseal_hello_key(profile_dir: &Path, vault_salt: &[u8]) -> Result<ZeroizedKey, String> {

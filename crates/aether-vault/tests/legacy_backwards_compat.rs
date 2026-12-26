@@ -481,8 +481,12 @@ fn unlocks_v268_vault_with_legacy_v1_and_unsigned_lockout_files_without_false_lo
             vault.get("entry-github").unwrap().password,
             "OctoSecret!2026"
         );
-        // Modern v2.6.8 vault needed no format migration, so no `.v2bak` created
-        assert!(!dir.join("vault.enc.json.v2bak").exists());
+        // Current-MAC v2.6.8 vault built with weak log_n=12 (< SCRYPT_LOG_N=17) creates `.v2bak`
+        // and upgrades its KDF parameters transparently on unlock.
+        assert!(dir.join("vault.enc.json.v2bak").exists());
+        let upgraded: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("vault.enc.json")).unwrap()).unwrap();
+        assert_eq!(upgraded["kdf"]["logN"].as_u64(), Some(17));
 
         let _ = fs::remove_dir_all(&dir);
     }

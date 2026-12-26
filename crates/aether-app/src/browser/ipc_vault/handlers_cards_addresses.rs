@@ -1,7 +1,7 @@
 //! Payment card and postal address IPC handlers for the password vault.
 
 use super::super::BrowserEngine;
-use super::handlers_core::get_card_with_verifier;
+use super::handlers_core::{get_addresses_with_verifier, get_card_with_verifier};
 use aether_core::models::{now_millis, VaultAddress, VaultCard};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -70,9 +70,13 @@ impl BrowserEngine {
             }
             "vault:get-addresses" => {
                 self.check_vault_auto_lock();
-                let mut vault = self.vault_lock();
-                vault.touch(now_millis());
-                Ok(json!(vault.list_addresses()))
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.runtime.vault.clone();
+                get_addresses_with_verifier(&vault, &profile_dir, || {
+                    crate::vault_hello::request_os_verification(
+                        crate::vault_hello::localized_hello_prompt_message(),
+                    )
+                })
             }
             "vault:save-address" => {
                 self.check_vault_auto_lock();

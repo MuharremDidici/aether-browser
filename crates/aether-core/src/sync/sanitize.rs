@@ -628,6 +628,112 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
     out
 }
 
+const VALID_VAULT_VERSIONS: &[u64] = &[2, 4];
+const MIN_VAULT_SALT_BYTES: usize = 16;
+const VAULT_GCM_NONCE_BYTES: usize = 12;
+const MIN_VAULT_CIPHERTEXT_BYTES: usize = 16;
+
+fn is_valid_b64_bytes(raw: &str, min_len: usize, exact_len: Option<usize>) -> bool {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(decoded) = B64.decode(trimmed) else {
+        return false;
+    };
+    if let Some(exact) = exact_len {
+        decoded.len() == exact
+    } else {
+        decoded.len() >= min_len
+    }
+}
+
+fn is_valid_encrypted_blob(val: &serde_json::Value) -> bool {
+    val.as_object().is_some_and(|enc| {
+        enc.get("iv").and_then(|s| s.as_str()).is_some_and(|s| {
+            is_valid_b64_bytes(s, VAULT_GCM_NONCE_BYTES, Some(VAULT_GCM_NONCE_BYTES))
+        }) && enc
+            .get("ciphertext")
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| is_valid_b64_bytes(s, MIN_VAULT_CIPHERTEXT_BYTES, None))
+    })
+}
+
+fn is_valid_encrypted_collection(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    required: bool,
+    forbidden_keys: &[&str],
+) -> bool {
+    let Some(val) = obj.get(field) else {
+        return !required;
+    };
+    let Some(items) = val.as_array() else {
+        return false;
+    };
+    items.iter().all(|item| {
+        let Some(eobj) = item.as_object() else {
+            return false;
+        };
+        if forbidden_keys.iter().any(|k| eobj.contains_key(*k)) {
+            return false;
+        }
+        eobj.get("id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| !id.trim().is_empty())
+            && eobj.get("encrypted").is_some_and(is_valid_encrypted_blob)
+    })
+}
+
+fn parse_vault_version_and_kdf(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(u64, u64, u64, u64, u128)> {
+    let version = obj.get("version").and_then(|v| v.as_u64())?;
+    let kdf = obj.get("kdf")?.as_object()?;
+    let log_n = kdf.get("logN").and_then(|v| v.as_u64())?;
+    let r = kdf.get("r").and_then(|v| v.as_u64())?;
+    let p = kdf.get("p").and_then(|v| v.as_u64())?;
+    if !(12..=18).contains(&log_n) || !(1..=8).contains(&r) || !(1..=4).contains(&p) {
+        return None;
+    }
+    let mem_bytes = 128u128
+        .saturating_mul(r as u128)
+        .saturating_mul(1u128 << log_n)
+        .saturating_mul(p as u128);
+    if mem_bytes > 256 * 1024 * 1024 {
+        return None;
+    }
+    Some((version, log_n, r, p, mem_bytes))
+}
+
+/// Returns `true` when `incoming` would downgrade the vault schema version or scrypt KDF cost
+/// relative to a valid local `existing` vault envelope.
+pub(super) fn is_vault_envelope_downgrade(existing_raw: &str, incoming_raw: &str) -> bool {
+    let Ok(existing_val) = serde_json::from_str::<serde_json::Value>(existing_raw.trim()) else {
+        return false;
+    };
+    let Some(existing_obj) = existing_val.as_object() else {
+        return false;
+    };
+    let Some((ex_ver, ex_ln, ex_r, ex_p, ex_mem)) = parse_vault_version_and_kdf(existing_obj)
+    else {
+        return false;
+    };
+    let Ok(incoming_val) = serde_json::from_str::<serde_json::Value>(incoming_raw.trim()) else {
+        return true;
+    };
+    let Some(incoming_obj) = incoming_val.as_object() else {
+        return true;
+    };
+    let Some((in_ver, in_ln, in_r, in_p, in_mem)) = parse_vault_version_and_kdf(incoming_obj)
+    else {
+        return true;
+    };
+    in_ver < ex_ver || in_ln < ex_ln || in_r < ex_r || in_p < ex_p || in_mem < ex_mem
+}
+
 pub(super) fn is_valid_encrypted_vault_envelope_json(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 16 * 1024 * 1024 {
@@ -639,68 +745,74 @@ pub(super) fn is_valid_encrypted_vault_envelope_json(raw: &str) -> bool {
     let Some(obj) = val.as_object() else {
         return false;
     };
-    let has_version = obj
+    let version_ok = obj
         .get("version")
         .and_then(|v| v.as_u64())
-        .is_some_and(|v| v >= 1);
-    let has_kdf = obj.get("kdf").and_then(|v| v.as_object()).is_some_and(|k| {
+        .is_some_and(|v| VALID_VAULT_VERSIONS.contains(&v));
+    let kdf_ok = obj.get("kdf").and_then(|v| v.as_object()).is_some_and(|k| {
+        let alg_ok = k
+            .get("algorithm")
+            .and_then(|v| v.as_str())
+            .is_none_or(|a| a == "scrypt");
         let salt_ok = k
             .get("salt")
             .and_then(|s| s.as_str())
-            .is_some_and(|s| !s.trim().is_empty());
-        let log_n = k.get("logN").and_then(|v| v.as_u64());
-        let r = k.get("r").and_then(|v| v.as_u64());
-        let p = k.get("p").and_then(|v| v.as_u64());
-        let params_ok = match (log_n, r, p) {
-            (Some(ln), Some(rv), Some(pv)) => {
-                if !(12..=18).contains(&ln) || !(1..=8).contains(&rv) || !(1..=4).contains(&pv) {
-                    return false;
-                }
-                let n = 1u128 << ln;
-                let mem_bytes = 128u128
-                    .saturating_mul(rv as u128)
-                    .saturating_mul(n)
-                    .saturating_mul(pv as u128);
-                mem_bytes <= 256 * 1024 * 1024
-            }
-            (None, None, None) => false,
-            _ => false,
-        };
-        salt_ok && params_ok
+            .is_some_and(|s| is_valid_b64_bytes(s, MIN_VAULT_SALT_BYTES, None));
+        let key_len_ok = k.get("keyLen").and_then(|v| v.as_u64()) == Some(32);
+        alg_ok && salt_ok && key_len_ok && parse_vault_version_and_kdf(obj).is_some()
     });
-    let has_verifier = obj
-        .get("verifier")
-        .and_then(|v| v.as_object())
-        .is_some_and(|ver| {
-            ver.get("iv")
-                .and_then(|s| s.as_str())
-                .is_some_and(|s| !s.trim().is_empty())
-                && ver
-                    .get("ciphertext")
-                    .and_then(|s| s.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
-        });
-    let Some(entries) = obj.get("entries").and_then(|v| v.as_array()) else {
-        return false;
-    };
-    let entries_ok = entries.iter().all(|entry| {
-        let Some(eobj) = entry.as_object() else {
-            return false;
-        };
-        if eobj.contains_key("password")
-            || eobj.contains_key("totpSecret")
-            || eobj.contains_key("notes")
-        {
-            return false;
-        }
-        eobj.get("id").and_then(|v| v.as_str()).is_some()
-            && eobj
-                .get("encrypted")
-                .and_then(|v| v.as_object())
-                .is_some_and(|enc| {
-                    enc.get("iv").and_then(|s| s.as_str()).is_some()
-                        && enc.get("ciphertext").and_then(|s| s.as_str()).is_some()
-                })
-    });
-    has_version && has_kdf && has_verifier && entries_ok
+    let verifier_ok = obj.get("verifier").is_some_and(is_valid_encrypted_blob);
+    let entries_ok =
+        is_valid_encrypted_collection(obj, "entries", true, &["password", "totpSecret", "notes"]);
+    let cards_ok = is_valid_encrypted_collection(
+        obj,
+        "cards",
+        false,
+        &["cardNumber", "cvc", "cardholderName", "pan"],
+    );
+    let addresses_ok = is_valid_encrypted_collection(
+        obj,
+        "addresses",
+        false,
+        &["fullName", "email", "phone", "line1", "line2", "postalCode"],
+    );
+    let passkeys_ok = is_valid_encrypted_collection(
+        obj,
+        "passkeys",
+        false,
+        &[
+            "privateKey",
+            "privateKeyB64",
+            "privateKeyPkcs8",
+            "seed",
+            "secret",
+        ],
+    );
+    let ssh_keys_ok = is_valid_encrypted_collection(
+        obj,
+        "sshKeys",
+        false,
+        &[
+            "privateKey",
+            "privateKeyPem",
+            "privateKeyOpenssh",
+            "seed",
+            "secret",
+        ],
+    );
+    let api_secrets_ok = is_valid_encrypted_collection(
+        obj,
+        "apiSecrets",
+        false,
+        &["value", "secretValue", "token", "notes"],
+    );
+    version_ok
+        && kdf_ok
+        && verifier_ok
+        && entries_ok
+        && cards_ok
+        && addresses_ok
+        && passkeys_ok
+        && ssh_keys_ok
+        && api_secrets_ok
 }

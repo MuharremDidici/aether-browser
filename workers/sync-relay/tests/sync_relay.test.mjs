@@ -877,9 +877,9 @@ test("SYNC-02 & SYNC-06: nosniff on GET /checkpoint, 405 methods, JSON delta cap
   );
   assert.equal(jsonTooBig.status, 413);
 
-  // Artificially inflate namespaces.head_seq past MAX(sync_deltas.seq) -> checkpoint throughSeq MUST clamp to MAX(seq)=1
+  // Artificially inflate namespaces.head_seq past MAX(sync_deltas.seq) -> checkpoint throughSeq aligns with meta.head_seq (matching aether-sync-server)
   env.SYNC_DB.db
-    .prepare("UPDATE namespaces SET head_seq = 99 WHERE namespace_id = ?")
+    .prepare("UPDATE namespaces SET head_seq = 5 WHERE namespace_id = ?")
     .run(ns);
   const putCkpt = await worker.fetch(
     new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
@@ -890,7 +890,7 @@ test("SYNC-02 & SYNC-06: nosniff on GET /checkpoint, 405 methods, JSON delta cap
     env,
   );
   assert.equal(putCkpt.status, 200);
-  assert.equal((await putCkpt.json()).compactedThroughSeq, 1);
+  assert.equal((await putCkpt.json()).compactedThroughSeq, 5);
 
   const getCkpt = await worker.fetch(
     new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, { method: "GET", headers }),
@@ -1250,7 +1250,7 @@ test("W6 SEC-34/SEC-40: sentinel insert failure propagates and failed R2 deletes
   );
   envSentinel.SYNC_BUCKET.put = origPut;
 
-  // 2. Failed R2 deletes during checkpoint compaction enqueue in pending_r2_deletes and sweep on next write.
+  // 2. Pruned delta R2 objects during checkpoint compaction are deferred in pending_r2_deletes until grace elapses.
   const envRetry = makeEnv();
   const ns = "ns_r2_retry_01";
   const headers = { Authorization: "Bearer tok-retry" };
@@ -1265,10 +1265,6 @@ test("W6 SEC-34/SEC-40: sentinel insert failure propagates and failed R2 deletes
   assert.equal(p1.status, 201);
   const deltaKey = envRetry.SYNC_BUCKET.putLog[0];
 
-  const origDel = envRetry.SYNC_BUCKET.delete.bind(envRetry.SYNC_BUCKET);
-  envRetry.SYNC_BUCKET.delete = async () => {
-    throw new Error("transient R2 delete outage");
-  };
   const ck1 = await worker.fetch(
     new Request(`https://sync.example/v2/ns/${ns}/checkpoint`, {
       method: "PUT",
@@ -1278,17 +1274,18 @@ test("W6 SEC-34/SEC-40: sentinel insert failure propagates and failed R2 deletes
     envRetry,
   );
   assert.equal(ck1.status, 200);
+  assert.ok(envRetry.SYNC_BUCKET.objects.has(deltaKey), "pruned delta R2 object must survive grace window");
   const queued = envRetry.SYNC_DB.db
-    .prepare("SELECT r2_key FROM pending_r2_deletes")
+    .prepare("SELECT r2_key, failed_at_ms FROM pending_r2_deletes")
     .all();
   assert.deepEqual(
     queued.map((r) => r.r2_key),
     [deltaKey],
   );
+  assert.ok(queued[0].failed_at_ms > Date.now() - 1000);
 
-  // Restore R2 delete and trigger next delta push -> queued key is swept and removed.
-  envRetry.SYNC_BUCKET.delete = origDel;
-  const p2 = await worker.fetch(
+  // Pushing a delta before grace expires keeps deltaKey intact; once grace expires, next push sweeps it.
+  await worker.fetch(
     new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
       method: "POST",
       headers,
@@ -1296,7 +1293,20 @@ test("W6 SEC-34/SEC-40: sentinel insert failure propagates and failed R2 deletes
     }),
     envRetry,
   );
-  assert.equal(p2.status, 201);
+  assert.ok(envRetry.SYNC_BUCKET.objects.has(deltaKey));
+
+  envRetry.SYNC_DB.db
+    .prepare("UPDATE pending_r2_deletes SET failed_at_ms = ? WHERE r2_key = ?")
+    .run(Date.now() - 1000, deltaKey);
+  const p3 = await worker.fetch(
+    new Request(`https://sync.example/v2/ns/${ns}/deltas`, {
+      method: "POST",
+      headers,
+      body: new TextEncoder().encode("delta-3"),
+    }),
+    envRetry,
+  );
+  assert.equal(p3.status, 201);
   const remaining = envRetry.SYNC_DB.db
     .prepare("SELECT r2_key FROM pending_r2_deletes")
     .all();
@@ -1528,6 +1538,157 @@ test("S1.15: PUT /checkpoint delays deleting previous R2 object via pending_r2_d
   assert.ok(env.SYNC_BUCKET.objects.has(key2));
   assert.equal(
     env.SYNC_DB.db.prepare("SELECT COUNT(*) AS cnt FROM pending_r2_deletes").get().cnt,
+    0,
+  );
+});
+
+test("W1: pairing ops & namespace IP rate limits run before auth, CAS 412 includes ETag, compaction race rolls back R2, reserved names rejected", async () => {
+  // 1. Windows reserved segment names rejected
+  const resEnv = makeEnv();
+  for (const badSeg of ["COM1", "LPT9", "CLOCK$", "CONIN$"]) {
+    const r = await worker.fetch(
+      new Request(`https://sync.example/v2/ns/${badSeg}/deltas`, {
+        method: "GET",
+        headers: { Authorization: "Bearer tok" },
+      }),
+      resEnv,
+    );
+    assert.equal(r.status, 400, `expected reserved segment ${badSeg} to be rejected`);
+  }
+
+  // 2. Pair ops IP rate limit runs BEFORE verifyRoomAndToken
+  const pairEnv = makeEnv({ PAIR_OPS_PER_IP_LIMIT: "1", PAIR_CREATE_PER_IP_LIMIT: "10" });
+  const ipHdr = { "CF-Connecting-IP": "198.51.100.55" };
+  const firstGet = await worker.fetch(
+    new Request("https://sync.example/v2/pair/nonexistent_room/msg", {
+      method: "GET",
+      headers: { ...ipHdr, "X-Pairing-Token": "tok" },
+    }),
+    pairEnv,
+  );
+  assert.equal(firstGet.status, 404);
+  const secondGet = await worker.fetch(
+    new Request("https://sync.example/v2/pair/nonexistent_room/msg", {
+      method: "GET",
+      headers: { ...ipHdr, "X-Pairing-Token": "tok" },
+    }),
+    pairEnv,
+  );
+  assert.equal(secondGet.status, 429);
+  const throttledPost = await worker.fetch(
+    new Request("https://sync.example/v2/pair/nonexistent_room/msg", {
+      method: "POST",
+      headers: { ...ipHdr, "X-Pairing-Token": "tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ payloadB64: "abc" }),
+    }),
+    pairEnv,
+  );
+  assert.equal(throttledPost.status, 429);
+  const throttledDel = await worker.fetch(
+    new Request("https://sync.example/v2/pair/nonexistent_room", {
+      method: "DELETE",
+      headers: { ...ipHdr, "X-Pairing-Token": "tok" },
+    }),
+    pairEnv,
+  );
+  assert.equal(throttledDel.status, 429);
+
+  // 3. Namespace IP rate limit runs BEFORE preAuthorizeNamespace (even with missing/invalid bearer)
+  const nsRateEnv = makeEnv({ NS_RATE_PER_IP_LIMIT: "1" });
+  const nsIpHdr = { "CF-Connecting-IP": "203.0.113.42" };
+  const r1 = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_ratelimit_test/deltas", {
+      method: "GET",
+      headers: nsIpHdr,
+    }),
+    nsRateEnv,
+  );
+  assert.equal(r1.status, 401);
+  const r2 = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_ratelimit_test/deltas", {
+      method: "GET",
+      headers: nsIpHdr,
+    }),
+    nsRateEnv,
+  );
+  assert.equal(r2.status, 429);
+
+  // 4. 412 CAS conflict returns ETag header + currentEtag body (pre-check and concurrent race)
+  let injectConcurrentCas = false;
+  let racedEtag = '"ckpt-raced-etag-123"';
+  const casEnv = makeEnv({}, ({ op, query, db }) => {
+    if (injectConcurrentCas && op === "run" && query.includes("SET checkpoint_etag = ?")) {
+      injectConcurrentCas = false;
+      db.prepare("UPDATE namespaces SET checkpoint_etag = ? WHERE namespace_id = ?").run(
+        racedEtag,
+        "ns_cas_412_test",
+      );
+    }
+    return undefined;
+  });
+  const casHdr = { Authorization: "Bearer tok-cas" };
+  const seed = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_cas_412_test/checkpoint", {
+      method: "PUT",
+      headers: casHdr,
+      body: new TextEncoder().encode("ckpt-seed"),
+    }),
+    casEnv,
+  );
+  assert.equal(seed.status, 200);
+  const seedEtag = seed.headers.get("ETag");
+
+  const stale = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_cas_412_test/checkpoint", {
+      method: "PUT",
+      headers: { ...casHdr, "If-Match": '"wrong-etag"' },
+      body: new TextEncoder().encode("ckpt-stale"),
+    }),
+    casEnv,
+  );
+  assert.equal(stale.status, 412);
+  assert.equal(stale.headers.get("ETag"), seedEtag);
+  assert.equal((await stale.json()).currentEtag, seedEtag);
+
+  injectConcurrentCas = true;
+  const raceResp = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_cas_412_test/checkpoint", {
+      method: "PUT",
+      headers: { ...casHdr, "If-Match": seedEtag },
+      body: new TextEncoder().encode("ckpt-race"),
+    }),
+    casEnv,
+  );
+  assert.equal(raceResp.status, 412);
+  assert.equal(raceResp.headers.get("ETag"), racedEtag);
+  assert.equal((await raceResp.json()).currentEtag, racedEtag);
+
+  // 5. Compaction racing past in-flight handlePushDelta rejects insert (409) and rolls back R2 object
+  let injectCompaction = true;
+  const compEnv = makeEnv({}, ({ op, query, db }) => {
+    if (injectCompaction && op === "run" && query.includes("INSERT INTO sync_deltas")) {
+      injectCompaction = false;
+      db.prepare("UPDATE namespaces SET compacted_before_seq = 5 WHERE namespace_id = ?").run(
+        "ns_comp_race_01",
+      );
+    }
+    return undefined;
+  });
+  const compPush = await worker.fetch(
+    new Request("https://sync.example/v2/ns/ns_comp_race_01/deltas", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-comp" },
+      body: new TextEncoder().encode("raced-delta"),
+    }),
+    compEnv,
+  );
+  assert.equal(compPush.status, 409);
+  const putKey = compEnv.SYNC_BUCKET.putLog[0];
+  assert.ok(!compEnv.SYNC_BUCKET.objects.has(putKey), "raced R2 delta blob must be rolled back");
+  assert.equal(
+    compEnv.SYNC_DB.db
+      .prepare("SELECT COUNT(*) AS cnt FROM sync_deltas WHERE namespace_id = ?")
+      .get("ns_comp_race_01").cnt,
     0,
   );
 });

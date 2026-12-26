@@ -293,7 +293,9 @@ pub(crate) fn create_pairing_core(
         tier_cfg.pairing_room_id = None;
         tier_cfg.pairing_mode = Some("offline-recovery-secret".to_string());
         tier_cfg.clear_pending_pairing_secrets();
-        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+            eprintln!("[aether-sync] warning: failed to save offline pairing tier config: {err}");
+        }
         update_auto_sync_cache_from_state(data_dir, &state);
 
         let ns = state
@@ -398,7 +400,9 @@ pub(crate) fn complete_pairing_initiator_core(
         let mut tier_cfg = load_sync_tier_config(data_dir);
         if tier_cfg.pairing_room_id.as_deref() == Some(room_id.as_str()) {
             tier_cfg.clear_pending_pairing_secrets();
-            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+            if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+                eprintln!("[aether-sync] warning: failed to clear pending pairing secrets: {err}");
+            }
         }
         return Ok(true);
     }
@@ -434,7 +438,9 @@ pub(crate) fn complete_pairing_initiator_core(
     let mut tier_cfg = load_sync_tier_config(data_dir);
     if tier_cfg.pairing_room_id.as_deref() == Some(room_id.as_str()) {
         tier_cfg.clear_pending_pairing_secrets();
-        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+            eprintln!("[aether-sync] warning: failed to clear pending pairing secrets: {err}");
+        }
     }
     Ok(true)
 }
@@ -643,7 +649,9 @@ fn join_pairing_core_inner(
     tier_cfg.relay_last_delta_seq = None;
     tier_cfg.relay_checkpoint_etag = None;
     tier_cfg.relay_last_send_tab_seq = None;
-    let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+        eprintln!("[aether-sync] warning: failed to save offline join pairing tier config: {err}");
+    }
     update_auto_sync_cache_from_state(data_dir, &state);
 
     let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));

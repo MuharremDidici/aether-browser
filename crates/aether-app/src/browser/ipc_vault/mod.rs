@@ -50,6 +50,8 @@ impl BrowserEngine {
                 Some(self.handle_vault_api_secrets_export_env_deferred(msg))
             }
             "vault:get-card" => Some(self.handle_vault_get_card_deferred(msg)),
+            "vault:get-addresses" => Some(self.handle_vault_get_addresses_deferred(msg)),
+            "vault:fill-tab" => Some(self.handle_vault_fill_tab_deferred(msg)),
             "vault:autofill-inline" => Some(self.handle_vault_autofill_inline_deferred(msg)),
             _ => None,
         }

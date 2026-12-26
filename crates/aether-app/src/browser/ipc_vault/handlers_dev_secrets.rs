@@ -18,6 +18,23 @@ impl BrowserEngine {
         channel: &str,
         args: &[Value],
     ) -> Result<Value, String> {
+        if channel.starts_with("vault:passkeys-") {
+            return self.handle_passkeys_vault_ipc(channel, args);
+        }
+        if channel.starts_with("vault:ssh-") {
+            return self.handle_ssh_vault_ipc(channel, args);
+        }
+        if channel.starts_with("vault:api-secrets-") {
+            return self.handle_api_secrets_vault_ipc(channel, args);
+        }
+        Err(format!("Unsupported dev-secrets vault channel: {channel}"))
+    }
+
+    fn handle_passkeys_vault_ipc(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
         match channel {
             "vault:passkeys-list" => {
                 self.check_vault_auto_lock();
@@ -89,6 +106,12 @@ impl BrowserEngine {
                 self.emit("event:vault-status", json!(status));
                 Ok(json!(deleted))
             }
+            _ => Err(format!("Unsupported dev-secrets vault channel: {channel}")),
+        }
+    }
+
+    fn handle_ssh_vault_ipc(&mut self, channel: &str, args: &[Value]) -> Result<Value, String> {
+        match channel {
             "vault:ssh-list" => {
                 self.check_vault_auto_lock();
                 let ws_id = args
@@ -239,6 +262,16 @@ impl BrowserEngine {
                     || default_os_verify(true),
                 )
             }
+            _ => Err(format!("Unsupported dev-secrets vault channel: {channel}")),
+        }
+    }
+
+    fn handle_api_secrets_vault_ipc(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        match channel {
             "vault:api-secrets-list" => {
                 self.check_vault_auto_lock();
                 let ws_id = args

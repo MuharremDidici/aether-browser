@@ -175,3 +175,78 @@ fn hmac_sha256_matches_rfc4231_vectors_and_decrypted_data_transfers_cleanly() {
     drop_guard.entries.get_mut("e1").unwrap().password = "WillZeroizeOnDrop".to_string();
     drop(drop_guard);
 }
+
+#[test]
+fn tamper_cooldown_and_current_mac_kdf_upgrade_enforced() {
+    use crate::PasswordVault;
+    use aether_core::models::now_millis;
+
+    // 1. Corrupt vault.lockout.key triggers elevated 5-minute tamper cooldown even without lockout file.
+    let dir = temp_dir("tamper-cooldown");
+    let vault_path = dir.join("vault.enc.json");
+    let mut vault = PasswordVault::new(vault_path.clone());
+    vault.setup("StrongMaster#2026").unwrap();
+    vault.lock();
+    assert!(!vault.unlock("wrong-password-1").unwrap());
+    assert!(dir.join("vault.lockout.key").exists());
+
+    std::fs::remove_file(dir.join("vault.lockout.json")).unwrap();
+    std::fs::write(dir.join("vault.lockout.key"), "corrupted-pepper").unwrap();
+    let reloaded = PasswordVault::new(vault_path);
+    let err = reloaded
+        .check_lockout_now()
+        .expect_err("corrupt lockout key must trigger elevated cooldown");
+    assert!(err.contains("Try again in"));
+    let locked_until = reloaded.status().locked_until.expect("locked_until set");
+    assert!(locked_until.saturating_sub(now_millis()) > 240_000);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. Current-MAC vault with non-default scrypt `r` upgrades to SCRYPT_R on unlock.
+    let dir2 = temp_dir("kdf-upgrade-current-mac");
+    let vp2 = dir2.join("vault.enc.json");
+    let salt = random_salt();
+    let weak_kdf = KdfMeta {
+        algorithm: "scrypt".to_string(),
+        salt: B64.encode(salt),
+        log_n: SCRYPT_LOG_N,
+        r: 4,
+        p: SCRYPT_P,
+        key_len: KEY_LEN,
+    };
+    let weak_key = derive_key(
+        "StrongMaster#2026",
+        &salt,
+        weak_kdf.log_n,
+        weak_kdf.r,
+        weak_kdf.p,
+    )
+    .unwrap();
+    let empty_e = HashMap::new();
+    let empty_c = HashMap::new();
+    let empty_a = HashMap::new();
+    let empty_p = HashMap::new();
+    let empty_s = HashMap::new();
+    let empty_k = HashMap::new();
+    let file = build_persisted_vault_v4(
+        VaultSnapshotRef {
+            entries: &empty_e,
+            cards: &empty_c,
+            addresses: &empty_a,
+            passkeys: &empty_p,
+            ssh_keys: &empty_s,
+            api_secrets: &empty_k,
+        },
+        &weak_key,
+        weak_kdf,
+    )
+    .unwrap();
+    persist_vault_atomic(&vp2, &file).unwrap();
+
+    let mut v2 = PasswordVault::new(vp2.clone());
+    assert!(v2.unlock("StrongMaster#2026").unwrap());
+    let persisted_after: PersistedVaultFile =
+        serde_json::from_slice(&std::fs::read(&vp2).unwrap()).unwrap();
+    assert_eq!(persisted_after.kdf.r, SCRYPT_R);
+    assert_eq!(persisted_after.kdf.log_n, SCRYPT_LOG_N);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

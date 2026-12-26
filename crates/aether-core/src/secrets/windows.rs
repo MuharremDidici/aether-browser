@@ -532,17 +532,58 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING, WRITE_DAC,
     };
 
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
     let sids = cached_process_sids()?;
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // Open strictly this single file/directory handle with `WRITE_DAC | FILE_READ_ATTRIBUTES`
+    // and `FILE_FLAG_OPEN_REPARSE_POINT`, then inspect handle attributes to reject reparse
+    // points and determine directory inheritance without a TOCTOU `path.is_dir()` check.
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
+    let obj_handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide_path.as_ptr()),
+            (WRITE_DAC | FILE_READ_ATTRIBUTES).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map_err(|e| format!("CreateFileW(WRITE_DAC) failed on '{}': {e}", path.display()))?
+    };
+    let _obj_guard = WinHandleGuard(obj_handle);
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `obj_handle` is a valid open handle with `FILE_READ_ATTRIBUTES` access.
+    unsafe {
+        GetFileInformationByHandle(obj_handle, &mut info).map_err(|e| {
+            format!(
+                "GetFileInformationByHandle failed on '{}': {e}",
+                path.display()
+            )
+        })?;
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        return Err(format!(
+            "Refusing to modify ACL on reparse point '{}'",
+            path.display()
+        ));
+    }
     // Preserve `(OI)(CI)` inheritance on directories so newly created subdirectories
     // (notably Chromium/WebView2 LPAC `Cache_Data`) still inherit user & SYSTEM full access,
     // while `SetKernelObjectSecurity` avoids walking existing children (strictly O(1)).
-    let inheritance = if path.is_dir() {
+    let inheritance = if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
         SUB_CONTAINERS_AND_OBJECTS_INHERIT
     } else {
         NO_INHERITANCE
@@ -593,28 +634,6 @@ pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), St
         SetSecurityDescriptorControl(sd_ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
             .map_err(|e| format!("SetSecurityDescriptorControl failed: {e}"))?;
     }
-
-    let wide_path: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // Open strictly this single file/directory handle with `WRITE_DAC` and apply via
-    // `SetKernelObjectSecurity`, avoiding recursive child tree walks.
-    // SAFETY: `wide_path` is NUL-terminated UTF-16; returned handle is owned by `WinHandleGuard`.
-    let obj_handle = unsafe {
-        CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
-            WRITE_DAC.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        .map_err(|e| format!("CreateFileW(WRITE_DAC) failed on '{}': {e}", path.display()))?
-    };
-    let _obj_guard = WinHandleGuard(obj_handle);
 
     // SAFETY: `obj_handle` has `WRITE_DAC` access and `sd_ptr` points to a valid
     // `SECURITY_DESCRIPTOR` referencing `new_dacl`.

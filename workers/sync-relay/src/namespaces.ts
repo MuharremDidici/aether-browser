@@ -12,7 +12,6 @@ import {
   DEFAULT_MAX_NS_BYTES,
   DEFAULT_MAX_NS_DELTAS,
   DEFAULT_MAX_PULL_RAW_BYTES,
-  deleteR2KeysInBatches,
   type DeltaRow,
   encodeBase64,
   enqueuePendingR2Deletes,
@@ -38,13 +37,6 @@ export async function handlePushDelta(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
-  if (!preAuth.ok) return preAuth.response;
-
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -53,6 +45,12 @@ export async function handlePushDelta(
       { "Retry-After": String(rate.retryAfterSecs) },
     );
   }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
 
   const maxDelta = parsePositiveInt(env.MAX_DELTA_BYTES, DEFAULT_MAX_DELTA_BYTES);
   const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
@@ -180,12 +178,27 @@ export async function handlePushDelta(
   }
 
   try {
-    await env.SYNC_DB.prepare(
+    const insertRes = await env.SYNC_DB.prepare(
       `INSERT INTO sync_deltas (namespace_id, seq, r2_key, sha256_hex, byte_len, created_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ?
+       FROM namespaces
+       WHERE namespace_id = ? AND compacted_before_seq < ?`,
     )
-      .bind(ns, seq, r2Key, digestHex, deltaBytes.byteLength, nowMs)
+      .bind(ns, seq, r2Key, digestHex, deltaBytes.byteLength, nowMs, ns, seq)
       .run();
+    if (!insertRes.meta || (insertRes.meta.changes ?? 0) === 0) {
+      await env.SYNC_BUCKET.delete(r2Key).catch(async (delErr) => {
+        console.error("[sync-relay] failed to roll back raced R2 delta blob; queueing retry", {
+          r2Key,
+          delErr,
+        });
+        await enqueuePendingR2Deletes(env, [r2Key], nowMs);
+      });
+      return jsonResponse(409, {
+        error: "checkpoint compaction advanced past delta seq; retry push",
+        retryable: true,
+      });
+    }
     await env.SYNC_DB.prepare(
       `UPDATE namespaces
        SET head_seq = MAX(head_seq, ?), updated_at_ms = ?
@@ -226,15 +239,6 @@ export async function handlePullDeltas(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok || !auth.row) {
-    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
-  }
-
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -242,6 +246,14 @@ export async function handlePullDeltas(
       { error: "namespace API rate limit exceeded" },
       { "Retry-After": String(rate.retryAfterSecs) },
     );
+  }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
   }
 
   const sinceRaw = url.searchParams.get("since_seq") ?? url.searchParams.get("since") ?? "0";
@@ -348,15 +360,6 @@ export async function handleGetCheckpoint(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
-  if (!auth.ok || !auth.row) {
-    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
-  }
-
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -364,6 +367,14 @@ export async function handleGetCheckpoint(
       { error: "namespace API rate limit exceeded" },
       { "Retry-After": String(rate.retryAfterSecs) },
     );
+  }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const auth = await preAuthorizeNamespace(env, ns, token, false, nowMs);
+  if (!auth.ok || !auth.row) {
+    return auth.ok ? jsonResponse(404, { error: "namespace not found" }) : auth.response;
   }
 
   if (!auth.row.checkpoint_etag) {
@@ -395,13 +406,6 @@ export async function handlePutCheckpoint(
   ns: string,
   nowMs: number,
 ): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (!token) {
-    return jsonResponse(401, { error: "missing Bearer authorization" });
-  }
-  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
-  if (!preAuth.ok) return preAuth.response;
-
   const rate = await checkNsIpRateLimitD1(request, env, nowMs);
   if (!rate.allowed) {
     return jsonResponse(
@@ -410,6 +414,12 @@ export async function handlePutCheckpoint(
       { "Retry-After": String(rate.retryAfterSecs) },
     );
   }
+  const token = extractBearerToken(request);
+  if (!token) {
+    return jsonResponse(401, { error: "missing Bearer authorization" });
+  }
+  const preAuth = await preAuthorizeNamespace(env, ns, token, true, nowMs);
+  if (!preAuth.ok) return preAuth.response;
 
   const ifMatch = request.headers.get("If-Match")?.trim() ?? null;
   const currentEtag = preAuth.row?.checkpoint_etag ?? null;
@@ -459,15 +469,9 @@ export async function handlePutCheckpoint(
   );
   if (!auth.ok) return auth.response;
 
-  const maxDeltaRow = await env.SYNC_DB.prepare(
-    "SELECT MAX(seq) AS max_seq FROM sync_deltas WHERE namespace_id = ?",
-  )
-    .bind(ns)
-    .first<{ max_seq: number | null }>();
-  const committedMaxSeq = Math.max(auth.row.compacted_before_seq, maxDeltaRow?.max_seq ?? 0);
-
+  // Align X-Compacted-Through-Seq clamp with aether-sync-server (`meta.head_seq`).
   const throughSeq = Math.min(
-    committedMaxSeq,
+    auth.row.head_seq,
     Math.max(auth.row.compacted_before_seq, requestedThroughSeq ?? auth.row.compacted_before_seq),
   );
 
@@ -540,12 +544,14 @@ export async function handlePutCheckpoint(
   }
 
   if (!casUpdate.meta || (casUpdate.meta.changes ?? 0) === 0) {
+    let latestEtag: string | null = null;
     try {
       const latest = await env.SYNC_DB.prepare(
-        "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
+        "SELECT checkpoint_r2_key, checkpoint_etag FROM namespaces WHERE namespace_id = ?",
       )
         .bind(ns)
-        .first<{ checkpoint_r2_key: string | null }>();
+        .first<{ checkpoint_r2_key: string | null; checkpoint_etag: string | null }>();
+      latestEtag = latest?.checkpoint_etag ?? null;
       if (latest?.checkpoint_r2_key !== ckptKey) {
         await env.SYNC_BUCKET.delete(ckptKey).catch(async (delErr) => {
           console.error(
@@ -557,6 +563,13 @@ export async function handlePutCheckpoint(
       }
     } catch {
       // D1 unreachable: intentionally leave orphan for GC.
+    }
+    if (latestEtag !== null) {
+      return jsonResponse(
+        412,
+        { error: "concurrent checkpoint CAS conflict", currentEtag: latestEtag },
+        { ETag: latestEtag },
+      );
     }
     return jsonResponse(412, { error: "concurrent checkpoint CAS conflict" });
   }
@@ -574,26 +587,18 @@ export async function handlePutCheckpoint(
     .all<{ seq: number; r2_key: string }>();
 
   if (toPrune.length > 0) {
-    const failedKeys = await deleteR2KeysInBatches(
-      env.SYNC_BUCKET,
+    // Defer deleting pruned delta R2 blobs until after CHECKPOINT_DELETE_GRACE_MS
+    // so concurrent GET /deltas readers that already read D1 metadata do not hit 404.
+    await enqueuePendingR2Deletes(
+      env,
       toPrune.map((d) => d.r2_key),
+      nowMs + CHECKPOINT_DELETE_GRACE_MS,
     );
-    if (failedKeys.length > 0) {
-      console.error(
-        "[sync-relay] failed R2 deletes during checkpoint compaction; queueing retry",
-        { ns, failedKeys },
-      );
-      await enqueuePendingR2Deletes(env, failedKeys, nowMs);
-    }
     await env.SYNC_DB.prepare("DELETE FROM sync_deltas WHERE namespace_id = ? AND seq <= ?")
       .bind(ns, throughSeq)
       .run();
-    if (failedKeys.length === 0) {
-      await sweepPendingR2Deletes(env, nowMs);
-    }
-  } else {
-    await sweepPendingR2Deletes(env, nowMs);
   }
+  await sweepPendingR2Deletes(env, nowMs);
 
   return jsonResponse(
     200,

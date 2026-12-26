@@ -90,7 +90,12 @@ pub(super) fn save_sync_tier_config(data_dir: &Path, cfg: &SyncTierConfig) -> Re
         .map_err(|e| format!("Failed to serialize sync tier config: {e}"))?;
     aether_core::storage::write_bytes_atomic(&path, &bytes)
         .map_err(|e| format!("Failed to persist sync tier config: {e}"))?;
-    let _ = harden_sensitive_file(&path);
+    if let Err(err) = harden_sensitive_file(&path) {
+        eprintln!(
+            "[aether-sync] warning: could not harden ACL on {}: {err}",
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -327,7 +332,9 @@ pub(super) fn load_or_init_byoc_replica(
                             serde_json::from_slice::<SyncV2ReplicaState>(&plain_bytes)
                         {
                             if existing.namespace_id == namespace_id {
-                                let _ = save_byoc_replica(data_dir, &existing);
+                                if let Err(err) = save_byoc_replica(data_dir, &existing) {
+                                    eprintln!("[aether-sync] warning: failed to migrate BYOC replica: {err}");
+                                }
                                 return Ok(existing);
                             }
                         }
@@ -338,7 +345,11 @@ pub(super) fn load_or_init_byoc_replica(
             // Transparent backward-compatible read migration from legacy plaintext JSON.
             if let Ok(existing) = serde_json::from_str::<SyncV2ReplicaState>(trimmed) {
                 if existing.namespace_id == namespace_id {
-                    let _ = save_byoc_replica(data_dir, &existing);
+                    if let Err(err) = save_byoc_replica(data_dir, &existing) {
+                        eprintln!(
+                            "[aether-sync] warning: failed to migrate legacy BYOC replica: {err}"
+                        );
+                    }
                     return Ok(existing);
                 }
             }
@@ -364,7 +375,12 @@ pub(super) fn save_byoc_replica(
     ));
     aether_core::storage::write_bytes_atomic(&replica_path, payload.as_bytes())
         .map_err(|e| format!("Failed to persist BYOC replica state: {e}"))?;
-    let _ = harden_sensitive_file(&replica_path);
+    if let Err(err) = harden_sensitive_file(&replica_path) {
+        eprintln!(
+            "[aether-sync] warning: could not harden ACL on {}: {err}",
+            replica_path.display()
+        );
+    }
     Ok(())
 }
 

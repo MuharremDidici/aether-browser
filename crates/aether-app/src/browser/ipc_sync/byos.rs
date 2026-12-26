@@ -231,7 +231,12 @@ pub(crate) fn reload_vault_after_sync(
     vault_write_gen: &Arc<AtomicU64>,
 ) -> aether_core::models::VaultStatus {
     let vault_disk_path = data_dir.join("vault.enc.json");
-    let _ = harden_sensitive_file(&vault_disk_path);
+    if let Err(err) = harden_sensitive_file(&vault_disk_path) {
+        eprintln!(
+            "[aether-sync] warning: could not harden ACL on {}: {err}",
+            vault_disk_path.display()
+        );
+    }
     vault_write_gen.fetch_add(1, Ordering::AcqRel);
     let mut guard = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
     let vault_path = guard.vault_file_path().to_path_buf();
@@ -352,7 +357,9 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
 
             if let Err(err) = sync_res {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(&job.data_dir, &state);
+                if let Err(save_err) = save_sync_state(&job.data_dir, &state) {
+                    eprintln!("[aether-sync] warning: failed to save sync error state: {save_err}");
+                }
                 let status = state.to_status(false);
                 emit_sync_status_event_enriched(&job.proxy, job.window_id, &job.data_dir, &status);
                 return Err(sync_err(status, err));

@@ -353,13 +353,13 @@ impl PasswordVault {
 
         let mut active_key = candidate_key;
         let mut migrated_persisted = None;
-        if mac_match != VaultMacMatch::Current {
+        let kdf_needs_upgrade = persisted.kdf.log_n < SCRYPT_LOG_N
+            || persisted.kdf.r != SCRYPT_R
+            || persisted.kdf.p != SCRYPT_P;
+        if mac_match != VaultMacMatch::Current || kdf_needs_upgrade {
             ensure_migration_backup(&self.vault_file_path)?;
 
-            let needs_kdf_upgrade = mac_match == VaultMacMatch::LegacyV1NoMac
-                || persisted.kdf.log_n < SCRYPT_LOG_N
-                || persisted.kdf.r != SCRYPT_R
-                || persisted.kdf.p != SCRYPT_P;
+            let needs_kdf_upgrade = mac_match == VaultMacMatch::LegacyV1NoMac || kdf_needs_upgrade;
 
             let (next_key, next_kdf) = if needs_kdf_upgrade {
                 // Re-derive key with current hardened scrypt parameters (`SCRYPT_LOG_N`/`R`/`P`) and fresh salt.

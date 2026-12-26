@@ -3,7 +3,7 @@ use super::helpers::{
     enrich_hello_status_json, enriched_vault_status, extract_origin_strict,
     generate_secret_from_args, is_autofill_origin_allowed, is_vault_device_seamless,
     wipe_vault_hello_state, zeroize_imported_credential, zeroize_pending_prompt,
-    zeroize_vault_entry,
+    zeroize_vault_address, zeroize_vault_card, zeroize_vault_entry,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
@@ -59,7 +59,7 @@ pub(crate) fn get_card_with_verifier(
     if !ensure_reveal_verified(vault, profile_dir, "reveal payment card details", verify_os)? {
         return Ok(Value::Null);
     }
-    let card = {
+    let mut card = {
         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.is_unlocked() {
             return Ok(Value::Null);
@@ -67,7 +67,36 @@ pub(crate) fn get_card_with_verifier(
         guard.touch(now_millis());
         guard.get_card(id)
     };
-    Ok(json!(card))
+    let val = json!(card);
+    if let Some(ref mut c) = card {
+        zeroize_vault_card(c);
+    }
+    Ok(val)
+}
+
+/// Retrieves all saved postal addresses from `vault`, enforcing `require_verify_on_reveal`
+/// server-side before returning personal address details.
+pub(crate) fn get_addresses_with_verifier(
+    vault: &Arc<Mutex<aether_vault::PasswordVault>>,
+    profile_dir: &Path,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> Result<Value, String> {
+    if !ensure_reveal_verified(vault, profile_dir, "reveal saved addresses", verify_os)? {
+        return Ok(json!([]));
+    }
+    let mut addrs = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return Ok(json!([]));
+        }
+        guard.touch(now_millis());
+        guard.list_addresses()
+    };
+    let val = json!(addrs);
+    for addr in &mut addrs {
+        zeroize_vault_address(addr);
+    }
+    Ok(val)
 }
 
 /// Retrieves a decrypted login/note entry from `vault`, enforcing `require_verify_on_reveal`.
@@ -753,11 +782,46 @@ impl BrowserEngine {
             },
         )
     }
+
+    /// Deferred handler for `vault:get-addresses` enforcing `require_verify_on_reveal` off the UI thread.
+    pub(super) fn handle_vault_get_addresses_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        run_verified_vault_reply(
+            self.runtime.vault.clone(),
+            self.runtime.data_dir.clone(),
+            self.proxy.clone(),
+            msg.id.clone(),
+            move |vault, profile_dir, invoke_prompt| {
+                get_addresses_with_verifier(vault, profile_dir, || default_os_verify(invoke_prompt))
+            },
+        )
+    }
 }
 
 pub(super) fn format_dotenv_value(value: &str) -> String {
-    let needs_quotes = value.is_empty()
-        || value.chars().any(|c| {
+    // Strip NUL and unsafe control bytes (< 0x20 except CR/LF which are escaped in double-quoted
+    // mode, and DEL 0x7f). Single-quote values containing `!` to prevent shell history expansion,
+    // stripping CR/LF inside single quotes as well to prevent `.env` line injection.
+    let has_bang = value.contains('!');
+    let cleaned: String = value
+        .chars()
+        .filter(|&c| {
+            let code = c as u32;
+            if code == 0 || code == 0x7f {
+                return false;
+            }
+            if code < 0x20 {
+                return !has_bang && (c == '\n' || c == '\r');
+            }
+            true
+        })
+        .collect();
+    if has_bang {
+        let escaped = cleaned.replace('\'', "'\\''");
+        return format!("'{escaped}'");
+    }
+    let needs_quotes = cleaned.is_empty()
+        || cleaned.chars().any(|c| {
             c.is_whitespace()
                 || c.is_control()
                 || matches!(
@@ -775,13 +839,12 @@ pub(super) fn format_dotenv_value(value: &str) -> String {
                         | '>'
                         | '('
                         | ')'
-                        | '!'
                 )
         });
     if !needs_quotes {
-        return value.to_string();
+        return cleaned;
     }
-    let escaped = value
+    let escaped = cleaned
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('$', "\\$")
@@ -805,6 +868,9 @@ mod tests {
         assert_eq!(format_dotenv_value("${HOME}/key"), "\"\\${HOME}/key\"");
         assert_eq!(format_dotenv_value("a\\$(b)`c`"), "\"a\\\\\\$(b)\\`c\\`\"");
         assert_eq!(format_dotenv_value("plain_token_123"), "plain_token_123");
+        assert_eq!(format_dotenv_value("p@ss!word'1"), "'p@ss!word'\\''1'");
+        assert_eq!(format_dotenv_value("bang!\nnext"), "'bang!next'");
+        assert_eq!(format_dotenv_value("a\0b\x07c\x7fd"), "abcd");
     }
 
     #[test]
@@ -1011,6 +1077,17 @@ mod tests {
             })
             .unwrap()["count"],
             json!(1)
+        );
+        assert!(get_addresses_with_verifier(&vault, &dir, || {
+            crate::vault_hello::HelloVerificationOutcome::Canceled
+        })
+        .is_err());
+        assert_eq!(
+            get_addresses_with_verifier(&vault, &dir, || {
+                crate::vault_hello::HelloVerificationOutcome::Verified
+            })
+            .unwrap(),
+            json!([])
         );
 
         let _ = std::fs::remove_dir_all(&dir);

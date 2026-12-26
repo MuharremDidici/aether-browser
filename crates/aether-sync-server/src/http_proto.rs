@@ -57,7 +57,6 @@ pub(super) struct ParsedRequest {
     pub(super) headers: HeaderMap,
     pub(super) body: Vec<u8>,
     pub(super) keep_alive: bool,
-    pub(super) peer_ip: std::net::IpAddr,
 }
 
 fn parse_query_params(raw_query: &str) -> HashMap<String, String> {
@@ -306,14 +305,24 @@ fn finalize_parsed_head(
 
     let content_length = parse_content_length(&headers)?;
 
-    let conn_hdr = headers
-        .get(http::header::CONNECTION)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase());
+    let mut has_close = false;
+    let mut has_keep_alive = false;
+    for hv in headers.get_all(http::header::CONNECTION) {
+        if let Ok(s) = hv.to_str() {
+            for token in s.split(',') {
+                let tok = token.trim();
+                if tok.eq_ignore_ascii_case("close") {
+                    has_close = true;
+                } else if tok.eq_ignore_ascii_case("keep-alive") {
+                    has_keep_alive = true;
+                }
+            }
+        }
+    }
     let keep_alive = if is_http10 {
-        conn_hdr.as_deref() == Some("keep-alive")
+        has_keep_alive && !has_close
     } else {
-        conn_hdr.as_deref() != Some("close")
+        !has_close
     };
 
     Ok(ParsedRequestHead {
@@ -460,7 +469,6 @@ pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     head: ParsedRequestHead,
     config: &SyncServerConfig,
-    peer_ip: std::net::IpAddr,
 ) -> Result<ParsedRequest, HttpResponse> {
     let max_body = max_body_limit_for_route(config, &head.method, &head.path, &head.headers);
     if head.content_length > max_body {
@@ -511,7 +519,6 @@ pub(super) async fn read_http_body<R: tokio::io::AsyncRead + Unpin>(
         headers: head.headers,
         body,
         keep_alive: head.keep_alive,
-        peer_ip,
     })
 }
 
@@ -523,14 +530,7 @@ async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
     let Some(head) = read_http_request_head(reader).await? else {
         return Ok(None);
     };
-    read_http_body(
-        reader,
-        head,
-        config,
-        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-    )
-    .await
-    .map(Some)
+    read_http_body(reader, head, config).await.map(Some)
 }
 
 pub(super) async fn write_http_response<W: tokio::io::AsyncWrite + Unpin>(
@@ -740,5 +740,16 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err_over.status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn finalize_head_inspects_all_connection_headers_and_tokens() {
+        let raw = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nConnection: upgrade, close\r\n\r\n";
+        let mut reader = BufReader::new(Cursor::new(raw.to_vec()));
+        let head = read_http_request_head(&mut reader).await.unwrap().unwrap();
+        assert!(
+            !head.keep_alive,
+            "second Connection header containing close must disable keep-alive"
+        );
     }
 }

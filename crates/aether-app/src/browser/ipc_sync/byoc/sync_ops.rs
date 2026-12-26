@@ -431,12 +431,18 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
                 tier_cfg.tier = "tier2-byoc".to_string();
             }
             tier_cfg.webdav_url = Some(normalized_url.clone());
-            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+            if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+                eprintln!("[aether-sync] warning: failed to persist WebDAV tier config: {err}");
+            }
         }
         let rep = sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(
             |err| {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(save_err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                        "[aether-sync] warning: failed to persist sync error state: {save_err}"
+                    );
+                }
                 sync_err(state.to_status(false), err)
             },
         )?;
@@ -447,8 +453,11 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
                 .local_seq
                 .is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
         {
-            let _ =
-                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+            if let Err(err) =
+                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true)
+            {
+                eprintln!("[aether-sync] warning: BYOC WebDAV checkpoint compaction failed: {err}");
+            }
         }
         (normalized_url, rep)
     } else {
@@ -483,12 +492,18 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
                 tier_cfg.tier = "tier2-byoc".to_string();
             }
             tier_cfg.byoc_path = Some(canonical_folder.clone());
-            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+            if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+                eprintln!("[aether-sync] warning: failed to persist BYOC folder config: {err}");
+            }
         }
         let rep = sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(
             |err| {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(save_err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                        "[aether-sync] warning: failed to persist sync error state: {save_err}"
+                    );
+                }
                 sync_err(state.to_status(false), err)
             },
         )?;
@@ -499,8 +514,11 @@ pub(crate) fn run_byoc_sync_core_with_ctx(
                 .local_seq
                 .is_multiple_of(CHECKPOINT_COMPACT_INTERVAL)
         {
-            let _ =
-                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true);
+            if let Err(err) =
+                compact_byoc_checkpoint(&transport, &mut replica, &subkeys.enc_key, now_ms, true)
+            {
+                eprintln!("[aether-sync] warning: BYOC folder checkpoint compaction failed: {err}");
+            }
         }
         (canonical_folder, rep)
     };
@@ -719,7 +737,9 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
         .get_checkpoint(&namespace_id, &bearer_token)
         .map_err(|err| {
             state.last_error = Some(err.clone());
-            let _ = save_sync_state(data_dir, &state);
+            if let Err(save_err) = save_sync_state(data_dir, &state) {
+                eprintln!("[aether-sync] warning: failed to persist sync error state: {save_err}");
+            }
             sync_err(state.to_status(false), err)
         })?
     {
@@ -763,7 +783,11 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
             .push_deltas(&namespace_id, &bearer_token, &sealed)
             .map_err(|err| {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(save_err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                        "[aether-sync] warning: failed to persist sync error state: {save_err}"
+                    );
+                }
                 sync_err(state.to_status(false), err)
             })?;
         report.delta_pushed = Some(format!("relay-seq:{}", pushed.seq));
@@ -780,7 +804,11 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
             )
             .map_err(|err| {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(save_err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                        "[aether-sync] warning: failed to persist sync error state: {save_err}"
+                    );
+                }
                 sync_err(state.to_status(false), err)
             })?;
             contiguous_seq = re_seq;
@@ -823,7 +851,9 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
 
     tier_cfg.relay_last_delta_seq = Some(contiguous_seq);
     tier_cfg.relay_checkpoint_etag = current_etag;
-    let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    if let Err(err) = save_sync_tier_config(data_dir, &tier_cfg) {
+        eprintln!("[aether-sync] warning: failed to persist relay cursor state: {err}");
+    }
 
     state.revision = state.revision.saturating_add(1);
     state.last_sync_at = Some(now_ms);

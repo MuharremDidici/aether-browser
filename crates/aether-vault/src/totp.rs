@@ -785,12 +785,12 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
         opad[i] ^= key_block[i];
     }
 
-    let mut inner_buf = Vec::with_capacity(BLOCK_LEN + data.len());
+    let mut inner_buf = Zeroizing::new(Vec::with_capacity(BLOCK_LEN + data.len()));
     inner_buf.extend_from_slice(&ipad);
     inner_buf.extend_from_slice(data);
     let mut inner_hash = sha1(&inner_buf);
 
-    let mut outer_buf = Vec::with_capacity(BLOCK_LEN + 20);
+    let mut outer_buf = Zeroizing::new(Vec::with_capacity(BLOCK_LEN + 20));
     outer_buf.extend_from_slice(&opad);
     outer_buf.extend_from_slice(&inner_hash);
     let out = sha1(&outer_buf);
@@ -798,9 +798,7 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     key_block.zeroize();
     ipad.zeroize();
     opad.zeroize();
-    inner_buf.zeroize();
     inner_hash.zeroize();
-    outer_buf.zeroize();
     out
 }
 

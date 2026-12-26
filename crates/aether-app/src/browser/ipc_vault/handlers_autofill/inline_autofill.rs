@@ -1,9 +1,9 @@
-//! Inline autofill dropdown payloads, deferred card reveal verification tickets, and fill dispatch.
+//! Inline autofill dropdown payloads, deferred reveal verification tickets, and fill dispatch.
 
 use super::super::super::{BrowserEngine, IpcMessage, IpcReply};
 use super::super::helpers::{
     fill_address_in_tab, fill_card_in_tab, validate_inline_autofill_request_context,
-    vault_protection_mode, zeroize_vault_entry,
+    vault_protection_mode, zeroize_vault_address, zeroize_vault_card, zeroize_vault_entry,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 const VERIFIED_CARD_TICKET_TTL: Duration = Duration::from_secs(15);
+const MAX_CARD_FILL_TICKETS: usize = 64;
 
 struct VerifiedCardFillTicket {
     ipc_id: String,
+    channel: String,
     tab_id: String,
     item_id: Option<String>,
     tab_origin: String,
@@ -29,33 +30,38 @@ fn verified_card_ticket_store() -> &'static Mutex<HashMap<String, VerifiedCardFi
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn issue_verified_card_ticket(
+pub(super) fn issue_verified_autofill_ticket(
     ipc_id: String,
+    channel: String,
     tab_id: String,
     item_id: Option<String>,
     tab_origin: String,
-) -> String {
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+) -> Option<String> {
+    let token = aether_vault::generate_hex_token_256().to_string();
     let now = Instant::now();
-    if let Ok(mut map) = verified_card_ticket_store().lock() {
-        map.retain(|_, v| v.expires_at > now);
-        map.insert(
-            token.clone(),
-            VerifiedCardFillTicket {
-                ipc_id,
-                tab_id,
-                item_id,
-                tab_origin,
-                expires_at: now + VERIFIED_CARD_TICKET_TTL,
-            },
-        );
+    let mut map = verified_card_ticket_store().lock().ok()?;
+    map.retain(|_, v| v.expires_at > now);
+    if map.len() >= MAX_CARD_FILL_TICKETS {
+        return None;
     }
-    token
+    map.insert(
+        token.clone(),
+        VerifiedCardFillTicket {
+            ipc_id,
+            channel,
+            tab_id,
+            item_id,
+            tab_origin,
+            expires_at: now + VERIFIED_CARD_TICKET_TTL,
+        },
+    );
+    Some(token)
 }
 
-fn consume_verified_card_ticket(
+pub(super) fn consume_verified_autofill_ticket(
     token: &str,
     ipc_id: &str,
+    channel: &str,
     tab_id: &str,
     item_id: &Option<String>,
     tab_origin: &str,
@@ -69,9 +75,28 @@ fn consume_verified_card_ticket(
         return false;
     };
     ticket.ipc_id == ipc_id
+        && ticket.channel == channel
         && ticket.tab_id == tab_id
         && &ticket.item_id == item_id
         && ticket.tab_origin == tab_origin
+}
+
+fn reply_autofill_payload(
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: &str,
+    payload: Value,
+    deferred_ticket: bool,
+) -> IpcReply {
+    if deferred_ticket {
+        let _ = proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id.to_string(),
+            ok: true,
+            payload,
+        });
+        IpcReply::Deferred
+    } else {
+        IpcReply::Immediate(ipc_id.to_string(), true, payload)
+    }
 }
 
 impl BrowserEngine {
@@ -190,8 +215,8 @@ impl BrowserEngine {
     }
 
     /// Deferred handler for `vault:autofill-inline`: runs off-UI-thread OS verification when
-    /// `kind == "card"` and `require_verify_on_reveal` is active, then re-validates context and
-    /// fills the card back on the UI thread via a one-shot Rust-only ticket.
+    /// `require_verify_on_reveal` is active for any autofill kind (`password`, `card`, `address`),
+    /// then re-validates context and fills back on the UI thread via a one-shot 256-bit ticket.
     pub(in crate::browser::ipc_vault) fn handle_vault_autofill_inline_deferred(
         &mut self,
         msg: &IpcMessage,
@@ -203,7 +228,8 @@ impl BrowserEngine {
             .unwrap_or("");
         let kind = first
             .and_then(|v| v.get("kind").and_then(|s| s.as_str()))
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_string();
         let item_id = first
             .and_then(|v| {
                 v.get("itemId")
@@ -219,11 +245,13 @@ impl BrowserEngine {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        if kind != "card" {
-            return IpcReply::Immediate(
-                msg.id.clone(),
-                true,
-                self.handle_autofill_inline(&msg.args),
+        if !matches!(kind.as_str(), "password" | "card" | "address") {
+            let payload = json!({ "ok": false, "reason": "invalid-kind" });
+            return reply_autofill_payload(
+                &self.proxy,
+                &msg.id,
+                payload,
+                verified_ticket.is_some(),
             );
         }
 
@@ -234,16 +262,12 @@ impl BrowserEngine {
         };
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             let payload = json!({ "ok": false, "reason": "tab-not-found" });
-            return if verified_ticket.is_some() {
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: msg.id.clone(),
-                    ok: true,
-                    payload,
-                });
-                IpcReply::Deferred
-            } else {
-                IpcReply::Immediate(msg.id.clone(), true, payload)
-            };
+            return reply_autofill_payload(
+                &self.proxy,
+                &msg.id,
+                payload,
+                verified_ticket.is_some(),
+            );
         };
         let tor_eph = self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id);
         let Some(tab_origin) = validate_inline_autofill_request_context(
@@ -251,32 +275,35 @@ impl BrowserEngine {
             tab.is_private,
             tor_eph,
             &tab.url,
-            kind,
+            &kind,
         ) else {
             let payload = json!({ "ok": false, "reason": "disallowed-context" });
-            return if verified_ticket.is_some() {
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: msg.id.clone(),
-                    ok: true,
-                    payload,
-                });
-                IpcReply::Deferred
-            } else {
-                IpcReply::Immediate(msg.id.clone(), true, payload)
-            };
+            return reply_autofill_payload(
+                &self.proxy,
+                &msg.id,
+                payload,
+                verified_ticket.is_some(),
+            );
         };
 
         if let Some(ref ticket) = verified_ticket {
-            if consume_verified_card_ticket(ticket, &msg.id, &target_tab_id, &item_id, &tab_origin)
-            {
-                let payload = self.fill_inline_card_verified(&target_tab_id, &item_id, &tab_origin);
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: msg.id.clone(),
-                    ok: true,
-                    payload,
-                });
-                return IpcReply::Deferred;
+            if !consume_verified_autofill_ticket(
+                ticket,
+                &msg.id,
+                "vault:autofill-inline",
+                &target_tab_id,
+                &item_id,
+                &tab_origin,
+            ) {
+                return reply_autofill_payload(
+                    &self.proxy,
+                    &msg.id,
+                    json!({ "ok": false, "reason": "invalid-or-expired-ticket" }),
+                    true,
+                );
             }
+            let payload = self.fill_inline_verified(&kind, &target_tab_id, &item_id, &tab_origin);
+            return reply_autofill_payload(&self.proxy, &msg.id, payload, true);
         }
 
         if !self.tab_state.tab_webviews.contains_key(&target_tab_id) {
@@ -308,7 +335,7 @@ impl BrowserEngine {
             );
         }
         if !need_verify {
-            let payload = self.fill_inline_card_verified(&target_tab_id, &item_id, &tab_origin);
+            let payload = self.fill_inline_verified(&kind, &target_tab_id, &item_id, &tab_origin);
             return IpcReply::Immediate(msg.id.clone(), true, payload);
         }
 
@@ -319,7 +346,7 @@ impl BrowserEngine {
                 json!({
                     "ok": false,
                     "reason": "window-unavailable",
-                    "error": "Active window unavailable for verified payment card autofill.",
+                    "error": "Active window unavailable for verified autofill.",
                 }),
             );
         };
@@ -337,20 +364,32 @@ impl BrowserEngine {
                     payload: json!({
                         "ok": false,
                         "reason": "verification-required",
-                        "error": "Identity verification required to autofill payment card details.",
+                        "error": "Identity verification required to autofill vault details.",
                     }),
                 });
                 return;
             }
-            let ticket = issue_verified_card_ticket(
+            let Some(ticket) = issue_verified_autofill_ticket(
                 ipc_id.clone(),
+                "vault:autofill-inline".to_string(),
                 target_tab_id.clone(),
                 item_id.clone(),
                 tab_origin,
-            );
+            ) else {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "reason": "ticket-store-full",
+                        "error": "Too many pending autofill verifications; retry shortly.",
+                    }),
+                });
+                return;
+            };
             let mut arg_obj = serde_json::Map::new();
             arg_obj.insert("tabId".into(), json!(target_tab_id));
-            arg_obj.insert("kind".into(), json!("card"));
+            arg_obj.insert("kind".into(), json!(kind));
             if let Some(id) = item_id {
                 arg_obj.insert("itemId".into(), json!(id));
             }
@@ -366,6 +405,76 @@ impl BrowserEngine {
         IpcReply::Deferred
     }
 
+    fn fill_inline_verified(
+        &self,
+        kind: &str,
+        target_tab_id: &str,
+        item_id: &Option<String>,
+        tab_origin: &str,
+    ) -> Value {
+        match kind {
+            "password" => self.fill_inline_password_verified(target_tab_id, item_id, tab_origin),
+            "card" => self.fill_inline_card_verified(target_tab_id, item_id, tab_origin),
+            "address" => self.fill_inline_address_verified(target_tab_id, item_id, tab_origin),
+            _ => json!({ "ok": false, "reason": "invalid-kind" }),
+        }
+    }
+
+    fn fill_inline_password_verified(
+        &self,
+        target_tab_id: &str,
+        item_id: &Option<String>,
+        tab_origin: &str,
+    ) -> Value {
+        let Some(wv) = self.tab_state.tab_webviews.get(target_tab_id) else {
+            return json!({ "ok": false, "reason": "webview-unmounted" });
+        };
+        let is_auto_fallback = item_id.is_none();
+        let mut entry = {
+            let mut vault = self.vault_lock();
+            if !vault.is_unlocked() {
+                return json!({ "ok": false, "reason": "vault-locked" });
+            }
+            vault.touch(now_millis());
+            if let Some(ref eid) = item_id {
+                vault.get(eid)
+            } else {
+                vault
+                    .list(Some(tab_origin))
+                    .into_iter()
+                    .find(|s| aether_vault::origins_match_exact(&s.origin, tab_origin))
+                    .and_then(|s| vault.get(&s.id))
+            }
+        };
+        let Some(ref mut ent) = entry else {
+            return json!({ "ok": false, "reason": "entry-not-found" });
+        };
+        let origin_ok = if is_auto_fallback {
+            aether_vault::origins_match_exact(&ent.origin, tab_origin)
+        } else {
+            aether_vault::origins_match(&ent.origin, tab_origin)
+        };
+        if !origin_ok {
+            zeroize_vault_entry(ent);
+            return json!({ "ok": false, "reason": "origin-mismatch" });
+        }
+        if webview2_hooks::fill_credentials_in_tab_for_origin(
+            wv,
+            &ent.username,
+            &ent.password,
+            tab_origin,
+        )
+        .is_err()
+        {
+            zeroize_vault_entry(ent);
+            return json!({ "ok": false, "reason": "origin-invalid" });
+        }
+        let used_id = ent.id.clone();
+        zeroize_vault_entry(ent);
+        let _ = self.vault_lock().touch_last_used(&used_id, now_millis());
+        json!({ "ok": true, "kind": "password" })
+    }
+
     fn fill_inline_card_verified(
         &self,
         target_tab_id: &str,
@@ -375,7 +484,7 @@ impl BrowserEngine {
         let Some(wv) = self.tab_state.tab_webviews.get(target_tab_id) else {
             return json!({ "ok": false, "reason": "webview-unmounted" });
         };
-        let card = {
+        let mut card = {
             let mut vault = self.vault_lock();
             if !vault.is_unlocked() {
                 return json!({ "ok": false, "reason": "vault-locked" });
@@ -391,11 +500,41 @@ impl BrowserEngine {
                     .and_then(|s| vault.get_card(&s.id))
             }
         };
-        let Some(c) = card else {
+        let Some(ref mut c) = card else {
             return json!({ "ok": false, "reason": "card-not-found" });
         };
-        fill_card_in_tab(wv, &c, tab_origin);
+        fill_card_in_tab(wv, c, tab_origin);
+        zeroize_vault_card(c);
         json!({ "ok": true, "kind": "card" })
+    }
+
+    fn fill_inline_address_verified(
+        &self,
+        target_tab_id: &str,
+        item_id: &Option<String>,
+        tab_origin: &str,
+    ) -> Value {
+        let Some(wv) = self.tab_state.tab_webviews.get(target_tab_id) else {
+            return json!({ "ok": false, "reason": "webview-unmounted" });
+        };
+        let mut addr = {
+            let mut vault = self.vault_lock();
+            if !vault.is_unlocked() {
+                return json!({ "ok": false, "reason": "vault-locked" });
+            }
+            vault.touch(now_millis());
+            if let Some(ref aid) = item_id {
+                vault.get_address(aid)
+            } else {
+                vault.list_addresses().into_iter().next()
+            }
+        };
+        let Some(ref mut a) = addr else {
+            return json!({ "ok": false, "reason": "address-not-found" });
+        };
+        fill_address_in_tab(wv, a, tab_origin);
+        zeroize_vault_address(a);
+        json!({ "ok": true, "kind": "address" })
     }
 
     pub(in crate::browser::ipc_vault) fn handle_autofill_inline(
@@ -420,6 +559,10 @@ impl BrowserEngine {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
+        if !matches!(kind, "password" | "card" | "address") {
+            return json!({ "ok": false, "reason": "invalid-kind" });
+        }
+
         let target_tab_id = if raw_tab_id.is_empty() {
             self.tab_state.active_tab_id.clone().unwrap_or_default()
         } else {
@@ -438,9 +581,9 @@ impl BrowserEngine {
         ) else {
             return json!({ "ok": false, "reason": "disallowed-context" });
         };
-        let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) else {
+        if !self.tab_state.tab_webviews.contains_key(&target_tab_id) {
             return json!({ "ok": false, "reason": "webview-unmounted" });
-        };
+        }
 
         let profile_dir = self.runtime.data_dir.clone();
         let (unlocked, need_verify) = {
@@ -458,76 +601,13 @@ impl BrowserEngine {
         if !unlocked {
             return json!({ "ok": false, "reason": "vault-locked" });
         }
-
-        match kind {
-            "password" => {
-                let is_auto_fallback = item_id.is_none();
-                let mut entry = {
-                    let vault = self.vault_lock();
-                    if let Some(ref eid) = item_id {
-                        vault.get(eid)
-                    } else {
-                        vault
-                            .list(Some(&tab_origin))
-                            .into_iter()
-                            .find(|s| aether_vault::origins_match_exact(&s.origin, &tab_origin))
-                            .and_then(|s| vault.get(&s.id))
-                    }
-                };
-                let Some(ref mut ent) = entry else {
-                    return json!({ "ok": false, "reason": "entry-not-found" });
-                };
-                let origin_ok = if is_auto_fallback {
-                    aether_vault::origins_match_exact(&ent.origin, &tab_origin)
-                } else {
-                    aether_vault::origins_match(&ent.origin, &tab_origin)
-                };
-                if !origin_ok {
-                    zeroize_vault_entry(ent);
-                    return json!({ "ok": false, "reason": "origin-mismatch" });
-                }
-                if webview2_hooks::fill_credentials_in_tab_for_origin(
-                    wv,
-                    &ent.username,
-                    &ent.password,
-                    &tab_origin,
-                )
-                .is_err()
-                {
-                    zeroize_vault_entry(ent);
-                    return json!({ "ok": false, "reason": "origin-invalid" });
-                }
-                let used_id = ent.id.clone();
-                zeroize_vault_entry(ent);
-                let _ = self.vault_lock().touch_last_used(&used_id, now_millis());
-                json!({ "ok": true, "kind": "password" })
-            }
-            "card" => {
-                if need_verify {
-                    return json!({
-                        "ok": false,
-                        "reason": "verification-required",
-                        "error": "Identity verification required to autofill payment card details.",
-                    });
-                }
-                self.fill_inline_card_verified(&target_tab_id, &item_id, &tab_origin)
-            }
-            "address" => {
-                let addr = {
-                    let vault = self.vault_lock();
-                    if let Some(ref aid) = item_id {
-                        vault.get_address(aid)
-                    } else {
-                        vault.list_addresses().into_iter().next()
-                    }
-                };
-                let Some(a) = addr else {
-                    return json!({ "ok": false, "reason": "address-not-found" });
-                };
-                fill_address_in_tab(wv, &a, &tab_origin);
-                json!({ "ok": true, "kind": "address" })
-            }
-            _ => json!({ "ok": false, "reason": "invalid-kind" }),
+        if need_verify {
+            return json!({
+                "ok": false,
+                "reason": "verification-required",
+                "error": "Identity verification required to autofill vault details.",
+            });
         }
+        self.fill_inline_verified(kind, &target_tab_id, &item_id, &tab_origin)
     }
 }
