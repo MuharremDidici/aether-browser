@@ -1,8 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Pin, Plus, X } from 'lucide-react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  Pencil,
+  Pin,
+  Plus,
+  X,
+} from 'lucide-react';
 import type { Tab } from '@shared/types';
-import { useApi, useToast } from '../../../store/useBrowserStore';
-import { useI18n } from '../../../i18n';
+import {
+  TabsCoreContext,
+  TabsListContext,
+  useApi,
+  useToast,
+} from '../../../store/useBrowserStore';
+import { tl, useI18n } from '../../../i18n';
 import {
   getHostname,
   isInternalUrl,
@@ -71,6 +85,16 @@ function normalizeComparisonUrl(raw: string): string {
   }
 }
 
+function extractCanonicalOrigin(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return `${u.protocol}//${u.hostname.replace(/^www\./i, '').toLowerCase()}${u.port ? `:${u.port}` : ''}`;
+  } catch {
+    return '';
+  }
+}
+
 interface VerticalQuickLinksProps {
   activeTab: Tab | null;
   verticalTabsCollapsed: boolean;
@@ -81,6 +105,9 @@ interface VerticalQuickLinksProps {
 export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
   ({ activeTab, verticalTabsCollapsed, isNarrowWidth, ecoReducedMotion = false }) => {
     const api = useApi();
+    const tabsListCtx = useContext(TabsListContext);
+    const tabsCoreCtx = useContext(TabsCoreContext);
+    const workspaceTabs = tabsListCtx?.workspaceTabs ?? tabsCoreCtx?.workspaceTabs ?? [];
     const { showToast } = useToast();
     const { t } = useI18n();
     const instanceIdRef = useRef(
@@ -91,6 +118,8 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
     const [dials, setDials] = useState<QuickDial[]>(() => sanitizeIncomingDials(loadQuickDials()));
     const [isOpen, setIsOpen] = useState<boolean>(() => loadQuickLinksOpen());
     const [addOpen, setAddOpen] = useState(false);
+    const [editingDialId, setEditingDialId] = useState<string | null>(null);
+    const [draggingDialId, setDraggingDialId] = useState<string | null>(null);
     const [titleDraft, setTitleDraft] = useState('');
     const [urlDraft, setUrlDraft] = useState('');
     const [formError, setFormError] = useState<string | null>(null);
@@ -136,43 +165,122 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
       return !dials.some((d) => normalizeComparisonUrl(d.url) === targetNorm);
     }, [activeTab?.url, dials]);
 
+    const closeForm = useCallback(() => {
+      setAddOpen(false);
+      setEditingDialId(null);
+      setTitleDraft('');
+      setUrlDraft('');
+      setFormError(null);
+    }, []);
+
     const handleToggleFold = useCallback(() => {
       setIsOpen((prev) => {
         const next = !prev;
         persistQuickLinksOpen(next);
-        if (!next) setAddOpen(false);
+        if (!next) closeForm();
         return next;
       });
-    }, []);
+    }, [closeForm]);
 
     const handleToggleAdd = useCallback(() => {
       setFormError(null);
-      setAddOpen((prev) => {
-        const next = !prev;
-        if (next) {
-          setIsOpen(true);
-          persistQuickLinksOpen(true);
-          window.requestAnimationFrame(() => urlInputRef.current?.focus());
-        }
-        return next;
-      });
-    }, []);
+      if (addOpen && !editingDialId) {
+        closeForm();
+        return;
+      }
+      setEditingDialId(null);
+      setTitleDraft('');
+      setUrlDraft('');
+      setIsOpen(true);
+      persistQuickLinksOpen(true);
+      setAddOpen(true);
+      window.requestAnimationFrame(() => urlInputRef.current?.focus());
+    }, [addOpen, editingDialId, closeForm]);
+
+    const handleStartEditDial = useCallback(
+      (dial: QuickDial, e?: React.MouseEvent) => {
+        e?.preventDefault();
+        e?.stopPropagation();
+        setFormError(null);
+        setEditingDialId(dial.id);
+        setTitleDraft(dial.title);
+        setUrlDraft(dial.url);
+        setIsOpen(true);
+        persistQuickLinksOpen(true);
+        setAddOpen(true);
+        window.requestAnimationFrame(() => urlInputRef.current?.focus());
+      },
+      []
+    );
+
+    const handleMoveDial = useCallback(
+      (id: string, delta: -1 | 1) => {
+        const idx = dials.findIndex((d) => d.id === id);
+        if (idx === -1) return;
+        const targetIdx = idx + delta;
+        if (targetIdx < 0 || targetIdx >= dials.length) return;
+        const next = [...dials];
+        const [moved] = next.splice(idx, 1);
+        if (!moved) return;
+        next.splice(targetIdx, 0, moved);
+        commitDials(next);
+      },
+      [commitDials, dials]
+    );
+
+    const handleDropDial = useCallback(
+      (sourceId: string, targetId: string) => {
+        if (!sourceId || !targetId || sourceId === targetId) return;
+        const fromIdx = dials.findIndex((d) => d.id === sourceId);
+        const toIdx = dials.findIndex((d) => d.id === targetId);
+        if (fromIdx === -1 || toIdx === -1) return;
+        const next = [...dials];
+        const [moved] = next.splice(fromIdx, 1);
+        if (!moved) return;
+        next.splice(toIdx, 0, moved);
+        commitDials(next);
+      },
+      [commitDials, dials]
+    );
 
     const handleOpenDial = useCallback(
       (dial: QuickDial, e: React.MouseEvent<HTMLButtonElement>) => {
         if (!isSafeNavigationUrl(dial.url)) return;
-        const openInNewTab = e.ctrlKey || e.metaKey;
+        const forceNewTab = e.ctrlKey || e.metaKey;
+
+        // Focus existing open tab in current workspace on normal click (avoid duplicate tabs)
+        if (!forceNewTab && workspaceTabs.length > 0) {
+          const targetNorm = normalizeComparisonUrl(dial.url);
+          const targetOrigin = extractCanonicalOrigin(dial.url);
+          const exactMatch = workspaceTabs.find(
+            (tab) => !isInternalUrl(tab.url) && normalizeComparisonUrl(tab.url) === targetNorm
+          );
+          const originMatch =
+            !exactMatch && targetOrigin
+              ? workspaceTabs.find(
+                  (tab) => !isInternalUrl(tab.url) && extractCanonicalOrigin(tab.url) === targetOrigin
+                )
+              : undefined;
+          const matchingTab = exactMatch ?? originMatch;
+          if (matchingTab) {
+            void api.tabs
+              .activate(matchingTab.id)
+              .catch(() => showToast(t('common.actionFailed'), 'error'));
+            return;
+          }
+        }
+
         const isOnNewTab =
           Boolean(activeTab) &&
           isInternalUrl(activeTab!.url) &&
           /^aether:\/\/newtab(?:[/?#]|$)/i.test(activeTab!.url.trim());
         const action =
-          activeTab && isOnNewTab && !openInNewTab
+          activeTab && isOnNewTab && !forceNewTab
             ? api.tabs.navigate(activeTab.id, dial.url)
             : api.tabs.create({ url: dial.url, activate: true });
         void action.catch(() => showToast(t('common.actionFailed'), 'error'));
       },
-      [activeTab, api, showToast, t]
+      [activeTab, api, showToast, t, workspaceTabs]
     );
 
     const handleAuxClickDial = useCallback(
@@ -191,9 +299,12 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
       (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
         e.preventDefault();
         e.stopPropagation();
+        if (editingDialId === id) {
+          closeForm();
+        }
         commitDials(dials.filter((d) => d.id !== id));
       },
-      [commitDials, dials]
+      [closeForm, commitDials, dials, editingDialId]
     );
 
     const handlePinActiveSite = useCallback(() => {
@@ -215,11 +326,8 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
         ...(safeFavicon ? { favicon: safeFavicon } : {}),
       };
       commitDials([newDial, ...dials]);
-      setTitleDraft('');
-      setUrlDraft('');
-      setFormError(null);
-      setAddOpen(false);
-    }, [activeTab, canPinActiveSite, commitDials, dials]);
+      closeForm();
+    }, [activeTab, canPinActiveSite, closeForm, commitDials, dials]);
 
     const handleSubmitForm = useCallback(
       (e: React.FormEvent) => {
@@ -231,6 +339,25 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
         }
         const hostname = getHostname(normalized);
         const trimmedTitle = titleDraft.trim();
+
+        if (editingDialId) {
+          const next = dials.map((d) => {
+            if (d.id !== editingDialId) return d;
+            const urlChanged = normalizeComparisonUrl(d.url) !== normalizeComparisonUrl(normalized);
+            const nextTitle = trimmedTitle || hostname;
+            return {
+              ...d,
+              title: nextTitle,
+              url: normalized,
+              badge: nextTitle.slice(0, 2).toUpperCase(),
+              ...(urlChanged ? { favicon: undefined } : {}),
+            };
+          });
+          commitDials(next);
+          closeForm();
+          return;
+        }
+
         const targetNorm = normalizeComparisonUrl(normalized);
         const existingIndex = dials.findIndex(
           (d) => normalizeComparisonUrl(d.url) === targetNorm
@@ -255,17 +382,18 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
           };
           commitDials([newDial, ...dials]);
         }
-        setTitleDraft('');
-        setUrlDraft('');
-        setFormError(null);
-        setAddOpen(false);
+        closeForm();
       },
-      [commitDials, dials, t, titleDraft, urlDraft]
+      [closeForm, commitDials, dials, editingDialId, t, titleDraft, urlDraft]
     );
 
     if (verticalTabsCollapsed) return null;
 
     const visibleDials = dials.slice(0, MAX_VISIBLE_QUICK_LINKS);
+    const editingIndex = editingDialId ? dials.findIndex((d) => d.id === editingDialId) : -1;
+    const editLabel = tl(t, 'quickLinks.edit', 'Edit shortcut');
+    const moveLeftLabel = tl(t, 'quickLinks.moveLeft', 'Move left');
+    const moveRightLabel = tl(t, 'quickLinks.moveRight', 'Move right');
 
     return (
       <section
@@ -291,11 +419,11 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
           <button
             type="button"
             aria-label={t('newtab.addShortcut')}
-            aria-expanded={addOpen}
+            aria-expanded={addOpen && !editingDialId}
             title={t('newtab.addShortcut')}
             onClick={handleToggleAdd}
             className={`btn-ghost w-6 h-6 rounded-ae-sm shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.92] ${
-              addOpen
+              addOpen && !editingDialId
                 ? 'bg-accent-soft text-accent'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
@@ -311,18 +439,46 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             {visibleDials.map((dial) => {
               const host = getHostname(dial.url);
               const tooltip = host ? `${dial.title} — ${host}` : dial.title;
+              const isEditingThis = editingDialId === dial.id;
               return (
-                <div key={dial.id} className="relative group">
+                <div
+                  key={dial.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggingDialId(dial.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', dial.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (draggingDialId && draggingDialId !== dial.id) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const srcId = draggingDialId || e.dataTransfer.getData('text/plain');
+                    handleDropDial(srcId, dial.id);
+                    setDraggingDialId(null);
+                  }}
+                  onDragEnd={() => setDraggingDialId(null)}
+                  className={`relative group ${draggingDialId === dial.id ? 'opacity-60' : ''}`}
+                >
                   <button
                     type="button"
                     aria-label={dial.title}
                     title={tooltip}
                     onClick={(e) => handleOpenDial(dial, e)}
+                    onContextMenu={(e) => handleStartEditDial(dial, e)}
                     onMouseDown={(e) => {
                       if (e.button === 1) e.preventDefault();
                     }}
                     onAuxClick={(e) => handleAuxClickDial(dial, e)}
-                    className="aether-quick-tile w-full h-10 rounded-ae-xl border border-[color-mix(in_srgb,var(--aether-border)_82%,transparent)] bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_72%,transparent)] hover:bg-tonal-surface-lowest hover:border-chrome-strong flex items-center justify-center shadow-ae-rest active:scale-[0.95] transition-[background-color,border-color,transform] duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    className={`aether-quick-tile w-full h-10 rounded-ae-lg border bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_72%,transparent)] hover:bg-tonal-surface-lowest hover:border-chrome-strong flex items-center justify-center shadow-ae-rest active:scale-[0.95] transition-[background-color,border-color,transform] duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isEditingThis
+                        ? 'border-accent ring-1 ring-inset ring-accent/40'
+                        : 'border-[color-mix(in_srgb,var(--aether-border)_82%,transparent)]'
+                    }`}
                   >
                     <SiteFavicon
                       src={dial.favicon}
@@ -330,8 +486,18 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                       title={dial.title}
                       size="lg"
                       framed
+                      borderless
                       reducedMotion={ecoReducedMotion}
                     />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${editLabel}: ${dial.title}`}
+                    title={editLabel}
+                    onClick={(e) => handleStartEditDial(dial, e)}
+                    className="absolute -top-1.5 -start-1.5 w-6 h-6 rounded-full bg-[var(--aether-elevated)] border border-chrome text-chrome-muted hover:text-accent hover:border-accent flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <Pencil className="w-2.5 h-2.5" strokeWidth={1.75} />
                   </button>
                   <button
                     type="button"
@@ -340,7 +506,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                     onClick={(e) => handleRemoveDial(dial.id, e)}
                     className="absolute -top-1.5 -end-1.5 w-6 h-6 rounded-full bg-[var(--aether-elevated)] border border-chrome text-chrome-muted hover:text-status-danger-fg hover:border-status-danger-border flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-ae-micro ease-ae-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
-                    <X className="w-3 h-3" strokeWidth={2} />
+                    <X className="w-3 h-3" strokeWidth={1.75} />
                   </button>
                 </div>
               );
@@ -355,13 +521,12 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.stopPropagation();
-                setAddOpen(false);
-                setFormError(null);
+                closeForm();
               }
             }}
             className="mx-0.5 p-2 rounded-ae-xl bg-tonal-surface border border-chrome space-y-1.5"
           >
-            {canPinActiveSite && activeTab && (
+            {!editingDialId && canPinActiveSite && activeTab && (
               <button
                 type="button"
                 onClick={handlePinActiveSite}
@@ -373,6 +538,35 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                   {getHostname(activeTab.url)}
                 </span>
               </button>
+            )}
+            {editingDialId && editingIndex >= 0 && (
+              <div className="flex items-center justify-between gap-1 pb-0.5">
+                <span className="text-caption font-semibold text-chrome-secondary truncate">
+                  {editLabel}
+                </span>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={editingIndex <= 0}
+                    aria-label={moveLeftLabel}
+                    title={moveLeftLabel}
+                    onClick={() => handleMoveDial(editingDialId, -1)}
+                    className="btn-ghost w-6 h-6 rounded-ae-sm text-chrome-muted hover:text-chrome disabled:opacity-35"
+                  >
+                    <ArrowLeft className="w-3 h-3 rtl:rotate-180" strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editingIndex >= dials.length - 1}
+                    aria-label={moveRightLabel}
+                    title={moveRightLabel}
+                    onClick={() => handleMoveDial(editingDialId, 1)}
+                    className="btn-ghost w-6 h-6 rounded-ae-sm text-chrome-muted hover:text-chrome disabled:opacity-35"
+                  >
+                    <ArrowRight className="w-3 h-3 rtl:rotate-180" strokeWidth={1.75} />
+                  </button>
+                </div>
+              </div>
             )}
             <input
               type="text"
@@ -402,10 +596,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
             <div className="flex items-center justify-end gap-1 pt-0.5">
               <button
                 type="button"
-                onClick={() => {
-                  setAddOpen(false);
-                  setFormError(null);
-                }}
+                onClick={closeForm}
                 className="btn-ghost px-2 h-6 rounded-ae-sm text-caption font-medium text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
@@ -414,7 +605,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                 type="submit"
                 className="px-2.5 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:bg-tonal-indigo-hover transition-colors duration-ae-micro ease-ae-out"
               >
-                {t('common.add')}
+                {editingDialId ? t('common.save') : t('common.add')}
               </button>
             </div>
           </form>

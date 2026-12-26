@@ -57,7 +57,7 @@ export const MediaHubToolbarButton: React.FC<{
             : 'text-tonal-teal'
         }`}
       >
-        <Headphones className="w-4 h-4" />
+        <Headphones className="w-4 h-4" strokeWidth={1.75} />
         <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-tonal-teal text-micro font-mono font-bold text-tonal-on-teal flex items-center justify-center tabular-nums">
           {mediaTabCount}
         </span>
@@ -85,7 +85,7 @@ export const ToolbarOverflowButton: React.FC<{
         open ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : ''
       }`}
     >
-      <ChevronsRight className="w-4 h-4 rtl:rotate-180" />
+      <ChevronsRight className="w-4 h-4 rtl:rotate-180" strokeWidth={1.75} />
     </button>
   </span>
 );

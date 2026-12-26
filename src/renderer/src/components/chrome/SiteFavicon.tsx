@@ -23,6 +23,8 @@ export interface SiteFaviconProps {
   title?: string;
   size?: SiteFaviconSize;
   framed?: boolean;
+  /** Render inside an already-framed tile without a second inner border box. */
+  borderless?: boolean;
   isLoading?: boolean;
   isHibernated?: boolean;
   isSuspended?: boolean;
@@ -534,6 +536,7 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
   title,
   size = 'sm',
   framed = false,
+  borderless = false,
   isLoading = false,
   isHibernated = false,
   isSuspended = false,
@@ -546,25 +549,26 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
   const iconSizeClass = ICON_SIZE_CLASS[size];
   const frameSizeClass = FRAME_SIZE_CLASS[size];
   const badgeSizeClass = BADGE_SIZE_CLASS[size];
-  const suspendedImgOpacity = isSuspended && !isHibernated ? 'opacity-55' : '';
+  const suspendedImgOpacity = isSuspended && !isHibernated ? 'opacity-70' : '';
 
   const wrapOpticalFrame = (
     content: React.ReactNode,
     toneClass = ''
   ): React.ReactNode => {
     if (!framed) return content;
+    const effectiveTone = borderless ? 'aether-favicon-frame-bare' : toneClass;
     return (
       <span
         className={`aether-favicon-frame ${frameSizeClass} ${
           isSuspended && !isHibernated ? 'aether-favicon-suspended' : ''
-        } ${toneClass} ${className ?? ''}`.trim()}
+        } ${effectiveTone} ${className ?? ''}`.trim()}
       >
         {content}
         {isSuspended && !isHibernated && (
           <Moon
             aria-hidden="true"
             className="absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
-            strokeWidth={2}
+            strokeWidth={1.75}
           />
         )}
       </span>
@@ -661,6 +665,8 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
     return framed ? (
       <span
         className={`relative inline-flex items-center justify-center shrink-0 ${frameSizeClass} ${
+          borderless ? 'aether-favicon-frame aether-favicon-frame-bare' : ''
+        } ${
           isSuspended && !isHibernated ? 'aether-favicon-suspended' : ''
         } ${className ?? ''}`.trim()}
       >
@@ -669,7 +675,7 @@ export const SiteFavicon: React.FC<SiteFaviconProps> = ({
           <Moon
             aria-hidden="true"
             className="absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
-            strokeWidth={2}
+            strokeWidth={1.75}
           />
         )}
       </span>

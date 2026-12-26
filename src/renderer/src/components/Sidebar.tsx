@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BookMarked, Bot, ChevronRight, StickyNote } from 'lucide-react';
 import type { AiPosture, SidebarApp } from '@shared/types';
 import {
@@ -11,6 +11,7 @@ import {
   useSidebarState,
   useTabsActions,
   useToast,
+  WindowStateContext,
   useWorkspaceSummary,
 } from '../store/useBrowserStore';
 import { createTl, useI18n } from '../i18n';
@@ -114,6 +115,8 @@ function saveBoolPref(key: string, value: boolean): void {
 export const Sidebar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const windowStateCtx = useContext(WindowStateContext);
+  const windowState = windowStateCtx?.windowState;
   const capabilities = useCapabilities();
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
   const { invalidateCutouts } = useOverlayActions();
@@ -362,17 +365,18 @@ export const Sidebar: React.FC = React.memo(() => {
   }[] =
     capabilities.aiPosture === 'pure'
       ? [
-          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
-          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
-          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
+          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" strokeWidth={1.75} /> },
+          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" strokeWidth={1.75} /> },
+          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" strokeWidth={1.75} /> },
         ]
       : [
-          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
-          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
-          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
+          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" strokeWidth={1.75} /> },
+          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" strokeWidth={1.75} /> },
+          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" strokeWidth={1.75} /> },
         ];
 
-  const framedCanvas = settings.framedCanvas ?? true;
+  const useFramedCanvas =
+    (settings.framedCanvas ?? true) && !windowState?.isMaximized && !windowState?.isFullScreen;
 
   if (!isPanelOpen && !isDockedAppOpen && !showRail) {
     return null;
@@ -386,7 +390,7 @@ export const Sidebar: React.FC = React.memo(() => {
   return (
     <div
       ref={sidebarContainerRef}
-      className={`isolate flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}
+      className={`isolate flex h-full shrink-0 ${useFramedCanvas ? 'gap-2' : ''}`}
     >
       {isPanelOpen && (
         <aside
@@ -399,7 +403,7 @@ export const Sidebar: React.FC = React.memo(() => {
           }}
           style={{ width: `min(${panelWidth}px, 85vw)` }}
           className={`relative flex flex-col bg-tonal-surface-lowest shrink-0 overflow-hidden ${
-            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-chrome'
+            useFramedCanvas ? 'aether-rail-card rounded-ae-lg' : 'border-s border-chrome'
           }`}
         >
           <div
@@ -487,7 +491,7 @@ export const Sidebar: React.FC = React.memo(() => {
       {isDockedAppOpen && (
         <DockedSidebarAppPanel
           ariaLabel={activeDockedApp?.name || t('sidebarPanel.title')}
-          framedCanvas={framedCanvas}
+          framedCanvas={useFramedCanvas}
           effectiveWidth={effectiveDockedWidth}
           minWidth={MIN_DOCKED_APP_WIDTH}
           maxWidth={MAX_DOCKED_APP_WIDTH}
@@ -528,7 +532,7 @@ export const Sidebar: React.FC = React.memo(() => {
         <nav
           aria-label={t('sidebarApps.title')}
           className={`relative z-10 w-11 flex flex-col items-center py-2.5 gap-1.5 bg-tonal-surface-lowest shrink-0 select-none overflow-y-auto no-scrollbar ${
-            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-chrome'
+            useFramedCanvas ? 'aether-rail-card rounded-ae-lg' : 'border-s border-chrome'
           }`}
         >
           <SidebarRailButton
@@ -537,7 +541,7 @@ export const Sidebar: React.FC = React.memo(() => {
             accentTone="emerald"
             onClick={() => handleToggleCompanionPanel('ai')}
           >
-            <Bot className="w-4 h-4" />
+            <Bot className="w-4 h-4" strokeWidth={1.75} />
           </SidebarRailButton>
 
           {enabledApps.length > 0 && (
@@ -568,14 +572,14 @@ export const Sidebar: React.FC = React.memo(() => {
             active={effectivePanel === 'reading-list'}
             onClick={() => handleToggleCompanionPanel('reading-list')}
           >
-            <BookMarked className="w-4 h-4" />
+            <BookMarked className="w-4 h-4" strokeWidth={1.75} />
           </SidebarRailButton>
           <SidebarRailButton
             title={t('menu.quickNotes')}
             active={effectivePanel === 'notes'}
             onClick={() => handleToggleCompanionPanel('notes')}
           >
-            <StickyNote className="w-4 h-4" />
+            <StickyNote className="w-4 h-4" strokeWidth={1.75} />
           </SidebarRailButton>
 
           <div className="flex-1" />
@@ -588,7 +592,7 @@ export const Sidebar: React.FC = React.memo(() => {
             onClick={collapseRail}
             className="btn-ghost w-8 h-8 rounded-ae-md text-chrome-muted hover:text-chrome transition-colors duration-ae-micro ease-ae-out"
           >
-            <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+            <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
           </button>
         </nav>
       )}

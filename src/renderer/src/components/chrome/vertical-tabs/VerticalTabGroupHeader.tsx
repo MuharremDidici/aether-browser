@@ -1,7 +1,8 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, MoreHorizontal, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Ungroup } from 'lucide-react';
 import type { Tab, TabGroup } from '@shared/types';
-import { useI18n } from '../../../i18n';
+import { tl, useI18n } from '../../../i18n';
+import { deriveIslandDisplayLabel } from '../../../store/tabIslands';
 import { getDisplayTabTitle } from '../../../utils/format';
 import { SiteFavicon } from '../SiteFavicon';
 
@@ -51,7 +52,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
           className="flex items-center justify-center gap-0.5 w-9 h-7 mx-auto rounded-ae-lg hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {isDropTarget ? (
-            <Plus className="w-3.5 h-3.5 shrink-0 text-chrome" strokeWidth={2} style={{ color: hex }} />
+            <Plus className="w-3.5 h-3.5 shrink-0 text-chrome" strokeWidth={1.75} style={{ color: hex }} />
           ) : (
             <>
               <span
@@ -131,7 +132,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                 color: hex,
               }}
             >
-              <Plus className="w-3 h-3" strokeWidth={2.25} />
+              <Plus className="w-3 h-3" strokeWidth={1.75} />
             </span>
           ) : (
             <>
@@ -189,69 +190,160 @@ VerticalTabGroupHeader.displayName = 'VerticalTabGroupHeader';
 
 interface VerticalIslandHeaderProps {
   islandKey: string;
+  displayLabel?: string;
   count: number;
   colorHex: string;
+  memberTabs?: Tab[];
   isCollapsed: boolean;
+  verticalTabsCollapsed?: boolean;
   dragStyle?: React.CSSProperties;
   onToggleCollapsed: () => void;
   onUngroup: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  onOpenMenu?: (x: number, y: number) => void;
 }
 
 export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.memo(
   ({
     islandKey,
+    displayLabel,
     count,
     colorHex,
+    memberTabs,
     isCollapsed,
+    verticalTabsCollapsed = false,
     dragStyle,
     onToggleCollapsed,
     onUngroup,
+    onContextMenu,
+    onOpenMenu,
   }) => {
     const { t } = useI18n();
-    const shortLabel = islandKey.split('.')[0] || islandKey;
+    const resolvedLabel =
+      displayLabel?.trim() || deriveIslandDisplayLabel(islandKey, memberTabs ?? []);
+    const ungroupLabel = tl(t, 'islands.ungroupAction', t('islands.ungroup'));
+    const previewTabs = isCollapsed && memberTabs ? memberTabs.slice(0, 3) : [];
+
+    if (verticalTabsCollapsed) {
+      return (
+        <button
+          type="button"
+          title={`${resolvedLabel} (${count})`}
+          aria-label={`${resolvedLabel} (${count})`}
+          aria-expanded={!isCollapsed}
+          style={dragStyle}
+          onClick={onToggleCollapsed}
+          onContextMenu={onContextMenu}
+          className="flex items-center justify-center gap-0.5 w-9 h-7 mx-auto rounded-ae-lg hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0"
+            style={{ backgroundColor: colorHex }}
+          />
+          <span className="text-micro font-bold text-chrome-muted tabular-nums">{count}</span>
+        </button>
+      );
+    }
 
     return (
       <div
-        className="flex items-center gap-1 px-1.5 py-0.5 rounded-ae-lg border"
-        style={{
-          backgroundColor: `${colorHex}18`,
-          borderColor: `${colorHex}3a`,
-          ...dragStyle,
-        }}
+        style={dragStyle}
+        onContextMenu={onContextMenu}
+        className="group/grp relative flex items-center gap-1 w-full px-1.5 py-1 rounded-ae-md transition-colors"
       >
         <button
           type="button"
           aria-expanded={!isCollapsed}
-          title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${islandKey} (${count})`}
+          title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${resolvedLabel} (${count})`}
           onClick={onToggleCollapsed}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-caption font-semibold text-chrome hover:text-accent"
+          onContextMenu={onContextMenu}
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-start rounded-ae-sm py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           {isCollapsed ? (
-            <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180" strokeWidth={1.75} />
+            <ChevronRight
+              className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180"
+              strokeWidth={1.75}
+            />
           ) : (
             <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
           )}
           <span
+            aria-hidden="true"
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: colorHex }}
           />
-          <span className="truncate capitalize">{shortLabel}</span>
-          <span className="font-mono text-micro text-chrome-muted tabular-nums shrink-0">
+          <span className="truncate flex-1 min-w-0 text-caption font-semibold leading-[1.3] text-chrome">
+            {resolvedLabel}
+          </span>
+          {previewTabs.length > 0 && (
+            <span
+              aria-hidden="true"
+              className="flex items-center shrink-0 ms-0.5 group-hover/grp:opacity-0 group-focus-within/grp:opacity-0 transition-opacity"
+            >
+              {previewTabs.map((memberTab, idx) => (
+                <span
+                  key={memberTab.id}
+                  style={{
+                    zIndex: previewTabs.length - idx,
+                    boxShadow: `0 0 0 1.5px color-mix(in srgb, ${colorHex} 10%, var(--aether-tonal-surface-low))`,
+                  }}
+                  className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm bg-tonal-surface-lowest shrink-0 ${
+                    idx > 0 ? '-ms-1.5' : ''
+                  }`}
+                >
+                  <SiteFavicon
+                    src={memberTab.favicon}
+                    url={memberTab.url}
+                    title={getDisplayTabTitle(memberTab, t)}
+                    size="xs"
+                  />
+                </span>
+              ))}
+            </span>
+          )}
+        </button>
+
+        <div className="relative flex items-center justify-end shrink-0 min-w-[22px] h-5">
+          <span
+            className="font-mono text-micro font-semibold tabular-nums leading-none px-1.5 py-[3px] rounded-full text-chrome-secondary transition-opacity group-hover/grp:opacity-0 group-focus-within/grp:opacity-0"
+            style={{
+              backgroundColor: `color-mix(in srgb, ${colorHex} 16%, transparent)`,
+            }}
+          >
             {count}
           </span>
-        </button>
-        <button
-          type="button"
-          aria-label={t('islands.ungroup')}
-          title={t('islands.ungroup')}
-          onClick={(e) => {
-            e.stopPropagation();
-            onUngroup();
-          }}
-          className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-xs text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
-        >
-          <X className="w-3 h-3" strokeWidth={1.75} />
-        </button>
+          <div className="pointer-events-none absolute end-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover/grp:opacity-100 group-hover/grp:pointer-events-auto group-focus-within/grp:opacity-100 group-focus-within/grp:pointer-events-auto transition-opacity">
+            <button
+              type="button"
+              aria-label={ungroupLabel}
+              title={ungroupLabel}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onUngroup();
+              }}
+              className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Ungroup className="w-3 h-3" strokeWidth={1.75} />
+            </button>
+            {onOpenMenu && (
+              <button
+                type="button"
+                aria-label={`${t('islands.title')}: ${resolvedLabel}`}
+                title={t('islands.title')}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onOpenMenu(r.left, r.bottom + 4);
+                }}
+                className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <MoreHorizontal className="w-3 h-3" strokeWidth={1.75} />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     );
   }

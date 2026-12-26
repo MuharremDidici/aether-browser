@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { UnifiedIslandBar } from '../components/UnifiedIslandBar';
+import { HorizontalTabStrip } from '../components/chrome/HorizontalTabStrip';
 import { AuraCaptionBar, FindBar, Titlebar, Toolbar } from './lazyComponents';
 
 const FULLSCREEN_HINT_AUTO_HIDE_MS = 4500;
@@ -169,7 +170,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
               onClick={handleExitFullscreen}
               className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-full px-1"
             >
-              <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" />
+              <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={1.75} />
               <span>{t('fullscreen.exitHint')}</span>
             </button>
             <button
@@ -179,7 +180,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
               onClick={() => setHintVisible(false)}
               className="w-6 h-6 rounded-full flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           </div>
         )}
@@ -196,27 +197,47 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
           >
             <div className="flex flex-col w-full">
               {useVerticalAura ? (
-                <Suspense fallback={null}>
-                  <AuraCaptionBar />
-                </Suspense>
-              ) : useIslandHeader ? (
-                <UnifiedIslandBar />
+                <>
+                  <Suspense fallback={null}>
+                    <AuraCaptionBar />
+                  </Suspense>
+                  <div
+                    data-fullscreen-tabstrip="true"
+                    className="flex items-center gap-2 h-9 px-2 bg-tonal-surface-low border-t border-chrome"
+                  >
+                    <HorizontalTabStrip capsule className="min-w-0 flex-1" />
+                    <button
+                      type="button"
+                      onClick={handleExitFullscreen}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={1.75} />
+                      <span>{t('fullscreen.exitHint')}</span>
+                    </button>
+                  </div>
+                </>
               ) : (
-                <Suspense fallback={null}>
-                  <Titlebar />
-                  <Toolbar />
-                </Suspense>
+                <>
+                  {useIslandHeader ? (
+                    <UnifiedIslandBar />
+                  ) : (
+                    <Suspense fallback={null}>
+                      <Titlebar />
+                      <Toolbar />
+                    </Suspense>
+                  )}
+                  <div className="flex items-center justify-center py-1 bg-chrome-surface border-t border-chrome">
+                    <button
+                      type="button"
+                      onClick={handleExitFullscreen}
+                      className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" strokeWidth={1.75} />
+                      <span>{t('fullscreen.exitHint')}</span>
+                    </button>
+                  </div>
+                </>
               )}
-              <div className="flex items-center justify-center py-1 bg-chrome-surface border-t border-chrome">
-                <button
-                  type="button"
-                  onClick={handleExitFullscreen}
-                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <Minimize2 className="w-3 h-3 text-accent shrink-0" />
-                  <span>{t('fullscreen.exitHint')}</span>
-                </button>
-              </div>
             </div>
           </div>
         )}

@@ -45,7 +45,8 @@ export const StatusBarPill: React.FC<{
     <div
       data-aether-cutout={needsCutout ? 'true' : undefined}
       data-aether-cutout-persistent={needsCutout ? 'true' : undefined}
-      className="fixed bottom-1.5 start-1.5 z-chromeOverlay max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-caption text-chrome-muted truncate pointer-events-none shadow-ae-rest"
+      style={{ insetInlineStart: 'calc(var(--aether-left-offset, 0px) + 8px)' }}
+      className="fixed bottom-2 z-chromeOverlay max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-caption text-chrome-muted truncate pointer-events-none shadow-ae-rest"
     >
       {trimmed}
     </div>

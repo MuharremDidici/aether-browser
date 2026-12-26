@@ -202,7 +202,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         <button
           type="button"
           onClick={() => void onNewTab()}
-          className={`flex items-center gap-2 h-[33px] rounded-ae-lg border border-transparent text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.985] ${
+          className={`flex items-center gap-2 h-[var(--aether-vertical-row-h,36px)] rounded-ae-lg border border-transparent text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.985] ${
             verticalTabsCollapsed ? 'justify-center w-9 mx-auto' : 'w-full px-2.5'
           }`}
           title={`${t('tabs.newTab')} (${newTabShortcut})`}

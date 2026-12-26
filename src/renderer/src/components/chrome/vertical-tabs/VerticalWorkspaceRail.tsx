@@ -129,7 +129,7 @@ export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React
                   <Lock
                     aria-hidden="true"
                     className="w-2.5 h-2.5 shrink-0 text-chrome-muted absolute top-0 end-0"
-                    strokeWidth={2}
+                    strokeWidth={1.75}
                   />
                 ))}
             </button>

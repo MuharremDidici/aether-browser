@@ -326,10 +326,63 @@ const BrowserShell: React.FC = () => {
         verticalRegionRef={verticalRegionRef}
         radiusCacheRef={radiusCacheRef}
       />
-      {/* Unified shell tree: <main> / viewportRef stay mounted across layout, fullscreen, and Zen transitions */}
+      {/* Unified shell tree: full-width top chrome above [VerticalTabBar | SplitViewStage | Sidebar] */}
+      {!hideChrome && !zenMode && (
+        <>
+          {useVerticalAura ? (
+            <div ref={toolbarRegionRef} className="contents">
+              <ChromeErrorBoundary scope="aura-caption-bar">
+                <Suspense fallback={null}>
+                  <AuraCaptionBar />
+                </Suspense>
+              </ChromeErrorBoundary>
+            </div>
+          ) : useIslandHeader ? (
+            <div ref={toolbarRegionRef} className="contents">
+              <UnifiedIslandBar />
+            </div>
+          ) : (
+            <div ref={toolbarRegionRef} className="contents">
+              <ChromeErrorBoundary scope="titlebar">
+                <Suspense fallback={null}>
+                  <Titlebar />
+                </Suspense>
+              </ChromeErrorBoundary>
+              <ChromeErrorBoundary scope="toolbar">
+                <Suspense fallback={null}>
+                  <Toolbar />
+                </Suspense>
+              </ChromeErrorBoundary>
+            </div>
+          )}
+          {settings.showBookmarksBar && (
+            <div ref={bookmarksRegionRef} className="contents">
+              <ChromeErrorBoundary scope="bookmarks-bar">
+                <Suspense fallback={null}>
+                  <BookmarksBar />
+                </Suspense>
+              </ChromeErrorBoundary>
+            </div>
+          )}
+          {isSplitActive && (
+            <ChromeErrorBoundary scope="split-view-bar">
+              <Suspense fallback={null}>
+                <SplitViewBar />
+              </Suspense>
+            </ChromeErrorBoundary>
+          )}
+          <ChromeErrorBoundary scope="findbar">
+            <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+          </ChromeErrorBoundary>
+        </>
+      )}
+
+      <ShellBannersRegion edgeToEdge={edgeToEdge} />
+
+      {/* Main Content Row: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
       <div
         className={`flex flex-1 min-h-0 overflow-hidden ${
-          useVerticalAura && useFramedCanvas ? 'gap-2' : ''
+          useFramedCanvas ? 'p-2 gap-2' : ''
         }`}
       >
         {useVerticalAura && (
@@ -346,7 +399,7 @@ const BrowserShell: React.FC = () => {
                     onMouseEnter={() => setAutoHideRevealed(true)}
                     onFocus={() => setAutoHideRevealed(true)}
                     onClick={() => setAutoHideRevealed(true)}
-                    className="fixed top-2 bottom-2 start-0 w-[6px] z-chromeOverlay bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
+                    className="fixed top-[var(--aether-aura-caption-h,38px)] bottom-2 start-0 w-[6px] z-chromeOverlay bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
                   />
                 )}
                 <div
@@ -383,8 +436,10 @@ const BrowserShell: React.FC = () => {
                       setAutoHideRevealed(false);
                     }
                   }}
-                  className={`fixed start-0 z-popover flex rounded-ae-xl transition-opacity duration-ae-state ease-ae-out ${
-                    useFramedCanvas ? 'top-2 bottom-2 ps-2' : 'top-1 bottom-1 ps-1'
+                  className={`fixed start-0 z-popover flex rounded-ae-lg transition-opacity duration-ae-state ease-ae-out ${
+                    useFramedCanvas
+                      ? 'top-[calc(var(--aether-aura-caption-h,38px)+8px)] bottom-2 ps-2'
+                      : 'top-[var(--aether-aura-caption-h,38px)] bottom-0'
                   } ${
                     autoHideRevealed
                       ? 'opacity-100 pointer-events-auto'
@@ -399,119 +454,48 @@ const BrowserShell: React.FC = () => {
                 </div>
               </>
             ) : (
-              <div className={useFramedCanvas ? 'pt-0 pb-2 ps-2 h-full flex shrink-0' : 'contents'}>
-                <ChromeErrorBoundary scope="vertical-tab-bar">
-                  <Suspense fallback={null}>
-                    <VerticalTabBar />
-                  </Suspense>
-                </ChromeErrorBoundary>
-              </div>
-            )}
-          </div>
-        )}
-        <div
-          className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden ${
-            useVerticalAura && useFramedCanvas ? 'gap-1.5' : ''
-          }`}
-        >
-          {!hideChrome && !zenMode && (
-            <>
-              {useVerticalAura ? (
-                <div ref={toolbarRegionRef} className="contents">
-                  <ChromeErrorBoundary scope="aura-caption-bar">
-                    <Suspense fallback={null}>
-                      <AuraCaptionBar />
-                    </Suspense>
-                  </ChromeErrorBoundary>
-                </div>
-              ) : useIslandHeader ? (
-                <div ref={toolbarRegionRef} className="contents">
-                  <UnifiedIslandBar />
-                </div>
-              ) : (
-                <div ref={toolbarRegionRef} className="contents">
-                  <ChromeErrorBoundary scope="titlebar">
-                    <Suspense fallback={null}>
-                      <Titlebar />
-                    </Suspense>
-                  </ChromeErrorBoundary>
-                  <ChromeErrorBoundary scope="toolbar">
-                    <Suspense fallback={null}>
-                      <Toolbar />
-                    </Suspense>
-                  </ChromeErrorBoundary>
-                </div>
-              )}
-              {settings.showBookmarksBar && (
-                <div ref={bookmarksRegionRef} className="contents">
-                  <ChromeErrorBoundary scope="bookmarks-bar">
-                    <Suspense fallback={null}>
-                      <BookmarksBar />
-                    </Suspense>
-                  </ChromeErrorBoundary>
-                </div>
-              )}
-              {isSplitActive && (
-                <ChromeErrorBoundary scope="split-view-bar">
-                  <Suspense fallback={null}>
-                    <SplitViewBar />
-                  </Suspense>
-                </ChromeErrorBoundary>
-              )}
-              <ChromeErrorBoundary scope="findbar">
-                <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
-              </ChromeErrorBoundary>
-            </>
-          )}
-
-          <ShellBannersRegion edgeToEdge={edgeToEdge} />
-
-          {/* Main Content Area: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
-          <div
-            className={`flex flex-1 min-h-0 overflow-hidden ${
-              useVerticalAura && useFramedCanvas
-                ? `${autoHideActive ? 'ps-2 ' : ''}pe-2 pb-2 gap-2`
-                : !useVerticalAura && useFramedCanvas
-                  ? 'px-2 pb-2 pt-1 gap-2'
-                  : ''
-            }`}
-          >
-            {!edgeToEdge && !useVerticalAura && useIslandHeader && glassDrawerOpen && (
-              <ChromeErrorBoundary scope="glass-drawer">
+              <ChromeErrorBoundary scope="vertical-tab-bar">
                 <Suspense fallback={null}>
-                  <GlassDrawer />
+                  <VerticalTabBar />
                 </Suspense>
               </ChromeErrorBoundary>
             )}
-            {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
-              <div ref={verticalRegionRef} className="contents">
-                <ChromeErrorBoundary scope="vertical-tab-bar">
-                  <Suspense fallback={null}>
-                    <VerticalTabBar />
-                  </Suspense>
-                </ChromeErrorBoundary>
-              </div>
-            )}
-            <SplitViewStage
-              edgeToEdge={edgeToEdge}
-              useFramedCanvas={useFramedCanvas}
-              isPrivateMode={isPrivateMode}
-              isFullScreen={isFullScreen}
-              isSplitActive={isSplitActive}
-              isActiveWorkspaceLocked={isActiveWorkspaceLocked}
-              splitView={splitView}
-              splitPaneSlots={splitPaneSlots}
-              activeTab={activeTab}
-              leftSplitTab={leftSplitTab}
-              rightSplitTab={rightSplitTab}
-              showInternalPage={showInternalPage}
-              readerContent={readerContent}
-              viewportRef={viewportRef}
-              bindViewportRef={bindViewportRef}
-            />
-            {!edgeToEdge && <Sidebar />}
           </div>
-        </div>
+        )}
+        {!edgeToEdge && !useVerticalAura && useIslandHeader && glassDrawerOpen && (
+          <ChromeErrorBoundary scope="glass-drawer">
+            <Suspense fallback={null}>
+              <GlassDrawer />
+            </Suspense>
+          </ChromeErrorBoundary>
+        )}
+        {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
+          <div ref={verticalRegionRef} className="contents">
+            <ChromeErrorBoundary scope="vertical-tab-bar">
+              <Suspense fallback={null}>
+                <VerticalTabBar />
+              </Suspense>
+            </ChromeErrorBoundary>
+          </div>
+        )}
+        <SplitViewStage
+          edgeToEdge={edgeToEdge}
+          useFramedCanvas={useFramedCanvas}
+          isPrivateMode={isPrivateMode}
+          isFullScreen={isFullScreen}
+          isSplitActive={isSplitActive}
+          isActiveWorkspaceLocked={isActiveWorkspaceLocked}
+          splitView={splitView}
+          splitPaneSlots={splitPaneSlots}
+          activeTab={activeTab}
+          leftSplitTab={leftSplitTab}
+          rightSplitTab={rightSplitTab}
+          showInternalPage={showInternalPage}
+          readerContent={readerContent}
+          viewportRef={viewportRef}
+          bindViewportRef={bindViewportRef}
+        />
+        {!edgeToEdge && <Sidebar />}
       </div>
 
       <ShellOverlaysLayer

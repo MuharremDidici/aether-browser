@@ -4,7 +4,71 @@ import { isInternalUrl } from '../utils/format';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
 const UNGROUPED_ISLANDS_STORAGE_KEY = 'aether.ungroupedIslands';
-const ISLAND_PALETTE = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6'];
+const ISLAND_PALETTE = [
+  'var(--aether-group-blue, #3b82f6)',
+  'var(--aether-group-emerald, #10b981)',
+  'var(--aether-group-cyan, #06b6d4)',
+  'var(--aether-group-amber, #f59e0b)',
+  'var(--aether-group-rose, #f43f5e)',
+  'var(--aether-group-purple, #8b5cf6)',
+  'var(--aether-group-orange, #f97316)',
+  'var(--aether-group-slate, #64748b)',
+] as const;
+
+const ISLAND_BRAND_LABELS: Readonly<Record<string, string>> = {
+  'x.com': 'X',
+  'twitter.com': 'X',
+  'github.com': 'GitHub',
+  'youtube.com': 'YouTube',
+  'youtu.be': 'YouTube',
+  'reddit.com': 'Reddit',
+  'linkedin.com': 'LinkedIn',
+  'stackoverflow.com': 'Stack Overflow',
+  'npmjs.com': 'npm',
+  'twitch.tv': 'Twitch',
+  'chatgpt.com': 'ChatGPT',
+  'openai.com': 'OpenAI',
+  'wikipedia.org': 'Wikipedia',
+  'docs.google.com': 'Google Docs',
+  'mail.google.com': 'Gmail',
+  'drive.google.com': 'Google Drive',
+  'google.com': 'Google',
+  'discord.com': 'Discord',
+  'spotify.com': 'Spotify',
+  'figma.com': 'Figma',
+  'notion.so': 'Notion',
+  'linear.app': 'Linear',
+  'developer.mozilla.org': 'MDN',
+  'rust-lang.org': 'Rust',
+  'crates.io': 'crates.io',
+  'netflix.com': 'Netflix',
+  'instagram.com': 'Instagram',
+  'facebook.com': 'Facebook',
+  'whatsapp.com': 'WhatsApp',
+  'telegram.org': 'Telegram',
+  'news.ycombinator.com': 'Hacker News',
+};
+
+const MULTI_PART_TLDS = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.tr',
+  'org.tr',
+  'gov.tr',
+  'edu.tr',
+  'net.tr',
+  'com.br',
+  'com.au',
+  'co.jp',
+  'co.kr',
+  'co.in',
+  'co.nz',
+  'com.mx',
+  'com.sg',
+  'com.hk',
+]);
 
 export interface TabIslandState {
   ungroupedDomains: string[];
@@ -168,7 +232,117 @@ export function useTabIslands() {
 export function getIslandColor(key: string): string {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
-  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length] ?? '#6366f1';
+  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length] ?? ISLAND_PALETTE[0];
+}
+
+function stripCommonSubdomain(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/^(?:www|m|mobile|web)\./, '');
+}
+
+function getRegistrableHost(cleanHost: string): string {
+  if (!cleanHost) return '';
+  if (cleanHost === 'localhost' || /^\d+(?:\.\d+){3}$/.test(cleanHost) || cleanHost.includes(':')) {
+    return cleanHost;
+  }
+  const parts = cleanHost.split('.').filter(Boolean);
+  if (parts.length <= 2) return cleanHost;
+  const tail2 = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  if (MULTI_PART_TLDS.has(tail2) && parts.length >= 3) {
+    return `${parts[parts.length - 3]}.${tail2}`;
+  }
+  return tail2;
+}
+
+function asciiTitleToken(token: string): string {
+  if (!token) return '';
+  const first = token.charAt(0);
+  const upperFirst = first >= 'a' && first <= 'z' ? first.toUpperCase() : first;
+  return `${upperFirst}${token.slice(1)}`;
+}
+
+function formatHostnameDisplayLabel(rawHost: string): string {
+  const cleanHost = stripCommonSubdomain(rawHost);
+  if (!cleanHost || isEphemeralIslandId(cleanHost)) return '';
+  const directBrand = ISLAND_BRAND_LABELS[cleanHost];
+  if (directBrand) return directBrand;
+  const registrable = getRegistrableHost(cleanHost);
+  const registrableBrand = ISLAND_BRAND_LABELS[registrable];
+  if (registrableBrand) return registrableBrand;
+  if (registrable === 'localhost') return 'Localhost';
+  if (/^\d+(?:\.\d+){3}$/.test(registrable)) return registrable;
+  const primary = registrable.split('.')[0] ?? cleanHost;
+  if (!primary || isEphemeralIslandId(primary)) return '';
+  return primary
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(asciiTitleToken)
+    .join(' ');
+}
+
+function extractTabHostname(url: string): string {
+  if (!url || isInternalUrl(url)) return '';
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return stripCommonSubdomain(parsed.hostname);
+    }
+  } catch (err) {
+    logIgnoredError('tabIslands.extractHostname', err);
+  }
+  return '';
+}
+
+/**
+ * Derives a human-readable display label for an Auto Tab Island from its tabs'
+ * dominant registrable hostname (with root-tab title fallback).
+ * NEVER returns a raw internal `isl-*` identifier.
+ */
+export function deriveIslandDisplayLabel(
+  islandKey: string,
+  tabs: readonly Pick<Tab, 'url' | 'title'>[]
+): string {
+  const hostCounts = new Map<string, { count: number; rawHost: string }>();
+  for (const tab of tabs) {
+    const cleanHost = extractTabHostname(tab.url);
+    if (!cleanHost) continue;
+    const groupKey = ISLAND_BRAND_LABELS[cleanHost] ? cleanHost : getRegistrableHost(cleanHost);
+    const existing = hostCounts.get(groupKey);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      hostCounts.set(groupKey, { count: 1, rawHost: cleanHost });
+    }
+  }
+
+  let bestHost = '';
+  let bestCount = 0;
+  for (const entry of hostCounts.values()) {
+    if (entry.count > bestCount) {
+      bestCount = entry.count;
+      bestHost = entry.rawHost;
+    }
+  }
+
+  if (bestHost) {
+    const label = formatHostnameDisplayLabel(bestHost);
+    if (label) return label;
+  }
+
+  if (islandKey && !isEphemeralIslandId(islandKey)) {
+    const fromKey = formatHostnameDisplayLabel(islandKey);
+    if (fromKey) return fromKey;
+  }
+
+  for (const tab of tabs) {
+    const cleanedTitle = (tab.title ?? '')
+      .replace(/^\(\d+\+?\)\s*/, '')
+      .trim();
+    if (cleanedTitle && !isEphemeralIslandId(cleanedTitle.toLowerCase())) {
+      return cleanedTitle.length > 24 ? `${cleanedTitle.slice(0, 23).trimEnd()}…` : cleanedTitle;
+    }
+  }
+
+  return 'Tab Group';
 }
 
 export function getTabIslandKey(
@@ -193,9 +367,18 @@ export function getTabIslandKey(
   return key;
 }
 
+export interface TabIslandSegment {
+  type: 'island';
+  key: string;
+  displayLabel: string;
+  colorHex: string;
+  tabs: Tab[];
+  startIndex: number;
+}
+
 export type UngroupedTabSegment =
   | { type: 'single'; tab: Tab }
-  | { type: 'island'; key: string; colorHex: string; tabs: Tab[]; startIndex: number };
+  | TabIslandSegment;
 
 export function segmentUnpinnedIntoIslands(
   tabs: Tab[],
@@ -220,11 +403,13 @@ export function segmentUnpinnedIntoIslands(
         j++;
       }
       if (j - i >= 2) {
+        const islandTabs = tabs.slice(i, j);
         segments.push({
           type: 'island',
           key: islandKey,
+          displayLabel: deriveIslandDisplayLabel(islandKey, islandTabs),
           colorHex: getIslandColor(islandKey),
-          tabs: tabs.slice(i, j),
+          tabs: islandTabs,
           startIndex: i,
         });
         i = j;

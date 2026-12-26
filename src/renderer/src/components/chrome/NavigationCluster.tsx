@@ -14,6 +14,7 @@ import { SiteFavicon } from './SiteFavicon';
 import { NavButton } from './ToolbarPrimitives';
 
 export interface NavigationClusterProps {
+  size?: 'sm' | 'md';
   children?: React.ReactNode;
   className?: string;
 }
@@ -23,7 +24,7 @@ export interface NavigationClusterProps {
  * right-click session history dropdown.
  */
 export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
-  ({ children, className = '' }) => {
+  ({ size = 'md', children, className = '' }) => {
     const api = useApi();
     const { activeTab, activeTabId } = useActiveTab();
     const { activeWorkspace, activeWorkspaceId } = useWorkspaceSummary();
@@ -109,6 +110,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
         <div className={`app-no-drag flex items-center gap-0.5 shrink-0 ${className}`}>
           <NavButton
             buttonRef={backBtnRef}
+            size={size}
             label={t('toolbar.back')}
             disabled={!activeTab?.canGoBack}
             ariaExpanded={navHistoryMenu === 'back'}
@@ -133,11 +135,12 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
               }
             }}
           >
-            <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+            <ArrowLeft className="w-4 h-4 rtl:rotate-180" strokeWidth={1.75} />
           </NavButton>
 
           <NavButton
             buttonRef={forwardBtnRef}
+            size={size}
             label={t('toolbar.forward')}
             disabled={!activeTab?.canGoForward}
             ariaExpanded={navHistoryMenu === 'forward'}
@@ -164,10 +167,11 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
               }
             }}
           >
-            <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+            <ArrowRight className="w-4 h-4 rtl:rotate-180" strokeWidth={1.75} />
           </NavButton>
 
           <NavButton
+            size={size}
             label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
             onClick={(e) => {
               if (!activeTabId) return;
@@ -193,9 +197,9 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
             }}
           >
             {activeTab?.isLoading ? (
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.75} />
             ) : (
-              <RotateCw className="w-3.5 h-3.5" />
+              <RotateCw className="w-3.5 h-3.5" strokeWidth={1.75} />
             )}
           </NavButton>
 
@@ -213,7 +217,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
           size="sm"
           ariaLabel={t('history.title')}
           title={t('history.title')}
-          icon={<Clock className="w-3.5 h-3.5 text-tonal-teal" />}
+          icon={<Clock className="w-3.5 h-3.5 text-tonal-teal" strokeWidth={1.75} />}
         >
           <div className="p-1.5 space-y-0.5 text-caption text-chrome">
             {navHistoryItems.length === 0 ? (
@@ -253,7 +257,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                   }}
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
                 >
-                  <SiteFavicon src={entry.favicon} />
+                  <SiteFavicon src={entry.favicon} url={entry.url} title={entry.title} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{entry.title || entry.url}</div>
                     <div className="truncate font-mono text-micro text-chrome-muted">{entry.url}</div>

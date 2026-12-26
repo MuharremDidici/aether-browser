@@ -113,8 +113,8 @@ export const Toolbar: React.FC = React.memo(() => {
       onMouseDown={handleUnifiedBarMouseDown}
       className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-x-clip overflow-y-visible ${
         isVerticalLayout
-          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-tonal-surface-high ps-2.5 pe-0`
-          : `h-[44px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-tonal-surface-high px-2 sm:px-3`
+          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-chrome ps-2.5 pe-0`
+          : `h-[44px] ${isEcoSurface ? 'bg-tonal-surface-low' : 'aether-glass'} border-b border-chrome px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -172,7 +172,7 @@ export const Toolbar: React.FC = React.memo(() => {
           ariaExpanded={sidebarPanel !== 'none'}
           onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
         >
-          <PanelRight className="w-4 h-4 rtl:rotate-180" />
+          <PanelRight className="w-4 h-4 rtl:rotate-180" strokeWidth={1.75} />
         </NavButton>
 
         {/* Profile Switcher Avatar (only when multiple profiles exist) */}
@@ -192,6 +192,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
         {/* Main Browser Menu */}
         <NavButton
+          dataPopoverTrigger="menu"
           label={t('toolbar.menu')}
           active={activePopover === 'menu'}
           ariaExpanded={activePopover === 'menu'}
@@ -199,7 +200,7 @@ export const Toolbar: React.FC = React.memo(() => {
             setActivePopover(activePopover === 'menu' ? 'none' : 'menu')
           }
         >
-          <MoreHorizontal className="w-4 h-4" />
+          <MoreHorizontal className="w-4 h-4" strokeWidth={1.75} />
         </NavButton>
       </div>
 
@@ -219,7 +220,7 @@ export const Toolbar: React.FC = React.memo(() => {
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
           <OverflowItem
-            icon={<SlidersHorizontal className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<SlidersHorizontal className="w-4 h-4 text-[var(--aether-tonal-indigo)]" strokeWidth={1.75} />}
             label={t('controlCenter.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -228,7 +229,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<GlobeLock className="w-4 h-4 text-[var(--aether-tonal-indigo)]" strokeWidth={1.75} />}
             label={t('tunnel.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -236,7 +237,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+            icon={<Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" strokeWidth={1.75} />}
             label={t('eco.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -244,7 +245,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Download className="w-4 h-4" />}
+            icon={<Download className="w-4 h-4" strokeWidth={1.75} />}
             label={t('toolbar.downloads')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -253,7 +254,7 @@ export const Toolbar: React.FC = React.memo(() => {
           />
           {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+              icon={<Headphones className="w-4 h-4 text-[var(--aether-tonal-teal)]" strokeWidth={1.75} />}
               label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
@@ -263,7 +264,7 @@ export const Toolbar: React.FC = React.memo(() => {
           )}
           <div className="my-1 h-px bg-tonal-surface-high" />
           <OverflowItem
-            icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" strokeWidth={1.75} />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -271,7 +272,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Columns2 className="w-4 h-4" />}
+            icon={<Columns2 className="w-4 h-4" strokeWidth={1.75} />}
             label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -285,7 +286,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Camera className="w-4 h-4" />}
+            icon={<Camera className="w-4 h-4" strokeWidth={1.75} />}
             label={t('screenshot.title')}
             onClick={() => {
               setOverflowMenuOpen(false);

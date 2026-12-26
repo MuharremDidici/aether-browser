@@ -51,9 +51,9 @@ export const ShieldOmniboxButton: React.FC<{
       }`}
     >
       {settings.shield.enabled ? (
-        <Shield className="w-3.5 h-3.5 text-tonal-teal" />
+        <Shield className="w-3.5 h-3.5 text-tonal-teal" strokeWidth={1.75} />
       ) : (
-        <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
+        <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" strokeWidth={1.75} />
       )}
       {blockedOnPage > 0 && (
         <span className="font-mono text-micro font-semibold tabular-nums text-tonal-on-teal-soft">
@@ -87,7 +87,7 @@ const PageActionItem: React.FC<{
         {badge}
       </span>
     )}
-    {active && <Check className="w-3 h-3 shrink-0" />}
+    {active && <Check className="w-3 h-3 shrink-0" strokeWidth={1.75} />}
   </button>
 );
 
@@ -134,7 +134,7 @@ export const OmniboxPageActionsPopover: React.FC<{
   >
     <div className="p-1.5 space-y-0.5 text-caption text-chrome">
       <PageActionItem
-        icon={<BookOpen className="w-3.5 h-3.5" />}
+        icon={<BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('toolbar.readerMode')}
         active={readerActive}
         onClick={onToggleReader}
@@ -142,9 +142,9 @@ export const OmniboxPageActionsPopover: React.FC<{
       <PageActionItem
         icon={
           translateStatus === 'translating' ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
           ) : (
-            <Languages className="w-3.5 h-3.5" />
+            <Languages className="w-3.5 h-3.5" strokeWidth={1.75} />
           )
         }
         label={t('toolbar.translate')}
@@ -153,24 +153,24 @@ export const OmniboxPageActionsPopover: React.FC<{
         onClick={onOpenTranslate}
       />
       <PageActionItem
-        icon={<Wand2 className="w-3.5 h-3.5" />}
+        icon={<Wand2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('boost.title')}
         active={hasActiveBoost}
         onClick={onOpenBoost}
       />
       <PageActionItem
-        icon={<QrCode className="w-3.5 h-3.5" />}
+        icon={<QrCode className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('qr.title')}
         onClick={onOpenQr}
       />
       <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
       <PageActionItem
-        icon={<BookMarked className="w-3.5 h-3.5" />}
+        icon={<BookMarked className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('toolbar.saveReadingList')}
         onClick={onSaveReadingList}
       />
       <PageActionItem
-        icon={<Link2 className="w-3.5 h-3.5" />}
+        icon={<Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
         label={t('qr.copyClean')}
         onClick={onCopyCleanUrl}
       />

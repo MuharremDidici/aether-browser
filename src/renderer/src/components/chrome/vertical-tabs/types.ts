@@ -47,7 +47,14 @@ export type VerticalUnpinnedEntry =
       collapsed: boolean;
     }
   | { kind: 'single'; key: string; tab: Tab }
-  | { kind: 'island'; key: string; islandKey: string; colorHex: string; tabs: Tab[] };
+  | {
+      kind: 'island';
+      key: string;
+      islandKey: string;
+      displayLabel: string;
+      colorHex: string;
+      tabs: Tab[];
+    };
 
 /**
  * Build render entries in exact unpinnedTabs order so ungrouped tabs dragged
@@ -115,6 +122,7 @@ export function buildVerticalUnpinnedEntries(
           kind: 'island',
           key: `v-island-${seg.key}-${i}-${seg.startIndex}`,
           islandKey: seg.key,
+          displayLabel: seg.displayLabel,
           colorHex: seg.colorHex,
           tabs: seg.tabs,
         });

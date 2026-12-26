@@ -6,7 +6,7 @@ import {
   useShieldStats,
   useToast,
 } from '../../../store/useBrowserStore';
-import { useI18n } from '../../../i18n';
+import { tl, useI18n } from '../../../i18n';
 
 interface VerticalRailFooterProps {
   verticalTabsCollapsed: boolean;
@@ -30,30 +30,45 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
     const { settings } = useSettingsCore();
     const { shieldStats } = useShieldStats();
     const { showToast } = useToast();
-    const { t } = useI18n();
+    const { t, lang } = useI18n();
 
     const shieldEnabled = settings.shield?.enabled ?? true;
     const totalBlocked = shieldStats?.totalBlocked ?? 0;
     const shieldOpen = activePopover === 'shield';
+    // Shared contract i18n keys from fix-ux-i18n (tl falls back cleanly standalone)
+    const shieldOffShort = tl(t, 'shield.offShort', lang === 'tr' ? 'Kapalı' : 'Off');
+    const noIdleToast = tl(
+      t,
+      'tabs.noIdleTabsToSleep',
+      lang === 'tr' ? 'Uyutulacak boşta sekme yok' : 'No idle tabs to sleep'
+    );
+    const sleepingBadgeTitle = tl(
+      t,
+      'tabs.sleepingCount',
+      lang === 'tr' ? `${hibernatedCount} uykuda` : `${hibernatedCount} sleeping`,
+      { count: hibernatedCount }
+    );
+
     const shieldTooltip = `${t('shield.title')} · ${
       shieldEnabled ? t('shell.shieldActive') : t('shield.paused')
-    } · ${t('shell.blockedCount', { count: String(totalBlocked) })}`;
+    }${shieldEnabled ? ` · ${t('shell.blockedCount', { count: String(totalBlocked) })}` : ''}`;
     const sleepLabel =
       hibernatedCount > 0
         ? `${t('tabs.sleepIdle')} (${hibernatedCount} ${t('tabs.hibernated')})`
         : t('tabs.sleepIdle');
     const sleepTitle =
       hibernatedCount > 0
-        ? `${t('eco.hibernateNow')} · ${hibernatedCount} ${t('tabs.hibernated')}`
+        ? `${t('eco.hibernateNow')} · ${sleepingBadgeTitle}`
         : t('eco.hibernateNow');
 
     const handleSleepIdle = async () => {
       try {
         const count = await api.tabs.hibernateInactive();
-        showToast(
-          count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-          'success'
-        );
+        if (count > 0) {
+          showToast(`${count} ${t('tabs.hibernated')}`, 'success');
+        } else {
+          showToast(noIdleToast, 'info');
+        }
       } catch {
         showToast(t('common.actionFailed'), 'error');
       }
@@ -95,7 +110,7 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             {hibernatedCount > 0 && (
               <span
                 aria-hidden="true"
-                className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]"
+                className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-dot,#d97706)]"
               />
             )}
           </button>
@@ -127,7 +142,7 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             aria-expanded={shieldOpen}
             title={shieldTooltip}
             onClick={onToggleShield}
-            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 shrink-0 px-1.5 text-micro font-semibold tabular-nums whitespace-nowrap transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 shrink-0 px-2 text-caption font-medium tabular-nums whitespace-nowrap transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
               shieldOpen
                 ? 'bg-tonal-teal-soft border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-on-teal-soft'
                 : shieldEnabled
@@ -140,46 +155,52 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             ) : (
               <ShieldOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
             )}
-            <span className="font-mono tabular-nums">{totalBlocked}</span>
-            {!isNarrowWidth && (
-              <span className="font-sans font-medium opacity-85">
-                {t('shield.blockedShort')}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleSleepIdle()}
-            aria-label={sleepLabel}
-            title={sleepTitle}
-            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-1.5 text-caption font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-              isNarrowWidth ? 'shrink-0' : 'flex-1 max-w-fit'
-            }`}
-          >
-            <Moon
-              className="w-3.5 h-3.5 text-status-warning-fg shrink-0"
-              strokeWidth={1.75}
-            />
-            {isNarrowWidth ? (
-              hibernatedCount > 0 ? (
-                <span className="font-mono tabular-nums text-micro text-chrome-muted">
-                  {hibernatedCount}
-                </span>
-              ) : (
-                <span className="sr-only">{t('tabs.sleepIdle')}</span>
-              )
-            ) : (
+            {!shieldEnabled ? (
+              <span className="font-sans font-medium">{shieldOffShort}</span>
+            ) : totalBlocked > 0 ? (
               <>
-                <span className="truncate min-w-0">{t('tabs.sleepShort')}</span>
-                {hibernatedCount > 0 && (
-                  <span className="font-mono tabular-nums text-micro px-1 rounded-ae-xs bg-tonal-surface text-chrome-muted shrink-0">
-                    {hibernatedCount}
+                <span className="font-mono tabular-nums font-semibold">{totalBlocked}</span>
+                {!isNarrowWidth && (
+                  <span className="font-sans font-medium opacity-85">
+                    {t('shield.blockedShort')}
                   </span>
                 )}
               </>
+            ) : (
+              <span className="font-mono tabular-nums opacity-75">0</span>
             )}
           </button>
+
+          <div className="inline-flex items-center gap-1 min-w-0 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => void handleSleepIdle()}
+              aria-label={sleepLabel}
+              title={sleepTitle}
+              className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-2 text-caption font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                isNarrowWidth ? 'shrink-0' : 'max-w-fit'
+              }`}
+            >
+              <Moon
+                className="w-3.5 h-3.5 text-status-warning-fg shrink-0"
+                strokeWidth={1.75}
+              />
+              {isNarrowWidth ? (
+                <span className="sr-only">{t('tabs.sleepIdle')}</span>
+              ) : (
+                <span className="truncate min-w-0">{t('tabs.sleepShort')}</span>
+              )}
+            </button>
+            {hibernatedCount > 0 && (
+              <span
+                title={sleepingBadgeTitle}
+                aria-label={sleepingBadgeTitle}
+                className="inline-flex items-center justify-center h-5 min-w-5 px-1.5 rounded-full bg-tonal-surface border border-chrome text-caption font-mono tabular-nums text-chrome-secondary shrink-0"
+              >
+                {hibernatedCount}
+              </span>
+            )}
+          </div>
         </div>
 
         <button

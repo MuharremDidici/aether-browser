@@ -42,8 +42,8 @@ export const ControlCenterPill: React.FC<ControlCenterPillProps> = React.memo(
     const titleLabel = t('controlCenter.title');
     const accessibleLabel = `${titleLabel} — ${statusText}`;
 
-    const sizeClass = size === 'sm' ? 'h-6' : 'h-7';
-    const iconClass = size === 'sm' ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0';
+    const sizeClass = size === 'sm' ? 'h-7' : 'h-7';
+    const iconClass = 'w-3.5 h-3.5 shrink-0';
     const labelVisibilityClass =
       labelBreakpoint === 'never'
         ? 'sr-only'
@@ -75,7 +75,7 @@ export const ControlCenterPill: React.FC<ControlCenterPillProps> = React.memo(
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`}
         />
         <span className="sr-only">{statusText}</span>
-        <SlidersHorizontal className={iconClass} />
+        <SlidersHorizontal className={iconClass} strokeWidth={1.75} />
         <span className={labelVisibilityClass}>{titleLabel}</span>
       </button>
     );

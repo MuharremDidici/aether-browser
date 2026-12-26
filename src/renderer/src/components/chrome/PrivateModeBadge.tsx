@@ -103,7 +103,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
                 : 'gap-1.5 h-6 px-2.5 text-caption font-semibold'
           } ${className}`}
         >
-          <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" />
+          <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" strokeWidth={1.75} />
           {!isCompact && (
             <>
               <span className="leading-none">{badgeLabel}</span>
@@ -132,7 +132,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           <div className="p-4 space-y-3.5 text-caption">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-full bg-[var(--aether-private-bg)] border border-status-private-border text-[var(--aether-private-fg)] flex items-center justify-center shrink-0">
-                <VenetianMask className="w-5 h-5" />
+                <VenetianMask className="w-5 h-5" strokeWidth={1.75} />
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="text-body font-semibold text-chrome leading-tight">
@@ -154,7 +154,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
                 onClick={() => void handleNewPrivateTab()}
                 className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-ae-xl bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-status-private-border text-[var(--aether-private-fg)] text-caption font-semibold transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span>{t('private.newPrivateTab')}</span>
               </button>
               <button
@@ -162,7 +162,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
                 onClick={() => void handleClosePrivateSession()}
                 className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-ae-xl bg-chrome-bg hover:bg-[var(--aether-danger-bg)] border border-chrome hover:border-status-danger-border text-chrome-secondary hover:text-[var(--aether-danger-fg)] text-caption font-medium transition-colors"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span>{t('private.closePrivateSession')}</span>
               </button>
             </div>
