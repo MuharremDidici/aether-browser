@@ -10,8 +10,8 @@ use super::ProxySharedState;
 
 const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(30);
 const AUTH_FAILURE_QUIET_DECAY: Duration = Duration::from_secs(5);
-const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(10);
-const AUTH_MAX_FAILURES_BEFORE_CLOSE: u32 = 5;
+const AUTH_TOKEN_BUCKET_CAPACITY: u32 = 5;
+const AUTH_TOKEN_REFILL_INTERVAL: Duration = Duration::from_secs(2);
 const AUTH_MAX_TRACKED_SOURCES: usize = 1024;
 
 /// Maximum concurrent unauthenticated `ProxyAuthCheck::Missing` 407 challenge writers
@@ -30,9 +30,25 @@ const MISSING_AUTH_MAX_TRACKED_SOURCES: usize = 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct AuthFailureEntry {
     failures: u32,
+    tokens: u32,
     window_started: Instant,
+    last_refill: Instant,
     last_failure: Instant,
-    locked_until: Option<Instant>,
+}
+
+impl AuthFailureEntry {
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last_refill);
+        let gained = (elapsed.as_secs_f64() / AUTH_TOKEN_REFILL_INTERVAL.as_secs_f64()) as u32;
+        if gained > 0 {
+            self.tokens = self
+                .tokens
+                .saturating_add(gained)
+                .min(AUTH_TOKEN_BUCKET_CAPACITY);
+            let advance = AUTH_TOKEN_REFILL_INTERVAL.saturating_mul(gained);
+            self.last_refill = self.last_refill.checked_add(advance).unwrap_or(now);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,18 +138,17 @@ impl ProxySharedState {
     ) -> Option<Duration> {
         let mut guard = self.auth_failures.lock().ok()?;
         let entry = guard.get_mut(&peer_ip)?;
-        if let Some(until) = entry.locked_until {
-            if until > now {
-                return Some(Duration::from_millis(150));
-            }
-            if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
-                guard.remove(&peer_ip);
-            } else {
-                // Keep failure count at the threshold across the active 30s window so another
-                // invalid credential immediately re-engages lockout instead of granting free tries.
-                entry.locked_until = None;
-                entry.failures = entry.failures.min(AUTH_MAX_FAILURES_BEFORE_CLOSE);
-            }
+        if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
+            guard.remove(&peer_ip);
+            return None;
+        }
+        entry.refill(now);
+        // Token-bucket per-connection backoff for invalid auth attempts only (never locks out
+        // valid loopback sessions on 127.0.0.1).
+        if entry.tokens == 0 {
+            let backoff = Duration::from_millis(150 + 25 * u64::from(entry.failures.min(4)))
+                .min(Duration::from_millis(250));
+            return Some(backoff);
         }
         None
     }
@@ -148,33 +163,37 @@ impl ProxySharedState {
         };
         if guard.len() >= AUTH_MAX_TRACKED_SOURCES && !guard.contains_key(&peer_ip) {
             guard.retain(|_, v| {
-                v.locked_until.is_some_and(|u| u > now)
-                    || now.saturating_duration_since(v.window_started) < AUTH_FAILURE_WINDOW
+                now.saturating_duration_since(v.window_started) < AUTH_FAILURE_WINDOW
             });
             if guard.len() >= AUTH_MAX_TRACKED_SOURCES {
                 // Acceptable only because the switchboard proxy binds strictly to loopback
-                // (127.0.0.1). If ever exposed beyond loopback, replace with LRU/oldest
-                // non-locked eviction instead of clearing all tracked sources.
+                // (127.0.0.1). If ever exposed beyond loopback, replace with LRU eviction.
                 guard.clear();
             }
         }
         let entry = guard.entry(peer_ip).or_insert(AuthFailureEntry {
             failures: 0,
+            tokens: AUTH_TOKEN_BUCKET_CAPACITY,
             window_started: now,
+            last_refill: now,
             last_failure: now,
-            locked_until: None,
         });
         if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
             entry.failures = 0;
+            entry.tokens = AUTH_TOKEN_BUCKET_CAPACITY;
             entry.window_started = now;
-            entry.locked_until = None;
+            entry.last_refill = now;
+        } else {
+            entry.refill(now);
         }
         entry.last_failure = now;
         entry.failures = entry.failures.saturating_add(1);
-        if entry.failures > AUTH_MAX_FAILURES_BEFORE_CLOSE {
-            entry.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
-            (true, Duration::from_millis(150))
+        if entry.tokens == 0 {
+            let backoff = Duration::from_millis(150 + 25 * u64::from(entry.failures.min(4)))
+                .min(Duration::from_millis(250));
+            (true, backoff)
         } else {
+            entry.tokens = entry.tokens.saturating_sub(1);
             let backoff = if entry.failures <= 2 {
                 Duration::ZERO
             } else {
@@ -186,12 +205,9 @@ impl ProxySharedState {
     }
 
     /// Records a valid authentication without letting a single valid loopback request
-    /// trivially wipe an ongoing brute-force failure window back to zero.
-    ///
-    /// Clears any active `locked_until` deadline (so legitimate rescue traffic is never
-    /// wedged) while preserving `failures` up to `AUTH_MAX_FAILURES_BEFORE_CLOSE` during
-    /// active brute-force attempts; failures decay only after `AUTH_FAILURE_QUIET_DECAY`
-    /// without new failures or once `AUTH_FAILURE_WINDOW` expires.
+    /// trivially wipe an ongoing invalid-auth failure bucket back to zero.
+    /// Failures decay only after `AUTH_FAILURE_QUIET_DECAY` without new failures or once
+    /// `AUTH_FAILURE_WINDOW` expires. Valid requests are never blocked by the bucket.
     pub(crate) fn record_auth_success(&self, peer_ip: IpAddr) {
         self.record_auth_success_at(peer_ip, Instant::now());
     }
@@ -207,15 +223,74 @@ impl ProxySharedState {
             guard.remove(&peer_ip);
             return;
         }
-        entry.locked_until = None;
-        entry.failures = entry.failures.min(AUTH_MAX_FAILURES_BEFORE_CLOSE);
+        entry.refill(now);
+        entry.failures = entry.failures.min(AUTH_TOKEN_BUCKET_CAPACITY);
         if now.saturating_duration_since(entry.last_failure) >= AUTH_FAILURE_QUIET_DECAY {
             entry.failures = entry.failures.saturating_sub(1);
+            entry.tokens = entry
+                .tokens
+                .saturating_add(1)
+                .min(AUTH_TOKEN_BUCKET_CAPACITY);
             entry.last_failure = now;
-            if entry.failures == 0 {
+            if entry.failures == 0 && entry.tokens >= AUTH_TOKEN_BUCKET_CAPACITY {
                 guard.remove(&peer_ip);
             }
         }
+    }
+
+    /// Binds a dedicated proxy password to `ws-<workspace_id>` (stored zeroized in memory).
+    pub fn set_workspace_proxy_password(
+        &self,
+        workspace_id: &str,
+        password: String,
+    ) -> Result<(), String> {
+        let key =
+            crate::lanes::parse_workspace_isolation_key(&format!("ws-{}", workspace_id.trim()))
+                .ok_or_else(|| "invalid workspace_id for proxy password binding".to_string())?;
+        if password.is_empty() || password.contains(':') || password.chars().any(char::is_control) {
+            return Err("invalid workspace proxy password format".into());
+        }
+        if let Ok(mut guard) = self.workspace_proxy_passwords.write() {
+            guard.insert(key, zeroize::Zeroizing::new(password));
+        }
+        Ok(())
+    }
+
+    /// Issues and binds a fresh 256-bit `OsRng` proxy password for `ws-<workspace_id>`.
+    pub fn issue_workspace_proxy_password(&self, workspace_id: &str) -> Result<String, String> {
+        let secret = aether_core::net::generate_proxy_secret_256();
+        self.set_workspace_proxy_password(workspace_id, secret.clone())?;
+        Ok(secret)
+    }
+
+    /// Returns the dedicated proxy password bound to `ws-<workspace_id>`, if one was issued.
+    pub fn workspace_proxy_password(&self, workspace_id: &str) -> Option<String> {
+        let key =
+            crate::lanes::parse_workspace_isolation_key(&format!("ws-{}", workspace_id.trim()))?;
+        self.workspace_proxy_passwords
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).map(|z| z.as_str().to_string()))
+    }
+
+    /// Removes any dedicated proxy password bound to `ws-<workspace_id>`.
+    pub fn remove_workspace_proxy_password(&self, workspace_id: &str) {
+        if let Some(key) =
+            crate::lanes::parse_workspace_isolation_key(&format!("ws-{}", workspace_id.trim()))
+        {
+            if let Ok(mut guard) = self.workspace_proxy_passwords.write() {
+                guard.remove(&key);
+            }
+        }
+    }
+
+    pub(crate) fn check_proxy_auth_header(
+        &self,
+        header_lines: &[&str],
+        expected_token: &str,
+    ) -> ProxyAuthCheck {
+        let ws_map = self.workspace_proxy_passwords.read().ok();
+        check_proxy_auth_header_with_workspaces(header_lines, expected_token, ws_map.as_deref())
     }
 
     pub fn set_proxy_auth_credentials(&self, token: Option<String>, realm: Option<String>) {
@@ -292,9 +367,10 @@ fn is_valid_workspace_auth_user(user_bytes: &[u8]) -> bool {
         .is_some()
 }
 
-pub(crate) fn check_proxy_auth_header(
+pub(crate) fn check_proxy_auth_header_with_workspaces(
     header_lines: &[&str],
     expected_token: &str,
+    workspace_passwords: Option<&HashMap<String, zeroize::Zeroizing<String>>>,
 ) -> ProxyAuthCheck {
     let mut auth_value: Option<&str> = None;
     for line in header_lines {
@@ -319,6 +395,24 @@ pub(crate) fn check_proxy_auth_header(
     let Some(decoded) = decode_base64(b64) else {
         return ProxyAuthCheck::Invalid;
     };
+    // When a dedicated 256-bit password is bound to `ws-<id>`, enforce it strictly and reject
+    // both the default password and any other workspace's password.
+    if let Some(pos) = decoded.iter().position(|&b| b == b':') {
+        let user_bytes = &decoded[..pos];
+        let pass_bytes = &decoded[pos + 1..];
+        if let Some(ws_id) = std::str::from_utf8(user_bytes)
+            .ok()
+            .and_then(crate::lanes::parse_workspace_isolation_key)
+        {
+            if let Some(bound_pass) = workspace_passwords.and_then(|m| m.get(&ws_id)) {
+                return if constant_time_eq(pass_bytes, bound_pass.as_bytes()) {
+                    ProxyAuthCheck::Valid
+                } else {
+                    ProxyAuthCheck::Invalid
+                };
+            }
+        }
+    }
     let expected = expected_token.as_bytes();
     let ok = if let Some((exp_user, exp_pass)) = expected_token.split_once(':') {
         if exp_pass.is_empty() {
@@ -355,6 +449,14 @@ pub(crate) fn check_proxy_auth_header(
     } else {
         ProxyAuthCheck::Invalid
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_proxy_auth_header(
+    header_lines: &[&str],
+    expected_token: &str,
+) -> ProxyAuthCheck {
+    check_proxy_auth_header_with_workspaces(header_lines, expected_token, None)
 }
 
 #[cfg(test)]
@@ -449,21 +551,48 @@ mod unit_tests {
             bound_proxy_ports: RwLock::new(Vec::new()),
             proxy_auth_token: RwLock::new(Some("aether:pw".into())),
             proxy_auth_realm: RwLock::new(Some("realm".into())),
+            workspace_proxy_passwords: RwLock::new(HashMap::new()),
             proxy_config_error: RwLock::new(None),
             auth_failures: Mutex::new(HashMap::new()),
         };
 
+        // Per-workspace 256-bit OsRng password binds strictly to its `ws-<id>` user.
+        let ws_a_pw = state.issue_workspace_proxy_password("alpha").unwrap();
+        let ws_b_pw = state.issue_workspace_proxy_password("beta").unwrap();
+        assert_eq!(ws_a_pw.len(), 64);
+        assert_ne!(ws_a_pw, ws_b_pw);
+        let ok_a = basic_hdr(&format!("ws-alpha:{ws_a_pw}"));
+        let cross_ab = basic_hdr(&format!("ws-alpha:{ws_b_pw}"));
+        let default_on_a = basic_hdr("ws-alpha:pw");
+        let a_on_default = basic_hdr(&format!("aether:{ws_a_pw}"));
+        assert_eq!(
+            state.check_proxy_auth_header(&[ok_a.as_str()], "aether:pw"),
+            ProxyAuthCheck::Valid
+        );
+        assert_eq!(
+            state.check_proxy_auth_header(&[cross_ab.as_str()], "aether:pw"),
+            ProxyAuthCheck::Invalid
+        );
+        assert_eq!(
+            state.check_proxy_auth_header(&[default_on_a.as_str()], "aether:pw"),
+            ProxyAuthCheck::Invalid
+        );
+        assert_eq!(
+            state.check_proxy_auth_header(&[a_on_default.as_str()], "aether:pw"),
+            ProxyAuthCheck::Invalid
+        );
+
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let t0 = Instant::now();
-        // 5 invalid attempts bring us right to the lockout threshold.
+        // 5 invalid attempts drain the token bucket.
         for i in 0..5 {
             let (should_close, _) =
                 state.record_auth_failure_at(ip, t0 + Duration::from_millis(i * 10));
             assert!(!should_close);
         }
-        // A valid loopback request 50ms later MUST NOT wipe the 5 accumulated failures.
+        // Valid auth 50ms later does NOT wipe the drained bucket.
         state.record_auth_success_at(ip, t0 + Duration::from_millis(100));
-        // The very next invalid attempt immediately triggers close + lockout!
+        // Next invalid attempt sees empty bucket and applies per-connection backoff + close.
         let (should_close, backoff) =
             state.record_auth_failure_at(ip, t0 + Duration::from_millis(120));
         assert!(should_close);
@@ -472,13 +601,13 @@ mod unit_tests {
             .check_auth_rate_limit_at(ip, t0 + Duration::from_millis(130))
             .is_some());
 
-        // Valid rescue clears locked_until so rescue succeeds, while keeping threshold failures.
-        state.record_auth_success_at(ip, t0 + Duration::from_millis(140));
+        // Refill interval restores a token cleanly without a 10s IP lockout.
         assert!(state
-            .check_auth_rate_limit_at(ip, t0 + Duration::from_millis(150))
+            .check_auth_rate_limit_at(
+                ip,
+                t0 + AUTH_TOKEN_REFILL_INTERVAL + Duration::from_millis(50)
+            )
             .is_none());
-        let (re_locked, _) = state.record_auth_failure_at(ip, t0 + Duration::from_millis(160));
-        assert!(re_locked);
 
         // After quiet period (>= AUTH_FAILURE_QUIET_DECAY), valid auth decays failures by 1.
         state.record_auth_success_at(ip, t0 + Duration::from_secs(6));

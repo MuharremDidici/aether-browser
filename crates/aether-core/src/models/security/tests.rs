@@ -189,3 +189,30 @@ fn clear_browsing_data_options_supports_partition_range_and_storage_aliases() {
         serde_json::from_str(r#"{"range":"all","history":true}"#).unwrap();
     assert_eq!(all_time.effective_range_ms(), None);
 }
+
+#[test]
+fn aggressive_shield_defaults_enable_strict_flags_and_preserve_user_lists() {
+    let agg = ShieldConfig::aggressive_defaults();
+    assert!(agg.enabled);
+    assert!(agg.strict_origin_isolation);
+    assert!(agg.strict_tracking_prevention);
+    assert!(agg.anti_fingerprint);
+    assert!(agg.https_only);
+    assert!(agg.block_third_party_cookies);
+    assert!(agg.smartscreen_enabled);
+
+    let mut cfg = ShieldConfig {
+        enabled: false,
+        https_only: false,
+        custom_whitelist: vec!["docs.example".into()],
+        doh_provider: "quad9".into(),
+        ..ShieldConfig::default()
+    };
+    cfg.apply_aggressive_defaults();
+    assert!(cfg.enabled);
+    assert!(cfg.https_only);
+    assert!(cfg.strict_origin_isolation);
+    assert!(cfg.strict_tracking_prevention);
+    assert_eq!(cfg.custom_whitelist, vec!["docs.example".to_string()]);
+    assert_eq!(cfg.doh_provider, "quad9");
+}

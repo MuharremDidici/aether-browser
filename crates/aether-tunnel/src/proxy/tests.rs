@@ -223,6 +223,7 @@ async fn proxy_auth_cold_start_missing_headers_never_lock_out_and_valid_clears_l
         bound_proxy_ports: RwLock::new(Vec::new()),
         proxy_auth_token: RwLock::new(Some("secret".to_string())),
         proxy_auth_realm: RwLock::new(Some("Aether Test".to_string())),
+        workspace_proxy_passwords: RwLock::new(HashMap::new()),
         proxy_config_error: RwLock::new(None),
         auth_failures: Mutex::new(HashMap::new()),
     });
@@ -273,7 +274,7 @@ async fn proxy_auth_cold_start_missing_headers_never_lock_out_and_valid_clears_l
         "expected valid creds to pass 407 gate into policy check, got: {resp}"
     );
 
-    // 3. Repeated invalid credentials STILL trigger lockout...
+    // 3. Repeated invalid credentials drain the per-peer token bucket...
     for _ in 0..6 {
         let mut bad_sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         bad_sock
@@ -287,19 +288,20 @@ async fn proxy_auth_cold_start_missing_headers_never_lock_out_and_valid_clears_l
     }
     assert!(
         state.check_auth_rate_limit(localhost).is_some(),
-        "invalid credentials must still trigger lockout"
+        "exhausted invalid-auth token bucket must apply per-connection backoff"
     );
 
-    // 4. ...yet a request presenting the valid session token is NEVER dropped and clears lockout.
+    // 4. ...yet a request presenting the valid session token is NEVER dropped/locked out.
     let mut rescue_sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     rescue_sock.write_all(req.as_bytes()).await.unwrap();
     let n = rescue_sock.read(&mut buf).await.unwrap();
     let rescue_resp = String::from_utf8_lossy(&buf[..n]);
     assert!(
         rescue_resp.starts_with("HTTP/1.1 403 Forbidden"),
-        "expected valid creds to bypass and clear lockout, got: {rescue_resp}"
+        "expected valid creds to succeed even with empty invalid-auth bucket, got: {rescue_resp}"
     );
-    assert!(state.check_auth_rate_limit(localhost).is_none());
+    // Bucket remains drained until token refill interval elapses (single valid request does not wipe it).
+    assert!(state.check_auth_rate_limit(localhost).is_some());
 
     let _ = shutdown_tx.send(true);
 }

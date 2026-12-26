@@ -324,7 +324,7 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let (path_str, from_picker) = match explicit_path {
                 Some(p) => (p, false),
                 None => {
@@ -375,7 +375,13 @@ impl BrowserEngine {
                     });
                 }
             }
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -410,8 +416,8 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
-        std::thread::spawn(
-            move || match ext_store.set_extension_enabled(&id, enabled) {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+            match ext_store.set_extension_enabled(&id, enabled) {
                 Ok(manifest) => {
                     let _ = proxy.send_event(UserEvent::ExtensionToggleCommitted {
                         source_window_id: window_id,
@@ -428,8 +434,14 @@ impl BrowserEngine {
                         payload: json!(err),
                     });
                 }
-            },
-        );
+            }
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 
@@ -459,32 +471,41 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let window_id = self.window_id;
-        std::thread::spawn(move || match ext_store.remove_extension(&id) {
-            Ok(manifest) => {
-                if !install_path.is_empty() {
-                    let path = Path::new(&install_path);
-                    if is_path_strictly_inside_root(path, &install_root) {
-                        if let Err(err) = remove_dir_all_with_retry(path, "uninstall extension") {
-                            eprintln!("[aether-extensions] cleanup error for '{id}': {err}");
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+            match ext_store.remove_extension(&id) {
+                Ok(manifest) => {
+                    if !install_path.is_empty() {
+                        let path = Path::new(&install_path);
+                        if is_path_strictly_inside_root(path, &install_root) {
+                            if let Err(err) = remove_dir_all_with_retry(path, "uninstall extension")
+                            {
+                                eprintln!("[aether-extensions] cleanup error for '{id}': {err}");
+                            }
                         }
                     }
+                    prune_warmed_extension_id(&id);
+                    let _ = proxy.send_event(UserEvent::ExtensionRemoveCommitted {
+                        source_window_id: window_id,
+                        ipc_id,
+                        extension: ext,
+                        manifest,
+                    });
                 }
-                prune_warmed_extension_id(&id);
-                let _ = proxy.send_event(UserEvent::ExtensionRemoveCommitted {
-                    source_window_id: window_id,
-                    ipc_id,
-                    extension: ext,
-                    manifest,
-                });
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: json!(err),
+                    });
+                }
             }
-            Err(err) => {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: false,
-                    payload: json!(err),
-                });
-            }
-        });
+        }) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Background worker pool unavailable: {err}")),
+            );
+        }
         IpcReply::Deferred
     }
 }

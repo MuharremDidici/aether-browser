@@ -520,21 +520,23 @@ fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_graceful
     std::fs::create_dir_all(&pt_dir).expect("create pt dir");
     #[cfg(target_os = "windows")]
     {
-        let out = std::process::Command::new("icacls")
-            .arg(&pt_dir)
-            .args(["/inheritance:r", "/grant:r"])
-            .arg(format!(
-                "{}:(OI)(CI)F",
-                std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
-            ))
-            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
-            .output()
-            .expect("invoke icacls");
-        assert!(
-            out.status.success(),
-            "icacls failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        for dir in [data_dir.as_ref(), pt_dir.as_path()] {
+            let out = std::process::Command::new("icacls")
+                .arg(dir)
+                .args(["/inheritance:r", "/grant:r"])
+                .arg(format!(
+                    "{}:(OI)(CI)F",
+                    std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
+                ))
+                .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+                .output()
+                .expect("invoke icacls");
+            assert!(
+                out.status.success(),
+                "icacls failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
     let pt_bin = if cfg!(target_os = "windows") {
         "obfs4proxy.exe"
@@ -543,6 +545,24 @@ fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_graceful
     };
     let pt_path = pt_dir.join(pt_bin);
     std::fs::write(&pt_path, b"stub").expect("write stub pt binary");
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("icacls")
+            .arg(&pt_path)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!(
+                "{}:F",
+                std::env::var("USERNAME").unwrap_or_else(|_| "CURRENT_USER".into())
+            ))
+            .args(["*S-1-5-18:F", "*S-1-5-32-544:F"])
+            .output()
+            .expect("invoke icacls on pt binary");
+        assert!(
+            out.status.success(),
+            "icacls failed on pt binary: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     // On Windows, default policy enforces WinVerifyTrust and rejects the non-PE stub binary.
     #[cfg(target_os = "windows")]
     {

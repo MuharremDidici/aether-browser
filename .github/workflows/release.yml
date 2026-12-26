@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v4.6.1). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
+        description: 'Release tag (e.g. v4.6.2). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
         required: false
         type: string
 
@@ -363,7 +363,7 @@ jobs:
               throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
             }
             $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
-            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $stSig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
               throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
             }
             & $signtool.FullName verify /pa /v $exePath
@@ -407,8 +407,11 @@ jobs:
             throw "ISCC.exe could not be located even after Chocolatey install"
           }
           $sig = Get-AuthenticodeSignature -LiteralPath $iscc
-          if ($sig.Status -ne 'Valid') {
-            throw "Refusing to execute ISCC.exe with invalid Authenticode signature (status=$($sig.Status)): $iscc"
+          if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or (
+            $sig.SignerCertificate.Subject -notmatch '(^|, )CN="?Open Source Developer, Martijn Laan"?(, |$)' -and
+            $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Pyrsys B\.V\.(, |$)'
+          )) {
+            throw "Refusing to execute ISCC.exe with unexpected/invalid Authenticode signature (status=$($sig.Status), signer=$($sig.SignerCertificate.Subject)): $iscc"
           }
           "iscc_path=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Output "Verified Inno Setup compiler: $iscc (signer=$($sig.SignerCertificate.Subject))"
@@ -473,7 +476,7 @@ jobs:
             }
             if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
             $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
-            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $stSig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
               throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
             }
             $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
@@ -496,7 +499,7 @@ jobs:
               throw "Azure.CodeSigning.Dlib.dll (x64) not found; cannot sign Inno Setup uninstaller via Azure Trusted Signing"
             }
             $dlibSig = Get-AuthenticodeSignature -LiteralPath $dlib.FullName
-            if ($dlibSig.Status -ne 'Valid' -or -not $dlibSig.SignerCertificate -or $dlibSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+            if ($dlibSig.Status -ne 'Valid' -or -not $dlibSig.SignerCertificate -or $dlibSig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $dlibSig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
               throw "Refusing to load Azure.CodeSigning.Dlib.dll with invalid Authenticode signature (status=$($dlibSig.Status), signer=$($dlibSig.SignerCertificate.Subject)): $($dlib.FullName)"
             }
             Write-Output "Verified Azure.CodeSigning.Dlib.dll: $($dlib.FullName) (signer=$($dlibSig.SignerCertificate.Subject))"
@@ -561,7 +564,7 @@ jobs:
             }
             if (-not $signtool) { throw "signtool.exe not found on runner while signing is configured" }
             $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
-            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation\b') {
+            if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $stSig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
               throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
             }
             $env:AETHER_SIGNTOOL_PATH = $signtool.FullName
@@ -613,6 +616,10 @@ jobs:
           }
           if (-not $signtool) {
             throw "signtool.exe not found on runner while signing is configured"
+          }
+          $stSig = Get-AuthenticodeSignature -LiteralPath $signtool.FullName
+          if ($stSig.Status -ne 'Valid' -or -not $stSig.SignerCertificate -or $stSig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $stSig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
+            throw "Refusing to execute signtool.exe with invalid Authenticode signature (status=$($stSig.Status), signer=$($stSig.SignerCertificate.Subject)): $($signtool.FullName)"
           }
 
           $thumbprints = @()

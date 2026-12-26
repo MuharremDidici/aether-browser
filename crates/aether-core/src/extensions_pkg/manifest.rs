@@ -254,12 +254,26 @@ pub fn build_update_check_url(
             parsed.scheme()
         ));
     }
+    let encoded_version = percent_encode_unreserved(current_version.trim());
     parsed
         .query_pairs_mut()
         .append_pair("response", "updatecheck")
         .append_pair("acceptformat", "crx3")
-        .append_pair("x", &format!("id={id}&v={current_version}&uc"));
+        .append_pair("x", &format!("id={id}&v={encoded_version}&uc"));
     Ok(parsed.into())
+}
+
+fn percent_encode_unreserved(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// Plans due extension `update_url` checks given `now_unix_secs` and `interval_secs` (default 6h).

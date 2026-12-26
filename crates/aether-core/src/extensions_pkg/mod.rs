@@ -9,8 +9,8 @@ mod manifest;
 mod tests;
 
 pub use archive::{
-    extract_crx_or_zip, extract_extension_archive, extract_zip_bounded, validate_zip_entry_path,
-    ArchiveExtractReport,
+    extract_crx_or_zip, extract_extension_archive, extract_zip_bounded, is_windows_reserved_name,
+    validate_zip_entry_path, ArchiveExtractReport,
 };
 pub use crx::{
     chromium_id_from_manifest_key, chromium_id_from_public_key, chromium_id_from_raw_bytes,

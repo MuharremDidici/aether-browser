@@ -27,7 +27,7 @@ use crate::tor::{TorConnectError, TorEngine};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
 use self::auth::{
-    check_proxy_auth_header, write_proxy_auth_required, MissingAuthRateBudget, ProxyAuthCheck,
+    write_proxy_auth_required, MissingAuthRateBudget, ProxyAuthCheck,
     MAX_CONCURRENT_INVALID_BACKOFF, MAX_CONCURRENT_MISSING_AUTH,
 };
 use self::connect::{connect_via_addrs, ConnectError};
@@ -69,6 +69,7 @@ pub struct ProxySharedState {
     pub bound_proxy_ports: RwLock<Vec<u16>>,
     pub proxy_auth_token: RwLock<Option<String>>,
     pub proxy_auth_realm: RwLock<Option<String>>,
+    pub workspace_proxy_passwords: RwLock<HashMap<String, zeroize::Zeroizing<String>>>,
     pub proxy_config_error: RwLock<Option<String>>,
     pub auth_failures: Mutex<HashMap<IpAddr, AuthFailureEntry>>,
 }
@@ -273,7 +274,7 @@ async fn handle_client(
     let header_lines = parsed.header_lines;
 
     if let Some(expected_token) = state.current_proxy_auth_token() {
-        match check_proxy_auth_header(&header_lines, &expected_token) {
+        match state.check_proxy_auth_header(&header_lines, &expected_token) {
             ProxyAuthCheck::Valid => {
                 state.record_auth_success(peer_ip);
             }
@@ -370,6 +371,21 @@ async fn connect_upstream_for_mode(
 ) -> std::io::Result<Option<ConnectedUpstream>> {
     let mode_rx = state.subscribe_mode_epoch();
     let initial_mode_epoch = *mode_rx.borrow();
+    // Fail-closed: if this workspace's persisted non-Direct lane failed hydration, never fall
+    // back to Direct clearnet.
+    if let Some(block_reason) =
+        workspace_id.and_then(|id| state.lane_router.blocked_reason_for_isolation_id(id))
+    {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(
+            client,
+            503,
+            "Service Unavailable",
+            &format!("Workspace network lane is fail-closed: {block_reason}"),
+        )
+        .await?;
+        return Ok(None);
+    }
     // Explicit workspace policies are always consulted so an explicit `Direct` policy retains its
     // `block_lan_ssrf` setting (default `true`) even when global mode is `Off`/`Doh`/`FastDpi`.
     // Non-`Direct` workspace policies override the global switchboard mode, and `WireGuard`
@@ -860,6 +876,7 @@ mod v3_lane_and_hardening_tests {
             bound_proxy_ports: RwLock::new(Vec::new()),
             proxy_auth_token: RwLock::new(auth_token.map(String::from)),
             proxy_auth_realm: RwLock::new(Some("aether-v3-test".into())),
+            workspace_proxy_passwords: RwLock::new(HashMap::new()),
             proxy_config_error: RwLock::new(None),
             auth_failures: Mutex::new(HashMap::new()),
         })
@@ -867,7 +884,7 @@ mod v3_lane_and_hardening_tests {
 
     #[tokio::test]
     async fn global_off_with_workspace_lanes_routes_direct_and_enforces_tor_fail_closed() {
-        // Local echo server proving direct/unbound workspaces connect upstream without failing closed.
+        // Echo server check proves direct/unbound workspaces connect upstream without failing closed.
         let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let echo_port = echo_listener.local_addr().unwrap().port();
         tokio::spawn(async move {

@@ -721,9 +721,157 @@ pub fn is_ssrf_blocked_ip(ip: IpAddr) -> bool {
     false
 }
 
+/// Returns `true` if `host` names or numerically addresses a known cloud metadata endpoint
+/// (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`,
+/// `metadata.google.internal`, `metadata.goog`, `instance-data`, `metadata.azure.com`).
+pub fn is_cloud_metadata_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => matches!(
+                v4.octets(),
+                [169, 254, 169, 254] | [169, 254, 170, 2] | [100, 100, 100, 200]
+            ),
+            IpAddr::V6(v6) => {
+                v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                    || extract_embedded_ipv4(v6).is_some_and(|v4| {
+                        matches!(
+                            v4.octets(),
+                            [169, 254, 169, 254] | [169, 254, 170, 2] | [100, 100, 100, 200]
+                        )
+                    })
+            }
+        };
+    }
+    matches!(
+        trimmed.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
+    ) || trimmed.ends_with(".metadata.google.internal")
+        || trimmed.ends_with(".metadata.goog")
+        || trimmed.ends_with(".instance-data")
+        || trimmed.ends_with(".metadata.azure.com")
+}
+
+/// Returns `true` if `host` is a loopback, private, link-local, cloud metadata, local/internal
+/// domain (`.localhost`, `.local`, `.internal`, `.lan`, `.home`, `.home.arpa`, `.arpa`, `.corp`,
+/// `.intranet`, `.localdomain`), or single-label hostname. Allows `.onion` hidden services so
+/// Tor/proxy callers can enforce `.onion` policy separately.
+pub fn is_lan_or_local_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return is_ssrf_blocked_ip(ip);
+    }
+
+    if is_cloud_metadata_host(&trimmed) {
+        return true;
+    }
+
+    if matches!(
+        trimmed.as_str(),
+        "localhost" | "ip6-localhost" | "ip6-loopback" | "localdomain" | "arpa"
+    ) {
+        return true;
+    }
+
+    const BLOCKED_SUFFIXES: &[&str] = &[
+        ".localhost",
+        ".local",
+        ".internal",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".arpa",
+        ".corp",
+        ".intranet",
+        ".localdomain",
+    ];
+    if BLOCKED_SUFFIXES.iter().any(|s| trimmed.ends_with(s)) {
+        return true;
+    }
+
+    // Single-label hostnames (no dot) cannot be public FQDNs and risk local search-domain resolution.
+    if !trimmed.contains('.') {
+        return true;
+    }
+
+    false
+}
+
+/// Generates a cryptographically strong 256-bit random secret (64 lowercase hex characters)
+/// using `OsRng` for loopback proxy authentication.
+pub fn generate_proxy_secret_256() -> String {
+    use rand::RngCore;
+    use zeroize::Zeroize;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let hex = crate::crypto_util::hex_encode(&bytes);
+    bytes.zeroize();
+    hex
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_or_local_host_and_proxy_secret_256() {
+        for blocked in [
+            "",
+            "localhost",
+            "sub.localhost",
+            "router.local",
+            "svc.internal",
+            "nas.lan",
+            "box.home",
+            "box.home.arpa",
+            "1.0.0.127.in-addr.arpa",
+            "intranet.corp",
+            "wiki.intranet",
+            "host.localdomain",
+            "intranet",
+            "metadata.google.internal",
+            "metadata.azure.com",
+            "127.0.0.1",
+            "169.254.169.254",
+            "64:ff9b::1.1.1.1",
+            "::ffff:0:1.1.1.1",
+            "2001:10::1",
+            "2001:20::1",
+            "3fff::1",
+        ] {
+            assert!(
+                is_lan_or_local_host(blocked),
+                "expected '{blocked}' to be blocked"
+            );
+        }
+        assert!(!is_lan_or_local_host("example.com"));
+        assert!(!is_lan_or_local_host(
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion"
+        ));
+        let s1 = generate_proxy_secret_256();
+        let s2 = generate_proxy_secret_256();
+        assert_eq!(s1.len(), 64);
+        assert!(s1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(s1, s2);
+    }
 
     #[test]
     fn public_suffixes_sorted_longest_first_and_detects_multi_tenant_hosts() {

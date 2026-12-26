@@ -24,11 +24,20 @@ fn allowed_release_url_restricts_to_github_https() {
     assert!(is_allowed_release_url(
         "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/aether-browser-v2.1.1-windows-x64.exe"
     ));
-    assert!(is_allowed_release_url(
+    assert!(!is_allowed_release_url(
         "https://objects.githubusercontent.com/github-production-release-asset-123/test.exe"
     ));
-    assert!(is_allowed_release_url(
+    assert!(!is_allowed_release_url(
         "https://release-assets.githubusercontent.com/github-production-release-asset-123/test.exe"
+    ));
+    assert!(is_allowed_release_redirect_url(
+        "https://objects.githubusercontent.com/github-production-release-asset-123/test.exe"
+    ));
+    assert!(is_allowed_release_redirect_url(
+        "https://release-assets.githubusercontent.com/github-production-release-asset-123/test.exe"
+    ));
+    assert!(!is_allowed_release_redirect_url(
+        "https://evil.example.com/test.exe"
     ));
     assert!(!is_allowed_release_url("http://github.com/test.exe"));
     assert!(!is_allowed_release_url("https://evil.example.com/test.exe"));

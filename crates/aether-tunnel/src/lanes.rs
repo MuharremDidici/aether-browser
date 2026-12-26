@@ -285,6 +285,7 @@ impl WorkspaceRoutePolicy {
 /// per-workspace Arti `IsolationToken`s, and SSRF/WebRTC fail-closed policies.
 pub struct WorkspaceLaneRouter {
     bindings: RwLock<HashMap<String, WorkspaceRoutePolicy>>,
+    fail_closed_workspaces: RwLock<HashMap<String, String>>,
     workspace_tokens: RwLock<HashMap<String, IsolationToken>>,
     site_tokens: RwLock<HashMap<(String, String), IsolationToken>>,
     lane_ports: RwLock<HashMap<WorkspaceRouteMode, u16>>,
@@ -301,11 +302,58 @@ impl WorkspaceLaneRouter {
     pub fn new() -> Self {
         Self {
             bindings: RwLock::new(HashMap::new()),
+            fail_closed_workspaces: RwLock::new(HashMap::new()),
             workspace_tokens: RwLock::new(HashMap::new()),
             site_tokens: RwLock::new(HashMap::new()),
             lane_ports: RwLock::new(HashMap::new()),
             circuit_epoch: AtomicU64::new(1),
         }
+    }
+
+    /// Marks `workspace_id` as fail-closed blocked (never falling back to `Direct` clearnet)
+    /// until explicitly rebound with a valid policy or unbound.
+    pub fn bind_blocked_workspace(
+        &self,
+        workspace_id: &str,
+        reason: impl Into<String>,
+    ) -> Result<(), String> {
+        let id = normalize_workspace_id(workspace_id)?;
+        let reason_str = reason.into();
+        if let Ok(mut guard) = self.bindings.write() {
+            guard.remove(&id);
+        }
+        if let Ok(mut blocked) = self.fail_closed_workspaces.write() {
+            if blocked.len() >= MAX_WORKSPACE_BINDINGS && !blocked.contains_key(&id) {
+                return Err(format!(
+                    "workspace lane binding limit ({MAX_WORKSPACE_BINDINGS}) reached"
+                ));
+            }
+            blocked.insert(id.clone(), reason_str);
+        }
+        self.clear_workspace_tokens(&id);
+        Ok(())
+    }
+
+    /// Returns the fail-closed block reason for `workspace_id`, if currently blocked.
+    pub fn blocked_reason_for(&self, workspace_id: &str) -> Option<String> {
+        let id = normalize_workspace_id(workspace_id).ok()?;
+        self.fail_closed_workspaces.read().ok()?.get(&id).cloned()
+    }
+
+    /// Returns the fail-closed block reason for an exact workspace ID decoded from `ws-<id>`.
+    pub fn blocked_reason_for_isolation_id(&self, extracted_id: &str) -> Option<String> {
+        self.blocked_reason_for(extracted_id)
+    }
+
+    /// Lists all fail-closed blocked `(workspace_id, reason)` entries, sorted by `workspace_id`.
+    pub fn blocked_workspaces(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .fail_closed_workspaces
+            .read()
+            .map(|g| g.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// Registers or updates a workspace route binding after validating invariants.
@@ -331,6 +379,9 @@ impl WorkspaceLaneRouter {
                 ));
             }
             guard.insert(clean.workspace_id.clone(), clean.clone());
+        }
+        if let Ok(mut blocked) = self.fail_closed_workspaces.write() {
+            blocked.remove(&clean.workspace_id);
         }
 
         // Ensure an isolation token exists, rotating if the workspace switched privacy lanes.
@@ -358,13 +409,18 @@ impl WorkspaceLaneRouter {
         let Ok(id) = normalize_workspace_id(workspace_id) else {
             return false;
         };
-        let removed = self
+        let removed_binding = self
             .bindings
             .write()
             .map(|mut g| g.remove(&id).is_some())
             .unwrap_or(false);
+        let removed_blocked = self
+            .fail_closed_workspaces
+            .write()
+            .map(|mut g| g.remove(&id).is_some())
+            .unwrap_or(false);
         self.clear_workspace_tokens(&id);
-        removed
+        removed_binding || removed_blocked
     }
 
     /// Returns the explicit route binding for `workspace_id`, if registered.
@@ -386,17 +442,27 @@ impl WorkspaceLaneRouter {
         self.get_policy(&id)
     }
 
-    /// Returns `true` when at least one workspace has an explicit non-`Direct` lane bound.
+    /// Returns `true` when at least one workspace has an explicit non-`Direct` lane bound
+    /// or is marked fail-closed blocked.
     pub fn has_active_non_direct_lane(&self) -> bool {
-        self.bindings
+        let any_bound = self
+            .bindings
             .read()
             .map(|g| g.values().any(|p| p.mode != WorkspaceRouteMode::Direct))
-            .unwrap_or(false)
+            .unwrap_or(true);
+        let any_blocked = self
+            .fail_closed_workspaces
+            .read()
+            .map(|g| !g.is_empty())
+            .unwrap_or(true);
+        any_bound || any_blocked
     }
 
-    /// Returns `true` when at least one workspace has an explicit `Tor` or `CustomProxy` lane bound.
+    /// Returns `true` when at least one workspace has an explicit `Tor` or `CustomProxy` lane bound
+    /// or is marked fail-closed blocked.
     pub fn has_active_tor_or_proxy_lane(&self) -> bool {
-        self.bindings
+        let any_bound = self
+            .bindings
             .read()
             .map(|g| {
                 g.values().any(|p| {
@@ -406,7 +472,13 @@ impl WorkspaceLaneRouter {
                     )
                 })
             })
-            .unwrap_or(false)
+            .unwrap_or(true);
+        let any_blocked = self
+            .fail_closed_workspaces
+            .read()
+            .map(|g| !g.is_empty())
+            .unwrap_or(true);
+        any_bound || any_blocked
     }
 
     /// Returns `true` when at least one workspace has an explicit binding for `mode`.
@@ -417,9 +489,25 @@ impl WorkspaceLaneRouter {
             .unwrap_or(false)
     }
 
-    /// Returns the effective `WorkspaceRoutePolicy` for `workspace_id`, falling back to
-    /// a safe `Direct` policy (with `block_lan_ssrf = true`) if not explicitly bound.
+    /// Returns the effective `WorkspaceRoutePolicy` for `workspace_id`, returning a fail-closed
+    /// blocked policy if hydration failed, or a safe `Direct` policy (`block_lan_ssrf = true`)
+    /// if not explicitly bound.
     pub fn policy_for(&self, workspace_id: &str) -> WorkspaceRoutePolicy {
+        if self.blocked_reason_for(workspace_id).is_some() {
+            let norm = normalize_workspace_id(workspace_id).unwrap_or_else(|_| "default".into());
+            let iso = isolation_key_for_workspace(&norm);
+            return WorkspaceRoutePolicy {
+                workspace_id: norm,
+                mode: WorkspaceRouteMode::CustomProxy,
+                isolation_key: iso,
+                block_lan_ssrf: true,
+                disable_non_proxied_udp: true,
+                fail_closed: true,
+                custom_proxy_url: None,
+                tor_exit_country: None,
+                lane_port: self.lane_port_for_mode(WorkspaceRouteMode::CustomProxy),
+            };
+        }
         if let Some(bound) = self.get_policy(workspace_id) {
             return bound;
         }
@@ -913,5 +1001,46 @@ mod tests {
             extract_workspace_from_proxy_auth_header(&double_prefixed).as_deref(),
             Some("ws-work")
         );
+    }
+
+    #[test]
+    fn fail_closed_blocked_workspace_never_falls_back_to_direct() {
+        let router = WorkspaceLaneRouter::new();
+        router
+            .set_workspace_mode("ws-broken", WorkspaceRouteMode::Tor)
+            .unwrap();
+        router
+            .bind_blocked_workspace("ws-broken", "persisted custom-proxy URL invalid")
+            .unwrap();
+
+        assert!(router.has_active_non_direct_lane());
+        assert!(router.has_active_tor_or_proxy_lane());
+        assert_eq!(
+            router.blocked_reason_for_isolation_id("ws-broken"),
+            Some("persisted custom-proxy URL invalid".to_string())
+        );
+        // Distinct workspace `"broken"` must NOT inherit `"ws-broken"` block.
+        assert_eq!(router.blocked_reason_for_isolation_id("broken"), None);
+
+        let effective = router.policy_for("ws-broken");
+        assert!(effective.fail_closed);
+        assert!(effective.block_lan_ssrf);
+        assert!(effective.disable_non_proxied_udp);
+        assert!(!effective.allows_direct_fallback());
+        assert_eq!(effective.custom_proxy_url, None);
+
+        // Rebinding a valid policy clears the blocked state.
+        router
+            .set_workspace_mode("ws-broken", WorkspaceRouteMode::Doh3Only)
+            .unwrap();
+        assert_eq!(router.blocked_reason_for("ws-broken"), None);
+        assert!(router.blocked_workspaces().is_empty());
+
+        // Unbinding a blocked workspace also clears it cleanly.
+        router
+            .bind_blocked_workspace("ws-temp", "startup failure")
+            .unwrap();
+        assert!(router.unbind_workspace("ws-temp"));
+        assert_eq!(router.blocked_reason_for("ws-temp"), None);
     }
 }

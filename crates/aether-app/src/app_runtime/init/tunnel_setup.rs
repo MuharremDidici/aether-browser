@@ -9,9 +9,14 @@ use aether_tunnel::{
     TunnelStatus, DEFAULT_PREFERRED_PROXY_PORT,
 };
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
 use uuid::Uuid;
+
+// Keeps a fail-closed fallback router alive if `TunnelManager` fails startup so CNAME DoH
+// hooks never observe a dropped `Weak` and treat persisted non-Direct workspaces as Direct.
+static STARTUP_FAIL_CLOSED_ROUTER: Mutex<Option<Arc<aether_tunnel::WorkspaceLaneRouter>>> =
+    Mutex::new(None);
 
 pub(super) struct TunnelBootstrap {
     pub tunnel: Option<Arc<TunnelManager>>,
@@ -19,6 +24,42 @@ pub(super) struct TunnelBootstrap {
     pub proxy_auth_realm: String,
     pub proxy_auth_password: String,
     pub proxy_port: u16,
+}
+
+fn fail_closed_reason_for_persisted_lane(
+    route_mode: &str,
+    tunnel: &TunnelManager,
+    workspace_id: &str,
+    custom_proxy_url: &str,
+) -> Option<String> {
+    let trimmed = route_mode.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("direct")
+        || trimmed.eq_ignore_ascii_case("off")
+    {
+        return None;
+    }
+    let Some(parsed_mode) = aether_tunnel::WorkspaceRouteMode::parse_str(trimmed) else {
+        return Some(format!(
+            "unrecognized persisted workspace route mode '{trimmed}' (fail-closed)"
+        ));
+    };
+    if parsed_mode == aether_tunnel::WorkspaceRouteMode::Direct {
+        return None;
+    }
+    if parsed_mode == aether_tunnel::WorkspaceRouteMode::WireGuard {
+        return Some(aether_tunnel::WIREGUARD_UNIMPLEMENTED_ERR.to_string());
+    }
+    let mut pol = match aether_tunnel::WorkspaceRoutePolicy::new(workspace_id, parsed_mode) {
+        Ok(p) => p,
+        Err(err) => return Some(format!("invalid persisted workspace lane policy: {err}")),
+    };
+    if parsed_mode == aether_tunnel::WorkspaceRouteMode::CustomProxy
+        && !custom_proxy_url.trim().is_empty()
+    {
+        pol.custom_proxy_url = Some(custom_proxy_url.to_string());
+    }
+    tunnel.set_workspace_lane(pol).err()
 }
 
 pub(super) fn start_tunnel_and_hydrate_lanes(
@@ -67,20 +108,107 @@ pub(super) fn start_tunnel_and_hydrate_lanes(
             Some(DEFAULT_PREFERRED_PROXY_PORT),
         )
     };
-    let (tunnel, startup_error) = match tunnel_start_res {
+    let (tunnel, mut startup_error) = match tunnel_start_res {
         Ok(mgr) => (Some(Arc::new(mgr)), None),
         Err(err) => {
             eprintln!("[aether] tunnel startup failed: {err}");
+            (None, Some(err))
+        }
+    };
+    let proxy_auth_realm = format!("aether-{}", Uuid::new_v4());
+    let proxy_auth_password = aether_core::net::generate_proxy_secret_256();
+    if let Some(ref t) = tunnel {
+        if let Ok(mut fallback) = STARTUP_FAIL_CLOSED_ROUTER.lock() {
+            *fallback = None;
+        }
+        t.set_doh_enabled(settings.shield.doh_enabled);
+        let basic_token = format!("aether:{proxy_auth_password}");
+        t.set_proxy_auth_credentials(Some(basic_token), Some(proxy_auth_realm.clone()));
+        crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(Some(Arc::downgrade(
+            t.lane_router(),
+        )));
+        let mut lane_errors = Vec::new();
+        for ws in storage_mgr.workspaces() {
+            if let Some(reason) = fail_closed_reason_for_persisted_lane(
+                &ws.route_mode,
+                t,
+                &ws.id,
+                &clean_tunnel_cfg.custom_proxy_url,
+            ) {
+                eprintln!(
+                    "[aether] fail-closed workspace lane '{}' ({}): {reason}",
+                    ws.id, ws.route_mode
+                );
+                if let Err(bind_err) = t.mark_workspace_fail_closed(&ws.id, reason.clone()) {
+                    eprintln!(
+                        "[aether] failed binding fail-closed lane for '{}': {bind_err}",
+                        ws.id
+                    );
+                }
+                lane_errors.push(format!("workspace '{}': {reason}", ws.id));
+            }
+        }
+        if !lane_errors.is_empty() {
+            let combined = format!(
+                "One or more persisted workspace lanes failed hydration and were locked fail-closed: {}",
+                lane_errors.join("; ")
+            );
+            let mut status = t.status();
+            status.state = TunnelConnectionState::Error;
+            status.last_error = Some(combined.clone());
+            let _ = proxy.send_event(UserEvent::TunnelStatusChanged(status));
+            startup_error = Some(combined);
+        }
+    } else {
+        let fallback_router = Arc::new(aether_tunnel::WorkspaceLaneRouter::new());
+        let mut blocked_ids = Vec::new();
+        let base_err = startup_error
+            .clone()
+            .unwrap_or_else(|| "Tunnel manager failed to start".to_string());
+        for ws in storage_mgr.workspaces() {
+            let trimmed = ws.route_mode.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("direct")
+                || trimmed.eq_ignore_ascii_case("off")
+            {
+                continue;
+            }
+            if let Err(bind_err) = fallback_router.bind_blocked_workspace(&ws.id, base_err.clone())
+            {
+                eprintln!(
+                    "[aether] failed recording startup fail-closed lane for '{}': {bind_err}",
+                    ws.id
+                );
+            } else {
+                blocked_ids.push(ws.id.clone());
+            }
+        }
+        if !blocked_ids.is_empty() {
+            let combined = format!(
+                "{base_err}; fail-closed blocked non-direct workspaces: {}",
+                blocked_ids.join(", ")
+            );
+            eprintln!("[aether] {combined}");
+            startup_error = Some(combined);
+            let weak = Arc::downgrade(&fallback_router);
+            if let Ok(mut slot) = STARTUP_FAIL_CLOSED_ROUTER.lock() {
+                *slot = Some(fallback_router);
+            }
+            crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(Some(weak));
+        } else {
+            crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(None);
+        }
+        if let Some(ref err_msg) = startup_error {
             let _ = proxy.send_event(UserEvent::TunnelStatusChanged(TunnelStatus {
                 mode: initial_tunnel_mode,
                 state: TunnelConnectionState::Error,
                 proxy_port: 0,
                 tor_bootstrap_percent: 0,
-                tor_status_text: format!("Tunnel error: {err}"),
+                tor_status_text: format!("Tunnel error: {err_msg}"),
                 active_connections: 0,
                 bytes_proxied: 0,
                 doh_provider: settings.shield.doh_provider.clone(),
-                last_error: Some(err.clone()),
+                last_error: Some(err_msg.clone()),
                 doh_enabled: settings.shield.doh_enabled,
                 doh_custom_url: settings.shield.doh_custom_url.clone(),
                 doh_queries_total: 0,
@@ -93,46 +221,7 @@ pub(super) fn start_tunnel_and_hydrate_lanes(
                 tor_exit_country: clean_tunnel_cfg.tor_exit_country.clone(),
                 custom_proxy_display: String::new(),
             }));
-            (None, Some(err))
         }
-    };
-    let proxy_auth_realm = format!("aether-{}", Uuid::new_v4());
-    let proxy_auth_password = Uuid::new_v4().to_string();
-    if let Some(ref t) = tunnel {
-        t.set_doh_enabled(settings.shield.doh_enabled);
-        let basic_token = format!("aether:{proxy_auth_password}");
-        t.set_proxy_auth_credentials(Some(basic_token), Some(proxy_auth_realm.clone()));
-        crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(Some(Arc::downgrade(
-            t.lane_router(),
-        )));
-        for ws in storage_mgr.workspaces() {
-            let Some(route_mode) = aether_tunnel::WorkspaceRouteMode::parse_str(&ws.route_mode)
-            else {
-                continue;
-            };
-            if matches!(
-                route_mode,
-                aether_tunnel::WorkspaceRouteMode::Direct
-                    | aether_tunnel::WorkspaceRouteMode::WireGuard
-            ) {
-                continue;
-            }
-            if let Ok(mut pol) = aether_tunnel::WorkspaceRoutePolicy::new(&ws.id, route_mode) {
-                if route_mode == aether_tunnel::WorkspaceRouteMode::CustomProxy
-                    && !clean_tunnel_cfg.custom_proxy_url.trim().is_empty()
-                {
-                    pol.custom_proxy_url = Some(clean_tunnel_cfg.custom_proxy_url.clone());
-                }
-                if let Err(err) = t.set_workspace_lane(pol) {
-                    eprintln!(
-                        "[aether] failed to hydrate workspace lane '{}' ({}): {err}",
-                        ws.id, ws.route_mode
-                    );
-                }
-            }
-        }
-    } else {
-        crate::webview2_hooks::resource_filter::bind_cname_doh_lane_router(None);
     }
     let proxy_port = tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0);
     if proxy_port > 0 {
@@ -144,5 +233,46 @@ pub(super) fn start_tunnel_and_hydrate_lanes(
         proxy_auth_realm,
         proxy_auth_password,
         proxy_port,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn fail_closed_lane_hydration_blocks_invalid_custom_proxy_wireguard_and_unknown_modes() {
+        let dir = std::env::temp_dir().join(format!("aether-lane-hydr-{}", Uuid::new_v4()));
+        let mgr = TunnelManager::start_lazy_off(
+            &dir,
+            TunnelRuntimeConfig::default(),
+            "cloudflare",
+            "",
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+
+        let err_proxy = fail_closed_reason_for_persisted_lane("custom-proxy", &mgr, "ws-p", "")
+            .expect("custom-proxy without URL must fail closed");
+        mgr.mark_workspace_fail_closed("ws-p", err_proxy).unwrap();
+        assert!(mgr.workspace_fail_closed_reason("ws-p").is_some());
+        assert!(!mgr.resolve_workspace_route("ws-p").allows_direct_fallback());
+
+        let err_wg = fail_closed_reason_for_persisted_lane("wire-guard", &mgr, "ws-wg", "")
+            .expect("wire-guard must fail closed");
+        assert!(err_wg.contains("WireGuard"));
+        mgr.mark_workspace_fail_closed("ws-wg", err_wg).unwrap();
+        assert!(mgr.workspace_fail_closed_reason("ws-wg").is_some());
+
+        let err_unknown = fail_closed_reason_for_persisted_lane("mystery-vpn", &mgr, "ws-u", "")
+            .expect("unknown persisted mode must fail closed");
+        assert!(err_unknown.contains("unrecognized"));
+        mgr.mark_workspace_fail_closed("ws-u", err_unknown).unwrap();
+        assert!(mgr.workspace_fail_closed_reason("ws-u").is_some());
+
+        assert!(fail_closed_reason_for_persisted_lane("direct", &mgr, "ws-d", "").is_none());
+        mgr.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

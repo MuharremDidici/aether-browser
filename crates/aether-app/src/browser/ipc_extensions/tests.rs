@@ -464,3 +464,17 @@ fn install_archive_blocks_legacy_unsigned_overwrite_and_rolls_back_on_provenance
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn sanitize_extension_id_avoids_windows_reserved_device_names() {
+    use super::validation::sanitize_extension_id;
+    for reserved in ["CON", "prn", "AUX", "nul", "COM0", "COM1", "LPT0", "LPT9"] {
+        let id = sanitize_extension_id(reserved);
+        assert!(
+            !aether_core::extensions_pkg::is_windows_reserved_name(&id),
+            "expected '{reserved}' to be sanitized away from reserved name, got '{id}'"
+        );
+        assert!(id.starts_with("ext-"), "got '{id}'");
+    }
+    assert_eq!(sanitize_extension_id("My Extension!"), "my-extension");
+}

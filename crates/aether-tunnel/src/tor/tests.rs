@@ -430,13 +430,18 @@ fn pt_binary_resolver_enforces_containment_and_rejects_missing_traversal_and_sym
     )
     .is_err());
 
-    // Falls back to <data_dir>/pt only when <exe_dir>/pt lacks the binary AND ACL is trusted.
+    // Falls back to <data_dir>/pt only when <exe_dir>/pt lacks the binary AND ACL is trusted
+    // on parent <data_dir>, <data_dir>/pt, and the PT binary itself.
     let _ = std::fs::remove_file(&valid_exe_bin);
     #[cfg(target_os = "windows")]
     {
         // Under shared %TEMP% with inherited sandbox/group write ACEs, fallback fails closed.
-        // After hardening DACL to current user + SYSTEM + Administrators, fallback succeeds.
+        assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").is_err());
         super::bridges::restrict_dir_acl_for_test(&pt_dir).unwrap();
+        super::bridges::restrict_file_acl_for_test(&valid_data_bin).unwrap();
+        // Parent `<data_dir>` still has inherited untrusted write ACEs -> must fail closed!
+        assert!(resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").is_err());
+        super::bridges::restrict_dir_acl_for_test(&data_dir).unwrap();
     }
     let resolved_data = resolve_pt_binary_path(&data_dir, Some(&exe_dir), "obfs4").unwrap();
     assert_eq!(

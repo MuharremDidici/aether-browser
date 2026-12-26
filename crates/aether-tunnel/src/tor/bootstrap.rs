@@ -86,9 +86,12 @@ impl TorEngine {
                 .map_err(|e| format!("Tor initialization task panicked: {e}"))
                 .and_then(|r| r);
                 match init_res {
-                    Ok(arc_c) => {
+                    Ok((arc_c, pinned_handles)) => {
                         if self.is_stale_or_shutdown(gen) {
                             return;
+                        }
+                        if let Ok(mut handles) = self.pinned_pt_handles.lock() {
+                            *handles = pinned_handles;
                         }
                         if let Ok(mut guard) = self.client.write() {
                             if self.is_stale_or_shutdown(gen) {
