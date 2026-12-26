@@ -1,29 +1,23 @@
 import { lazy } from 'react';
+import { AuraCaptionBar } from '../components/AuraCaptionBar';
+import { BookmarksBar } from '../components/BookmarksBar';
+import { Titlebar } from '../components/Titlebar';
+import { Toolbar } from '../components/Toolbar';
+import { VerticalTabBar } from '../components/VerticalTabBar';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
-export const Titlebar = lazy(() =>
-  import('../components/Titlebar').then((m) => ({ default: m.Titlebar }))
-);
-export const Toolbar = lazy(() =>
-  import('../components/Toolbar').then((m) => ({ default: m.Toolbar }))
-);
+// Primary shell chrome bars are statically bundled so frame 1 paints synchronously
+// with zero <Suspense fallback={null}> empty-chrome flash and zero premature setInsets reflow.
+export { AuraCaptionBar, BookmarksBar, Titlebar, Toolbar, VerticalTabBar };
+
 export const GlassDrawer = lazy(() =>
   import('../components/GlassDrawer').then((m) => ({ default: m.GlassDrawer }))
-);
-export const AuraCaptionBar = lazy(() =>
-  import('../components/AuraCaptionBar').then((m) => ({ default: m.AuraCaptionBar }))
 );
 export const ZenCommandIsland = lazy(() =>
   import('../components/ZenCommandIsland').then((m) => ({ default: m.ZenCommandIsland }))
 );
-export const BookmarksBar = lazy(() =>
-  import('../components/BookmarksBar').then((m) => ({ default: m.BookmarksBar }))
-);
 export const SplitViewBar = lazy(() =>
   import('../components/SplitViewBar').then((m) => ({ default: m.SplitViewBar }))
-);
-export const VerticalTabBar = lazy(() =>
-  import('../components/VerticalTabBar').then((m) => ({ default: m.VerticalTabBar }))
 );
 export const MouseGestureOverlay = lazy(() =>
   import('../components/shell/MouseGestureOverlay').then((m) => ({
@@ -66,7 +60,7 @@ const loadVisualTabSwitcher = () =>
 const loadCommandPalette = () =>
   import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette }));
 
-const HOT_MENU_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
+export const HOT_MENU_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
   loadWorkspacePopover,
   loadControlCenterPopover,
   loadShieldPopover,
@@ -80,15 +74,87 @@ const HOT_MENU_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
   loadMediaHubPopover,
 ];
 
-let hotMenusPreloaded = false;
+let nextHotMenuIndex = 0;
 
-/** Idempotently warms lazy chunks for frequently opened chrome menus and popovers during idle time. */
-export function preloadHotMenus(): void {
-  if (hotMenusPreloaded) return;
-  hotMenusPreloaded = true;
-  for (const load of HOT_MENU_LOADERS) {
-    void load().catch((err) => logIgnoredError('lazyComponents.preloadHotMenus', err));
+export interface PreloadHotMenusOptions {
+  /** Number of lazy chunks warmed per idle slice (default `2`). */
+  batchSize?: number;
+  /** Minimum delay in milliseconds between staggered idle slices (default `150`). */
+  delayMs?: number;
+  /** Initial delay before the first fallback slice when `requestIdleCallback` is unavailable (default `450`). */
+  initialDelayMs?: number;
+  /** Idle callback deadline timeout in milliseconds (default `1500`). */
+  idleTimeoutMs?: number;
+}
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+};
+
+/**
+ * Idempotently warms lazy chunks for frequently opened chrome menus and popovers via a
+ * gently staggered `requestIdleCallback` queue (2 chunks per idle slice, 150ms spacing)
+ * to eliminate post-boot main-thread parse spikes. Returns a cancel cleanup callback.
+ */
+export function preloadHotMenus(options: PreloadHotMenusOptions = {}): () => void {
+  if (typeof window === 'undefined' || nextHotMenuIndex >= HOT_MENU_LOADERS.length) {
+    return () => {};
   }
+  const batchSize = Math.max(1, options.batchSize ?? 2);
+  const delayMs = Math.max(0, options.delayMs ?? 150);
+  const initialDelayMs = Math.max(0, options.initialDelayMs ?? 450);
+  const idleTimeoutMs = Math.max(100, options.idleTimeoutMs ?? 1500);
+  const win = window as IdleWindow;
+
+  let cancelled = false;
+  let timerId: number | null = null;
+  let idleId: number | null = null;
+
+  const scheduleIdleSlice = (fallbackDelay: number) => {
+    if (cancelled || nextHotMenuIndex >= HOT_MENU_LOADERS.length) return;
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(runSlice, { timeout: idleTimeoutMs });
+    } else {
+      timerId = window.setTimeout(runSlice, fallbackDelay);
+    }
+  };
+
+  const runSlice = () => {
+    idleId = null;
+    timerId = null;
+    if (cancelled || nextHotMenuIndex >= HOT_MENU_LOADERS.length) return;
+
+    const end = Math.min(HOT_MENU_LOADERS.length, nextHotMenuIndex + batchSize);
+    for (let i = nextHotMenuIndex; i < end; i += 1) {
+      const loader = HOT_MENU_LOADERS[i];
+      if (loader) {
+        void loader().catch((err) => logIgnoredError('lazyComponents.preloadHotMenus', err));
+      }
+    }
+    nextHotMenuIndex = end;
+
+    if (!cancelled && nextHotMenuIndex < HOT_MENU_LOADERS.length) {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        scheduleIdleSlice(0);
+      }, delayMs);
+    }
+  };
+
+  scheduleIdleSlice(initialDelayMs);
+
+  return () => {
+    cancelled = true;
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+    if (idleId !== null) {
+      win.cancelIdleCallback?.(idleId);
+      idleId = null;
+    }
+  };
 }
 
 export const TabContextMenu = lazy(loadTabContextMenu);

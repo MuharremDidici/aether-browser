@@ -19,7 +19,7 @@ import {
 } from '../../utils/downloads';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { BootstrapCoordinator } from '../bootstrapCoordinator';
-import { reconcileTabsPreservingRefs } from '../tabSharing';
+import { areTabsShallowEqual, reconcileTabsPreservingRefs } from '../tabSharing';
 import type { SettingsInternalDispatch, TelemetryInternalDispatch } from '../types';
 import { normalizeShellSettings } from './SettingsProvider';
 import {
@@ -76,6 +76,146 @@ export interface TabsSetters {
   setFindResult: Dispatch<SetStateAction<FindInPageResult | null>>;
   setTranslateStates: Dispatch<SetStateAction<Record<string, TranslateStatePayload>>>;
   setUncleanShutdown: Dispatch<SetStateAction<boolean>>;
+}
+
+export type TabPatchFields = Partial<Omit<Tab, 'id'>>;
+
+export type SingleTabPatchEntry =
+  | (Partial<Tab> & { id: string })
+  | { tabId: string; patch: TabPatchFields };
+
+export interface TabPatchPayload {
+  id?: string;
+  tabId?: string;
+  tab?: Partial<Tab> & { id: string };
+  patch?: TabPatchFields;
+  patches?: SingleTabPatchEntry[];
+  activeTabId?: string | null;
+  activeWorkspaceId?: string;
+  /** Allow flat partial `Tab` delta fields alongside `id`/`tabId`. */
+  url?: string;
+  title?: string;
+  favicon?: string;
+  isLoading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  isPinned?: boolean;
+  isMuted?: boolean;
+  isAudible?: boolean;
+  isHibernated?: boolean;
+  groupId?: string | null;
+  workspaceId?: string;
+  memoryKB?: number;
+  cpuPercent?: number;
+  lastActiveAt?: number;
+  isPrivate?: boolean;
+  zoomFactor?: number;
+  scrollY?: number;
+  blockedCount?: number;
+  parentTabId?: string | null;
+  islandId?: string | null;
+  isSuspended?: boolean;
+  mediaPaused?: boolean;
+  isPip?: boolean;
+  thumbnailUrl?: string;
+  pinTier?: Tab['pinTier'];
+  essentialContainerId?: string;
+  folderId?: string | null;
+  lastTouchedAt?: number;
+}
+
+type EventsWithOptionalTabPatch = AetherAPI['on'] & {
+  tabPatch?: (cb: (payload: TabPatchPayload) => void) => () => void;
+};
+
+const PATCH_META_KEYS = new Set([
+  'id',
+  'tabId',
+  'tab',
+  'patch',
+  'patches',
+  'activeTabId',
+  'activeWorkspaceId',
+]);
+
+function extractFlatTabFields(source: Record<string, unknown>): TabPatchFields {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (PATCH_META_KEYS.has(key) || value === undefined) continue;
+    out[key] = value;
+  }
+  return out as TabPatchFields;
+}
+
+function collectPatchEntries(
+  payload: TabPatchPayload
+): Array<{ id: string; fields: TabPatchFields }> {
+  const entries: Array<{ id: string; fields: TabPatchFields }> = [];
+  if (Array.isArray(payload.patches)) {
+    for (const item of payload.patches) {
+      if (!item || typeof item !== 'object') continue;
+      if ('tabId' in item && typeof item.tabId === 'string' && item.patch) {
+        entries.push({ id: item.tabId, fields: item.patch });
+      } else if ('id' in item && typeof item.id === 'string') {
+        entries.push({
+          id: item.id,
+          fields: extractFlatTabFields(item as Record<string, unknown>),
+        });
+      }
+    }
+    return entries;
+  }
+  if (payload.tab && typeof payload.tab.id === 'string') {
+    entries.push({
+      id: payload.tab.id,
+      fields: extractFlatTabFields(payload.tab as Record<string, unknown>),
+    });
+    return entries;
+  }
+  const targetId =
+    typeof payload.id === 'string'
+      ? payload.id
+      : typeof payload.tabId === 'string'
+        ? payload.tabId
+        : '';
+  if (!targetId) return entries;
+  const fields =
+    payload.patch && typeof payload.patch === 'object'
+      ? payload.patch
+      : extractFlatTabFields(payload as Record<string, unknown>);
+  entries.push({ id: targetId, fields });
+  return entries;
+}
+
+/**
+ * Applies an incremental `event:tab-patch` delta onto `prevTabs`, preserving exact
+ * object references for every untouched tab and returning `prevTabs` unchanged if
+ * every patched field already matches.
+ */
+export function applyTabPatchPreservingRefs(
+  prevTabs: Tab[],
+  payload: TabPatchPayload | null | undefined
+): Tab[] {
+  if (!payload || typeof payload !== 'object' || prevTabs.length === 0) {
+    return prevTabs;
+  }
+  const entries = collectPatchEntries(payload);
+  if (entries.length === 0) {
+    return prevTabs;
+  }
+
+  let nextTabs: Tab[] | null = null;
+  for (const { id, fields } of entries) {
+    const source = nextTabs ?? prevTabs;
+    const idx = source.findIndex((t) => t.id === id);
+    if (idx === -1) continue;
+    const existing = source[idx]!;
+    const merged: Tab = { ...existing, ...fields, id: existing.id };
+    if (areTabsShallowEqual(existing, merged)) continue;
+    if (!nextTabs) nextTabs = prevTabs.slice();
+    nextTabs[idx] = merged;
+  }
+  return nextTabs ?? prevTabs;
 }
 
 export interface UseTabsSubscriptionsParams {
@@ -257,6 +397,51 @@ export function useTabsSubscriptions({
         );
         setters.setTranslateStates((prev) => pruneTranslateStates(prev, nextTabs, prevTabsById));
       }),
+      ...((api.on as EventsWithOptionalTabPatch).tabPatch
+        ? [
+            (api.on as EventsWithOptionalTabPatch).tabPatch!((payload) => {
+              const prevTabs = refs.tabsRef.current;
+              const prevTabsById = buildNormalizedTabUrlMap(prevTabs);
+              const nextTabs = applyTabPatchPreservingRefs(prevTabs, payload);
+              const hasActiveTabChange =
+                payload.activeTabId !== undefined &&
+                payload.activeTabId !== refs.activeTabIdRef.current;
+              const hasWorkspaceChange = Boolean(
+                payload.activeWorkspaceId &&
+                  payload.activeWorkspaceId !== refs.activeWorkspaceIdRef.current
+              );
+              if (nextTabs === prevTabs && !hasActiveTabChange && !hasWorkspaceChange) {
+                return;
+              }
+              epochs.tabsEpochRef.current += 1;
+              if (nextTabs !== prevTabs) {
+                refs.tabsRef.current = nextTabs;
+                setters.setTabs(nextTabs);
+              }
+              if (hasActiveTabChange) {
+                const nextActiveId = payload.activeTabId ?? null;
+                refs.activeTabIdRef.current = nextActiveId;
+                setters.setActiveTabId(nextActiveId);
+              }
+              if (hasWorkspaceChange && payload.activeWorkspaceId) {
+                epochs.activeWorkspaceEpochRef.current += 1;
+                refs.activeWorkspaceIdRef.current = payload.activeWorkspaceId;
+                setters.setActiveWorkspaceId(payload.activeWorkspaceId);
+              }
+              syncWorkspaceAndPrivateTheme(
+                nextTabs,
+                refs.activeTabIdRef.current,
+                refs.workspacesRef.current,
+                refs.activeWorkspaceIdRef.current
+              );
+              if (nextTabs !== prevTabs) {
+                setters.setTranslateStates((prev) =>
+                  pruneTranslateStates(prev, nextTabs, prevTabsById)
+                );
+              }
+            }),
+          ]
+        : []),
       api.on.groupsUpdated((groups) => {
         epochs.groupsEpochRef.current += 1;
         setters.setTabGroups(groups);

@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { DEFAULT_SETTINGS, detectBrowserLanguage } from '@shared/constants';
+import { LAYOUT_TOKENS } from '@shared/generatedTokens';
 import type { ChromeStyleMode, StudioPaletteConfig, ThemeMode } from '@shared/types';
 import { App } from './App';
 import { loadLocale, normalizeLang } from './i18n/localeCache';
@@ -17,6 +18,11 @@ import {
 } from './utils/theme';
 import './index.css';
 
+const TAB_LAYOUT_STORAGE_KEY = 'aether_tab_layout';
+const VERTICAL_RAIL_WIDTH_STORAGE_KEY = 'aether.verticalTabsWidth';
+
+type BootTabLayout = 'vertical' | 'horizontal';
+
 interface AetherBootPayload {
   theme?: ThemeMode;
   accentId?: string;
@@ -27,6 +33,7 @@ interface AetherBootPayload {
   ecoMode?: string;
   eco?: { mode?: string };
   chromeStyle?: ChromeStyleMode;
+  tabLayout?: BootTabLayout;
   studioPalette?: StudioPaletteConfig;
   language?: string;
   isPrivate?: boolean;
@@ -114,6 +121,58 @@ function resolveBootLanguage(boot: AetherBootPayload | undefined) {
   return detectBrowserLanguage();
 }
 
+function resolveBootTabLayout(boot: AetherBootPayload | undefined): BootTabLayout {
+  if (boot?.tabLayout === 'vertical' || boot?.tabLayout === 'horizontal') {
+    return boot.tabLayout;
+  }
+  try {
+    const cached = localStorage.getItem(TAB_LAYOUT_STORAGE_KEY)?.trim();
+    if (cached === 'vertical' || cached === 'horizontal') {
+      return cached;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SETTINGS.tabLayout === 'horizontal' ? 'horizontal' : 'vertical';
+}
+
+function resolveBootRailWidthPx(): number {
+  const fallback = LAYOUT_TOKENS.verticalRailDefaultWidth;
+  try {
+    const raw = localStorage.getItem(VERTICAL_RAIL_WIDTH_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return Math.max(
+        LAYOUT_TOKENS.verticalRailMinWidth,
+        Math.min(LAYOUT_TOKENS.verticalRailMaxWidth, Math.round(parsed))
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function applyInitialLayout(boot: AetherBootPayload | undefined): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const root = document.documentElement;
+  const layout = resolveBootTabLayout(boot);
+  const railWidthPx = resolveBootRailWidthPx();
+
+  root.setAttribute('data-tab-layout', layout);
+  root.style.setProperty('--boot-rail-w', `${railWidthPx}px`);
+  root.style.setProperty('--aether-rail-width', `${railWidthPx}px`);
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TAB_LAYOUT_STORAGE_KEY, layout);
+    }
+  } catch (err) {
+    logIgnoredError('main.persistTabLayout', err);
+  }
+}
+
 function applyInitialTheme(): void {
   const boot = getBootPayload();
   try {
@@ -155,6 +214,7 @@ function applyInitialTheme(): void {
 async function bootstrapRenderer(): Promise<void> {
   const boot = getBootPayload();
   applyInitialTheme();
+  applyInitialLayout(boot);
   const initialLang = resolveBootLanguage(boot);
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.lang = initialLang;

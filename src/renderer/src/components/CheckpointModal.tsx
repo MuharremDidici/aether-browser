@@ -4,6 +4,7 @@ import type { CheckpointChallenge } from '@shared/types';
 import { useApi, useCapabilities, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { ModalShell } from './ModalShell';
+import { Button, ChromeIcon } from './ui';
 import { logIgnoredError } from '../utils/logIgnoredError';
 
 export interface CheckpointModalProps {
@@ -102,29 +103,29 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
               : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
           }`}
         >
-          <ShieldAlert className="w-4 h-4" />
+          <ChromeIcon icon={ShieldAlert} size={16} />
         </div>
       }
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
+          <Button
+            variant="danger"
+            size="sm"
             disabled={busy}
             onClick={() => void handleReject()}
-            className="aether-btn-danger px-3 py-1.5 text-caption"
           >
-            <X className="w-3.5 h-3.5" />
+            <ChromeIcon icon={X} size={14} />
             <span>{t('pilot.checkpointReject')}</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             disabled={busy}
             onClick={() => void handleApprove()}
-            className="aether-btn-primary px-3.5 py-1.5 text-caption"
           >
-            <Check className="w-3.5 h-3.5" />
+            <ChromeIcon icon={Check} size={14} />
             <span>{t('pilot.checkpointApprove')}</span>
-          </button>
+          </Button>
         </div>
       }
     >

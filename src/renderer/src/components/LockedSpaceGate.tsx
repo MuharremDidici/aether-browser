@@ -1,15 +1,16 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Fingerprint, Lock, Settings, ShieldCheck, VenetianMask } from 'lucide-react';
 import type { Workspace } from '@shared/types';
-import { useApi, useSidebarState, useTabsList, useToast } from '../store/useBrowserStore';
-import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useModalInert } from '../hooks/useModalInert';
+import { useApi, useSidebarState, useToast, useWorkspacesSelector } from '../store/useBrowserStore';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
-
+import { ModalShell } from './ModalShell';
+import { Button, ChromeIcon } from './ui';
 import { logIgnoredError } from '../utils/logIgnoredError';
+
+const NOOP_CLOSE = () => {};
 
 export interface LockedSpaceGateProps {
   workspace?: Workspace | null;
@@ -21,22 +22,19 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   onUnlocked,
 }) => {
   const api = useApi();
-  const { activeWorkspace, workspaces, lockedWorkspaceIds } = useTabsList();
+  const { activeWorkspace, workspaces, lockedWorkspaceIds } = useWorkspacesSelector();
   const { sidebarPanel, setSidebarPanel } = useSidebarState();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [unlocking, setUnlocking] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
 
   const ws = workspaceProp !== undefined ? workspaceProp : activeWorkspace;
   const isLocked = Boolean(
     ws && (ws.lockedByBiometric || lockedWorkspaceIds?.includes(ws.id))
   );
 
-  const trapActive = Boolean(ws && isLocked && sidebarPanel !== 'settings');
   // Relax focus trap only while the user opened the Settings sidebar escape hatch; block Escape leak while locked.
-  useFocusTrap(trapActive, dialogRef, { escapeDisabled: true });
-  useModalInert(trapActive, dialogRef);
+  const trapActive = Boolean(ws && isLocked && sidebarPanel !== 'settings');
 
   const handleUnlock = useCallback(async () => {
     if (!ws || unlocking) return;
@@ -76,99 +74,129 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
       !lockedWorkspaceIds?.includes(other.id)
   );
 
-  return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal={trapActive ? true : false}
-      aria-label={t('spaces.lockedTitle')}
-      tabIndex={-1}
-      data-aether-cutout="true"
-      data-cutout-interactive="true"
-      onKeyDown={(e) => {
-        if (trapActive && e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }}
-      className="absolute inset-0 z-chromeOverlay flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
-    >
-      <div className="w-full max-w-sm rounded-ae-xl bg-tonal-surface-low border border-chrome shadow-ae-modal p-6 text-center space-y-4">
-        <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-tonal-surface border border-chrome relative">
-          <Lock className="w-5 h-5 text-accent" />
-          <span
-            aria-hidden="true"
-            className="absolute -bottom-1 -end-1 w-3.5 h-3.5 rounded-full border-2 border-tonal-surface-low"
-            style={{ backgroundColor: wsColor }}
-          />
-        </div>
+  const gateCardBody = (
+    <div className="p-6 text-center space-y-4">
+      <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-tonal-surface border border-chrome relative">
+        <ChromeIcon icon={Lock} size={20} className="text-accent shrink-0" />
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-1 -end-1 w-3.5 h-3.5 rounded-full border-2 border-tonal-surface-low"
+          style={{ backgroundColor: wsColor }}
+        />
+      </div>
 
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-surface text-micro font-semibold text-chrome-secondary">
-            <ShieldCheck className="w-3 h-3 text-accent" />
-            <span>{displayName}</span>
-          </div>
-          <h2 className="text-title font-semibold text-chrome">{t('spaces.lockedTitle')}</h2>
-          <p className="text-caption text-chrome-muted leading-relaxed">
-            {t('spaces.lockedDesc')}
-          </p>
+      <div className="space-y-1">
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-surface text-micro font-semibold text-chrome-secondary">
+          <ChromeIcon icon={ShieldCheck} size={12} className="text-accent shrink-0" />
+          <span>{displayName}</span>
         </div>
+        <h2 className="text-title font-semibold text-chrome">{t('spaces.lockedTitle')}</h2>
+        <p className="text-caption text-chrome-muted leading-relaxed">
+          {t('spaces.lockedDesc')}
+        </p>
+      </div>
 
-        <div className="flex flex-col gap-2 pt-1">
-          <button
-            type="button"
+      <div className="flex flex-col gap-2 pt-1">
+        <Button
+          variant="primary"
+          size="md"
+          fullWidth
+          disabled={unlocking}
+          onClick={() => void handleUnlock()}
+          className="rounded-ae-xl"
+        >
+          <ChromeIcon icon={Fingerprint} size={16} />
+          <span>{t('spaces.biometricUnlock')}</span>
+        </Button>
+        {fallbackUnlockedWs ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            fullWidth
             disabled={unlocking}
-            onClick={() => void handleUnlock()}
-            className="inline-flex items-center justify-center gap-2 w-full py-2 px-4 rounded-ae-xl bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-50"
+            onClick={() =>
+              fireAndForgetIpc(api.workspaces.switch(fallbackUnlockedWs.id), {
+                label: 'LockedSpaceGate.switchWorkspace',
+                notify: (msg, tone) => showToast(msg, tone),
+                errorMessage: t('common.actionFailed'),
+              })
+            }
+            className="rounded-ae-xl"
           >
-            <Fingerprint className="w-4 h-4" />
-            <span>{t('spaces.biometricUnlock')}</span>
-          </button>
-          {fallbackUnlockedWs ? (
-            <button
-              type="button"
+            {getLocalizedWorkspaceName(fallbackUnlockedWs, t)}
+          </Button>
+        ) : (
+          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-chrome">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={unlocking}
+              onClick={() => setSidebarPanel('settings')}
+              className="rounded-ae-xl"
+            >
+              <ChromeIcon icon={Settings} size={14} />
+              <span className="truncate">{t('settings.title')}</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={unlocking}
               onClick={() =>
-                fireAndForgetIpc(api.workspaces.switch(fallbackUnlockedWs.id), {
-                  label: 'LockedSpaceGate.switchWorkspace',
+                fireAndForgetIpc(api.window.newWindow({ isPrivate: true }), {
+                  label: 'LockedSpaceGate.newPrivateWindow',
                   notify: (msg, tone) => showToast(msg, tone),
                   errorMessage: t('common.actionFailed'),
                 })
               }
-              className="aether-btn-secondary w-full py-1.5 px-3 rounded-ae-xl text-caption"
+              className="rounded-ae-xl"
             >
-              {getLocalizedWorkspaceName(fallbackUnlockedWs, t)}
-            </button>
-          ) : (
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-chrome">
-              <button
-                type="button"
-                disabled={unlocking}
-                onClick={() => setSidebarPanel('settings')}
-                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-caption"
-              >
-                <Settings className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t('settings.title')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={unlocking}
-                onClick={() =>
-                  fireAndForgetIpc(api.window.newWindow({ isPrivate: true }), {
-                    label: 'LockedSpaceGate.newPrivateWindow',
-                    notify: (msg, tone) => showToast(msg, tone),
-                    errorMessage: t('common.actionFailed'),
-                  })
-                }
-                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-caption"
-              >
-                <VenetianMask className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t('private.newWindow')}</span>
-              </button>
-            </div>
-          )}
+              <ChromeIcon icon={VenetianMask} size={14} />
+              <span className="truncate">{t('private.newWindow')}</span>
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  if (!trapActive) {
+    return (
+      <div
+        role="region"
+        aria-label={t('spaces.lockedTitle')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
+        className="absolute inset-0 z-chromeOverlay flex items-center justify-center p-6 bg-chrome-bg/95"
+      >
+        <div className="w-full max-w-sm rounded-ae-xl bg-tonal-surface-low border border-chrome shadow-ae-modal">
+          {gateCardBody}
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div
+      className="contents"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
+      <ModalShell
+        isOpen={true}
+        onClose={NOOP_CLOSE}
+        closeDisabled={true}
+        scrim={false}
+        ariaLabel={t('spaces.lockedTitle')}
+        overlayClassName="inset-0 bg-chrome-bg/95 p-6"
+        maxWidthClassName="max-w-sm"
+        className="rounded-ae-xl"
+      >
+        {gateCardBody}
+      </ModalShell>
     </div>
   );
 };

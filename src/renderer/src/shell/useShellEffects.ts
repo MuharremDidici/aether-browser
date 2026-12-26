@@ -41,20 +41,7 @@ export function useShellEffects({
 }: UseShellEffectsOptions): void {
   useEffect(() => {
     if (typeof window === 'undefined' || ecoMode === 'ultra-eco') return;
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(() => preloadHotMenus(), { timeout: 1500 });
-      return () => {
-        win.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timerId = window.setTimeout(preloadHotMenus, 450);
-    return () => {
-      window.clearTimeout(timerId);
-    };
+    return preloadHotMenus({ batchSize: 2, delayMs: 150, initialDelayMs: 450, idleTimeoutMs: 1500 });
   }, [ecoMode]);
 
   useEffect(() => {

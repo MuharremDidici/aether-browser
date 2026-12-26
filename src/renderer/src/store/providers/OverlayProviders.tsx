@@ -14,37 +14,30 @@ import {
   ApiContext,
   AutofillOverlayContext,
   CutoutVersionContext,
-  FindBarStateContext,
-  FullscreenStateContext,
-  GlanceStateContext,
-  ModalOverlayStateContext,
   OmniboxOverlayContext,
   OmniboxOverlayDispatchContext,
   OverlayActionsContext,
   OverlayCoreContext,
   OverlayDispatchContext,
-  PopoverStateContext,
   SettingsCoreContext,
   SettingsDispatchContext,
-  SidebarStateContext,
   TelemetryDispatchContext,
 } from '../contexts';
+import {
+  OverlaySelectorStoreContext,
+  releaseOverlaySelectorStore,
+  syncOverlaySelectorStore,
+} from '../tabSelectorStore';
 import type {
   ActivePopover,
   AutofillOverlayContextValue,
   CutoutVersionContextValue,
   ExtendedSidebarPanel,
-  FindBarStateContextValue,
-  FullscreenStateContextValue,
-  GlanceStateContextValue,
-  ModalOverlayStateContextValue,
   OmniboxOverlayContextValue,
   OmniboxOverlayInternalDispatch,
   OverlayActionsContextValue,
   OverlayCoreContextValue,
   OverlayInternalDispatch,
-  PopoverStateContextValue,
-  SidebarStateContextValue,
   TabContextMenuState,
 } from '../types';
 
@@ -506,83 +499,92 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     ]
   );
 
-  const popoverStateValue = useMemo<PopoverStateContextValue>(
-    () => ({ activePopover, setActivePopover }),
-    [activePopover]
-  );
-  const findBarStateValue = useMemo<FindBarStateContextValue>(
-    () => ({ findBarOpen, setFindBarOpen }),
-    [findBarOpen]
-  );
-  const sidebarStateValue = useMemo<SidebarStateContextValue>(
-    () => ({
+  const overlayStoreOwnerRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    const owner = (overlayStoreOwnerRef.current ??= Symbol('OverlayProvider'));
+    syncOverlaySelectorStore(owner, {
       sidebarPanel,
-      setSidebarPanel,
-      toggleSidebarPanel,
       verticalTabsCollapsed,
-      setVerticalTabsCollapsed,
       glassDrawerOpen,
-      setGlassDrawerOpen,
-    }),
-    [sidebarPanel, toggleSidebarPanel, verticalTabsCollapsed, glassDrawerOpen]
-  );
-  const glanceStateValue = useMemo<GlanceStateContextValue>(
-    () => ({
+      activePopover,
+      commandPaletteOpen,
+      findBarOpen,
+      clearDataModalOpen,
+      zenMode,
+      visualSwitcherOpen,
+      qrModalOpen,
+      regionCaptureOpen,
+      readerContent,
+      tabContextMenu,
+      hasOverlay,
+      isFullscreen,
       glance,
-      openGlance,
-      closeGlance,
-      promoteGlanceToTab,
-      promoteGlanceToSplit,
-    }),
-    [glance, openGlance, closeGlance, promoteGlanceToTab, promoteGlanceToSplit]
-  );
-  const modalOverlayStateValue = useMemo<ModalOverlayStateContextValue>(
-    () => ({
-      commandPaletteOpen,
-      clearDataModalOpen,
-      zenMode,
-      visualSwitcherOpen,
-      qrModalOpen,
-      regionCaptureOpen,
-      readerContent,
-      tabContextMenu,
-      hasOverlay,
-    }),
-    [
-      commandPaletteOpen,
-      clearDataModalOpen,
-      zenMode,
-      visualSwitcherOpen,
-      qrModalOpen,
-      regionCaptureOpen,
-      readerContent,
-      tabContextMenu,
-      hasOverlay,
-    ]
-  );
-  const fullscreenStateValue = useMemo<FullscreenStateContextValue>(
-    () => ({ isFullscreen }),
-    [isFullscreen]
-  );
+    });
+  }, [
+    sidebarPanel,
+    verticalTabsCollapsed,
+    glassDrawerOpen,
+    activePopover,
+    commandPaletteOpen,
+    findBarOpen,
+    clearDataModalOpen,
+    zenMode,
+    visualSwitcherOpen,
+    qrModalOpen,
+    regionCaptureOpen,
+    readerContent,
+    tabContextMenu,
+    hasOverlay,
+    isFullscreen,
+    glance,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayStoreOwnerRef.current) {
+        releaseOverlaySelectorStore(overlayStoreOwnerRef.current);
+      }
+    };
+  }, []);
 
   const coreValue = useMemo<OverlayCoreContextValue>(
     () => ({
-      ...sidebarStateValue,
-      ...popoverStateValue,
-      ...findBarStateValue,
-      ...modalOverlayStateValue,
-      ...glanceStateValue,
-      ...overlayActionsValue,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      glassDrawerOpen,
+      activePopover,
+      findBarOpen,
+      commandPaletteOpen,
+      clearDataModalOpen,
+      zenMode,
+      visualSwitcherOpen,
+      qrModalOpen,
+      regionCaptureOpen,
+      readerContent,
+      tabContextMenu,
+      hasOverlay,
+      glance,
       isFullscreen,
+      ...overlayActionsValue,
     }),
     [
-      sidebarStateValue,
-      popoverStateValue,
-      findBarStateValue,
-      modalOverlayStateValue,
-      glanceStateValue,
-      overlayActionsValue,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      glassDrawerOpen,
+      activePopover,
+      findBarOpen,
+      commandPaletteOpen,
+      clearDataModalOpen,
+      zenMode,
+      visualSwitcherOpen,
+      qrModalOpen,
+      regionCaptureOpen,
+      readerContent,
+      tabContextMenu,
+      hasOverlay,
+      glance,
       isFullscreen,
+      overlayActionsValue,
     ]
   );
 
@@ -614,32 +616,22 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   );
 
   return (
-    <OverlayDispatchContext.Provider value={dispatch}>
-      <OverlayActionsContext.Provider value={overlayActionsValue}>
-        <PopoverStateContext.Provider value={popoverStateValue}>
-          <FindBarStateContext.Provider value={findBarStateValue}>
-            <SidebarStateContext.Provider value={sidebarStateValue}>
-              <GlanceStateContext.Provider value={glanceStateValue}>
-                <ModalOverlayStateContext.Provider value={modalOverlayStateValue}>
-                  <FullscreenStateContext.Provider value={fullscreenStateValue}>
-                    <CutoutVersionContext.Provider value={cutoutValue}>
-                      <ScreenshotStateContext.Provider value={screenshotValue}>
-                        <AutofillOverlayContext.Provider value={autofillValue}>
-                          <PwaAppsContext.Provider value={installedPwas}>
-                            <OverlayCoreContext.Provider value={coreValue}>
-                              {children}
-                            </OverlayCoreContext.Provider>
-                          </PwaAppsContext.Provider>
-                        </AutofillOverlayContext.Provider>
-                      </ScreenshotStateContext.Provider>
-                    </CutoutVersionContext.Provider>
-                  </FullscreenStateContext.Provider>
-                </ModalOverlayStateContext.Provider>
-              </GlanceStateContext.Provider>
-            </SidebarStateContext.Provider>
-          </FindBarStateContext.Provider>
-        </PopoverStateContext.Provider>
-      </OverlayActionsContext.Provider>
-    </OverlayDispatchContext.Provider>
+    <OverlaySelectorStoreContext.Provider value={true}>
+      <OverlayDispatchContext.Provider value={dispatch}>
+        <OverlayActionsContext.Provider value={overlayActionsValue}>
+          <CutoutVersionContext.Provider value={cutoutValue}>
+            <ScreenshotStateContext.Provider value={screenshotValue}>
+              <AutofillOverlayContext.Provider value={autofillValue}>
+                <PwaAppsContext.Provider value={installedPwas}>
+                  <OverlayCoreContext.Provider value={coreValue}>
+                    {children}
+                  </OverlayCoreContext.Provider>
+                </PwaAppsContext.Provider>
+              </AutofillOverlayContext.Provider>
+            </ScreenshotStateContext.Provider>
+          </CutoutVersionContext.Provider>
+        </OverlayActionsContext.Provider>
+      </OverlayDispatchContext.Provider>
+    </OverlaySelectorStoreContext.Provider>
   );
 };
