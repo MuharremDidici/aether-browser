@@ -51,7 +51,7 @@ export const TunnelPopover: React.FC = () => {
     : tunnelStatus.mode === 'off'
       ? {
           label: t('tunnel.statusOff'),
-          cls: 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted',
+          cls: 'bg-tonal-surface-high text-chrome-muted',
         }
       : isConnecting
         ? {
@@ -60,18 +60,18 @@ export const TunnelPopover: React.FC = () => {
           }
         : {
             label: t('tunnel.statusConnected'),
-            cls: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]',
+            cls: 'bg-tonal-teal-soft text-tonal-on-teal-soft',
           };
 
   const headerIconClass = isError
     ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
     : isTor
-      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+      ? 'bg-tonal-indigo text-tonal-on-indigo'
       : isProxy
         ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
         : isFastDpi || isDohMode
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-          : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted';
+          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+          : 'bg-tonal-surface-high text-chrome-muted';
 
   const rawTorStatus = (tunnelStatus.torStatusText || '').trim();
   const sanitizedTorStatusText =
@@ -121,7 +121,7 @@ export const TunnelPopover: React.FC = () => {
           <button
             type="button"
             onClick={() => void state.openInternalPage('settings?section=privacy')}
-            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-sm text-caption font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
           >
             <SlidersHorizontal className="w-3 h-3" />
             <span>{t('tunnel.openSettings')}</span>

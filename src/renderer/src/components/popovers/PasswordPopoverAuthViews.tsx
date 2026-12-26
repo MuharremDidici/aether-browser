@@ -48,7 +48,7 @@ export const HelloUnlockBlock: React.FC<HelloUnlockBlockProps> = ({
         type="button"
         disabled={busy || helloBusy}
         onClick={onUnlockHello}
-        className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
+        className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
       >
         {helloBusy ? (
           <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" />
@@ -59,7 +59,7 @@ export const HelloUnlockBlock: React.FC<HelloUnlockBlockProps> = ({
       </button>
       {helloBadgeText && (
         <div className="flex justify-center">
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" />
             <span>{helloBadgeText}</span>
           </span>
@@ -101,7 +101,7 @@ export const RecoveryUnlockBlock: React.FC<RecoveryUnlockBlockProps> = ({
         type="button"
         aria-expanded={showRecoveryInput}
         onClick={onToggleRecovery}
-        className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-micro text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
       >
         <span>{t('vault.unlockRecoveryToggle')}</span>
         <ChevronDown
@@ -126,7 +126,7 @@ export const RecoveryUnlockBlock: React.FC<RecoveryUnlockBlockProps> = ({
             type="button"
             disabled={busy || helloBusy || !recoveryKeyInput.trim()}
             onClick={() => onSubmitRecovery(recoveryKeyInput.trim())}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
+            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45"
           >
             {busy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
@@ -158,11 +158,11 @@ export const SeamlessUnlockCard: React.FC<SeamlessUnlockCardProps> = ({
 }) => (
   <div className="p-2.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest space-y-2">
     <div className="flex items-center justify-between gap-2">
-      <span className="inline-flex items-center gap-1.5 text-micro font-medium text-chrome-secondary">
-        <Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome-secondary">
+        <Lock className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
         <span>{isSavePrompt ? t('vault.unlockToSave') : t('vault.lockedSiteHint')}</span>
       </span>
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium shrink-0">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium shrink-0">
         {t('vault.modeSeamlessBadge')}
       </span>
     </div>
@@ -170,7 +170,7 @@ export const SeamlessUnlockCard: React.FC<SeamlessUnlockCardProps> = ({
       type="button"
       disabled={busy || helloBusy}
       onClick={onUnlockDevice}
-      className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
+      className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45 shadow-ae-rest"
     >
       {busy ? (
         <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" />
@@ -279,11 +279,11 @@ export const SeamlessSaveCard: React.FC<SeamlessSaveCardProps> = ({
 }) => (
   <div className="p-2.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest space-y-2">
     <div className="flex items-start justify-between gap-2">
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium">
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium">
         <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
         <span>{t('vault.saveInstantHint')}</span>
       </span>
-      <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro font-medium shrink-0">
+      <span className="px-2 py-0.5 rounded-full bg-tonal-surface text-chrome-muted text-micro font-medium shrink-0">
         {t('vault.modeSeamlessBadge')}
       </span>
     </div>
@@ -292,7 +292,7 @@ export const SeamlessSaveCard: React.FC<SeamlessSaveCardProps> = ({
       type="button"
       aria-expanded={showMasterSetup}
       onClick={onToggleMasterSetup}
-      className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-micro text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
     >
       <span>{t('vault.saveProtectOption')}</span>
       <ChevronDown
@@ -333,7 +333,7 @@ export const GeneratedPasswordPreview: React.FC<GeneratedPasswordPreviewProps> =
   t,
 }) => (
   <div className="p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_45%,transparent)] space-y-1.5">
-    <div className="flex items-center justify-between gap-2 text-micro font-semibold text-[var(--aether-tonal-teal)]">
+    <div className="flex items-center justify-between gap-2 text-caption font-semibold text-tonal-teal">
       <span>{t('vault.generatedPreview')}</span>
       <button
         type="button"
@@ -346,7 +346,7 @@ export const GeneratedPasswordPreview: React.FC<GeneratedPasswordPreviewProps> =
         {generating ? <RefreshCw className="w-3 h-3 animate-spin motion-reduce:animate-none" /> : <RefreshCw className="w-3 h-3" />}
       </button>
     </div>
-    <div className="font-mono text-micro text-chrome break-all select-all bg-[var(--aether-tonal-surface)] rounded-ae-md px-2.5 py-1.5">
+    <div className="font-mono text-micro text-chrome break-all select-all bg-tonal-surface rounded-ae-md px-2.5 py-1.5">
       {value}
     </div>
   </div>
@@ -374,7 +374,7 @@ export const NeverSaveOriginsSection: React.FC<NeverSaveOriginsSectionProps> = (
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-micro text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
       >
         <span className="inline-flex items-center gap-1.5">
           <Ban className="w-3 h-3" />

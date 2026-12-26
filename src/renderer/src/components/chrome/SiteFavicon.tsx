@@ -46,9 +46,9 @@ const FRAME_SIZE_CLASS: Record<SiteFaviconSize, string> = {
 };
 
 const BADGE_SIZE_CLASS: Record<SiteFaviconSize, string> = {
-  xs: 'w-3.5 h-3.5 rounded-ae-xs text-micro',
-  sm: 'w-4 h-4 rounded-ae-sm text-micro',
-  md: 'w-[18px] h-[18px] rounded-ae-sm text-micro',
+  xs: 'w-3.5 h-3.5 rounded-ae-xs text-caption',
+  sm: 'w-4 h-4 rounded-ae-sm text-caption',
+  md: 'w-[18px] h-[18px] rounded-ae-sm text-caption',
   lg: 'w-6 h-6 rounded-ae-md text-caption',
 };
 

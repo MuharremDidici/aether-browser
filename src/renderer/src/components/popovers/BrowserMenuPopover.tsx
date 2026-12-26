@@ -8,7 +8,9 @@ import {
   Bot,
   Camera,
   Command,
+  Compass,
   Download,
+  Eye,
   EyeOff,
   History,
   KeyRound,
@@ -19,6 +21,8 @@ import {
   Maximize2,
   Plus,
   Printer,
+  Puzzle,
+  RefreshCw,
   Search,
   Settings,
   StickyNote,
@@ -34,6 +38,7 @@ import { deriveTranslateStatus } from '../../utils/translate';
 import {
   useActiveTab,
   useApi,
+  useCapabilities,
   useModalOverlayState,
   useOverlayActions,
   usePopoverState,
@@ -42,7 +47,7 @@ import {
   useToast,
   useWorkspaceSummary,
 } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { ACCENT_PRESETS } from '../../utils/theme';
@@ -65,6 +70,7 @@ import {
 export const BrowserMenuPopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const capabilities = useCapabilities();
   const profilesCtx = useContext(ProfilesContext);
   const translateStatesCtx = useContext(TranslateStatesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
@@ -82,6 +88,7 @@ export const BrowserMenuPopover: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
+    openGlance,
   } = useOverlayActions();
   const { zenMode } = useModalOverlayState();
   const { showToast } = useToast();
@@ -381,6 +388,24 @@ export const BrowserMenuPopover: React.FC = () => {
               onClick={() => handleOpenPage('performance')}
             />
             <MenuBtn
+              icon={<Puzzle className="w-4 h-4 text-accent" />}
+              label={t('extensions.title')}
+              onClick={() => handleOpenPage('extensions')}
+            />
+            <MenuBtn
+              icon={<RefreshCw className="w-4 h-4 text-tonal-teal" />}
+              label={t('settings.sync')}
+              onClick={() => handleOpenPage('settings?section=sync')}
+            />
+            <MenuBtn
+              icon={<Compass className="w-4 h-4 text-tonal-teal" />}
+              label={t('work.title')}
+              badge={capabilities.aiPosture === 'pure' ? tl(t, 'ai.pureModeBadge', 'Pure') : undefined}
+              onClick={() =>
+                handleOpenPage(capabilities.aiPosture === 'pure' ? 'settings?section=ai' : 'work')
+              }
+            />
+            <MenuBtn
               icon={<BookMarked className="w-4 h-4 text-accent" />}
               label={t('menu.readingList')}
               onClick={() => {
@@ -417,6 +442,17 @@ export const BrowserMenuPopover: React.FC = () => {
               onClick={async () => {
                 close();
                 await toggleReaderMode();
+              }}
+            />
+            <MenuBtn
+              icon={<Eye className="w-4 h-4 text-tonal-teal" />}
+              label={t('glance.title')}
+              shortcut={shortcuts['view.glance']}
+              disabled={!capabilities.glanceEnabled || !isWebPage || !activeTab}
+              onClick={() => {
+                if (!activeTab) return;
+                close();
+                void openGlance?.(activeTab.url, activeTab.id);
               }}
             />
             <MenuBtn

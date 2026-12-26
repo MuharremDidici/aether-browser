@@ -119,7 +119,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         // Keep focus on the Omnibox input when interacting with the suggestions scrollbar
         if (e.button === 0) e.preventDefault();
       }}
-      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-omnibox min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)]`}
+      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-omnibox min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-ae-2xl bg-tonal-surface-low border border-[var(--aether-tonal-surface-high)]`}
     >
       <div className="max-h-[50vh] overflow-y-auto p-1.5 space-y-0.5">
         {suggestions.map((item, idx) => {
@@ -152,7 +152,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-ae-xl text-start transition-colors ${
                 idx === selectedIndex
                   ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_20%,transparent)] text-chrome'
-                  : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
+                  : 'hover:bg-tonal-surface-high text-chrome'
               }`}
             >
               <span className="shrink-0 w-4 h-4 flex items-center justify-center">
@@ -171,7 +171,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               </div>
 
               {ws && wsColor && (
-                <span className="flex items-center gap-1 text-micro px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted shrink-0">
+                <span className="flex items-center gap-1 text-micro px-2 py-0.5 rounded-full bg-tonal-surface text-chrome-muted shrink-0">
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{ backgroundColor: wsColor }}
@@ -181,13 +181,13 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               )}
 
               {item.type === 'calculator' && (
-                <span className="flex items-center gap-1 text-micro px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
+                <span className="flex items-center gap-1 text-micro px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-medium shrink-0">
                   <Copy className="w-3 h-3" /> {t('omnibox.copy')}
                 </span>
               )}
 
               {item.type === 'tab' && (
-                <span className="text-micro px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
+                <span className="text-micro px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-medium shrink-0">
                   {t('omnibox.switchTab')}
                 </span>
               )}

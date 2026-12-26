@@ -608,7 +608,7 @@ export const FindBar: React.FC = () => {
           handleClose();
         }
       }}
-      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-[var(--aether-tonal-surface-low)] border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
+      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-tonal-surface-low border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
     >
       <div
         className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-ae-xl bg-tonal-tile shadow-ae-rest transition-[box-shadow] ${
@@ -659,8 +659,8 @@ export const FindBar: React.FC = () => {
         onClick={() => setMatchCase((v) => !v)}
         className={`h-7 px-2 rounded-ae-lg text-micro font-mono font-bold transition-colors ${
           matchCase
-            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-            : 'btn-ghost hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-tonal-indigo text-tonal-on-indigo'
+            : 'btn-ghost hover:bg-tonal-surface-high'
         }`}
       >
         Aa
@@ -672,7 +672,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.prevMatch')}
         title={t('find.prevMatch')}
         onClick={() => findNext(false)}
-        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-tonal-surface-high"
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
@@ -683,7 +683,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.nextMatch')}
         title={t('find.nextMatch')}
         onClick={() => findNext(true)}
-        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-tonal-surface-high"
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -692,7 +692,7 @@ export const FindBar: React.FC = () => {
         type="button"
         aria-label={t('common.close')}
         onClick={handleClose}
-        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)]"
+        className="btn-ghost w-7 h-7 rounded-ae-lg hover:bg-tonal-surface-high"
       >
         <X className="w-3.5 h-3.5" />
       </button>

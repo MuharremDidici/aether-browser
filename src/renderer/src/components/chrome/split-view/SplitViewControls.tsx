@@ -85,7 +85,7 @@ export const SplitViewRightControls: React.FC<{
               ? t('split.synthesizeDisabledPrivate')
               : t('palette.aiSynthesizeSplit')
           }
-          className={`inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold transition-opacity shrink-0 ${focusInsetClass} ${
+          className={`inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold transition-opacity shrink-0 ${focusInsetClass} ${
             hasProtectedPane ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'
           }`}
         >
@@ -103,7 +103,7 @@ export const SplitViewRightControls: React.FC<{
     <div
       role="group"
       aria-label={t('split.cycleLayout')}
-      className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5 gap-0.5"
+      className="inline-flex items-center rounded-full bg-tonal-surface-lowest border border-chrome p-0.5 gap-0.5"
     >
       {availablePresets.map((preset) => {
         const selected = currentLayout === preset.id;
@@ -127,11 +127,11 @@ export const SplitViewRightControls: React.FC<{
       })}
     </div>
 
-    <span className="hidden lg:inline text-micro text-chrome-muted me-0.5">{t('split.ratio')}</span>
+    <span className="hidden lg:inline text-caption text-chrome-muted me-0.5">{t('split.ratio')}</span>
     <div
       role="group"
       aria-label={t('split.ratio')}
-      className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
+      className="inline-flex items-center rounded-full bg-tonal-surface-lowest border border-chrome p-0.5"
     >
       {[0.35, 0.5, 0.65].map((r) => (
         <button

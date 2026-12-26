@@ -57,7 +57,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-micro font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-tonal-surface transition-colors"
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           <Palette className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -74,14 +74,14 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
       {expanded && (
         <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
           <label className="block space-y-1">
-            <span className="text-micro font-medium text-chrome-muted">
+            <span className="text-caption font-medium text-chrome-muted">
               {t('workspace.themeOverride')}
             </span>
             <select
               aria-label={t('workspace.themeOverride')}
               value={themeOverride}
               onChange={(e) => onThemeOverrideChange(e.target.value as ThemeMode | '')}
-              className="aether-input w-full px-2.5 py-1.5 text-micro"
+              className="aether-input w-full px-2.5 py-1.5 text-caption"
             >
               <option value="">{t('workspace.useGlobalTheme')}</option>
               {THEME_DEFINITIONS.map((th) => (
@@ -93,7 +93,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
           </label>
 
           <div className="space-y-1.5">
-            <span className="block text-micro font-medium text-chrome-muted">
+            <span className="block text-caption font-medium text-chrome-muted">
               {t('workspace.accentOverride')}
             </span>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -104,7 +104,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                   setCustomHexInput('');
                   onAccentOverrideChange('');
                 }}
-                className={`px-2 py-0.5 rounded-ae-sm border text-micro font-medium transition-colors ${
+                className={`px-2 py-0.5 rounded-ae-sm border text-caption font-medium transition-colors ${
                   accentOverride === ''
                     ? 'border-accent bg-accent-soft text-accent'
                     : 'border-chrome bg-chrome-surface text-chrome-muted hover:text-chrome'
@@ -206,7 +206,7 @@ export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFields
                 )}
               </div>
               {isInvalidHex && (
-                <p className="text-micro text-[var(--aether-danger-fg)]">
+                <p className="text-caption text-[var(--aether-danger-fg)]">
                   {t('workspace.invalidHex')}
                 </p>
               )}

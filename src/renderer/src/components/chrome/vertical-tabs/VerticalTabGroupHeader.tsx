@@ -90,7 +90,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: hex }}
           />
-          <span className="truncate flex-1 min-w-0 text-micro font-semibold leading-[1.3] text-chrome">
+          <span className="truncate flex-1 min-w-0 text-caption font-semibold leading-[1.3] text-chrome">
             {group.name}
           </span>
           {previewTabs.length > 0 && !isDropTarget && (
@@ -105,7 +105,7 @@ export const VerticalTabGroupHeader: React.FC<VerticalTabGroupHeaderProps> = Rea
                     zIndex: previewTabs.length - idx,
                     boxShadow: `0 0 0 1.5px color-mix(in srgb, ${hex} 10%, var(--aether-tonal-surface-low))`,
                   }}
-                  className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] shrink-0 ${
+                  className={`inline-flex items-center justify-center w-4 h-4 rounded-ae-sm bg-tonal-surface-lowest shrink-0 ${
                     idx > 0 ? '-ms-1.5' : ''
                   }`}
                 >
@@ -224,7 +224,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
           aria-expanded={!isCollapsed}
           title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${islandKey} (${count})`}
           onClick={onToggleCollapsed}
-          className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-micro font-semibold text-chrome hover:text-accent"
+          className="flex items-center gap-1.5 flex-1 min-w-0 text-start text-caption font-semibold text-chrome hover:text-accent"
         >
           {isCollapsed ? (
             <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0 rtl:rotate-180" strokeWidth={1.75} />

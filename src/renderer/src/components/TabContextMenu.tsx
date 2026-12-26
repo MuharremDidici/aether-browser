@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Columns2,
   Copy,
+  Eye,
   Link2,
   Moon,
   Pin,
@@ -22,6 +23,7 @@ import {
   useActiveTab,
   useApi,
   useBookmarks,
+  useCapabilities,
   useModalOverlayState,
   useOverlayActions,
   useTabsActions,
@@ -45,6 +47,7 @@ import {
 
 export const TabContextMenu: React.FC = () => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const {
     tabs,
     workspaceTabs,
@@ -57,7 +60,7 @@ export const TabContextMenu: React.FC = () => {
   const { closeTabsToRight } = useTabsActions();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { tabContextMenu } = useModalOverlayState();
-  const { setTabContextMenu, registerDismissHandler } = useOverlayActions();
+  const { setTabContextMenu, registerDismissHandler, openGlance } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const selectedTabIds = useSelectedTabIds();
@@ -315,13 +318,13 @@ export const TabContextMenu: React.FC = () => {
           aria-label={getDisplayTabTitle(tab, t)}
           data-aether-cutout="true"
           data-cutout-interactive="true"
-          className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-1.5 text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-ae-2xl bg-tonal-surface-low p-1.5 text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
         >
           {isMultiSelect && (
-            <div className="px-2.5 py-1.5 mb-1 border-b border-[var(--aether-tonal-surface-high)] flex items-center justify-between text-micro font-mono tabular-nums font-semibold text-[var(--aether-tonal-teal)]">
+            <div className="px-2.5 py-1.5 mb-1 border-b border-tonal-surface-high flex items-center justify-between text-caption font-mono tabular-nums font-semibold text-tonal-teal">
               <span>{targetTabs.length} {t('tabs.openTabs')}</span>
               <button
                 type="button"
@@ -330,7 +333,7 @@ export const TabContextMenu: React.FC = () => {
                   clearTabSelection();
                   close();
                 }}
-                className="text-micro font-sans text-chrome-muted hover:text-chrome"
+                className="text-caption font-sans text-chrome-muted hover:text-chrome"
               >
                 {t('common.clear')}
               </button>
@@ -471,6 +474,18 @@ export const TabContextMenu: React.FC = () => {
                   close();
                 }}
               />
+              {capabilities.glanceEnabled && (
+                <TabContextMenuItem
+                  icon={<Eye className="w-3.5 h-3.5 text-tonal-teal" />}
+                  label={t('glance.title')}
+                  role={itemRole}
+                  disabled={!canBookmark}
+                  onClick={() => {
+                    close();
+                    void openGlance?.(tab.url, tab.id);
+                  }}
+                />
+              )}
               <TabContextMenuItem
                 icon={<AppWindow className="w-3.5 h-3.5" />}
                 label={t('tabs.moveToNewWindow')}
@@ -550,7 +565,7 @@ export const TabContextMenu: React.FC = () => {
             t={t}
           />
 
-          <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+          <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
 
           <TabContextMenuItem
             icon={<RotateCcw className="w-3.5 h-3.5" />}
@@ -629,7 +644,7 @@ export const TabContextMenu: React.FC = () => {
               role="alert"
               className="mt-1.5 p-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2"
             >
-              <p className="text-micro font-semibold text-[var(--aether-danger-fg)] text-center">
+              <p className="text-caption font-semibold text-[var(--aether-danger-fg)] text-center">
                 {t('tabGroup.closeGroupConfirm', { count: pendingBulkClose.count })}
               </p>
               <div className="flex items-center gap-1.5">
@@ -640,14 +655,14 @@ export const TabContextMenu: React.FC = () => {
                     setPendingBulkClose(null);
                     void action();
                   }}
-                  className="aether-btn-danger flex-1 py-1 px-2 text-micro rounded-ae-md"
+                  className="aether-btn-danger flex-1 py-1 px-2 text-caption rounded-ae-md"
                 >
                   {t('tabs.closeTab')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setPendingBulkClose(null)}
-                  className="aether-btn-secondary flex-1 py-1 px-2 text-micro rounded-ae-md"
+                  className="aether-btn-secondary flex-1 py-1 px-2 text-caption rounded-ae-md"
                 >
                   {t('common.cancel')}
                 </button>

@@ -9,6 +9,8 @@ interface ControlCenterFooterProps {
   isLightPolarity: boolean;
   isSystemTheme: boolean;
   zenMode: boolean;
+  zenShortcut?: string;
+  spatialShortcut?: string;
   onSwitchLayout: (style: ChromeStyleMode) => void;
   onSwitchTheme: (target: 'dark' | 'light' | 'system') => void;
   onToggleZen: () => void;
@@ -21,6 +23,8 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
   isLightPolarity,
   isSystemTheme,
   zenMode,
+  zenShortcut,
+  spatialShortcut,
   onSwitchLayout,
   onSwitchTheme,
   onToggleZen,
@@ -43,6 +47,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
             key={item.id}
             type="button"
             aria-pressed={activeChromeStyle === item.id}
+            title={item.id === 'spatial' && spatialShortcut ? `${item.label} (${spatialShortcut})` : item.label}
             onClick={() => onSwitchLayout(item.id)}
             className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
               activeChromeStyle === item.id
@@ -104,6 +109,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
         <button
           type="button"
           aria-pressed={zenMode}
+          title={zenShortcut ? `${t('controlCenter.quickZen')} (${zenShortcut})` : t('controlCenter.quickZen')}
           onClick={onToggleZen}
           className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
             zenMode
@@ -113,6 +119,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
         >
           <Maximize2 className="w-3 h-3" />
           <span>{t('controlCenter.quickZen')}</span>
+          {zenShortcut && <kbd className="aether-kbd shrink-0">{zenShortcut}</kbd>}
         </button>
       </div>
     </div>

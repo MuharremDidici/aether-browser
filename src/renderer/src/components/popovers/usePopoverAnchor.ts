@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import type { AnchorRectLike } from '../AnchoredPopover';
 
 /**
@@ -99,18 +99,27 @@ export function usePopoverAnchorRect(
   selectors: readonly string[]
 ): AnchorRectLike | null {
   const selectorKey = JSON.stringify(selectors);
+  const stableSelectors = useMemo<string[]>(() => {
+    try {
+      const parsed = JSON.parse(selectorKey) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string') : [];
+    } catch {
+      return [];
+    }
+  }, [selectorKey]);
+
   const [state, setState] = useState<{ key: string; rect: AnchorRectLike | null }>(() => {
     if (!isOpen || typeof document === 'undefined') {
       return { key: '', rect: null };
     }
-    return { key: selectorKey, rect: resolveAnchorRect(selectors)?.rect ?? null };
+    return { key: selectorKey, rect: resolveAnchorRect(stableSelectors)?.rect ?? null };
   });
 
   const syncRect =
     isOpen && typeof document !== 'undefined'
       ? state.key === selectorKey
         ? state.rect
-        : (resolveAnchorRect(selectors)?.rect ?? null)
+        : (resolveAnchorRect(stableSelectors)?.rect ?? null)
       : null;
 
   useLayoutEffect(() => {
@@ -131,7 +140,7 @@ export function usePopoverAnchorRect(
     };
 
     const resolve = () => {
-      const hit = resolveAnchorRect(selectors);
+      const hit = resolveAnchorRect(stableSelectors);
       if (hit) {
         if (observedEl !== hit.element) {
           detachObserver();
@@ -165,8 +174,7 @@ export function usePopoverAnchorRect(
       window.removeEventListener('resize', resolve);
       window.removeEventListener('scroll', resolve, true);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, selectorKey]);
+  }, [isOpen, selectorKey, stableSelectors]);
 
   return syncRect;
 }

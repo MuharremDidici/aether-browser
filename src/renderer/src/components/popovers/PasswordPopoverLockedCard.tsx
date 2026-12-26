@@ -53,7 +53,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
           >
             {errorMsg}
           </div>
@@ -65,10 +65,10 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
     return (
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-micro text-chrome-secondary leading-snug">
+          <p className="text-caption text-chrome-secondary leading-snug">
             {t('vault.lockedSiteHint')}
           </p>
-          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium shrink-0">
+          <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium shrink-0">
             {t('vault.modeHelloBadge')}
           </span>
         </div>
@@ -77,7 +77,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+            className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
           >
             {errorMsg}
           </div>
@@ -87,7 +87,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
   }
   return (
     <form onSubmit={onUnlockAndFill} className="space-y-2.5">
-      <p className="text-micro text-chrome-secondary leading-snug">{t('vault.lockedSiteHint')}</p>
+      <p className="text-caption text-chrome-secondary leading-snug">{t('vault.lockedSiteHint')}</p>
       {initialized && renderHelloUnlock()}
       <MasterPasswordFields
         inputRef={masterInputRef}
@@ -105,7 +105,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
       {errorMsg && (
         <div
           role="alert"
-          className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]"
+          className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-caption text-[var(--aether-danger-fg)]"
         >
           {errorMsg}
         </div>
@@ -113,7 +113,7 @@ export const PasswordPopoverLockedSection: React.FC<PasswordPopoverLockedSection
       <button
         type="submit"
         disabled={busy || helloBusy}
-        className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
+        className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45"
       >
         <Lock className="w-3.5 h-3.5" />
         {t('vault.unlockAndFill')}

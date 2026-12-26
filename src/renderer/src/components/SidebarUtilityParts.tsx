@@ -176,16 +176,16 @@ export function useCoalescedResizeIpc(
 export function renderSidebarAppIcon(icon: string): React.ReactNode {
   switch (icon) {
     case 'message-circle':
-      return <MessageCircle className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
+      return <MessageCircle className="w-4 h-4 text-tonal-teal" />;
     case 'send':
       return <Send className="w-4 h-4 text-[var(--aether-info-fg)]" />;
     case 'headphones':
-      return <Headphones className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
+      return <Headphones className="w-4 h-4 text-tonal-indigo" />;
     case 'gamepad':
     case 'gamepad-2':
-      return <Gamepad2 className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
+      return <Gamepad2 className="w-4 h-4 text-tonal-indigo" />;
     case 'sparkles':
-      return <Wand2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
+      return <Wand2 className="w-4 h-4 text-tonal-teal" />;
     case 'bot':
       return <Bot className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     default:
@@ -213,6 +213,7 @@ export const SidebarPanelHeader: React.FC<{
   activePanelId: string;
   hasActivePanelTab: boolean;
   showRail: boolean;
+  railPinned?: boolean;
   onSelectPanel: (id: string) => void;
   onToggleRailPin: () => void;
   onClose: () => void;
@@ -223,12 +224,16 @@ export const SidebarPanelHeader: React.FC<{
   activePanelId,
   hasActivePanelTab,
   showRail,
+  railPinned,
   onSelectPanel,
   onToggleRailPin,
   onClose,
   t,
-}) => (
-  <div className="flex items-center justify-between px-2.5 h-11 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] shrink-0">
+}) => {
+  const isPinned = railPinned ?? showRail;
+  const pinLabel = isPinned ? t('sidebar.unpinRail') : t('sidebar.pinRail');
+  return (
+  <div className="flex items-center justify-between px-2.5 h-11 border-b border-chrome bg-tonal-surface-low shrink-0">
     <div
       ref={tablistRef}
       role="tablist"
@@ -276,8 +281,8 @@ export const SidebarPanelHeader: React.FC<{
           onClick={() => onSelectPanel(pt.id)}
           className={`p-1.5 rounded-ae-md transition-colors shrink-0 ${
             activePanelId === pt.id
-              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-              : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+              ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
+              : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface'
           }`}
         >
           {pt.icon}
@@ -287,29 +292,30 @@ export const SidebarPanelHeader: React.FC<{
     <div className="flex items-center gap-1 shrink-0">
       <button
         type="button"
-        aria-label={t('sidebarApps.title')}
-        title={t('sidebarApps.title')}
-        aria-pressed={showRail}
+        aria-label={pinLabel}
+        title={pinLabel}
+        aria-pressed={isPinned}
         onClick={onToggleRailPin}
         className={`p-1.5 rounded-ae-md transition-colors shrink-0 ${
-          showRail
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-            : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+          isPinned
+            ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+            : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface'
         }`}
       >
-        {showRail ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+        {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
       </button>
       <button
         type="button"
         aria-label={t('common.close')}
         onClick={onClose}
-        className="p-1.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] shrink-0"
+        className="p-1.5 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface shrink-0"
       >
         <X className="w-4 h-4" />
       </button>
     </div>
   </div>
-);
+  );
+};
 
 export const DockedSidebarAppPanel: React.FC<{
   ariaLabel: string;
@@ -360,8 +366,8 @@ export const DockedSidebarAppPanel: React.FC<{
       }
     }}
     style={{ width: `${effectiveWidth}px`, maxWidth: '85vw' }}
-    className={`relative flex flex-col bg-[var(--aether-tonal-surface-lowest)] shrink-0 overflow-hidden ${
-      framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-[var(--aether-border)]'
+    className={`relative flex flex-col bg-tonal-surface-lowest shrink-0 overflow-hidden ${
+      framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-chrome'
     }`}
   >
     <div
@@ -392,10 +398,10 @@ export const DockedSidebarAppPanel: React.FC<{
       }}
       onDoubleClick={() => onResizeWidth(defaultWidth)}
       onPointerDown={onResizePointerDown}
-      className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-[2] hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
+      className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
     />
 
-    <div className="relative z-[1] flex items-center gap-1.5 px-2.5 h-11 border-b border-[var(--aether-border)] shrink-0 bg-[var(--aether-tonal-surface-low)]">
+    <div className="relative z-10 flex items-center gap-1.5 px-2.5 h-11 border-b border-chrome shrink-0 bg-tonal-surface-low">
       <span className="w-6 h-6 rounded-ae-md bg-tonal-tile shadow-ae-rest flex items-center justify-center shrink-0">
         {renderSidebarAppIcon(icon)}
       </span>
@@ -407,7 +413,7 @@ export const DockedSidebarAppPanel: React.FC<{
           value={urlInput}
           onChange={(e) => onChangeUrlInput(e.target.value)}
           placeholder={t('sidebarPanel.urlPlaceholder')}
-          className="w-full h-7 px-2.5 py-0.5 rounded-ae-md bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-micro font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest"
+          className="w-full h-7 px-2.5 py-0.5 rounded-ae-md bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest"
         />
       </form>
 
@@ -469,18 +475,18 @@ export const SidebarRailButton: React.FC<{
     className={`relative w-8 h-8 rounded-ae-md flex items-center justify-center transition-[background-color,color,opacity] duration-ae-micro ease-ae-out ${
       active
         ? accentTone === 'emerald'
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
-          : 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
+          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest'
+          : 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
         : accentTone === 'emerald'
-          ? 'text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-surface)]'
-          : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+          ? 'text-tonal-teal hover:bg-tonal-surface'
+          : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
     }`}
   >
     {active && (
       <span
         aria-hidden="true"
         className={`absolute -end-[6px] top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-s-full ${
-          accentTone === 'emerald' ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-tonal-indigo)]'
+          accentTone === 'emerald' ? 'bg-tonal-teal' : 'bg-tonal-indigo'
         }`}
       />
     )}
@@ -507,7 +513,7 @@ export const PureAiDormantState: React.FC<{
       data-ai-dormant="true"
       className="flex-1 min-h-0 flex flex-col items-center justify-center p-5 text-center gap-4 overflow-y-auto"
     >
-      <div className="w-11 h-11 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-[var(--aether-border)] shadow-ae-rest flex items-center justify-center text-chrome-muted shrink-0">
+      <div className="w-11 h-11 rounded-ae-xl bg-tonal-surface border border-chrome shadow-ae-rest flex items-center justify-center text-chrome-muted shrink-0">
         <ShieldOff className="w-5 h-5" />
       </div>
 
@@ -522,14 +528,14 @@ export const PureAiDormantState: React.FC<{
           data-ai-posture="assist"
           disabled={busyPosture !== null}
           onClick={() => onEnablePosture('assist')}
-          className="w-full flex items-center gap-2.5 p-3 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-start transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+          className="w-full flex items-center gap-2.5 p-3 rounded-ae-lg bg-tonal-tile border border-chrome hover:bg-tonal-surface shadow-ae-rest text-start transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
         >
-          <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+          <Bot className="w-4 h-4 text-tonal-teal shrink-0" />
           <div className="min-w-0">
             <div className="text-caption font-semibold text-chrome">
               {tl('ai.switchToAssist', 'Switch to Assist')}
             </div>
-            <div className="text-micro text-chrome-muted leading-snug">
+            <div className="text-caption text-chrome-muted leading-snug">
               {tl('ai.switchToAssistDesc', 'On-demand chat & summaries')}
             </div>
           </div>
@@ -540,14 +546,14 @@ export const PureAiDormantState: React.FC<{
           data-ai-posture="pilot"
           disabled={busyPosture !== null}
           onClick={() => onEnablePosture('pilot')}
-          className="w-full flex items-center gap-2.5 p-3 rounded-ae-lg bg-tonal-tile border border-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-start transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+          className="w-full flex items-center gap-2.5 p-3 rounded-ae-lg bg-tonal-tile border border-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] hover:bg-tonal-surface shadow-ae-rest text-start transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
         >
-          <Cpu className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
+          <Cpu className="w-4 h-4 text-tonal-indigo shrink-0" />
           <div className="min-w-0">
-            <div className="text-caption font-semibold text-[var(--aether-tonal-indigo)]">
+            <div className="text-caption font-semibold text-tonal-indigo">
               {tl('ai.switchToPilot', 'Switch to Pilot')}
             </div>
-            <div className="text-micro text-chrome-muted leading-snug">
+            <div className="text-caption text-chrome-muted leading-snug">
               {tl('ai.switchToPilotDesc', 'Tab tidy, memory & local agents')}
             </div>
           </div>

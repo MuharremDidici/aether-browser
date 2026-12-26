@@ -10,6 +10,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { isSplitViewShowingForTab } from '../../utils/splitView';
 import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
@@ -120,6 +121,11 @@ export const ControlCenterPopover: React.FC = () => {
     if (sessions.length === 0) return null;
     return sessions.find((s) => s.isAudible && !s.isPaused) ?? sessions[0] ?? null;
   }, [sessions]);
+
+  const shortcuts = useMemo(
+    () => resolveEffectiveShortcuts(settings.shortcutOverrides),
+    [settings.shortcutOverrides]
+  );
 
   if (!isOpen) return null;
 
@@ -298,6 +304,8 @@ export const ControlCenterPopover: React.FC = () => {
           isLightPolarity={isLightPolarity}
           isSystemTheme={isSystemTheme}
           zenMode={zenMode}
+          zenShortcut={shortcuts['ui.toggle-zen-mode']}
+          spatialShortcut={shortcuts['view.verticalTabs']}
           onSwitchLayout={handleSwitchLayout}
           onSwitchTheme={handleSwitchTheme}
           onToggleZen={() => {
@@ -319,6 +327,8 @@ export const ControlCenterPopover: React.FC = () => {
           totalMemoryMB={metrics?.totalMemoryMB}
           isInternal={isInternal}
           readerActive={readerActive}
+          shieldShortcut={shortcuts['privacy.shieldPanel']}
+          readerShortcut={shortcuts['view.readerMode']}
           onToggleShield={() => void handleToggleShield()}
           onToggleTunnel={() => void quickToggleTunnel()}
           onCycleEco={() => void handleCycleEco()}
@@ -359,14 +369,19 @@ export const ControlCenterPopover: React.FC = () => {
             />
             <span className="truncate">{t('toolbar.splitView')}</span>
           </span>
-          <span
-            className={`text-caption font-medium shrink-0 ${
-              splitViewShowing
-                ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
-                : 'text-chrome-muted'
-            }`}
-          >
-            {splitViewShowing ? t('common.active') : t('controlCenter.quickSplit')}
+          <span className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`text-caption font-medium ${
+                splitViewShowing
+                  ? 'text-[color-mix(in_srgb,var(--aether-tonal-on-indigo)_85%,transparent)]'
+                  : 'text-chrome-muted'
+              }`}
+            >
+              {splitViewShowing ? t('common.active') : t('controlCenter.quickSplit')}
+            </span>
+            {shortcuts['view.splitView'] && (
+              <kbd className="aether-kbd shrink-0">{shortcuts['view.splitView']}</kbd>
+            )}
           </span>
         </button>
 

@@ -260,12 +260,12 @@ export const SiteInfoPopover: React.FC = () => {
           onChange={(e) =>
             void handlePermission(p.type, e.target.value as PermissionDecision)
           }
-          className={`px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] border text-micro font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shrink-0 focus:border-accent ${
+          className={`px-2 py-0.5 rounded-ae-md bg-tonal-surface border text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shrink-0 focus:border-accent ${
             current === 'allow'
-              ? 'border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-[var(--aether-tonal-teal)]'
+              ? 'border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-teal'
               : current === 'deny'
                 ? 'border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
-                : 'border-[var(--aether-border)] text-chrome'
+                : 'border-chrome text-chrome'
           }`}
         >
           <option value="ask">{t('siteInfo.ask')}</option>
@@ -289,9 +289,9 @@ export const SiteInfoPopover: React.FC = () => {
         <div
           className={`w-7 h-7 rounded-ae-md flex items-center justify-center ${
             isInternal
-              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+              ? 'bg-tonal-indigo text-tonal-on-indigo'
               : info?.isHttps && certVerified
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                 : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
           }`}
         >
@@ -316,7 +316,7 @@ export const SiteInfoPopover: React.FC = () => {
         !isInternal ? (
           confirmClearSiteData ? (
             <div className="w-full space-y-2">
-              <p className="text-micro font-medium text-[var(--aether-danger-fg)] text-center">
+              <p className="text-caption font-medium text-[var(--aether-danger-fg)] text-center">
                 {t('siteInfo.clearSiteDataConfirm', { site: domain || displayOrigin })}
               </p>
               <div className="flex items-center gap-2">
@@ -324,7 +324,7 @@ export const SiteInfoPopover: React.FC = () => {
                   type="button"
                   disabled={clearingSiteData}
                   onClick={() => void handleClearSiteCookiesAndData()}
-                  className="aether-btn-danger flex-1 py-1.5 text-micro"
+                  className="aether-btn-danger flex-1 py-1.5 text-caption"
                 >
                   {clearingSiteData ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
@@ -337,7 +337,7 @@ export const SiteInfoPopover: React.FC = () => {
                   type="button"
                   disabled={clearingSiteData}
                   onClick={() => setConfirmClearSiteData(false)}
-                  className="aether-btn-secondary flex-1 py-1.5 text-micro"
+                  className="aether-btn-secondary flex-1 py-1.5 text-caption"
                 >
                   {t('common.cancel')}
                 </button>
@@ -348,7 +348,7 @@ export const SiteInfoPopover: React.FC = () => {
               type="button"
               disabled={clearingSiteData}
               onClick={() => setConfirmClearSiteData(true)}
-              className="aether-btn-danger w-full py-1.5 text-micro"
+              className="aether-btn-danger w-full py-1.5 text-caption"
             >
               {clearingSiteData ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
@@ -364,12 +364,12 @@ export const SiteInfoPopover: React.FC = () => {
       <div className="p-3.5 space-y-2.5">
         {/* Certificate / TLS Summary */}
         {!isInternal && (
-          <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 text-micro space-y-1.5">
+          <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest p-3 text-caption space-y-1.5">
             {cert ? (
               <>
                 <div
                   className={`flex items-center gap-1.5 font-semibold ${
-                    certVerified ? 'text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-danger-fg)]'
+                    certVerified ? 'text-tonal-teal' : 'text-[var(--aether-danger-fg)]'
                   }`}
                 >
                   {certVerified ? (
@@ -417,10 +417,10 @@ export const SiteInfoPopover: React.FC = () => {
         {!isInternal && (
           <div className="flex items-center justify-between px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption">
             <span className="flex items-center gap-2 text-chrome-secondary">
-              <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+              <Shield className="w-3.5 h-3.5 text-tonal-teal" />
               {t('siteInfo.blockedOnPage')}
             </span>
-            <span className="font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
+            <span className="font-mono font-bold text-tonal-teal tabular-nums">
               {formatNumber(info?.blockedOnPage ?? activeTab.blockedCount ?? 0, lang)}
             </span>
           </div>
@@ -449,7 +449,7 @@ export const SiteInfoPopover: React.FC = () => {
                 onChange={() => void handleToggleForgetful()}
               />
             </div>
-            <p className="text-micro text-chrome-muted leading-snug">
+            <p className="text-caption text-chrome-muted leading-snug">
               {t('siteInfo.forgetfulDesc')}
             </p>
           </div>
@@ -462,7 +462,7 @@ export const SiteInfoPopover: React.FC = () => {
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="aether-section-label">{t('siteInfo.permissions')}</span>
                 {customOverrideCount > 0 && (
-                  <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums">
+                  <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono tabular-nums">
                     {t('siteInfo.customCount', { count: customOverrideCount })}
                   </span>
                 )}
@@ -471,7 +471,7 @@ export const SiteInfoPopover: React.FC = () => {
                 type="button"
                 disabled={clearingPerms}
                 onClick={() => void handleResetPermissions()}
-                className="flex items-center gap-1 text-micro font-medium text-chrome-muted hover:text-[var(--aether-danger-fg)] disabled:opacity-50 transition-colors"
+                className="flex items-center gap-1 text-caption font-medium text-chrome-muted hover:text-[var(--aether-danger-fg)] disabled:opacity-50 transition-colors"
               >
                 <Trash2 className="w-3 h-3" /> {t('common.reset')}
               </button>
@@ -485,7 +485,7 @@ export const SiteInfoPopover: React.FC = () => {
                   type="button"
                   aria-expanded={showMorePerms}
                   onClick={() => setShowMorePerms((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2 text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+                  className="w-full flex items-center justify-between px-3 py-2 text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
                 >
                   <span>
                     {t('siteInfo.morePermissions')} ({secondaryPerms.length})

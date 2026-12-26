@@ -365,7 +365,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               <button
                 type="button"
                 onClick={handlePinActiveSite}
-                className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-accent)_10%,var(--aether-tonal-surface-lowest))] border border-[color-mix(in_srgb,var(--aether-accent)_28%,var(--aether-border))] text-micro font-semibold text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out text-start"
+                className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ae-md bg-[color-mix(in_srgb,var(--aether-accent)_10%,var(--aether-tonal-surface-lowest))] border border-[color-mix(in_srgb,var(--aether-accent)_28%,var(--aether-border))] text-caption font-semibold text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out text-start"
               >
                 <Pin className="w-3 h-3 shrink-0" strokeWidth={1.75} />
                 <span className="truncate flex-1">{t('quickLinks.pinActive')}</span>
@@ -380,7 +380,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               onChange={(e) => setTitleDraft(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
               aria-label={t('newtab.siteNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <input
               ref={urlInputRef}
@@ -395,7 +395,7 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
               className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro font-mono text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             {formError && (
-              <p role="alert" className="text-micro text-status-danger-fg px-0.5">
+              <p role="alert" className="text-caption text-status-danger-fg px-0.5">
                 {formError}
               </p>
             )}
@@ -406,13 +406,13 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
                   setAddOpen(false);
                   setFormError(null);
                 }}
-                className="btn-ghost px-2 h-6 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-chrome"
+                className="btn-ghost px-2 h-6 rounded-ae-sm text-caption font-medium text-chrome-muted hover:text-chrome"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="submit"
-                className="px-2.5 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:bg-tonal-indigo-hover transition-colors duration-ae-micro ease-ae-out"
+                className="px-2.5 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:bg-tonal-indigo-hover transition-colors duration-ae-micro ease-ae-out"
               >
                 {t('common.add')}
               </button>

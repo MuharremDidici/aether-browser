@@ -307,7 +307,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   return (
     <div
       ref={barRef}
-      className="aether-bookmarks-bar relative flex items-center h-8 px-2.5 gap-1 bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
+      className="aether-bookmarks-bar relative flex items-center h-8 px-2.5 gap-1 bg-tonal-surface-low border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
     >
       {(allBarBookmarks.length > 0 || folderNames.length > 0) && (
         <div
@@ -340,7 +340,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
       )}
 
       {allBarBookmarks.length === 0 && folderNames.length === 0 ? (
-        <span className="text-micro text-chrome-muted px-1">{t('bookmarks.barEmpty')}</span>
+        <span className="text-caption text-chrome-muted px-1">{t('bookmarks.barEmpty')}</span>
       ) : (
         <>
           {barBookmarks.map((bm) => (
@@ -362,7 +362,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setCtxMenu({ bm, x: e.clientX, y: e.clientY });
               }}
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-              className="flex items-center gap-1.5 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 max-w-[160px] transition-colors"
+              className="flex items-center gap-1.5 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high shrink-0 max-w-[160px] transition-colors"
             >
               <BookmarkFavicon src={bm.favicon} />
               <span className="truncate">{bm.title}</span>
@@ -385,15 +385,15 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 }}
                 className={`flex items-center gap-1 h-6 px-2 rounded-ae-lg text-caption shrink-0 max-w-[140px] transition-colors ${
                   isOpen
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                    : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
                 }`}
               >
                 <Folder
                   className={`w-3.5 h-3.5 shrink-0 ${
                     isOpen
-                      ? 'text-[var(--aether-tonal-on-teal-soft)]'
-                      : 'text-[var(--aether-tonal-teal)]'
+                      ? 'text-tonal-on-teal-soft'
+                      : 'text-tonal-teal'
                   }`}
                 />
                 <span className="truncate">{folderName}</span>
@@ -412,10 +412,10 @@ export const BookmarksBar: React.FC = React.memo(() => {
           title={`${t('bookmarks.more')} (${totalOverflowCount})`}
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((v) => !v)}
-          className={`flex items-center gap-0.5 h-6 px-1.5 rounded-ae-lg text-micro shrink-0 transition-colors ${
+          className={`flex items-center gap-0.5 h-6 px-1.5 rounded-ae-lg text-caption shrink-0 transition-colors ${
             overflowOpen
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-              : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+              : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
           <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" />
@@ -429,7 +429,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
           aria-label={t('bookmarks.allBookmarks')}
           title={t('bookmarks.allBookmarks')}
           onClick={() => openInternalPage('bookmarks')}
-          className="flex items-center gap-1 h-6 px-2 rounded-ae-lg text-micro text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+          className="flex items-center gap-1 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
         >
           <FolderOpen className="w-3 h-3 shrink-0" />
           <span className="hidden sm:inline">{t('bookmarks.allBookmarks')}</span>
@@ -445,11 +445,11 @@ export const BookmarksBar: React.FC = React.memo(() => {
         ariaLabel={openFolder ?? t('bookmarks.folder')}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
-          <div className="px-2.5 py-1 text-micro font-semibold text-chrome-secondary">
+          <div className="px-2.5 py-1 text-caption font-semibold text-chrome-secondary">
             {openFolder} ({folderBookmarks.length})
           </div>
           {folderBookmarks.length === 0 ? (
-            <div className="px-3 py-2 text-chrome-muted text-micro">{t('bookmarks.empty')}</div>
+            <div className="px-3 py-2 text-chrome-muted text-caption">{t('bookmarks.empty')}</div>
           ) : (
             folderBookmarks.map((bm) => (
               <button
@@ -475,7 +475,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                   setCtxMenu({ bm, x: e.clientX, y: e.clientY });
                 }}
                 title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
               >
                 <BookmarkFavicon src={bm.favicon} />
                 <span className="truncate">{bm.title}</span>
@@ -494,7 +494,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
         ariaLabel={t('bookmarks.more')}
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
-          <div className="px-2.5 py-1 text-micro font-semibold text-chrome-secondary">
+          <div className="px-2.5 py-1 text-caption font-semibold text-chrome-secondary">
             {t('bookmarks.more')} ({totalOverflowCount})
           </div>
           {overflowBookmarks.map((bm) => (
@@ -521,14 +521,14 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setCtxMenu({ bm, x: e.clientX, y: e.clientY });
               }}
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
             >
               <BookmarkFavicon src={bm.favicon} />
               <span className="truncate">{bm.title}</span>
             </button>
           ))}
           {overflowFolders.length > 0 && overflowBookmarks.length > 0 && (
-            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+            <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
           )}
           {overflowFolders.map((folderName) => (
             <button
@@ -539,9 +539,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setOverflowOpen(false);
                 setOpenFolder(folderName);
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
             >
-              <Folder className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+              <Folder className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
               <span className="truncate flex-1">{folderName}</span>
               <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
             </button>

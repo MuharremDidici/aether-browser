@@ -88,7 +88,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
       type="button"
       aria-expanded={expanded}
       onClick={onToggleExpanded}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-micro font-semibold text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-caption font-semibold text-chrome-secondary hover:text-chrome hover:bg-tonal-surface transition-colors"
     >
       <span>{t('workspace.advancedSection')}</span>
       {expanded ? (
@@ -103,7 +103,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
         {activeWorkspace && (
           <div className="p-2.5 mt-2 rounded-ae-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome">
+              <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-chrome">
                 <Network className="w-3.5 h-3.5 text-accent shrink-0" />
                 <span>{t('spaces.routeModeLabel')}</span>
               </span>
@@ -111,7 +111,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
                 aria-label={t('spaces.routeModeLabel')}
                 value={effectiveRouteMode}
                 onChange={(e) => onChangeRouteMode(e.target.value as WorkspaceRouteMode)}
-                className="aether-input px-2 py-1 text-micro"
+                className="aether-input px-2 py-1 text-caption"
               >
                 {ROUTE_MODES.map((rm) => (
                   <option key={rm.id} value={rm.id} disabled={rm.disabled}>
@@ -122,7 +122,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
             </div>
             <div className="space-y-1 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-chrome min-w-0">
                   <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
                   <span className="truncate">
                     {tl(t, 'pilot.externalAgentPolicy', 'External Agent Access')}
@@ -137,7 +137,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
                       : (activeWorkspace.externalAgentPolicy ?? 'read-only')
                   }
                   onChange={(e) => onChangeAgentPolicy(e.target.value as ExternalAgentPolicy)}
-                  className="aether-input px-2 py-1 text-micro disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
+                  className="aether-input px-2 py-1 text-caption disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
                 >
                   {agentPolicies.map((pol) => (
                     <option key={pol.id} value={pol.id}>
@@ -147,7 +147,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
                 </select>
               </div>
               {activeWorkspace.isPrivate && (
-                <p className="text-micro text-chrome-muted leading-snug">
+                <p className="text-caption text-chrome-muted leading-snug">
                   {t('workspace.privateAgentBlockedReason')}
                 </p>
               )}
@@ -157,7 +157,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
                 type="button"
                 aria-pressed={Boolean(activeWorkspace.lockedByBiometric)}
                 onClick={() => onToggleBiometricLock(activeWorkspace)}
-                className="inline-flex items-center gap-1.5 text-micro font-medium text-chrome hover:text-accent"
+                className="inline-flex items-center gap-1.5 text-caption font-medium text-chrome hover:text-accent"
               >
                 <Fingerprint className="w-3.5 h-3.5 text-accent shrink-0" />
                 <span>
@@ -173,7 +173,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
               label={t('spaces.lockOnBlur')}
             />
             <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
-              <span className="text-micro font-medium text-chrome-muted min-w-0 truncate">
+              <span className="text-caption font-medium text-chrome-muted min-w-0 truncate">
                 {tl(
                   t,
                   'workspaces.biometricAutoLockMinutes',
@@ -188,7 +188,7 @@ export const WorkspaceAdvancedSection: React.FC<WorkspaceAdvancedSectionProps> =
                 )}
                 value={activeWorkspace.biometricAutoLockMinutes ?? 0}
                 onChange={(e) => onChangeAutoLockMinutes(Number(e.target.value))}
-                className="aether-input px-2 py-1 text-micro shrink-0"
+                className="aether-input px-2 py-1 text-caption shrink-0"
               >
                 {Array.from(
                   new Set<number>([

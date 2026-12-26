@@ -38,20 +38,20 @@ export const TunnelDnsSection: React.FC<TunnelDnsSectionProps> = ({
           htmlFor="tunnel-doh-provider"
           className="text-caption font-semibold text-chrome flex items-center gap-1.5 min-w-0"
         >
-          <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+          <Globe className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
           <span className="truncate">{t('tunnel.dohQuickLabel')}</span>
         </label>
         <div className="flex items-center gap-1.5 shrink-0">
           {typeof dohLastLatencyMs === 'number' && dohLastLatencyMs > 0 && (
-            <span className="text-micro font-mono text-[var(--aether-tonal-teal)] tabular-nums">
+            <span className="text-micro font-mono text-tonal-teal tabular-nums">
               {dohLastLatencyMs} ms
             </span>
           )}
           <span
             className={`aether-badge shrink-0 ${
               isDohTunnelActive
-                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                : 'bg-tonal-surface-high text-chrome-muted'
             }`}
           >
             {isDohTunnelActive ? t('tunnel.dohActiveBadge') : t('tunnel.dohInactiveBadge')}
@@ -87,14 +87,14 @@ export const TunnelDnsSection: React.FC<TunnelDnsSectionProps> = ({
             <button
               type="submit"
               disabled={savingCustomDoh || !customDohDraft.trim()}
-              className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
+              className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-caption shrink-0"
             >
               <Check className="w-3 h-3" />
               {t('tunnel.saveCustomDoh')}
             </button>
           </div>
           {customDohError && (
-            <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
+            <p className="text-caption text-[var(--aether-danger-fg)] leading-snug">
               {customDohError}
             </p>
           )}

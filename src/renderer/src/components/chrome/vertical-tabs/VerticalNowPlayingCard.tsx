@@ -72,10 +72,10 @@ export const VerticalNowPlayingCard: React.FC<VerticalNowPlayingCardProps> = Rea
                 reducedMotion={ecoReducedMotion}
               />
               <div className="min-w-0 flex-1">
-                <div className="text-micro font-semibold leading-tight text-chrome truncate">
+                <div className="text-caption font-semibold leading-tight text-chrome truncate">
                   {displayTitle}
                 </div>
-                <div className="text-micro leading-tight text-chrome-muted truncate mt-0.5">
+                <div className="text-caption leading-tight text-chrome-muted truncate mt-0.5">
                   {nowPlayingTab.mediaPaused
                     ? t('controlCenter.mediaPaused')
                     : t('controlCenter.mediaPlaying')}

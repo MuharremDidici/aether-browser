@@ -100,7 +100,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               ? 'w-5 h-5 p-0'
               : isCompact
                 ? 'w-7 h-7 p-0'
-                : 'gap-1.5 h-6 px-2.5 text-micro font-semibold'
+                : 'gap-1.5 h-6 px-2.5 text-caption font-semibold'
           } ${className}`}
         >
           <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" />

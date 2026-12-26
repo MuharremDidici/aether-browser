@@ -85,7 +85,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
       subtitle={pickerCurrentTab ? getDisplayTabTitle(pickerCurrentTab, t) : undefined}
       icon={<Columns2 className="w-4 h-4 text-accent" />}
       headerExtra={
-        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-micro font-mono tabular-nums text-chrome-muted">
+        <span className="px-1.5 py-0.5 rounded-full bg-tonal-surface-high text-micro font-mono tabular-nums text-chrome-muted">
           {filteredTabs.length}
         </span>
       }
@@ -95,7 +95,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
           <button
             type="button"
             onClick={() => onCreateTabInPane(pickerPaneIndex)}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-accent-soft text-accent text-micro font-semibold hover:opacity-90"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-accent-soft text-accent text-caption font-semibold hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('split.newTabInPane')}</span>
@@ -173,7 +173,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
                   isCurrentPaneTab
                     ? 'bg-accent-soft text-accent font-semibold'
                     : isHighlighted
-                      ? 'bg-[var(--aether-tonal-surface-high)] text-chrome'
+                      ? 'bg-tonal-surface-high text-chrome'
                       : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                 }`}
               >
@@ -197,17 +197,17 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
                   </div>
                 </div>
                 {isCurrentPaneTab ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold shrink-0">
                     <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>{t('split.currentPaneBadge')}</span>
                   </span>
                 ) : isOtherPaneTab ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-micro font-medium shrink-0">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-tonal-surface-lowest border border-chrome text-chrome-secondary text-micro font-medium shrink-0">
                     <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>{t('split.swapWithOtherPane')}</span>
                   </span>
                 ) : candidate.isHibernated ? (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-micro font-medium shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-full bg-tonal-surface-lowest text-chrome-muted text-micro font-medium shrink-0">
                     {t('tabsBoard.sleepingLabel')}
                   </span>
                 ) : null}

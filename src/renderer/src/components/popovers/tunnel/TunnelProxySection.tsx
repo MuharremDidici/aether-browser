@@ -42,7 +42,7 @@ export const TunnelProxySection: React.FC<TunnelProxySectionProps> = ({
       <button
         type="button"
         onClick={onToggleExpanded}
-        className="flex items-center gap-2 min-w-0 text-start text-caption font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
+        className="flex items-center gap-2 min-w-0 text-start text-caption font-medium text-chrome hover:text-tonal-indigo transition-colors"
       >
         <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
         <span className="truncate">{t('tunnel.modeProxy')}</span>
@@ -85,18 +85,18 @@ export const TunnelProxySection: React.FC<TunnelProxySectionProps> = ({
           <button
             type="submit"
             disabled={savingCustomProxy || !customProxyDraft.trim()}
-            className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-micro shrink-0"
+            className="aether-btn-primary px-2.5 py-1.5 rounded-ae-md text-caption shrink-0"
           >
             <Check className="w-3 h-3" />
             {t('tunnel.saveCustomProxy')}
           </button>
         </div>
         {customProxyError && (
-          <p className="text-micro text-[var(--aether-danger-fg)] leading-snug">
+          <p className="text-caption text-[var(--aether-danger-fg)] leading-snug">
             {customProxyError}
           </p>
         )}
-        <p className="text-micro text-chrome-muted leading-snug">
+        <p className="text-caption text-chrome-muted leading-snug">
           {t('tunnel.customProxyHint')}
         </p>
       </form>

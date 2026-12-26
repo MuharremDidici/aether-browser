@@ -44,19 +44,19 @@ export const ShieldOmniboxButton: React.FC<{
         blockedOnPage > 0 ? 'px-2 gap-1' : 'w-6'
       } ${
         activePopover === 'shield'
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
           : blockedOnPage > 0 && settings.shield.enabled
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
-            : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome-secondary hover:text-chrome'
+            ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90'
+            : 'hover:bg-tonal-surface-high text-chrome-secondary hover:text-chrome'
       }`}
     >
       {settings.shield.enabled ? (
-        <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+        <Shield className="w-3.5 h-3.5 text-tonal-teal" />
       ) : (
         <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
       )}
       {blockedOnPage > 0 && (
-        <span className="font-mono text-micro font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
+        <span className="font-mono text-micro font-semibold tabular-nums text-tonal-on-teal-soft">
           {blockedOnPage}
         </span>
       )}
@@ -76,8 +76,8 @@ const PageActionItem: React.FC<{
     onClick={onClick}
     className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-start transition-colors ${
       active
-        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium'
-        : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
+        ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-medium'
+        : 'hover:bg-tonal-surface-high text-chrome'
     }`}
   >
     <span className="shrink-0">{icon}</span>
@@ -163,7 +163,7 @@ export const OmniboxPageActionsPopover: React.FC<{
         label={t('qr.title')}
         onClick={onOpenQr}
       />
-      <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+      <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
       <PageActionItem
         icon={<BookMarked className="w-3.5 h-3.5" />}
         label={t('toolbar.saveReadingList')}

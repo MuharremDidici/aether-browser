@@ -230,8 +230,8 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                       data-folder-badge={isLive ? 'live' : 'count'}
                       className={`px-1.5 py-0.5 rounded-full text-micro font-mono font-medium tabular-nums leading-none shrink-0 ${
                         isLive
-                          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                          : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                          : 'bg-tonal-surface text-chrome-muted'
                       }`}
                     >
                       {badgeCount}
@@ -315,7 +315,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          item.unread ? 'bg-[var(--aether-tonal-teal)]' : 'bg-chrome-muted/40'
+                          item.unread ? 'bg-tonal-teal' : 'bg-chrome-muted/40'
                         }`}
                       />
                       <span className="truncate flex-1">{item.title}</span>
@@ -366,7 +366,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
                 onClick={() => setCreatingFolderKind((k) => (k === 'live' ? null : 'live'))}
                 className={`btn-ghost w-6 h-6 rounded-ae-md shrink-0 ${
                   creatingFolderKind === 'live'
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -384,7 +384,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
         {!verticalTabsCollapsed && creatingFolderKind && (
           <form
             onSubmit={(e) => void handleCreateFolder(e)}
-            className="mx-1 p-2 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
+            className="mx-1 p-2 rounded-ae-xl bg-tonal-surface border border-chrome space-y-1.5"
           >
             <input
               autoFocus

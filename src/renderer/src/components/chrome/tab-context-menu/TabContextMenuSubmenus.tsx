@@ -21,7 +21,7 @@ export const TabContextMenuItem: React.FC<{
     disabled={disabled}
     onClick={onClick}
     className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-ae-lg text-start transition-colors ${
-      disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-[var(--aether-tonal-surface-high)]'
+      disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-tonal-surface-high'
     }`}
   >
     <span className="text-chrome-muted shrink-0">{icon}</span>
@@ -59,19 +59,19 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
   if (otherWorkspaces.length === 0) return null;
   return (
     <>
-      <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+      <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
       <button
         type="button"
         role={itemRole}
         aria-expanded={showContainers}
         onClick={() => setShowContainers((s) => !s)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
       >
         <span className="flex items-center gap-2.5">
-          <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+          <Layers className="w-3.5 h-3.5 text-tonal-teal" />
           <span>{t('containers.title')}</span>
         </span>
-        <span className={`text-micro text-chrome-muted ${showContainers ? '' : 'inline-block rtl:rotate-180'}`}>
+        <span className={`text-caption text-chrome-muted ${showContainers ? '' : 'inline-block rtl:rotate-180'}`}>
           {showContainers ? '▾' : '▸'}
         </span>
       </button>
@@ -82,7 +82,7 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
             return (
               <div
                 key={ws.id}
-                className="flex items-center gap-1 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] px-2 py-1 transition-colors"
+                className="flex items-center gap-1 rounded-ae-lg hover:bg-tonal-surface-high px-2 py-1 transition-colors"
               >
                 <button
                   type="button"
@@ -105,7 +105,7 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
                     className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{ backgroundColor: getGroupColorHex(ws.color) }}
                   />
-                  <span className="truncate text-micro font-medium">{wsLabel}</span>
+                  <span className="truncate text-caption font-medium">{wsLabel}</span>
                 </button>
                 {!isMultiSelect && (
                   <button
@@ -173,19 +173,19 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
   }
   return (
     <>
-      <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
+      <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
       <button
         type="button"
         role={itemRole}
         aria-expanded={showFolders}
         onClick={() => setShowFolders((s) => !s)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
       >
         <span className="flex items-center gap-2.5">
           <Folder className="w-3.5 h-3.5 text-chrome-muted" />
           <span>{tl(t, 'tabs.moveToFolder', 'Move to Folder')}</span>
         </span>
-        <span className={`text-micro text-chrome-muted ${showFolders ? '' : 'inline-block rtl:rotate-180'}`}>
+        <span className={`text-caption text-chrome-muted ${showFolders ? '' : 'inline-block rtl:rotate-180'}`}>
           {showFolders ? '▾' : '▸'}
         </span>
       </button>
@@ -211,7 +211,7 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
                     })
                     .catch(() => showToast(t('common.actionFailed'), 'error'));
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
               >
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -221,9 +221,9 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
                       : 'var(--aether-accent)',
                   }}
                 />
-                <span className="truncate flex-1 text-micro">{folder.name}</span>
+                <span className="truncate flex-1 text-caption">{folder.name}</span>
                 {assigned && (
-                  <span className="text-micro px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+                  <span className="text-micro px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-medium">
                     {t('common.active')}
                   </span>
                 )}
@@ -291,8 +291,8 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
   t,
 }) => (
   <>
-    <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
-    <div className="px-2.5 py-1 text-micro font-semibold text-chrome-secondary">
+    <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
+    <div className="px-2.5 py-1 text-caption font-semibold text-chrome-secondary">
       {t('tabs.tabGroup')}
     </div>
     {workspaceGroups.map((g) => (
@@ -308,7 +308,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
           clearTabSelection();
           close();
         }}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
       >
         <span
           className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -316,7 +316,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
         />
         <span className="truncate flex-1">{g.name}</span>
         {tab.groupId === g.id && (
-          <span className="text-micro px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+          <span className="text-micro px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-medium">
             {t('common.active')}
           </span>
         )}
@@ -390,7 +390,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
         </div>
         <button
           type="submit"
-          className="w-full py-1.5 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 transition-opacity"
+          className="w-full py-1.5 rounded-ae-xl bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 transition-opacity"
         >
           {t('tabs.createAssign')}
         </button>

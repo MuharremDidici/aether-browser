@@ -50,7 +50,7 @@ export const MenuBtn: React.FC<{
     <span className="text-chrome-muted shrink-0">{icon}</span>
     <span className="flex-1 truncate text-caption">{label}</span>
     {badge && (
-      <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold shrink-0 max-w-[96px] truncate">
+      <span className="px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-mono text-micro font-semibold shrink-0 max-w-[96px] truncate">
         {badge}
       </span>
     )}
@@ -100,7 +100,7 @@ export const BrowserMenuMoreTools: React.FC<BrowserMenuMoreToolsProps> = ({
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      className="w-full flex items-center justify-between px-3.5 py-2.5 text-micro font-semibold text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      className="w-full flex items-center justify-between px-3.5 py-2.5 text-caption font-semibold text-chrome-secondary hover:text-chrome hover:bg-tonal-surface transition-colors"
     >
       <span>{t('menu.moreTools')}</span>
       {open ? (
@@ -155,8 +155,8 @@ export const BrowserMenuMoreTools: React.FC<BrowserMenuMoreToolsProps> = ({
         />
 
         <div className="px-2.5 pt-2 pb-1 space-y-1.5 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] mt-1">
-          <div className="flex items-center gap-1.5 text-micro text-chrome-muted">
-            <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+          <div className="flex items-center gap-1.5 text-caption text-chrome-muted">
+            <Globe className="w-3.5 h-3.5 text-tonal-teal" />
             <span>{t('common.language')}</span>
           </div>
           <div className="grid grid-cols-4 gap-1">
@@ -167,9 +167,9 @@ export const BrowserMenuMoreTools: React.FC<BrowserMenuMoreToolsProps> = ({
                 aria-label={l.nativeName}
                 aria-pressed={lang === l.code}
                 onClick={() => onSetLang(l.code)}
-                className={`py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+                className={`py-1 rounded-ae-md text-caption font-semibold transition-colors ${
                   lang === l.code
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
+                    ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
                     : 'bg-tonal-tile text-chrome-muted hover:text-chrome shadow-ae-rest'
                 }`}
                 title={l.nativeName}
@@ -209,7 +209,7 @@ export const BrowserMenuPwaSection: React.FC<BrowserMenuPwaSectionProps> = ({
         <div key={app.appId} className="flex items-center gap-1">
           <div className="flex-1 min-w-0">
             <MenuBtn
-              icon={<ExternalLink className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+              icon={<ExternalLink className="w-4 h-4 text-tonal-teal" />}
               label={app.name}
               badge={t('pwa.installedBadge')}
               onClick={() => onLaunch(app.appId)}
@@ -222,7 +222,7 @@ export const BrowserMenuPwaSection: React.FC<BrowserMenuPwaSectionProps> = ({
                   type="button"
                   aria-label={`${tl(t, 'pwa.removeApp', 'Remove app')}: ${app.name}`}
                   onClick={() => onConfirmRemove(app.appId, app.name)}
-                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
+                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold"
                 >
                   {t('common.delete')}
                 </button>
@@ -230,7 +230,7 @@ export const BrowserMenuPwaSection: React.FC<BrowserMenuPwaSectionProps> = ({
                   type="button"
                   aria-label={t('common.cancel')}
                   onClick={() => onRequestRemove(null)}
-                  className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome-muted hover:text-chrome"
+                  className="px-1.5 py-1 rounded-ae-md bg-tonal-surface text-micro text-chrome-muted hover:text-chrome"
                 >
                   {t('common.cancel')}
                 </button>
