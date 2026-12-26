@@ -182,7 +182,8 @@ pub(crate) fn sanitize_and_validate_url_with_shield(
         let (clean, stripped) = sh.sanitize_url_with_count(&candidate);
         Some((clean, stripped))
     } else {
-        Some((candidate, 0))
+        // Fail closed when the Shield mutex is poisoned.
+        None
     }
 }
 
@@ -264,5 +265,21 @@ mod v3_helpers_tests {
         assert!(!should_mark_tunnel_retry_tab_loading(false, true));
         assert!(!should_mark_tunnel_retry_tab_loading(true, false));
         assert!(!should_mark_tunnel_retry_tab_loading(false, false));
+    }
+
+    #[test]
+    fn sanitize_and_validate_url_fails_closed_on_poisoned_shield_mutex() {
+        let shield = std::sync::Arc::new(crate::app_runtime::SharedShield::new(
+            aether_shield::ShieldEngine::new(aether_core::models::ShieldConfig::default()),
+        ));
+        let poisoned = std::sync::Arc::clone(&shield);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison shield mutex");
+        })
+        .join();
+        assert!(
+            sanitize_and_validate_url_with_shield(&shield, "https://example.com/".into()).is_none()
+        );
     }
 }

@@ -289,6 +289,7 @@ pub fn build_chromium_hardening_args(
             .to_ascii_lowercase()
             .as_str()
         {
+            "cloudflare" => Some("https://cloudflare-dns.com/dns-query"),
             "quad9" => Some("https://dns.quad9.net/dns-query"),
             "google" => Some("https://dns.google/dns-query"),
             "mullvad" => Some("https://dns.mullvad.net/dns-query"),
@@ -296,20 +297,29 @@ pub fn build_chromium_hardening_args(
             "adguard" => Some("https://dns.adguard-dns.com/dns-query"),
             "custom" => {
                 let custom = shield_config.doh_custom_url.trim();
-                let valid = !custom.is_empty()
-                    && !custom
-                        .chars()
-                        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c.is_control())
-                    && url::Url::parse(custom)
-                        .map(|u| u.scheme() == "https" && u.host_str().is_some())
-                        .unwrap_or(false);
+                let valid = aether_tunnel::security::validate_custom_doh_url(custom)
+                    .ok()
+                    .is_some_and(|u| {
+                        u.username().is_empty()
+                            && u.password().is_none()
+                            && match u.host() {
+                                Some(url::Host::Ipv4(v4)) => {
+                                    !aether_core::net::is_ssrf_blocked_ip(std::net::IpAddr::V4(v4))
+                                }
+                                Some(url::Host::Ipv6(v6)) => {
+                                    !aether_core::net::is_ssrf_blocked_ip(std::net::IpAddr::V6(v6))
+                                }
+                                Some(url::Host::Domain(d)) => !d.is_empty(),
+                                None => false,
+                            }
+                    });
                 if valid {
                     Some(custom)
                 } else {
                     None
                 }
             }
-            _ => Some("https://cloudflare-dns.com/dns-query"),
+            _ => None,
         };
 
         if let Some(tpl) = template {
@@ -423,5 +433,47 @@ mod sec04_tests {
         let built = build_chromium_hardening_args(&ShieldConfig::default(), true, 8899);
         assert!(built.contains("--proxy-bypass-list=aether-chrome.localhost;<-loopback>"));
         assert!(!built.contains("aether.localhost;"));
+    }
+
+    #[test]
+    fn doh_flags_fail_closed_on_unknown_provider_and_unsafe_custom_urls() {
+        let mut cfg = ShieldConfig {
+            enabled: true,
+            doh_enabled: true,
+            doh_provider: "cloudflare".into(),
+            ..ShieldConfig::default()
+        };
+        let cf = build_chromium_hardening_args(&cfg, true, 0);
+        assert!(cf.contains("--dns-over-https-templates=https://cloudflare-dns.com/dns-query"));
+
+        cfg.doh_provider = "bogus-provider".into();
+        let unknown = build_chromium_hardening_args(&cfg, true, 0);
+        assert!(!unknown.contains("--dns-over-https-templates="));
+        assert!(!unknown.contains("--dns-over-https-mode="));
+
+        cfg.doh_provider = "custom".into();
+        for bad_custom in [
+            "https://user:pass@dns.example.com/dns-query",
+            "https://127.0.0.1/dns-query",
+            "https://[::1]/dns-query",
+            "https://10.0.0.5/dns-query",
+            "https://192.168.1.1/dns-query",
+            "https://[64:ff9b::1.1.1.1]/dns-query",
+            "https://localhost/dns-query",
+            "https://router.lan/dns-query",
+            "http://dns.example.com/dns-query",
+        ] {
+            cfg.doh_custom_url = bad_custom.into();
+            let built = build_chromium_hardening_args(&cfg, true, 0);
+            assert!(
+                !built.contains("--dns-over-https-templates="),
+                "unsafe custom DoH URL must fail closed: {bad_custom}"
+            );
+        }
+
+        cfg.doh_custom_url = "https://dns.example.com/dns-query".into();
+        let ok = build_chromium_hardening_args(&cfg, true, 0);
+        assert!(ok.contains("--dns-over-https-templates=https://dns.example.com/dns-query"));
+        assert!(ok.contains("--dns-over-https-mode=secure"));
     }
 }

@@ -74,10 +74,16 @@ const SENSITIVE_CREDENTIAL_FIELDS: &[&str] = &[
     "webdavToken",
     "masterPassword",
     "apiKey",
+    "aiApiKey",
     "currentPassword",
     "newPassword",
     "password",
     "pairingSecret",
+    "passphraseOrSecret",
+    "bearerToken",
+    "secretValue",
+    "cardNumber",
+    "cvc",
     "code",
     "roomToken",
     "passphrase",
@@ -96,30 +102,40 @@ const POSITIONAL_SECRET_CHANNELS: &[&str] = &[
     "vault:switch-mode",
     "vault:hello-enable",
     "vault:unlock-hello",
+    "vault:unlock-device",
+    "vault:import-passwords",
     "vault:export-passwords",
+    "sync:setup-key",
+    "sync:export-bundle",
+    "sync:import-bundle",
+    "sync:join-pairing",
+    "clipboard:write-sensitive",
+    "clipboard:clear-if-matches",
 ];
 
-fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize) {
+fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize, zeroize_notes: bool) {
     if depth > MAX_JSON_MERGE_DEPTH {
         return;
     }
     match val {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
-                if SENSITIVE_CREDENTIAL_FIELDS.contains(&k.as_str()) {
+                let is_sensitive = SENSITIVE_CREDENTIAL_FIELDS.contains(&k.as_str())
+                    || (zeroize_notes && k == "notes");
+                if is_sensitive {
                     if let Value::String(secret) = v {
                         zeroize::Zeroize::zeroize(secret);
                     } else {
-                        zeroize_sensitive_value_recursive(v, depth + 1);
+                        zeroize_sensitive_value_recursive(v, depth + 1, zeroize_notes);
                     }
                 } else {
-                    zeroize_sensitive_value_recursive(v, depth + 1);
+                    zeroize_sensitive_value_recursive(v, depth + 1, zeroize_notes);
                 }
             }
         }
         Value::Array(items) => {
             for item in items.iter_mut() {
-                zeroize_sensitive_value_recursive(item, depth + 1);
+                zeroize_sensitive_value_recursive(item, depth + 1, zeroize_notes);
             }
         }
         _ => {}
@@ -130,12 +146,12 @@ fn zeroize_sensitive_value_recursive(val: &mut Value, depth: usize) {
 /// completes.
 pub(crate) fn zeroize_sensitive_ipc_args(args: &mut [Value]) {
     for arg in args.iter_mut() {
-        zeroize_sensitive_value_recursive(arg, 0);
+        zeroize_sensitive_value_recursive(arg, 0, false);
     }
 }
 
-/// Zeroizes both named credential fields and positional secret string arguments on secret vault
-/// channels (such as `vault:unlock`, `vault:setup`, `vault:change-master-password`).
+/// Zeroizes both named credential fields (including `notes` on `vault:*` channels) and positional
+/// secret string arguments on secret vault, sync, and sensitive clipboard channels.
 pub(crate) fn zeroize_sensitive_ipc_args_for_channel(channel: &str, args: &mut [Value]) {
     if POSITIONAL_SECRET_CHANNELS.contains(&channel) {
         for arg in args.iter_mut() {
@@ -144,7 +160,10 @@ pub(crate) fn zeroize_sensitive_ipc_args_for_channel(channel: &str, args: &mut [
             }
         }
     }
-    zeroize_sensitive_ipc_args(args);
+    let zeroize_notes = channel.starts_with("vault:");
+    for arg in args.iter_mut() {
+        zeroize_sensitive_value_recursive(arg, 0, zeroize_notes);
+    }
 }
 
 fn merge_json_values_recursive(cur: &mut Value, patch: &Value, depth: usize) -> Result<(), String> {
@@ -192,11 +211,31 @@ pub fn merge_json_object_patch(
     merge_json_values_recursive(cur, arg, 0)
 }
 
-struct ZeroizeArgsGuard(Vec<Value>);
+struct ZeroizeArgsGuard {
+    channel: String,
+    args: Vec<Value>,
+}
+
+impl ZeroizeArgsGuard {
+    fn new(channel: impl Into<String>, args: Vec<Value>) -> Self {
+        Self {
+            channel: channel.into(),
+            args,
+        }
+    }
+}
 
 impl Drop for ZeroizeArgsGuard {
     fn drop(&mut self) {
-        zeroize_sensitive_ipc_args(&mut self.0);
+        zeroize_sensitive_ipc_args_for_channel(&self.channel, &mut self.args);
+    }
+}
+
+struct ZeroizeIpcMsgGuard(IpcMessage);
+
+impl Drop for ZeroizeIpcMsgGuard {
+    fn drop(&mut self) {
+        zeroize_sensitive_ipc_args_for_channel(&self.0.channel, &mut self.0.args);
     }
 }
 
@@ -209,7 +248,7 @@ impl BrowserEngine {
         let is_pure = self.pilot_is_dormant();
         // Guard guarantees cloned IPC args (e.g., audioWavBase64) are zeroized on normal return,
         // thread panic, and when `thread::Builder::spawn` returns `Err` (dropping the closure).
-        let args = ZeroizeArgsGuard(msg.args.clone());
+        let args = ZeroizeArgsGuard::new(msg.channel.clone(), msg.args.clone());
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
         match msg.channel.as_str() {
@@ -218,7 +257,7 @@ impl BrowserEngine {
                     .name("aether-voice-start".into())
                     .spawn(move || {
                         let (reply, evt) =
-                            crate::voice_local::voice_start(&data_dir, is_pure, &args.0);
+                            crate::voice_local::voice_start(&data_dir, is_pure, &args.args);
                         drop(args);
                         if let Some(payload) = evt {
                             let _ = proxy.send_event(UserEvent::VoiceEvent {
@@ -245,8 +284,9 @@ impl BrowserEngine {
                 let spawned = std::thread::Builder::new()
                     .name("aether-voice-dl".into())
                     .spawn(move || {
-                        let reply =
-                            crate::voice_local::voice_model_download(&data_dir, is_pure, &args.0);
+                        let reply = crate::voice_local::voice_model_download(
+                            &data_dir, is_pure, &args.args,
+                        );
                         drop(args);
                         let _ = proxy.send_event(UserEvent::ResolveIpc {
                             id: ipc_id,
@@ -280,9 +320,12 @@ impl BrowserEngine {
     ) -> Option<IpcReply> {
         self.refresh_from_sync_if_dirty();
 
-        let reply = self.dispatch_ipc_message(msg, window);
-        zeroize_sensitive_ipc_args_for_channel(&msg.channel, &mut msg.args);
-        reply
+        let guard = ZeroizeIpcMsgGuard(IpcMessage {
+            id: msg.id.clone(),
+            channel: msg.channel.clone(),
+            args: std::mem::take(&mut msg.args),
+        });
+        self.dispatch_ipc_message(&guard.0, window)
     }
 
     fn dispatch_ipc_message(&mut self, msg: &IpcMessage, window: &Window) -> Option<IpcReply> {
@@ -551,5 +594,84 @@ mod tests {
             assert_eq!(ext_args[0][key], json!(""), "expected {key} zeroized");
         }
         assert_eq!(ext_args[1], json!(""));
+    }
+
+    #[test]
+    fn zeroize_covers_extended_fields_vault_notes_positional_channels_and_unwind() {
+        let mut vault_args = vec![
+            json!({
+                "aiApiKey": "sk-ai",
+                "passphraseOrSecret": "top-secret",
+                "bearerToken": "tok-bearer",
+                "secretValue": "sec-val",
+                "cardNumber": "4111111111111111",
+                "cvc": "123",
+                "notes": "seed phrase inside vault",
+                "title": "My Login",
+            }),
+            json!("positional-vault-secret"),
+        ];
+        super::zeroize_sensitive_ipc_args_for_channel("vault:import-passwords", &mut vault_args);
+        for key in [
+            "aiApiKey",
+            "passphraseOrSecret",
+            "bearerToken",
+            "secretValue",
+            "cardNumber",
+            "cvc",
+            "notes",
+        ] {
+            assert_eq!(vault_args[0][key], json!(""), "expected {key} zeroized");
+        }
+        assert_eq!(vault_args[0]["title"], json!("My Login"));
+        assert_eq!(vault_args[1], json!(""));
+
+        // Non-vault channels preserve `notes` text (e.g., regular browser notes).
+        let mut note_args = vec![json!({ "notes": "shopping list", "bearerToken": "secret" })];
+        super::zeroize_sensitive_ipc_args_for_channel("notes:save", &mut note_args);
+        assert_eq!(note_args[0]["notes"], json!("shopping list"));
+        assert_eq!(note_args[0]["bearerToken"], json!(""));
+
+        for ch in [
+            "sync:setup-key",
+            "sync:export-bundle",
+            "sync:import-bundle",
+            "sync:join-pairing",
+            "vault:unlock-device",
+            "vault:import-passwords",
+            "clipboard:write-sensitive",
+            "clipboard:clear-if-matches",
+        ] {
+            let mut pos = vec![json!("sensitive-pos-arg")];
+            super::zeroize_sensitive_ipc_args_for_channel(ch, &mut pos);
+            assert_eq!(
+                pos[0],
+                json!(""),
+                "expected positional arg zeroized for {ch}"
+            );
+        }
+
+        // Verify zeroize drop-guard wipes secrets even when dispatch panics/unwinds (no UB).
+        let mut unwind_args = vec![json!("unwind-secret-payload")];
+        struct UnwindZeroizeCheck<'a>(&'a str, &'a mut [serde_json::Value]);
+        impl Drop for UnwindZeroizeCheck<'_> {
+            fn drop(&mut self) {
+                super::zeroize_sensitive_ipc_args_for_channel(self.0, self.1);
+            }
+        }
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = UnwindZeroizeCheck("sync:setup-key", &mut unwind_args);
+            panic!("simulated dispatch panic");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(unwind_args[0], json!(""));
+
+        // Verify ZeroizeArgsGuard drops cleanly on unwind.
+        let owned_guard = super::ZeroizeArgsGuard::new("sync:setup-key", vec![json!("secret-123")]);
+        let panicked2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _moved = owned_guard;
+            panic!("simulated worker panic");
+        }));
+        assert!(panicked2.is_err());
     }
 }

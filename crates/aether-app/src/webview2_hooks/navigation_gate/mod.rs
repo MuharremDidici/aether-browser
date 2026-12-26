@@ -44,4 +44,4 @@ pub(crate) use state::{
 };
 
 #[cfg(target_os = "windows")]
-pub(super) use handlers::attach_navigation_handlers;
+pub(super) use handlers::{attach_navigation_handlers, NavigationHandlersCfg};

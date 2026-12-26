@@ -1,6 +1,48 @@
 //! JavaScript extract, verify, click, and type scripts for AX handle actions.
 
 use super::ax_store_key_json_for;
+const SENSITIVE_AUTOCOMPLETE_RE: &str = r#"/(?:^|\s)(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|one-time-code|new-password|current-password)(?:\s|$)/"#;
+
+const SAFE_VALUE_JS: &str = r#"function safeValue(el) {
+    const tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
+    if (tag === 'INPUT') {
+      const t = (el.type || 'text').toLowerCase();
+      if (t === 'password') return null;
+    }
+    const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+    if (/(?:^|\s)(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|one-time-code|new-password|current-password)(?:\s|$)/.test(ac)) {
+      return null;
+    }
+    let labelText = '';
+    if (el.id) {
+      try {
+        const label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+        if (label && label.textContent) labelText = label.textContent;
+      } catch (_) {}
+    }
+    const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+    let labelledByText = '';
+    if (labelledBy) {
+      labelledByText = labelledBy.split(/\s+/).map(id => {
+        const target = document.getElementById(id);
+        return target ? (target.textContent || '') : '';
+      }).filter(Boolean).join(' ');
+    }
+    const hint = [
+      el.getAttribute && el.getAttribute('name'),
+      el.id,
+      el.getAttribute && el.getAttribute('aria-label'),
+      el.getAttribute && el.getAttribute('placeholder'),
+      labelText,
+      labelledByText,
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (/(?:^|[^a-z0-9])(ssn|social[\s_-]*security|tc[\s_-]*kimlik|otp|totp|2fa|verification[\s_-]*code|auth(?:entication)?[\s_-]*code|cvv|cvc|card[\s_-]*number|security[\s_-]*code|iban|routing[\s_-]*number|pin[\s_-]*code|passphrase|recovery[\s_-]*key|api[_ -]?key|secret|token|bearer|password|private[_ -]?key|seed|mnemonic|sifre|parola)(?:$|[^a-z0-9])/.test(hint)) {
+      return null;
+    }
+    return typeof el.value === 'string' && el.value.length > 0 ? el.value.slice(0, 200) : null;
+  }"#;
+
 #[cfg(test)]
 use super::fresh_ephemeral_ax_nonce;
 use aether_pilot::perception::NodeBinding;
@@ -169,45 +211,7 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
     return direct.slice(0, 200);
   }}
 
-  function safeValue(el) {{
-    const tag = el.tagName;
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
-    if (tag === 'INPUT') {{
-      const t = (el.type || 'text').toLowerCase();
-      if (t === 'password') return null;
-    }}
-    const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
-    if (/(?:^|\s)(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|one-time-code|new-password|current-password)(?:\s|$)/.test(ac)) {{
-      return null;
-    }}
-    let labelText = '';
-    if (el.id) {{
-      try {{
-        const label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-        if (label && label.textContent) labelText = label.textContent;
-      }} catch (_) {{}}
-    }}
-    const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
-    let labelledByText = '';
-    if (labelledBy) {{
-      labelledByText = labelledBy.split(/\s+/).map(id => {{
-        const target = document.getElementById(id);
-        return target ? (target.textContent || '') : '';
-      }}).filter(Boolean).join(' ');
-    }}
-    const hint = [
-      el.getAttribute && el.getAttribute('name'),
-      el.id,
-      el.getAttribute && el.getAttribute('aria-label'),
-      el.getAttribute && el.getAttribute('placeholder'),
-      labelText,
-      labelledByText,
-    ].filter(Boolean).join(' ').toLowerCase();
-    if (/\b(ssn|social[\s_-]*security|tc[\s_-]*kimlik|otp|totp|2fa|verification[\s_-]*code|auth(?:entication)?[\s_-]*code|cvv|cvc|card[\s_-]*number|security[\s_-]*code|iban|routing[\s_-]*number|pin[\s_-]*code|passphrase|recovery[\s_-]*key)\b/.test(hint)) {{
-      return null;
-    }}
-    return typeof el.value === 'string' && el.value.length > 0 ? el.value.slice(0, 200) : null;
-  }}
+  {safe_value_js}
 
   function safeHref(el) {{
     if (!el || !el.getAttribute) return null;
@@ -320,7 +324,8 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
     configurable: true,
   }});
   return root ? [root] : [];
-}})()"#
+}})()"#,
+        safe_value_js = SAFE_VALUE_JS
     )
 }
 
@@ -364,9 +369,8 @@ pub fn build_verify_handle_script_with_key(
   const role = explicitRole || (el.tagName === 'A' ? 'link' : el.tagName === 'BUTTON' ? 'button' : (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'textbox' : el.tagName.toLowerCase()));
   {accessible_name_js}
   const liveName = accessibleName(el);
-  const val = (el.tagName === 'INPUT' && (el.type || '').toLowerCase() !== 'password') || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
-    ? (el.value ? String(el.value).slice(0, 200) : null)
-    : null;
+  {safe_value_js}
+  const val = safeValue(el);
   const href = (el.tagName === 'A' || el.tagName === 'AREA') && el.getAttribute && el.getAttribute('href')
     ? String(el.href || el.getAttribute('href')).slice(0, 512)
     : null;
@@ -400,7 +404,8 @@ pub fn build_verify_handle_script_with_key(
     }}
   }};
 }})()"#,
-        accessible_name_js = ACCESSIBLE_NAME_JS
+        accessible_name_js = ACCESSIBLE_NAME_JS,
+        safe_value_js = SAFE_VALUE_JS
     )
 }
 
@@ -564,7 +569,8 @@ pub fn build_type_handle_script_with_key(
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
   }}
-  if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') {{
+  const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  if ((el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') || {sensitive_ac_re}.test(ac)) {{
     return {{ ok: false, error: 'password-field-blocked', expectedHash, treePath }};
   }}
   const style = getComputedStyle(el);
@@ -633,6 +639,7 @@ pub fn build_type_handle_script_with_key(
   el.dispatchEvent(new Event('change', {{ bubbles: true }}));
   return {{ ok: true, action: 'type', backendNodeId: {backend_id}, verifiedHash: expectedHash }};
 }})()"#,
-        accessible_name_js = ACCESSIBLE_NAME_JS
+        accessible_name_js = ACCESSIBLE_NAME_JS,
+        sensitive_ac_re = SENSITIVE_AUTOCOMPLETE_RE
     )
 }

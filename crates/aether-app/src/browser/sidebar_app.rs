@@ -1,9 +1,7 @@
 //! Docked right SidebarAppWebView (`AetherWebView` on profile `"sidebar"` -> `"ws-sidebar"`),
 //! right-inset layout coordination, fullscreen auto-hide, and `sidebar:*` IPC handlers.
 
-use super::tab_webview_factory::{
-    resolve_tunnel_env_target, tab_needs_env_migration, window_raw_hwnd, TunnelEnvTarget,
-};
+use super::tab_webview_factory::{tab_needs_env_migration, window_raw_hwnd, TunnelEnvTarget};
 use super::BrowserEngine;
 use crate::webview2_hooks::{self, TabWebViewSpec};
 use aether_core::layout::Rect;
@@ -114,11 +112,75 @@ pub(crate) fn compute_effective_insets_and_sidebar_bounds(
     )
 }
 
+fn resolve_sidebar_tunnel_env_target(
+    global_mode: TunnelMode,
+    active_ws_lane: Option<aether_tunnel::WorkspaceRouteMode>,
+    sidebar_lane: Option<aether_tunnel::WorkspaceRouteMode>,
+    proxy_port: u16,
+) -> TunnelEnvTarget {
+    let active_requires_tunnel =
+        active_ws_lane.is_some_and(|m| m != aether_tunnel::WorkspaceRouteMode::Direct);
+    let sidebar_requires_tunnel =
+        sidebar_lane.is_some_and(|m| m != aether_tunnel::WorkspaceRouteMode::Direct);
+    if global_mode == TunnelMode::Off && !active_requires_tunnel && !sidebar_requires_tunnel {
+        TunnelEnvTarget::DirectQuic
+    } else if proxy_port > 0 {
+        TunnelEnvTarget::Tunneled { proxy_port }
+    } else {
+        TunnelEnvTarget::FailClosedWaiting
+    }
+}
+
 fn sidebar_hook_tab_id(window: &Window) -> String {
     format!("sidebar-{}", window_raw_hwnd(window))
 }
 
 impl BrowserEngine {
+    fn sidebar_tunnel_target(&self) -> (TunnelEnvTarget, u16) {
+        let active_ws_id = self.tab_state.active_workspace_id.as_str();
+        let active_ws_lane = self
+            .tunnel
+            .as_ref()
+            .and_then(|t| t.get_workspace_lane(active_ws_id))
+            .map(|p| p.mode);
+        let sidebar_lane = self
+            .tunnel
+            .as_ref()
+            .and_then(|t| t.get_workspace_lane(SIDEBAR_WORKSPACE_ID))
+            .map(|p| p.mode);
+        let global_mode = self
+            .tunnel
+            .as_ref()
+            .map(|t| t.status().mode)
+            .unwrap_or(TunnelMode::Off);
+        let (_, proxy_port) = self.current_tunnel_mode_and_port();
+        let target = resolve_sidebar_tunnel_env_target(
+            global_mode,
+            active_ws_lane,
+            sidebar_lane,
+            proxy_port,
+        );
+        (target, proxy_port)
+    }
+
+    fn preflight_sidebar_access(&self) -> Result<(bool, u16), String> {
+        if self.is_sidebar_isolated_for_active_workspace() {
+            self.hide_sidebar_webview();
+            return Err(
+                "Persistent sidebar web apps are disabled in private, strict, or locked workspaces"
+                    .to_string(),
+            );
+        }
+        let (target, proxy_port) = self.sidebar_tunnel_target();
+        match target {
+            TunnelEnvTarget::DirectQuic => Ok((false, 0)),
+            TunnelEnvTarget::Tunneled { proxy_port } => Ok((true, proxy_port)),
+            TunnelEnvTarget::FailClosedWaiting => {
+                let _ = proxy_port;
+                Err("Tunnel proxy is not ready yet".to_string())
+            }
+        }
+    }
     fn is_sidebar_isolated_for_active_workspace(&self) -> bool {
         let locked = self.locked_workspace_ids();
         let active_id = self.tab_state.active_workspace_id.as_str();
@@ -193,11 +255,12 @@ impl BrowserEngine {
         if self.sidebar.webview.is_none() {
             return;
         }
-        let target = resolve_tunnel_env_target(mode, proxy_port);
+        let (target, _) = self.sidebar_tunnel_target();
         if target == TunnelEnvTarget::FailClosedWaiting {
             self.close_sidebar_webview_preserving_state();
             return;
         }
+        let _ = (mode, proxy_port);
         #[cfg(target_os = "windows")]
         let (cur_tunneled, cur_private) = self
             .sidebar
@@ -243,21 +306,7 @@ impl BrowserEngine {
     }
 
     fn ensure_sidebar_webview(&mut self, url: &str, window: &Window) -> Result<(), String> {
-        if self.is_sidebar_isolated_for_active_workspace() {
-            self.hide_sidebar_webview();
-            return Err(
-                "Persistent sidebar web apps are disabled in private, strict, or locked workspaces"
-                    .to_string(),
-            );
-        }
-        let (tunnel_mode, proxy_port) = self.current_tunnel_mode_and_port();
-        let use_tunneled_env = match resolve_tunnel_env_target(tunnel_mode, proxy_port) {
-            TunnelEnvTarget::DirectQuic => false,
-            TunnelEnvTarget::Tunneled { .. } => true,
-            TunnelEnvTarget::FailClosedWaiting => {
-                return Err("Tunnel proxy is not ready yet".to_string());
-            }
-        };
+        let (use_tunneled_env, active_port) = self.preflight_sidebar_access()?;
 
         if let Some(ref swv) = self.sidebar.webview {
             #[cfg(target_os = "windows")]
@@ -286,7 +335,6 @@ impl BrowserEngine {
         });
 
         let is_private = self.is_tor_ephemeral_private_active_for_workspace(SIDEBAR_WORKSPACE_ID);
-        let active_port = if use_tunneled_env { proxy_port } else { 0 };
         let raw_hwnd = window_raw_hwnd(window);
 
         let mut spec = TabWebViewSpec::new(&hook_id, SIDEBAR_WORKSPACE_ID);
@@ -397,17 +445,21 @@ impl BrowserEngine {
                 let Some(clean_url) = self.sanitize_and_validate_url(validated_url) else {
                     return Some(Err("Sidebar URL blocked by Aether Shield".to_string()));
                 };
-                if let Some(w) = first.and_then(|v| v.get("width")).and_then(|v| v.as_i64()) {
-                    self.sidebar.panel_width = clamp_sidebar_width(w as i32);
+                // Check isolation and active-workspace tunnel lane readiness BEFORE mutating state.
+                if let Err(err) = self.preflight_sidebar_access() {
+                    return Some(Err(err));
                 }
-                self.sidebar.open = true;
-                self.sidebar.app_id = Some(app_id);
-                self.sidebar.app_url = Some(clean_url.clone());
                 if let Err(err) = self.ensure_sidebar_webview(&clean_url, window) {
                     self.sidebar.open = false;
                     self.layout_webviews(window);
                     return Some(Err(err));
                 }
+                if let Some(w) = first.and_then(|v| v.get("width")).and_then(|v| v.as_i64()) {
+                    self.sidebar.panel_width = clamp_sidebar_width(w as i32);
+                }
+                self.sidebar.open = true;
+                self.sidebar.app_id = Some(app_id);
+                self.sidebar.app_url = Some(clean_url);
                 self.layout_webviews(window);
                 let payload = self.sidebar_state_payload();
                 self.emit("event:sidebar-updated", payload.clone());
@@ -454,10 +506,13 @@ impl BrowserEngine {
                 let Some(clean_url) = self.sanitize_and_validate_url(validated_url) else {
                     return Some(Err("Sidebar URL blocked by Aether Shield".to_string()));
                 };
-                self.sidebar.app_url = Some(clean_url.clone());
+                if let Err(err) = self.preflight_sidebar_access() {
+                    return Some(Err(err));
+                }
                 if let Err(err) = self.ensure_sidebar_webview(&clean_url, window) {
                     return Some(Err(err));
                 }
+                self.sidebar.app_url = Some(clean_url);
                 if self.sidebar.open {
                     self.layout_webviews(window);
                 }
@@ -474,12 +529,14 @@ impl BrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_sidebar_width, compute_effective_insets_and_sidebar_bounds, validate_sidebar_app_url,
+        clamp_sidebar_width, compute_effective_insets_and_sidebar_bounds,
+        resolve_sidebar_tunnel_env_target, validate_sidebar_app_url, TunnelEnvTarget,
         SIDEBAR_DEFAULT_RAIL_WIDTH, SIDEBAR_HEADER_HEIGHT, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
         SIDEBAR_RESIZE_HANDLE_WIDTH,
     };
     use aether_core::layout::compute_single_bounds;
     use aether_core::models::{ChromeLayoutInsets, SidebarStageRect};
+    use aether_tunnel::{TunnelMode, WorkspaceRouteMode};
 
     #[test]
     fn sidebar_width_clamping_enforces_260_to_640() {
@@ -606,5 +663,40 @@ mod tests {
         assert_eq!(roob.y, 40);
         assert_eq!(roob.width, 1220);
         assert_eq!(roob.height, 752);
+    }
+
+    #[test]
+    fn sidebar_tunnel_target_consults_active_workspace_and_sidebar_lanes() {
+        assert_eq!(
+            resolve_sidebar_tunnel_env_target(TunnelMode::Off, None, None, 0),
+            TunnelEnvTarget::DirectQuic
+        );
+        assert_eq!(
+            resolve_sidebar_tunnel_env_target(
+                TunnelMode::Off,
+                Some(WorkspaceRouteMode::Tor),
+                None,
+                0
+            ),
+            TunnelEnvTarget::FailClosedWaiting
+        );
+        assert_eq!(
+            resolve_sidebar_tunnel_env_target(
+                TunnelMode::Off,
+                Some(WorkspaceRouteMode::Tor),
+                None,
+                47890
+            ),
+            TunnelEnvTarget::Tunneled { proxy_port: 47890 }
+        );
+        assert_eq!(
+            resolve_sidebar_tunnel_env_target(
+                TunnelMode::Off,
+                Some(WorkspaceRouteMode::Direct),
+                Some(WorkspaceRouteMode::CustomProxy),
+                0
+            ),
+            TunnelEnvTarget::FailClosedWaiting
+        );
     }
 }

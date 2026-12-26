@@ -175,8 +175,8 @@ pub(crate) fn link_click_tracker_js(token: &str) -> String {
 mod imp {
     use super::*;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Settings4, ICoreWebView2_10, ICoreWebView2_12, ICoreWebView2_15,
-        ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Settings4, ICoreWebView2_10,
+        ICoreWebView2_12, ICoreWebView2_15, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
     use webview2_com::{
@@ -307,6 +307,346 @@ mod imp {
         }
     }
 
+    /// Attaches focus and zoom-factor change handlers on the tab controller.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `controller`.
+    unsafe fn attach_tab_focus_and_zoom_handlers(
+        controller: &ICoreWebView2Controller,
+        tab_id: &str,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        let focus_tab_id = tab_id.to_string();
+        let focus_proxy = proxy.clone();
+        let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            let _ = focus_proxy.send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
+            Ok(())
+        }));
+        let mut focus_token = 0i64;
+        if let Err(err) = controller.add_GotFocus(&focus_handler, &mut focus_token) {
+            eprintln!("[aether-webview2] tab add_GotFocus failed: {err}");
+        }
+
+        let zoom_tab_id = tab_id.to_string();
+        let zoom_proxy = proxy.clone();
+        let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
+            if let Some(c) = ctrl {
+                let mut factor = 1.0f64;
+                if c.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
+                    let _ = zoom_proxy.send_event(UserEvent::TabZoomChanged {
+                        tab_id: zoom_tab_id.clone(),
+                        zoom_factor: factor.clamp(0.25, 3.0),
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let mut zoom_token = 0i64;
+        if let Err(err) = controller.add_ZoomFactorChanged(&zoom_handler, &mut zoom_token) {
+            eprintln!("[aether-webview2] add_ZoomFactorChanged failed: {err}");
+        }
+    }
+
+    /// Configures hardened WebView2 settings and applies initial Shield tracking/cosmetic state.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core`.
+    unsafe fn configure_tab_settings_and_shield<W: AsWebViewRef + ?Sized>(
+        core: &ICoreWebView2,
+        webview: &W,
+        tab_id: &str,
+        shield: &SharedShield,
+    ) {
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
+            let _ = settings.SetIsWebMessageEnabled(true);
+            let _ = settings.SetAreHostObjectsAllowed(false);
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+            let _ = settings.SetIsStatusBarEnabled(false);
+            if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
+                let _ = settings4.SetIsGeneralAutofillEnabled(false);
+                let _ = settings4.SetIsPasswordAutosaveEnabled(false);
+            }
+        }
+
+        let init_shield = shield.read().ok().map(|guard| {
+            let cfg = guard.config();
+            let block_3p = cfg.enabled && cfg.block_third_party_cookies;
+            let strict_tp = cfg.enabled && cfg.strict_tracking_prevention;
+            let cosmetic_js = guard.cosmetic_script("*");
+            (block_3p, strict_tp, cosmetic_js)
+        });
+        if let Some((block_3p, strict_tp, cosmetic_js)) = init_shield {
+            theme_eco::update_tracking_prevention_with_strict(webview, block_3p, strict_tp);
+            resource_filter::refresh_tab_shield_script_with_js(webview, tab_id, &cosmetic_js);
+        }
+    }
+
+    /// Attaches audio, fullscreen, history, and status-bar-text event handlers.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core`.
+    unsafe fn attach_tab_ui_state_handlers(
+        core: &ICoreWebView2,
+        tab_id: &str,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+            let tab_id_aud = tab_id.to_string();
+            let proxy_aud = proxy.clone();
+            let aud_handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                move |sender, _args| {
+                    if let Some(sender) = sender {
+                        if let Ok(c8) = sender.cast::<ICoreWebView2_8>() {
+                            let mut playing = windows::core::BOOL(0);
+                            if c8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                                let _ = proxy_aud.send_event(UserEvent::TabAudibleChanged {
+                                    tab_id: tab_id_aud.clone(),
+                                    is_audible: playing.as_bool(),
+                                });
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token = 0i64;
+            if let Err(err) = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token) {
+                eprintln!("[aether-webview2] add_IsDocumentPlayingAudioChanged failed: {err}");
+            }
+        }
+
+        {
+            let tab_id_fs = tab_id.to_string();
+            let proxy_fs = proxy.clone();
+            let fs_handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                move |sender, _args| {
+                    if let Some(sender) = sender {
+                        let mut is_fs = windows::core::BOOL(0);
+                        if sender.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                            let _ = proxy_fs.send_event(UserEvent::HtmlFullScreenChanged {
+                                tab_id: tab_id_fs.clone(),
+                                is_fullscreen: is_fs.as_bool(),
+                            });
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token = 0i64;
+            if let Err(err) = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token) {
+                eprintln!("[aether-webview2] add_ContainsFullScreenElementChanged failed: {err}");
+            }
+        }
+
+        {
+            let tab_id_hist = tab_id.to_string();
+            let proxy_hist = proxy.clone();
+            let hist_handler =
+                HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
+                    if let Some(sender) = sender {
+                        let mut back = windows::core::BOOL(0);
+                        let mut fwd = windows::core::BOOL(0);
+                        let _ = sender.CanGoBack(&mut back);
+                        let _ = sender.CanGoForward(&mut fwd);
+                        let _ = proxy_hist.send_event(UserEvent::TabHistoryChanged {
+                            tab_id: tab_id_hist.clone(),
+                            can_go_back: back.as_bool(),
+                            can_go_forward: fwd.as_bool(),
+                        });
+                    }
+                    Ok(())
+                }));
+            let mut token = 0i64;
+            if let Err(err) = core.add_HistoryChanged(&hist_handler, &mut token) {
+                eprintln!("[aether-webview2] add_HistoryChanged failed: {err}");
+            }
+        }
+
+        if let Ok(core12) = core.cast::<ICoreWebView2_12>() {
+            let tab_id_status = tab_id.to_string();
+            let proxy_status = proxy.clone();
+            let status_handler =
+                StatusBarTextChangedEventHandler::create(Box::new(move |sender, _args| {
+                    if let Some(sender) = sender {
+                        if let Ok(c12) = sender.cast::<ICoreWebView2_12>() {
+                            let mut text_raw = PWSTR::null();
+                            if c12.StatusBarText(&mut text_raw).is_ok() {
+                                let text = take_pwstr(text_raw);
+                                let _ = proxy_status.send_event(UserEvent::StatusBarTextChanged {
+                                    tab_id: tab_id_status.clone(),
+                                    text,
+                                });
+                            }
+                        }
+                    }
+                    Ok(())
+                }));
+            let mut token = 0i64;
+            if let Err(err) = core12.add_StatusBarTextChanged(&status_handler, &mut token) {
+                eprintln!("[aether-webview2] add_StatusBarTextChanged failed: {err}");
+            }
+        }
+    }
+
+    /// Fetches favicons via `ICoreWebView2_15::GetFavicon` for non-private tabs only.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core`.
+    unsafe fn attach_tab_favicon_handler(
+        core: &ICoreWebView2,
+        tab_id: &str,
+        is_private: bool,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        if is_private {
+            return;
+        }
+        let Ok(core15) = core.cast::<ICoreWebView2_15>() else {
+            return;
+        };
+        let tab_id_fav = tab_id.to_string();
+        let proxy_fav = proxy.clone();
+        let fav_handler = FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let Ok(c15) = sender.cast::<ICoreWebView2_15>() else {
+                return Ok(());
+            };
+            let tid = tab_id_fav.clone();
+            let prx = proxy_fav.clone();
+            let done = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                if hr.is_ok() {
+                    if let Some(s) = stream {
+                        let bytes = read_favicon_stream_bytes(&s);
+                        if let Some(favicon) = crate::assets::register_favicon_bytes_if_not_private(
+                            "image/png",
+                            bytes,
+                            is_private,
+                        ) {
+                            let _ = prx.send_event(UserEvent::TabFaviconChanged {
+                                tab_id: tid.clone(),
+                                favicon,
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
+            Ok(())
+        }));
+        let mut token = 0i64;
+        if let Err(err) = core15.add_FaviconChanged(&fav_handler, &mut token) {
+            eprintln!("[aether-webview2] add_FaviconChanged failed: {err}");
+        }
+    }
+
+    /// Attaches `WindowCloseRequested` and `ProcessFailed` handlers.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core`.
+    unsafe fn attach_tab_close_and_crash_handlers(
+        core: &ICoreWebView2,
+        tab_id: &str,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        let tab_id_close = tab_id.to_string();
+        let proxy_close = proxy.clone();
+        let close_handler =
+            WindowCloseRequestedEventHandler::create(Box::new(move |_sender, _args| {
+                let _ = proxy_close
+                    .send_event(UserEvent::TabWindowCloseRequested(tab_id_close.clone()));
+                Ok(())
+            }));
+        let mut close_tok = 0i64;
+        if let Err(err) = core.add_WindowCloseRequested(&close_handler, &mut close_tok) {
+            eprintln!("[aether-webview2] add_WindowCloseRequested failed: {err}");
+        }
+
+        let tab_id_pf = tab_id.to_string();
+        let proxy_pf = proxy.clone();
+        let pf_handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+            let _ = args.ProcessFailedKind(&mut kind);
+            if let Some(code) = map_process_failed_kind_raw(kind.0) {
+                let _ = proxy_pf.send_event(UserEvent::TabProcessFailed {
+                    tab_id: tab_id_pf.clone(),
+                    code: code.to_string(),
+                });
+            }
+            Ok(())
+        }));
+        let mut pf_tok = 0i64;
+        if let Err(err) = core.add_ProcessFailed(&pf_handler, &mut pf_tok) {
+            eprintln!("[aether-webview2] tab add_ProcessFailed failed: {err}");
+        }
+    }
+
+    /// Attaches the local switchboard `BasicAuthenticationRequested` handler scoped strictly
+    /// to `127.0.0.1:<proxy_port>` and the current session realm.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core`.
+    unsafe fn attach_tab_proxy_auth_handler(
+        core: &ICoreWebView2,
+        workspace_id: &str,
+        proxy_auth: Option<(String, String)>,
+        proxy_port: u16,
+        local_proxy_auth_retry: Arc<Mutex<navigation_gate::LocalProxyAuthRetryState>>,
+    ) {
+        let Some((auth_realm, auth_password)) = proxy_auth else {
+            return;
+        };
+        let Ok(core10) = core.cast::<ICoreWebView2_10>() else {
+            return;
+        };
+        let proxy_auth_user = proxy_auth_username_for_workspace(workspace_id);
+        let auth_handler =
+            BasicAuthenticationRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if args.Uri(&mut uri_raw).is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_raw);
+                if !uri_matches_local_proxy(&uri, proxy_port) {
+                    return Ok(());
+                }
+                let mut challenge_raw = PWSTR::null();
+                if args.Challenge(&mut challenge_raw).is_err() {
+                    return Ok(());
+                }
+                let challenge = take_pwstr(challenge_raw);
+                if challenge_matches_proxy_realm(&challenge, &auth_realm) {
+                    if let Ok(resp) = args.Response() {
+                        let user_ok = resp
+                            .SetUserName(&HSTRING::from(proxy_auth_user.as_str()))
+                            .is_ok();
+                        let pass_ok = resp
+                            .SetPassword(&HSTRING::from(auth_password.as_str()))
+                            .is_ok();
+                        if user_ok && pass_ok {
+                            if let Ok(mut st) = local_proxy_auth_retry.lock() {
+                                let _ = st.record_answered_for_active_nav();
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        if let Err(err) = core10.add_BasicAuthenticationRequested(&auth_handler, &mut token) {
+            eprintln!("[aether-webview2] add_BasicAuthenticationRequested failed: {err}");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn attach_tab_hooks<W: AsWebViewRef + ?Sized>(
         webview: &W,
@@ -353,65 +693,8 @@ mod imp {
                 current_top_url.clone(),
             );
 
-            {
-                let focus_tab_id = tab_id.clone();
-                let focus_proxy = proxy.clone();
-                let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
-                    let _ =
-                        focus_proxy.send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
-                    Ok(())
-                }));
-                let mut token = 0i64;
-                if let Err(err) = controller.add_GotFocus(&focus_handler, &mut token) {
-                    eprintln!("[aether-webview2] tab add_GotFocus failed: {err}");
-                }
-            }
-
-            {
-                let zoom_tab_id = tab_id.clone();
-                let zoom_proxy = proxy.clone();
-                let zoom_handler =
-                    ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
-                        if let Some(c) = ctrl {
-                            let mut factor = 1.0f64;
-                            if c.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
-                                let _ = zoom_proxy.send_event(UserEvent::TabZoomChanged {
-                                    tab_id: zoom_tab_id.clone(),
-                                    zoom_factor: factor.clamp(0.25, 3.0),
-                                });
-                            }
-                        }
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                if let Err(err) = controller.add_ZoomFactorChanged(&zoom_handler, &mut token) {
-                    eprintln!("[aether-webview2] add_ZoomFactorChanged failed: {err}");
-                }
-            }
-
-            if let Ok(settings) = core.Settings() {
-                let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
-                let _ = settings.SetIsWebMessageEnabled(true);
-                let _ = settings.SetAreHostObjectsAllowed(false);
-                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
-                let _ = settings.SetIsStatusBarEnabled(false);
-                if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
-                    let _ = settings4.SetIsGeneralAutofillEnabled(false);
-                    let _ = settings4.SetIsPasswordAutosaveEnabled(false);
-                }
-            }
-
-            let init_shield = shield.read().ok().map(|guard| {
-                let cfg = guard.config();
-                let block_3p = cfg.enabled && cfg.block_third_party_cookies;
-                let strict_tp = cfg.enabled && cfg.strict_tracking_prevention;
-                let cosmetic_js = guard.cosmetic_script("*");
-                (block_3p, strict_tp, cosmetic_js)
-            });
-            if let Some((block_3p, strict_tp, cosmetic_js)) = init_shield {
-                theme_eco::update_tracking_prevention_with_strict(webview, block_3p, strict_tp);
-                resource_filter::refresh_tab_shield_script_with_js(webview, &tab_id, &cosmetic_js);
-            }
+            attach_tab_focus_and_zoom_handlers(&controller, &tab_id, &proxy);
+            configure_tab_settings_and_shield(&core, webview, &tab_id, &shield);
 
             let locale_snap = locale_strings
                 .lock()
@@ -432,7 +715,6 @@ mod imp {
                 }
             }
 
-            let proxy_auth_user = proxy_auth_username_for_workspace(&workspace_id);
             let pending_main_nav =
                 Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
             let main_nav_active = Arc::new(AtomicBool::new(false));
@@ -441,22 +723,25 @@ mod imp {
             let local_proxy_auth_retry = Arc::new(Mutex::new(
                 navigation_gate::LocalProxyAuthRetryState::default(),
             ));
+
             navigation_gate::attach_navigation_handlers(
                 &core,
-                &tab_id,
-                window_id,
-                workspace_id,
-                is_private,
-                initial_scroll_y,
-                allowed_user_local_file,
-                shield.clone(),
-                boost_css_map,
-                current_top_url.clone(),
-                pending_main_nav.clone(),
-                main_nav_active.clone(),
-                https_loop_guard.clone(),
-                local_proxy_auth_retry.clone(),
-                proxy.clone(),
+                navigation_gate::NavigationHandlersCfg {
+                    tab_id: tab_id.clone(),
+                    window_id,
+                    workspace_id: workspace_id.clone(),
+                    is_private,
+                    initial_scroll_y,
+                    allowed_user_local_file,
+                    shield: shield.clone(),
+                    boost_css_map,
+                    current_top_url: current_top_url.clone(),
+                    pending_main_nav: pending_main_nav.clone(),
+                    main_nav_active: main_nav_active.clone(),
+                    https_loop_guard: https_loop_guard.clone(),
+                    local_proxy_auth_retry: local_proxy_auth_retry.clone(),
+                    proxy: proxy.clone(),
+                },
             );
             security_cert::attach_certificate_handlers(
                 &core,
@@ -466,266 +751,34 @@ mod imp {
             );
             resource_filter::attach_resource_filter(
                 &core,
-                &tab_id,
-                shield,
-                current_top_url,
-                pending_main_nav,
-                main_nav_active,
-                https_loop_guard,
-                block_heavy_media,
-                proxy.clone(),
+                resource_filter::ResourceFilterCtx {
+                    tab_id: tab_id.clone(),
+                    is_private,
+                    shield,
+                    current_top_url,
+                    pending_main_nav,
+                    main_nav_active,
+                    https_loop_guard,
+                    block_heavy_media,
+                    proxy: proxy.clone(),
+                },
             );
-
-            if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
-                let tab_id_aud = tab_id.clone();
-                let proxy_aud = proxy.clone();
-                let aud_handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
-                    move |sender, _args| {
-                        if let Some(sender) = sender {
-                            if let Ok(c8) = sender.cast::<ICoreWebView2_8>() {
-                                let mut playing = windows::core::BOOL(0);
-                                if c8.IsDocumentPlayingAudio(&mut playing).is_ok() {
-                                    let _ = proxy_aud.send_event(UserEvent::TabAudibleChanged {
-                                        tab_id: tab_id_aud.clone(),
-                                        is_audible: playing.as_bool(),
-                                    });
-                                }
-                            }
-                        }
-                        Ok(())
-                    },
-                ));
-                let mut token = 0i64;
-                if let Err(err) = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token)
-                {
-                    eprintln!("[aether-webview2] add_IsDocumentPlayingAudioChanged failed: {err}");
-                }
-            }
-
-            {
-                let tab_id_fs = tab_id.clone();
-                let proxy_fs = proxy.clone();
-                let fs_handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
-                    move |sender, _args| {
-                        if let Some(sender) = sender {
-                            let mut is_fs = windows::core::BOOL(0);
-                            if sender.ContainsFullScreenElement(&mut is_fs).is_ok() {
-                                let _ = proxy_fs.send_event(UserEvent::HtmlFullScreenChanged {
-                                    tab_id: tab_id_fs.clone(),
-                                    is_fullscreen: is_fs.as_bool(),
-                                });
-                            }
-                        }
-                        Ok(())
-                    },
-                ));
-                let mut token = 0i64;
-                if let Err(err) = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token)
-                {
-                    eprintln!(
-                        "[aether-webview2] add_ContainsFullScreenElementChanged failed: {err}"
-                    );
-                }
-            }
-
-            {
-                let tab_id_hist = tab_id.clone();
-                let proxy_hist = proxy.clone();
-                let hist_handler =
-                    HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
-                        if let Some(sender) = sender {
-                            let mut back = windows::core::BOOL(0);
-                            let mut fwd = windows::core::BOOL(0);
-                            let _ = sender.CanGoBack(&mut back);
-                            let _ = sender.CanGoForward(&mut fwd);
-                            let _ = proxy_hist.send_event(UserEvent::TabHistoryChanged {
-                                tab_id: tab_id_hist.clone(),
-                                can_go_back: back.as_bool(),
-                                can_go_forward: fwd.as_bool(),
-                            });
-                        }
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                if let Err(err) = core.add_HistoryChanged(&hist_handler, &mut token) {
-                    eprintln!("[aether-webview2] add_HistoryChanged failed: {err}");
-                }
-            }
-
-            if let Ok(core12) = core.cast::<ICoreWebView2_12>() {
-                let tab_id_status = tab_id.clone();
-                let proxy_status = proxy.clone();
-                let status_handler =
-                    StatusBarTextChangedEventHandler::create(Box::new(move |sender, _args| {
-                        if let Some(sender) = sender {
-                            if let Ok(c12) = sender.cast::<ICoreWebView2_12>() {
-                                let mut text_raw = PWSTR::null();
-                                if c12.StatusBarText(&mut text_raw).is_ok() {
-                                    let text = take_pwstr(text_raw);
-                                    let _ =
-                                        proxy_status.send_event(UserEvent::StatusBarTextChanged {
-                                            tab_id: tab_id_status.clone(),
-                                            text,
-                                        });
-                                }
-                            }
-                        }
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                if let Err(err) = core12.add_StatusBarTextChanged(&status_handler, &mut token) {
-                    eprintln!("[aether-webview2] add_StatusBarTextChanged failed: {err}");
-                }
-            }
-
+            attach_tab_ui_state_handlers(&core, &tab_id, &proxy);
             context_menu::attach_context_menu_handler(
                 &core,
                 &tab_id,
                 locale_strings,
                 proxy.clone(),
             );
-
-            // Fetch favicons via ICoreWebView2_15::GetFavicon and cache raw PNG bytes directly
-            // in `assets::register_favicon_bytes_if_not_private` (zero base64 overhead; private
-            // tabs never populate the global favicon cache or issue clearnet image requests).
-            if !is_private {
-                if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
-                    let tab_id_fav = tab_id.clone();
-                    let proxy_fav = proxy.clone();
-                    let fav_handler = FaviconChangedEventHandler::create(Box::new(
-                        move |sender, _args| {
-                            let Some(sender) = sender else {
-                                return Ok(());
-                            };
-                            let Ok(c15) = sender.cast::<ICoreWebView2_15>() else {
-                                return Ok(());
-                            };
-                            let tid = tab_id_fav.clone();
-                            let prx = proxy_fav.clone();
-                            let done = GetFaviconCompletedHandler::create(Box::new(
-                                move |hr, stream| {
-                                    if hr.is_ok() {
-                                        if let Some(s) = stream {
-                                            let bytes = read_favicon_stream_bytes(&s);
-                                            if let Some(favicon) =
-                                                crate::assets::register_favicon_bytes_if_not_private(
-                                                    "image/png",
-                                                    bytes,
-                                                    is_private,
-                                                )
-                                            {
-                                                let _ =
-                                                    prx.send_event(UserEvent::TabFaviconChanged {
-                                                        tab_id: tid.clone(),
-                                                        favicon,
-                                                    });
-                                                return Ok(());
-                                            }
-                                        }
-                                    }
-                                    Ok(())
-                                },
-                            ));
-                            let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
-                            Ok(())
-                        },
-                    ));
-                    let mut token = 0i64;
-                    if let Err(err) = core15.add_FaviconChanged(&fav_handler, &mut token) {
-                        eprintln!("[aether-webview2] add_FaviconChanged failed: {err}");
-                    }
-                }
-            }
-
-            {
-                let tab_id_close = tab_id.clone();
-                let proxy_close = proxy.clone();
-                let close_handler =
-                    WindowCloseRequestedEventHandler::create(Box::new(move |_sender, _args| {
-                        let _ = proxy_close
-                            .send_event(UserEvent::TabWindowCloseRequested(tab_id_close.clone()));
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                if let Err(err) = core.add_WindowCloseRequested(&close_handler, &mut token) {
-                    eprintln!("[aether-webview2] add_WindowCloseRequested failed: {err}");
-                }
-            }
-
-            {
-                let tab_id_pf = tab_id.clone();
-                let proxy_pf = proxy.clone();
-                let pf_handler =
-                    ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
-                        let Some(args) = args else {
-                            return Ok(());
-                        };
-                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
-                        let _ = args.ProcessFailedKind(&mut kind);
-                        if let Some(code) = map_process_failed_kind_raw(kind.0) {
-                            let _ = proxy_pf.send_event(UserEvent::TabProcessFailed {
-                                tab_id: tab_id_pf.clone(),
-                                code: code.to_string(),
-                            });
-                        }
-                        Ok(())
-                    }));
-                let mut token = 0i64;
-                if let Err(err) = core.add_ProcessFailed(&pf_handler, &mut token) {
-                    eprintln!("[aether-webview2] tab add_ProcessFailed failed: {err}");
-                }
-            }
-
-            if let Some((auth_realm, auth_password)) = proxy_auth {
-                if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
-                    let retry_state = local_proxy_auth_retry.clone();
-                    let auth_handler = BasicAuthenticationRequestedEventHandler::create(Box::new(
-                        move |_sender, args| {
-                            let Some(args) = args else {
-                                return Ok(());
-                            };
-                            let mut uri_raw = PWSTR::null();
-                            if args.Uri(&mut uri_raw).is_err() {
-                                return Ok(());
-                            }
-                            let uri = take_pwstr(uri_raw);
-                            if !uri_matches_local_proxy(&uri, proxy_port) {
-                                return Ok(());
-                            }
-                            let mut challenge_raw = PWSTR::null();
-                            if args.Challenge(&mut challenge_raw).is_err() {
-                                return Ok(());
-                            }
-                            let challenge = take_pwstr(challenge_raw);
-                            if challenge_matches_proxy_realm(&challenge, &auth_realm) {
-                                if let Ok(resp) = args.Response() {
-                                    let user_ok = resp
-                                        .SetUserName(&HSTRING::from(proxy_auth_user.as_str()))
-                                        .is_ok();
-                                    let pass_ok = resp
-                                        .SetPassword(&HSTRING::from(auth_password.as_str()))
-                                        .is_ok();
-                                    if user_ok && pass_ok {
-                                        if let Ok(mut st) = retry_state.lock() {
-                                            let _ = st.record_answered_for_active_nav();
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(())
-                        },
-                    ));
-                    let mut token = 0i64;
-                    if let Err(err) =
-                        core10.add_BasicAuthenticationRequested(&auth_handler, &mut token)
-                    {
-                        eprintln!(
-                            "[aether-webview2] add_BasicAuthenticationRequested failed: {err}"
-                        );
-                    }
-                }
-            }
-
+            attach_tab_favicon_handler(&core, &tab_id, is_private, &proxy);
+            attach_tab_close_and_crash_handlers(&core, &tab_id, &proxy);
+            attach_tab_proxy_auth_handler(
+                &core,
+                &workspace_id,
+                proxy_auth,
+                proxy_port,
+                local_proxy_auth_retry,
+            );
             downloads::attach_download_handler(
                 &core,
                 controller,

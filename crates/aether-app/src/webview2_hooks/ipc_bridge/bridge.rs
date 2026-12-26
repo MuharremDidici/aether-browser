@@ -175,8 +175,8 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         }
         let mut raw = PWSTR::null();
         if args.TryGetWebMessageAsString(&mut raw).is_ok() {
-            let s = take_pwstr(raw);
-            if let Ok(val) = serde_json::from_str::<Value>(&s) {
+            let s = zeroize::Zeroizing::new(take_pwstr(raw));
+            if let Ok(mut val) = serde_json::from_str::<Value>(&s) {
                 // Strictly enforce per-channel token separation:
                 // - `expected_zapper_token` is accepted ONLY for `__aetherZapper` (`selected`/`stopped`).
                 // - `expected_token` is accepted ONLY for document-created bridge messages (never zapper).
@@ -317,20 +317,24 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                                 .chars()
                                 .take(256)
                                 .collect::<String>();
-                            let password = val
-                                .get("password")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .chars()
-                                .take(512)
-                                .collect::<String>();
+                            let password = zeroize::Zeroizing::new(
+                                val.get("password")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(512)
+                                    .collect::<String>(),
+                            );
+                            if let Some(Value::String(raw_pw)) = val.get_mut("password") {
+                                zeroize::Zeroize::zeroize(raw_pw);
+                            }
                             if !password.is_empty() {
                                 let _ = proxy.send_event(UserEvent::PasswordFormSubmitted {
                                     tab_id: tab_id_msg.clone(),
                                     origin,
                                     title,
                                     username,
-                                    password,
+                                    password: password.as_str().to_string(),
                                 });
                             }
                         }

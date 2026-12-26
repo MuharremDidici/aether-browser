@@ -26,8 +26,12 @@ pub use handler::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
 };
 #[cfg(target_os = "windows")]
-pub(in crate::webview2_hooks) use handler::{register_tab_context, unregister_tab_context};
+pub(in crate::webview2_hooks) use handler::{
+    is_external_uri_interceptor_active, register_tab_context, unregister_tab_context,
+};
 
+#[cfg(not(target_os = "windows"))]
+pub(in crate::webview2_hooks) use stub::is_external_uri_interceptor_active;
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,

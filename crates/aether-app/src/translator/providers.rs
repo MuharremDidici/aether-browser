@@ -1,7 +1,7 @@
 //! Multi-provider translation HTTP client with native batching, retries, and SSRF-safe agents.
 
 use super::cache::{PROVIDER_GROUP_GOOGLE, PROVIDER_GROUP_MYMEMORY};
-use super::net::active_translate_agent;
+use super::net::{active_translate_agent_and_proxy_flag, apply_no_lan_header_for_mode};
 use super::types::{TranslateError, TranslateErrorCode};
 use serde_json::Value;
 use std::io::Read;
@@ -380,14 +380,13 @@ fn call_dict_chrome_batch(
         endpoint.push_str("&format=html");
     }
     let form_body = encode_repeated_q_form(items);
-    let resp = active_translate_agent()
-        .post(&endpoint)
+    let (agent, proxied) = active_translate_agent_and_proxy_flag();
+    let resp = apply_no_lan_header_for_mode(agent.post(&endpoint), false, proxied)
         .set("User-Agent", TRANSLATE_UA)
         .set(
             "Content-Type",
             "application/x-www-form-urlencoded; charset=utf-8",
         )
-        .set("X-Aether-No-Lan", "1")
         .send_string(&form_body)
         .map_err(|e| format_translate_ureq_error(&endpoint, e))?;
 
@@ -409,14 +408,13 @@ fn call_gtx_single(
     let encoded_tl = encode_lang(target_lang);
     let endpoint = format!("{GTX_ENDPOINT}?client=gtx&sl={encoded_sl}&tl={encoded_tl}&dt=t&dt=ld");
     let form_body = encode_repeated_q_form(&[text]);
-    let resp = active_translate_agent()
-        .post(&endpoint)
+    let (agent, proxied) = active_translate_agent_and_proxy_flag();
+    let resp = apply_no_lan_header_for_mode(agent.post(&endpoint), false, proxied)
         .set("User-Agent", TRANSLATE_UA)
         .set(
             "Content-Type",
             "application/x-www-form-urlencoded; charset=utf-8",
         )
-        .set("X-Aether-No-Lan", "1")
         .send_string(&form_body)
         .map_err(|e| format_translate_ureq_error(&endpoint, e))?;
     let body = read_bounded_body(resp, MAX_SINGLE_RESPONSE_BYTES)?;
@@ -446,10 +444,9 @@ fn call_mymemory_single(
         .append_pair("q", text)
         .append_pair("langpair", &pair);
     let endpoint = url.to_string();
-    let resp = active_translate_agent()
-        .get(&endpoint)
+    let (agent, proxied) = active_translate_agent_and_proxy_flag();
+    let resp = apply_no_lan_header_for_mode(agent.get(&endpoint), false, proxied)
         .set("User-Agent", TRANSLATE_UA)
-        .set("X-Aether-No-Lan", "1")
         .call()
         .map_err(|e| format_translate_ureq_error(&endpoint, e))?;
     let body = read_bounded_body(resp, MAX_SINGLE_RESPONSE_BYTES)?;

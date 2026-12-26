@@ -326,3 +326,79 @@ fn cname_doh_skips_when_any_workspace_has_active_tor_or_custom_proxy_lane() {
     set_workspace_private_lane_active(true);
     assert!(should_skip_cname_doh_for_proxy());
 }
+
+#[test]
+fn doh_json_requires_noerror_not_truncated_and_owner_edge_chaining() {
+    // Non-zero status rejected.
+    let nxdomain = r#"{
+        "Status": 3,
+        "Answer": [
+            {"name": "metrics.site.example.", "type": 5, "data": "alias.tracker.net."}
+        ]
+    }"#;
+    assert!(parse_doh_json_cname_chain("metrics.site.example", nxdomain).is_empty());
+
+    // Truncated response rejected.
+    let truncated = r#"{
+        "Status": 0,
+        "TC": true,
+        "Answer": [
+            {"name": "metrics.site.example.", "type": 5, "data": "alias.tracker.net."}
+        ]
+    }"#;
+    assert!(parse_doh_json_cname_chain("metrics.site.example", truncated).is_empty());
+
+    // Disconnected owner name is NOT chained into origin's chain.
+    let disconnected = r#"{
+        "Status": 0,
+        "TC": false,
+        "Answer": [
+            {"name": "other.example.", "type": 5, "data": "evil.tracker.net."},
+            {"name": "metrics.site.example.", "type": 5, "data": "edge.site.example."}
+        ]
+    }"#;
+    assert_eq!(
+        parse_doh_json_cname_chain("metrics.site.example", disconnected),
+        vec!["edge.site.example"]
+    );
+
+    // DNS wire parser rejects qdcount != 1 (e.g., qdcount == 2).
+    let mut pkt = Vec::new();
+    pkt.extend_from_slice(&0xAE74u16.to_be_bytes());
+    pkt.extend_from_slice(&0x8180u16.to_be_bytes());
+    pkt.extend_from_slice(&2u16.to_be_bytes()); // QDCOUNT=2
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(b"\x07metrics\x07example\x00\x00\x05\x00\x01");
+    pkt.extend_from_slice(b"\x07metrics\x07example\x00\x00\x05\x00\x01");
+    assert!(parse_dns_wire_cname_chain(&pkt, 0xAE74, "metrics.example").is_empty());
+}
+
+#[test]
+fn bootstrap_doh_resolver_pins_expected_host_and_filters_ssrf_ips() {
+    use ureq::Resolver;
+
+    let endpoint = aether_tunnel::doh::DohEndpoint::quad9();
+    let resolver = BootstrapDohResolver::from_endpoint(&endpoint).expect("quad9 bootstrap IPs");
+    let resolved = resolver
+        .resolve("dns.quad9.net:443")
+        .expect("expected host resolves to bootstrap IPs");
+    assert!(!resolved.is_empty());
+    assert!(resolved
+        .iter()
+        .all(|s| s.port() == 443 && !aether_core::net::is_ssrf_blocked_ip(s.ip())));
+    assert!(resolver.resolve("evil.example:443").is_err());
+
+    let mut poisoned = endpoint;
+    poisoned.bootstrap_ips = vec!["127.0.0.1".parse().unwrap()];
+    assert!(BootstrapDohResolver::from_endpoint(&poisoned).is_none());
+
+    // clear_cname_caches clears both shared global caches cleanly.
+    let now = Instant::now();
+    CNAME_CACHE.insert_at("a.example", vec!["b.example".into()], CNAME_CACHE_TTL, now);
+    CLOAKED_COOKIE_HOSTS.mark_at("a.example", CNAME_CACHE_TTL, now);
+    clear_cname_caches();
+    assert!(CNAME_CACHE.lookup_at("a.example", now).is_none());
+    assert!(!CLOAKED_COOKIE_HOSTS.is_marked_at("a.example", now));
+}

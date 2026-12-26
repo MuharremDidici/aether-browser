@@ -333,10 +333,35 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
         assert!(err.contains("no longer visible"));
     }
 
-    // `safeValue` must apply autocomplete/name/label sensitive redaction across INPUT, TEXTAREA, and SELECT.
+    // `safeValue` must apply autocomplete/name/label sensitive redaction across INPUT, TEXTAREA, and SELECT,
+    // use non-alphanumeric boundaries that split on `_`, and be reused in verify_handle.
     let extract_js = build_ax_tree_extract_script(64);
     assert!(extract_js.contains("tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT'"));
     assert!(extract_js.contains("labelledByText"));
     assert!(extract_js.contains("recovery[\\s_-]*key"));
     assert!(extract_js.contains("one-time-code"));
+    assert!(extract_js.contains("(?:^|[^a-z0-9])("));
+    assert!(!extract_js.contains("\\b(ssn|"));
+    for term in [
+        "api[_ -]?key",
+        "secret",
+        "token",
+        "bearer",
+        "password",
+        "private[_ -]?key",
+        "seed",
+        "mnemonic",
+        "sifre",
+        "parola",
+    ] {
+        assert!(
+            extract_js.contains(term),
+            "expected sensitive AX term '{term}' in safeValue"
+        );
+    }
+
+    assert!(probe_js.contains("function safeValue(el)"));
+    assert!(probe_js.contains("const val = safeValue(el);"));
+    assert!(type_js.contains("cc-number|cc-csc|cc-exp"));
+    assert!(type_js.contains("one-time-code|new-password|current-password"));
 }
