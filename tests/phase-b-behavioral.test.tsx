@@ -369,7 +369,7 @@ describe('Phase B Behavioral Tests (Wave 1 Critical & High Fixes)', () => {
 
     const tabEl = container.querySelector('[data-tab-private="true"]') as HTMLElement;
     expect(tabEl).not.toBeNull();
-    expect(tabEl.className).toContain('--aether-private-border');
+    expect(tabEl.className).toContain('border-status-private-border');
     expect(tabEl.className).toContain('--aether-private-bg-active');
 
     const muteBtn = screen.getByRole('button', { name: translateCached('en', 'tabs.muteTab') });

@@ -84,9 +84,17 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
   const vaultMenuBtnRef = useRef<HTMLButtonElement>(null);
   const vaultMenuRef = useRef<HTMLDivElement>(null);
   const firstMenuItemRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusOnCloseRef = useRef(false);
 
   useEffect(() => {
-    if (!vaultMenuOpen) return;
+    if (!vaultMenuOpen) {
+      if (restoreFocusOnCloseRef.current) {
+        restoreFocusOnCloseRef.current = false;
+        vaultMenuBtnRef.current?.focus();
+      }
+      return;
+    }
+    restoreFocusOnCloseRef.current = false;
     const rafId = window.requestAnimationFrame(() => {
       const firstItem =
         firstMenuItemRef.current && !firstMenuItemRef.current.disabled
@@ -100,8 +108,9 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
   }, [vaultMenuOpen]);
 
   const handleCloseVaultMenu = useCallback(() => {
+    // Defer focus return until after AnchoredPopover's cleanup lifts background `inert`.
+    restoreFocusOnCloseRef.current = true;
     setVaultMenuOpen(false);
-    vaultMenuBtnRef.current?.focus();
   }, []);
 
   const handleVaultMenuKeyDown = useCallback(

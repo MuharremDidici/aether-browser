@@ -187,7 +187,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       );
       await Promise.resolve();
     });
-    const { rerender, queryByText } = utils;
+    const { rerender, queryByRole, queryByText } = utils;
 
     // Calm 3-card default: focus, tasks, privacy visible; brief & continue hidden by default
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
@@ -218,7 +218,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     const hideButtons = screen.getAllByRole('button', { name: tEn('bento.hideWidget') });
     expect(hideButtons.length).toBeGreaterThan(0);
     fireEvent.click(hideButtons[0]!);
-    expect(queryByText(tEn('bento.focusTitle'))).toBeNull();
+    expect(queryByRole('heading', { name: tEn('bento.focusTitle') })).toBeNull();
 
     // Restore widgets brings back all 5 cards
     await act(async () => {

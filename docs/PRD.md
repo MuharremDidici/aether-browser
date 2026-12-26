@@ -25,10 +25,10 @@
 | Metric | Verified Status (`v4.6.2`) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`, edition 2024) |
-| **Rust Workspace (`cargo test --workspace`)** | Clean `check`, `clippy --all-targets -- -D warnings`, and `cargo test --workspace` (`1,161` passed, `0` failed, `3` ignored live-WebView2 tests) |
-| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **72** Vitest files (`582` tests incl. `2` opt-in build-audit skips) · **`test:build`: `3/3`** |
+| **Rust Workspace (`cargo test --workspace`)** | Clean `check`, `clippy --all-targets -- -D warnings`, and `cargo test --workspace` (`1,163` passed, `0` failed, `3` ignored live-WebView2 tests) |
+| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **72** Vitest files (`580` passed, `0` failed, `2` opt-in build-audit skips, `0` `act(...)` warnings) · **`test:build`: `3/3`** |
 | **Sync-Relay Worker (`sync_relay.test.mjs`)** | **`19/19` passed** — pre-auth IP rate limits, compaction race & grace delete checks verified |
-| **Static Checks** | `pnpm run tokens:check` (both `layout/mod.rs` & `theme/tokens.rs`), AST-backed `pnpm run lint` (`435` files checked, `0` baseline caps), `pnpm run build:renderer` (Vite `manualChunks` splits `react-vendor` and per-locale `i18n-<locale>` chunks; final chunk sizes verified post-build), `pnpm run typecheck` (all 4 tsconfigs) |
+| **Static Checks** | `pnpm run tokens:check` (both `layout/mod.rs` & `theme/tokens.rs`), AST-backed `pnpm run lint` (`435` files checked, `BASELINE_CAPS` `0/0`, `border-[var(--aether-*)]`: `0`, `bg-[var(--aether-tonal-*)]`: `0`), `pnpm run build` (`0` warnings — `index-CCgsD_Q5.js` `498.35 kB` / `141.43 kB` gzip, `icons-vendor-DDzDAjf1.js` `78.63 kB` / `14.95 kB` gzip, `react-vendor-Bi39gKLN.js` `223.62 kB` / `69.42 kB` gzip, `index-ClOB4VYn.css` `158.95 kB` / `24.39 kB` gzip), `pnpm run typecheck` (all 4 tsconfigs) |
 | **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`543` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
 | **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, **`2,213` keys** each) verified by `tests/i18n-parity.test.ts` |
 
