@@ -90,6 +90,8 @@ struct RawAxNodeDto {
     form_action: Option<String>,
     #[serde(default)]
     input_type: Option<String>,
+    #[serde(default)]
+    autocomplete: Option<String>,
     bounds: AxRect,
     #[serde(default)]
     display_none: bool,
@@ -123,6 +125,7 @@ impl From<RawAxNodeDto> for RawAxNode {
             href: dto.href,
             form_action: dto.form_action,
             input_type: dto.input_type,
+            autocomplete: dto.autocomplete,
             bounds: dto.bounds,
             display_none: dto.display_none,
             visibility_hidden: dto.visibility_hidden,

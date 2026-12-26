@@ -93,6 +93,7 @@ fn sample_runtime() -> CliRuntime {
                 href: None,
                 form_action: None,
                 input_type: None,
+                autocomplete: None,
                 bounds: AxRect {
                     x: 0.0,
                     y: 0.0,
@@ -120,6 +121,7 @@ fn sample_runtime() -> CliRuntime {
                 href: None,
                 form_action: None,
                 input_type: None,
+                autocomplete: None,
                 bounds: AxRect {
                     x: 10.0,
                     y: 20.0,
@@ -151,6 +153,7 @@ fn sample_runtime() -> CliRuntime {
             href: None,
             form_action: None,
             input_type: None,
+            autocomplete: None,
             bounds: AxRect {
                 x: 0.0,
                 y: 0.0,
@@ -528,6 +531,7 @@ fn mcp_tool_schemas_advertise_no_wait_checkpoint_and_click_checks_href_multiling
                 href: Some("https://shop.example/checkout".into()),
                 form_action: None,
                 input_type: None,
+                autocomplete: None,
                 bounds: AxRect {
                     x: 0.0,
                     y: 0.0,
@@ -551,6 +555,7 @@ fn mcp_tool_schemas_advertise_no_wait_checkpoint_and_click_checks_href_multiling
                 href: None,
                 form_action: None,
                 input_type: None,
+                autocomplete: None,
                 bounds: AxRect {
                     x: 0.0,
                     y: 30.0,
@@ -659,6 +664,7 @@ fn tidy_tabs_all_workspaces_blocks_readonly_and_type_blocks_password() {
             href: None,
             form_action: None,
             input_type: Some("password".into()),
+            autocomplete: None,
             bounds: AxRect {
                 x: 10.0,
                 y: 60.0,

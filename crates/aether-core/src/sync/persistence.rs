@@ -83,7 +83,12 @@ pub fn load_sync_state(data_dir: &Path) -> SyncLocalState {
                 .map(Zeroizing::new)
         {
             if let Ok(state) = serde_json::from_slice::<SyncLocalState>(&plain_bytes) {
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                        "[aether-sync] warning: failed migrating sync state at '{}': {err}",
+                        data_dir.join("sync.state.json").display()
+                    );
+                }
                 return state;
             }
         }
@@ -91,7 +96,12 @@ pub fn load_sync_state(data_dir: &Path) -> SyncLocalState {
     }
     if trimmed.starts_with('{') {
         if let Ok(state) = serde_json::from_str::<SyncLocalState>(trimmed) {
-            let _ = save_sync_state(data_dir, &state);
+            if let Err(err) = save_sync_state(data_dir, &state) {
+                eprintln!(
+                    "[aether-sync] warning: failed migrating plaintext sync state at '{}': {err}",
+                    data_dir.join("sync.state.json").display()
+                );
+            }
             return state;
         }
     }

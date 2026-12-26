@@ -242,6 +242,12 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
     return (el.type || 'text').toLowerCase().slice(0, 64);
   }}
 
+  function safeAutocomplete(el) {{
+    if (!el || !el.getAttribute) return null;
+    const ac = (el.getAttribute('autocomplete') || '').trim().toLowerCase().slice(0, 128);
+    return ac.length > 0 ? ac : null;
+  }}
+
   function walk(el) {{
     if (!el || el.nodeType !== 1 || totalCount >= MAX_NODES) return null;
     if (SKIP_TAGS.has(el.tagName)) return null;
@@ -281,6 +287,7 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
         href: null,
         formAction: null,
         inputType: null,
+        autocomplete: null,
         bounds,
         displayNone,
         visibilityHidden,
@@ -304,6 +311,7 @@ pub fn build_ax_tree_extract_script_with_key(max_nodes: usize, store_key: &str) 
       href: safeHref(el),
       formAction: safeFormAction(el),
       inputType: safeInputType(el),
+      autocomplete: safeAutocomplete(el),
       bounds,
       displayNone,
       visibilityHidden,
@@ -382,6 +390,8 @@ pub fn build_verify_handle_script_with_key(
         ? String(el.form.action || el.form.getAttribute('action')).slice(0, 512)
         : null));
   const inputType = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase().slice(0, 64) : null;
+  const rawAc = (el.getAttribute && el.getAttribute('autocomplete') || '').trim().toLowerCase().slice(0, 128);
+  const autocomplete = rawAc.length > 0 ? rawAc : null;
   return {{
     ok: true,
     connected: true,
@@ -394,6 +404,7 @@ pub fn build_verify_handle_script_with_key(
       href,
       formAction,
       inputType,
+      autocomplete,
       bounds: {{ x: Math.round(rect.x * 100) / 100, y: Math.round(rect.y * 100) / 100, width: Math.round(rect.width * 100) / 100, height: Math.round(rect.height * 100) / 100 }},
       displayNone,
       visibilityHidden,
@@ -435,6 +446,8 @@ pub fn build_click_handle_script_with_key(
         .unwrap_or_else(|_| "\"\"".into());
     let input_type_json = serde_json::to_string(binding.input_type.as_deref().unwrap_or(""))
         .unwrap_or_else(|_| "\"\"".into());
+    let autocomplete_json = serde_json::to_string(binding.autocomplete.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
     let hash_json = serde_json::to_string(expected_dom_hash_hex).unwrap_or_else(|_| "\"\"".into());
     let path_json = serde_json::to_string(tree_path).unwrap_or_else(|_| "\"\"".into());
     let cx = if binding.center_x.is_finite() {
@@ -457,6 +470,10 @@ pub fn build_click_handle_script_with_key(
   const el = map && map.get({backend_id});
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
+  }}
+  const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').trim().toLowerCase().slice(0, 128);
+  if ((el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') || {sensitive_ac_re}.test(ac)) {{
+    return {{ ok: false, error: 'password-field-blocked', expectedHash, treePath }};
   }}
   const style = getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {{
@@ -510,10 +527,14 @@ pub fn build_click_handle_script_with_key(
   if (liveInputType !== {input_type_json}) {{
     return {{ ok: false, error: 'toctou-inputtype-changed', expectedHash, treePath }};
   }}
+  if (ac !== {autocomplete_json}) {{
+    return {{ ok: false, error: 'toctou-autocomplete-changed', expectedHash, treePath }};
+  }}
   el.click();
   return {{ ok: true, action: 'click', backendNodeId: {backend_id}, verifiedHash: expectedHash }};
 }})()"#,
-        accessible_name_js = ACCESSIBLE_NAME_JS
+        accessible_name_js = ACCESSIBLE_NAME_JS,
+        sensitive_ac_re = SENSITIVE_AUTOCOMPLETE_RE
     )
 }
 
@@ -545,6 +566,8 @@ pub fn build_type_handle_script_with_key(
         .unwrap_or_else(|_| "\"\"".into());
     let input_type_json = serde_json::to_string(binding.input_type.as_deref().unwrap_or(""))
         .unwrap_or_else(|_| "\"\"".into());
+    let autocomplete_json = serde_json::to_string(binding.autocomplete.as_deref().unwrap_or(""))
+        .unwrap_or_else(|_| "\"\"".into());
     let hash_json = serde_json::to_string(expected_dom_hash_hex).unwrap_or_else(|_| "\"\"".into());
     let path_json = serde_json::to_string(tree_path).unwrap_or_else(|_| "\"\"".into());
     let text_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
@@ -569,7 +592,7 @@ pub fn build_type_handle_script_with_key(
   if (!el || !el.isConnected) {{
     return {{ ok: false, error: 'stale-node', expectedHash, treePath }};
   }}
-  const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase();
+  const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').trim().toLowerCase().slice(0, 128);
   if ((el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') || {sensitive_ac_re}.test(ac)) {{
     return {{ ok: false, error: 'password-field-blocked', expectedHash, treePath }};
   }}
@@ -624,6 +647,9 @@ pub fn build_type_handle_script_with_key(
   const liveInputType = el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase().slice(0, 64) : '';
   if (liveInputType !== {input_type_json}) {{
     return {{ ok: false, error: 'toctou-inputtype-changed', expectedHash, treePath }};
+  }}
+  if (ac !== {autocomplete_json}) {{
+    return {{ ok: false, error: 'toctou-autocomplete-changed', expectedHash, treePath }};
   }}
   el.focus();
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;

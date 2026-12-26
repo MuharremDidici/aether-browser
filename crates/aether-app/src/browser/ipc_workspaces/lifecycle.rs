@@ -251,11 +251,13 @@ impl BrowserEngine {
             }
         }
         if !dirs_to_wipe.is_empty() {
-            std::thread::spawn(move || {
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                 for profile_dir in dirs_to_wipe {
                     safely_remove_unmounted_partition_files(&profile_dir);
                 }
-            });
+            }) {
+                eprintln!("[aether-workspaces] failed to queue partition wipes: {err}");
+            }
         }
         cleared_partitions
     }

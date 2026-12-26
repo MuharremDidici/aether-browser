@@ -83,6 +83,9 @@ pub struct RawAxNode {
     /// Optional input control type (`text`, `password`, `submit`, etc.).
     #[serde(default)]
     pub input_type: Option<String>,
+    /// Optional HTML `autocomplete` attribute tokens (lowercased, trimmed).
+    #[serde(default)]
+    pub autocomplete: Option<String>,
     /// Computed layout box.
     pub bounds: AxRect,
     /// Computed CSS `display: none`.
@@ -150,6 +153,9 @@ pub struct NodeBinding {
     /// Optional input control type (`text`, `password`, `file`, `submit`, etc.).
     #[serde(default)]
     pub input_type: Option<String>,
+    /// Optional HTML `autocomplete` attribute tokens (lowercased, trimmed).
+    #[serde(default)]
+    pub autocomplete: Option<String>,
     /// Optional resolved link target (`href`) for anchor/area nodes.
     #[serde(default)]
     pub href: Option<String>,
@@ -334,11 +340,49 @@ pub fn compute_dom_node_hash(node: &RawAxNode, tree_path: &str) -> [u8; 32] {
         hasher.update(input_type.as_bytes());
     }
     hasher.update([0]);
+    if let Some(autocomplete) = &node.autocomplete {
+        hasher.update(autocomplete.as_bytes());
+    }
+    hasher.update([0]);
     hasher.update((node.bounds.x.round() as i32).to_le_bytes());
     hasher.update((node.bounds.y.round() as i32).to_le_bytes());
     hasher.update((node.bounds.width.round() as i32).to_le_bytes());
     hasher.update((node.bounds.height.round() as i32).to_le_bytes());
     hasher.finalize().into()
+}
+
+/// HTML `autocomplete` tokens that mark sensitive credential or payment inputs.
+const SENSITIVE_AUTOCOMPLETE_TOKENS: &[&str] = &[
+    "cc-number",
+    "cc-csc",
+    "cc-exp",
+    "cc-exp-month",
+    "cc-exp-year",
+    "one-time-code",
+    "new-password",
+    "current-password",
+];
+
+/// Returns `true` when an `autocomplete` attribute contains any sensitive credential/payment token.
+pub fn is_sensitive_autocomplete(autocomplete: Option<&str>) -> bool {
+    let Some(raw) = autocomplete else {
+        return false;
+    };
+    raw.split_ascii_whitespace().any(|tok| {
+        let lower = tok.to_ascii_lowercase();
+        SENSITIVE_AUTOCOMPLETE_TOKENS.contains(&lower.as_str())
+    })
+}
+
+/// Returns `true` when `binding` represents a password or sensitive-autocomplete credential field
+/// that automated agents must never read, click, or type into.
+pub fn is_sensitive_ax_binding(binding: &NodeBinding) -> bool {
+    binding
+        .input_type
+        .as_deref()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+        || binding.role.trim().eq_ignore_ascii_case("password")
+        || is_sensitive_autocomplete(binding.autocomplete.as_deref())
 }
 
 fn sanitize_recursive(
@@ -367,6 +411,7 @@ fn sanitize_recursive(
                 role: node.role.clone(),
                 name: node.name.clone(),
                 input_type: node.input_type.clone(),
+                autocomplete: node.autocomplete.clone(),
                 href: node.href.clone(),
                 form_action: node.form_action.clone(),
                 tree_path: tree_path.to_string(),
@@ -423,6 +468,7 @@ mod tests {
             href: Some("https://good.example/next".into()),
             form_action: None,
             input_type: None,
+            autocomplete: None,
             bounds: AxRect {
                 x: 10.0,
                 y: 20.0,
@@ -457,9 +503,42 @@ mod tests {
         swapped_action.form_action = Some("https://evil.example/submit".into());
         assert_ne!(base_hash, compute_dom_node_hash(&swapped_action, "0"));
 
-        let mut swapped_type = base;
+        let mut swapped_type = base.clone();
         swapped_type.input_type = Some("password".into());
         assert_ne!(base_hash, compute_dom_node_hash(&swapped_type, "0"));
+
+        let mut swapped_ac = base;
+        swapped_ac.autocomplete = Some("one-time-code".into());
+        assert_ne!(base_hash, compute_dom_node_hash(&swapped_ac, "0"));
+    }
+
+    #[test]
+    fn sensitive_autocomplete_blocks_credential_and_payment_bindings() {
+        for ac in [
+            "cc-number",
+            "billing cc-csc",
+            "CC-EXP",
+            "cc-exp-month",
+            "cc-exp-year",
+            "one-time-code",
+            "new-password",
+            "section-login current-password",
+        ] {
+            let mut node = sample_node();
+            node.role = "textbox".into();
+            node.input_type = Some("text".into());
+            node.autocomplete = Some(ac.into());
+            let tree = SanitizedAxTree::from_raw(&[node], &SanitizeConfig::default());
+            let binding = tree.resolve("e1").unwrap();
+            assert_eq!(binding.autocomplete.as_deref(), Some(ac));
+            assert!(is_sensitive_ax_binding(binding), "expected {ac} blocked");
+        }
+        let mut safe_node = sample_node();
+        safe_node.role = "textbox".into();
+        safe_node.input_type = Some("text".into());
+        safe_node.autocomplete = Some("my-cc-number-label email".into());
+        let tree = SanitizedAxTree::from_raw(&[safe_node], &SanitizeConfig::default());
+        assert!(!is_sensitive_ax_binding(tree.resolve("e1").unwrap()));
     }
 
     #[test]
@@ -494,6 +573,7 @@ mod tests {
         });
         let legacy: NodeBinding = serde_json::from_value(legacy_json).unwrap();
         assert!(legacy.input_type.is_none());
+        assert!(legacy.autocomplete.is_none());
         assert!(legacy.href.is_none());
         assert!(legacy.form_action.is_none());
     }

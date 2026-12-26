@@ -651,14 +651,10 @@ impl CliRuntime {
                 CliError::NotFound(format!("AX handle '{handle}' not found in tab '{tab_id}'"))
             })?
             .clone();
-        if binding
-            .input_type
-            .as_deref()
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
-            || binding.role.trim().eq_ignore_ascii_case("password")
-        {
+        if aether_pilot::is_sensitive_ax_binding(&binding) {
             return Err(CliError::PolicyDenied(
-                "clicking password inputs via external agents is hard-blocked".to_string(),
+                "clicking password inputs (or sensitive autocomplete fields) via external agents is hard-blocked"
+                    .to_string(),
             ));
         }
         let tab = self
@@ -717,14 +713,10 @@ impl CliRuntime {
                 CliError::NotFound(format!("AX handle '{handle}' not found in tab '{tab_id}'"))
             })?
             .clone();
-        if binding
-            .input_type
-            .as_deref()
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
-            || binding.role.trim().eq_ignore_ascii_case("password")
-        {
+        if aether_pilot::is_sensitive_ax_binding(&binding) {
             return Err(CliError::PolicyDenied(
-                "typing into password inputs via external agents is hard-blocked".to_string(),
+                "typing into password inputs (or sensitive autocomplete fields) via external agents is hard-blocked"
+                    .to_string(),
             ));
         }
         let tab = self

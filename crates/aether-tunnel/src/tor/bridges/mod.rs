@@ -3,6 +3,8 @@
 mod discovery;
 mod parse;
 mod pt_verify;
+#[cfg(target_os = "windows")]
+mod pt_verify_win;
 
 pub use self::discovery::{
     classify_bridge_transport, BridgeDiscoveryState, CachedBridgeRecord, TorBridgeCacheEnvelope,

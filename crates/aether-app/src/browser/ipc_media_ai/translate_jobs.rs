@@ -489,8 +489,12 @@ impl BrowserEngine {
         self.emit("event:translate-state", ev_payload);
 
         let proxy = self.proxy.clone();
+        let err_proxy = proxy.clone();
+        let err_tab_id = tab_id.clone();
+        let err_job_id = job_id.clone();
+        let err_failed_count = added_count;
 
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let tier0: Vec<SegmentChunk> = chunks.iter().filter(|c| c.tier == 0).cloned().collect();
             let rest: Vec<SegmentChunk> = chunks.iter().filter(|c| c.tier > 0).cloned().collect();
 
@@ -666,7 +670,32 @@ impl BrowserEngine {
                     same_language_detected: None,
                 });
             }
-        });
+        }) {
+            eprintln!("[aether-translate] failed to queue page translate job: {err}");
+            let _ = err_proxy.send_event(UserEvent::PageTranslateChunkReady {
+                tab_id: err_tab_id.clone(),
+                job_id: err_job_id.clone(),
+                nav_epoch,
+                items: Vec::new(),
+                lang_counts: HashMap::new(),
+                provider: "google-free".to_string(),
+                translated_count: 0,
+                failed_count: err_failed_count,
+                first_error: Some(TranslateError::new(
+                    TranslateErrorCode::Unknown,
+                    format!("Translation queue is busy: {err}"),
+                )),
+                is_incremental,
+            });
+            let _ = err_proxy.send_event(UserEvent::PageTranslateJobFinished {
+                tab_id: err_tab_id,
+                job_id: err_job_id,
+                nav_epoch,
+                skipped_count,
+                is_incremental,
+                same_language_detected: None,
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

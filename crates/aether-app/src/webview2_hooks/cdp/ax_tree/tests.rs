@@ -58,6 +58,7 @@ fn verify_live_node_detects_toctou_name_and_hit_swaps() {
         href: None,
         form_action: None,
         input_type: None,
+        autocomplete: None,
         bounds: AxRect {
             x: 20.0,
             y: 40.0,
@@ -166,6 +167,7 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
         href: None,
         form_action: None,
         input_type: None,
+        autocomplete: None,
         bounds: AxRect {
             x: 10.0,
             y: 20.0,
@@ -276,6 +278,8 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
     assert!(click_js.contains("toctou-href-changed"));
     assert!(click_js.contains("toctou-formaction-changed"));
     assert!(click_js.contains("toctou-inputtype-changed"));
+    assert!(click_js.contains("toctou-autocomplete-changed"));
+    assert!(click_js.contains("password-field-blocked"));
     assert!(click_js.contains("toctou-opacity-hidden"));
     assert!(click_js.contains("toctou-aria-hidden"));
     assert!(click_js.contains("toctou-hidden"));
@@ -283,10 +287,12 @@ fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
     assert!(type_js.contains("toctou-href-changed"));
     assert!(type_js.contains("toctou-formaction-changed"));
     assert!(type_js.contains("toctou-inputtype-changed"));
+    assert!(type_js.contains("toctou-autocomplete-changed"));
     assert!(type_js.contains("toctou-opacity-hidden"));
     assert!(type_js.contains("password-field-blocked"));
     assert!(probe_js.contains("formAction"));
     assert!(probe_js.contains("inputType"));
+    assert!(probe_js.contains("autocomplete"));
     assert!(probe_js.contains("isConnected"));
     assert!(probe_js.contains("elementFromPoint(0, 0)"));
     assert!(probe_js.contains("const displayNone = style.display === 'none';"));

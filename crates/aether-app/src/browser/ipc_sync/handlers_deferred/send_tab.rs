@@ -206,7 +206,9 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = proxy.clone();
+        let err_ipc_id = ipc_id.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match send_tab_relay_core(
                 &data_dir,
                 &url,
@@ -223,7 +225,17 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            eprintln!("[aether-sync] failed to queue send-tab task: {err}");
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "error": format!("Failed to queue send-tab task: {err}"),
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 
@@ -241,7 +253,9 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
 
-        std::thread::spawn(move || {
+        let err_proxy = proxy.clone();
+        let err_ipc_id = ipc_id.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match poll_sent_tabs_relay_core(
                 &data_dir,
                 since_seq,
@@ -257,7 +271,18 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            eprintln!("[aether-sync] failed to queue send-tab poll task: {err}");
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: err_ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "error": format!("Failed to queue send-tab poll task: {err}"),
+                    "items": [],
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 }

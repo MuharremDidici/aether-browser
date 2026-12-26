@@ -650,6 +650,7 @@ fn mcp_action_kind_is_derived_server_side_multilingual_and_metadata_aware() {
             role: role.into(),
             name: name.into(),
             input_type: input_type.map(String::from),
+            autocomplete: None,
             href: href.map(String::from),
             form_action: form_action.map(String::from),
             tree_path: "0".into(),
@@ -661,6 +662,9 @@ fn mcp_action_kind_is_derived_server_side_multilingual_and_metadata_aware() {
         derive_mcp_click_action_kind(&mk_binding("textbox", "Pick", Some("file"), None, None)),
         ActionKind::FileUpload
     );
+    let mut ac_binding = mk_binding("textbox", "Code", Some("text"), None, None);
+    ac_binding.autocomplete = Some("one-time-code".into());
+    assert!(super::is_password_ax_binding(&ac_binding));
     assert_eq!(
         derive_mcp_click_action_kind(&mk_binding(
             "textbox",

@@ -565,7 +565,14 @@ fn rekey_staged_to_target_mode(
                 )?;
                 if let Err(err) = staged.rekey_to_new_key(new_key, new_kdf) {
                     if let Some(prev) = prev_hello_bytes {
-                        let _ = aether_core::storage::write_bytes_atomic(&hello_path, &prev);
+                        if let Err(restore_err) =
+                            aether_core::storage::write_bytes_atomic(&hello_path, &prev)
+                        {
+                            eprintln!(
+                                "[aether-vault] warning: failed to restore hello metadata at '{}': {restore_err}",
+                                hello_path.display()
+                            );
+                        }
                     } else {
                         wipe_vault_hello_state(profile_dir);
                     }
@@ -638,7 +645,14 @@ fn rekey_staged_to_target_mode(
                 if let Err(err) = staged.rekey_to_new_key(new_key, new_kdf) {
                     if sealed_hello {
                         if let Some(prev) = prev_hello_bytes {
-                            let _ = aether_core::storage::write_bytes_atomic(&hello_path, &prev);
+                            if let Err(restore_err) =
+                                aether_core::storage::write_bytes_atomic(&hello_path, &prev)
+                            {
+                                eprintln!(
+                                    "[aether-vault] warning: failed to restore hello metadata at '{}': {restore_err}",
+                                    hello_path.display()
+                                );
+                            }
                         } else {
                             wipe_vault_hello_state(profile_dir);
                         }

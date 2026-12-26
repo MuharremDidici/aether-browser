@@ -767,7 +767,12 @@ pub(crate) fn run_relay_v2_sync_core_with_ctx(
         pull_and_merge_deltas_paginated(&pull_ctx, &mut replica, contiguous_seq, None).map_err(
             |err| {
                 state.last_error = Some(err.clone());
-                let _ = save_sync_state(data_dir, &state);
+                if let Err(save_err) = save_sync_state(data_dir, &state) {
+                    eprintln!(
+                "[aether-sync] warning: failed to persist sync error state at '{}': {save_err}",
+                data_dir.join("sync.state.json").display()
+            );
+                }
                 sync_err(state.to_status(false), err)
             },
         )?;

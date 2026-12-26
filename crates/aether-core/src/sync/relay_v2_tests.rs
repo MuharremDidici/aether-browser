@@ -169,7 +169,7 @@ fn spawn_mock_relay() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) 
                                 vec![("Content-Type", "application/json".into())],
                                 serde_json::to_vec(&serde_json::json!({
                                     "status": "ok",
-                                    "service": "aether-sync-server",
+                                    "service": "aether-sync-relay",
                                     "version": 2,
                                     "timestampMs": 123456
                                 }))

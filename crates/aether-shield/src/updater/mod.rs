@@ -271,9 +271,22 @@ pub fn unregister_custom_filter_url(cache_dir: &Path, raw_url: &str) -> bool {
     entries.retain(|e| e.id != id && e.url != trimmed);
     let removed = entries.len() < before;
     if removed {
-        let _ = save_custom_entries(cache_dir, &entries);
+        if let Err(err) = save_custom_entries(cache_dir, &entries) {
+            eprintln!(
+                "[aether-shield] warning: failed saving custom filter index at '{}': {err}",
+                cache_dir.display()
+            );
+        }
     }
-    let _ = fs::remove_file(cache_dir.join(format!("{id}.txt")));
+    let rule_path = cache_dir.join(format!("{id}.txt"));
+    if let Err(err) = fs::remove_file(&rule_path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "[aether-shield] warning: failed removing cached filter list '{}': {err}",
+                rule_path.display()
+            );
+        }
+    }
     let mut meta: Vec<FilterListStatus> = fs::read_to_string(cache_dir.join("metadata.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -281,7 +294,12 @@ pub fn unregister_custom_filter_url(cache_dir: &Path, raw_url: &str) -> bool {
     let meta_before = meta.len();
     meta.retain(|m| m.id != id);
     if meta.len() < meta_before || removed {
-        let _ = save_filter_list_metadata(cache_dir, &meta);
+        if let Err(err) = save_filter_list_metadata(cache_dir, &meta) {
+            eprintln!(
+                "[aether-shield] warning: failed saving filter list metadata at '{}': {err}",
+                cache_dir.join("metadata.json").display()
+            );
+        }
     }
     removed || meta.len() < meta_before
 }

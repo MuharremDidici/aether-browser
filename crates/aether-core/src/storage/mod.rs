@@ -56,6 +56,7 @@ const STARTUP_SENSITIVE_FILES: &[&str] = &[
     "profiles.json",
     "extensions.json",
     "mcp-bridge.json",
+    "ai_key_origins.json",
     "pilot_memory.json",
     "pilot_rag_index.json",
 ];
@@ -486,5 +487,15 @@ impl Drop for StorageManager {
         if let Some(ref mut raw) = self.settings_encrypted_proxy_url_raw {
             raw.zeroize();
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_acl_tests {
+    use super::STARTUP_SENSITIVE_FILES;
+
+    #[test]
+    fn startup_sensitive_files_include_ai_key_origins() {
+        assert!(STARTUP_SENSITIVE_FILES.contains(&"ai_key_origins.json"));
     }
 }

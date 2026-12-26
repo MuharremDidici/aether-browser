@@ -208,7 +208,7 @@ pub fn print_to_pdf_async<W: AsWebViewRef + ?Sized>(
     print_to_pdf_with_done(webview, download_dir, move |res| {
         if ipc_id.is_empty() {
             if let Ok(path) = res {
-                std::thread::spawn(move || {
+                if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                     let filename = path
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
@@ -237,7 +237,9 @@ pub fn print_to_pdf_async<W: AsWebViewRef + ?Sized>(
                         tab_id: String::new(),
                         is_private: false,
                     });
-                });
+                }) {
+                    eprintln!("[aether-print] failed to queue PDF download record: {err}");
+                }
             }
             return;
         }
@@ -315,7 +317,8 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
                 }
             };
             let slot_bg = std::sync::Arc::clone(&cb_slot);
-            std::thread::spawn(move || {
+            let slot_err = std::sync::Arc::clone(&cb_slot);
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                 let file_path = if save_to_disk {
                     let dir = dirs::picture_dir()
                         .or_else(dirs::download_dir)
@@ -349,7 +352,12 @@ pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
                 if let Some(cb) = slot_bg.lock().ok().and_then(|mut g| g.take()) {
                     cb(Ok((file_path, data_url, width, height)));
                 }
-            });
+            }) {
+                eprintln!("[aether-screenshot] failed to queue screenshot worker: {err}");
+                if let Some(cb) = slot_err.lock().ok().and_then(|mut g| g.take()) {
+                    cb(Err(format!("Failed to queue screenshot worker: {err}")));
+                }
+            }
             Ok(())
         }));
 

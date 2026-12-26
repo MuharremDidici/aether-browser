@@ -434,12 +434,14 @@ fn multi_device_deterministic_pairing_push_pull_and_legacy_random_salt_compat() 
     sync_with_byos_with_agent_opts(
         &mut state_a,
         &root_a,
-        &kdf_a,
-        &agent,
-        &url,
-        None,
-        true,
-        15_000,
+        ByosSyncOpts {
+            kdf: &kdf_a,
+            agent: &agent,
+            url: &url,
+            bearer_token: None,
+            no_lan_header: true,
+            now_ms: 15_000,
+        },
     )
     .unwrap();
 
@@ -454,12 +456,14 @@ fn multi_device_deterministic_pairing_push_pull_and_legacy_random_salt_compat() 
     sync_with_byos_with_agent_opts(
         &mut state_b,
         &root_b,
-        &kdf_b,
-        &agent,
-        &url_b,
-        None,
-        true,
-        16_000,
+        ByosSyncOpts {
+            kdf: &kdf_b,
+            agent: &agent,
+            url: &url_b,
+            bearer_token: None,
+            no_lan_header: true,
+            now_ms: 16_000,
+        },
     )
     .unwrap();
 

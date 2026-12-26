@@ -420,11 +420,13 @@ impl BrowserEngine {
             self.runtime.unmount_partition(&part);
         }
         if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {
-            let _ = std::thread::Builder::new()
-                .name("aether-ws-dir-cleanup".into())
-                .spawn(move || {
-                    safely_delete_workspace_profile_dir(&data_dir, &part);
-                });
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+                safely_delete_workspace_profile_dir(&data_dir, &part);
+            }) {
+                eprintln!(
+                    "[aether-workspaces] failed to queue workspace profile dir cleanup: {err}"
+                );
+            }
         }
         self.wipe_private_context_if_empty();
         self.purge_private_downloads_if_empty();

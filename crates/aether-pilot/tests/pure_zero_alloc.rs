@@ -10,6 +10,8 @@ thread_local! {
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
+// SAFETY: Delegates all allocation and deallocation directly to `std::alloc::System` with
+// identical layout/pointer invariants while updating only thread-local `Cell` counters.
 unsafe impl GlobalAlloc for ThreadLocalCountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         TRACK_ALLOCS.with(|tracking| {
@@ -18,10 +20,12 @@ unsafe impl GlobalAlloc for ThreadLocalCountingAllocator {
                 ALLOC_COUNT.with(|c| c.set(c.get().saturating_add(1)));
             }
         });
+        // SAFETY: Forwards the caller's valid `layout` contract unchanged to `System::alloc`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Forwards the caller's matching `(ptr, layout)` from `alloc` unchanged to `System::dealloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

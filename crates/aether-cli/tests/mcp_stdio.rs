@@ -65,6 +65,7 @@ fn stdio_mcp_binary_integration_test() {
             href: None,
             form_action: None,
             input_type: None,
+            autocomplete: None,
             bounds: AxRect {
                 x: 0.0,
                 y: 0.0,
