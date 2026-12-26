@@ -147,7 +147,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         if (e.defaultPrevented || hasActiveFocusTrap()) return;
         e.preventDefault();
         if (!isEntryListView) setView('entries');
@@ -343,7 +343,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   );
 
   return (
-    <div className={`h-full flex flex-col bg-tonal-surface-lowest text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}>
+    <div
+      data-aether-scoped-search="true"
+      className={`h-full flex flex-col bg-tonal-surface-lowest text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}
+    >
       <a
         href="#vault-main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-tonal-indigo focus:text-tonal-on-indigo focus:text-caption focus:font-semibold focus:shadow-ae-raised"

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Maximize2, Moon, Sun } from 'lucide-react';
+import { Download, History, Maximize2, Moon, Puzzle, Settings, Sun } from 'lucide-react';
 import type { ChromeStyleMode } from '@shared/types';
 import { tl } from '../../../i18n';
 
@@ -11,9 +11,13 @@ interface ControlCenterFooterProps {
   zenMode: boolean;
   zenShortcut?: string;
   spatialShortcut?: string;
+  historyShortcut?: string;
+  downloadsShortcut?: string;
+  settingsShortcut?: string;
   onSwitchLayout: (style: ChromeStyleMode) => void;
   onSwitchTheme: (target: 'dark' | 'light' | 'system') => void;
   onToggleZen: () => void;
+  onOpenPage?: (page: string) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
@@ -25,9 +29,13 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
   zenMode,
   zenShortcut,
   spatialShortcut,
+  historyShortcut,
+  downloadsShortcut,
+  settingsShortcut,
   onSwitchLayout,
   onSwitchTheme,
   onToggleZen,
+  onOpenPage,
   t,
 }) => (
   <div className="space-y-2">
@@ -123,5 +131,51 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
         </button>
       </div>
     </div>
+
+    {onOpenPage && (
+      <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-chrome">
+        {(
+          [
+            {
+              page: 'history',
+              label: t('menu.history'),
+              shortcut: historyShortcut,
+              icon: <History className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+            },
+            {
+              page: 'downloads',
+              label: t('menu.downloads'),
+              shortcut: downloadsShortcut,
+              icon: <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+            },
+            {
+              page: 'extensions',
+              label: t('extensions.title'),
+              shortcut: undefined,
+              icon: <Puzzle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+            },
+            {
+              page: 'settings',
+              label: t('menu.settings'),
+              shortcut: settingsShortcut,
+              icon: <Settings className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+            },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.page}
+            type="button"
+            title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
+            onClick={() => onOpenPage(item.page)}
+            className="inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary hover:text-chrome shadow-ae-rest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {item.icon}
+            <span className="w-full text-center text-micro font-medium truncate">
+              {item.label}
+            </span>
+          </button>
+        ))}
+      </div>
+    )}
   </div>
 );

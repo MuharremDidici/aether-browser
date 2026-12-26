@@ -48,11 +48,19 @@ import {
 
 const DEFAULT_PRIORITY_ACTION_IDS = ['cmd-extensions', 'cmd-glance-active', 'cmd-sync'] as const;
 
-const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
-  src,
-  fallback,
-}) => (
-  <SiteFavicon src={src} className="w-4 h-4 rounded-ae-sm object-contain" fallback={fallback} />
+const PaletteFavicon: React.FC<{
+  src?: string;
+  url?: string;
+  title?: string;
+  fallback: React.ReactNode;
+}> = ({ src, url, title, fallback }) => (
+  <SiteFavicon
+    src={src}
+    url={url}
+    title={title}
+    className="w-4 h-4 rounded-ae-sm object-contain"
+    fallback={fallback}
+  />
 );
 
 export const CommandPalette: React.FC = () => {
@@ -232,6 +240,8 @@ export const CommandPalette: React.FC = () => {
       ) : (
         <PaletteFavicon
           src={tab.favicon}
+          url={tab.url}
+          title={tab.title || tab.url}
           fallback={
             isInternalUrl(tab.url) ? (
               <AetherMonogram size={16} className="text-accent" />
@@ -318,6 +328,8 @@ export const CommandPalette: React.FC = () => {
       icon: (
         <PaletteFavicon
           src={b.favicon}
+          url={b.url}
+          title={b.title}
           fallback={<BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
         />
       ),
@@ -335,6 +347,8 @@ export const CommandPalette: React.FC = () => {
       icon: (
         <PaletteFavicon
           src={h.favicon}
+          url={h.url}
+          title={h.title || h.url}
           fallback={<History className="w-4 h-4 text-chrome-muted" />}
         />
       ),

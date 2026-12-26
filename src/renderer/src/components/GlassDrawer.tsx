@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import {
   BookOpen,
   Globe,
@@ -11,6 +11,7 @@ import {
 import type { ReadingListItem } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
+  WindowStateContext,
   useActiveTab,
   useApi,
   useMetrics,
@@ -46,8 +47,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
   const isPrivateWorkspace = Boolean(activeWorkspace?.isPrivate);
   const { setGlassDrawerOpen, setSidebarPanel, focusOmnibox } = useOverlayActions();
   const { shieldStats } = useShieldStats();
+  const windowStateCtx = useContext(WindowStateContext);
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
-  const framedCanvas = settings.framedCanvas ?? true;
+  const framedCanvas = (settings.framedCanvas ?? true) && !windowStateCtx?.windowState?.isMaximized;
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
   useEffect(() => {
@@ -202,6 +204,8 @@ export const GlassDrawer: React.FC = React.memo(() => {
                     <span className="w-4 h-4 rounded-ae-sm flex items-center justify-center shrink-0">
                       <SiteFavicon
                         src={tab.favicon}
+                        url={tab.url}
+                        title={displayTitle}
                         className="w-3.5 h-3.5 rounded-ae-sm object-contain"
                         fallback={<Globe className="w-3.5 h-3.5 text-chrome-muted" />}
                       />
@@ -282,6 +286,16 @@ export const GlassDrawer: React.FC = React.memo(() => {
                 >
                   <span className="mt-0.5 text-micro text-[var(--aether-tonal-teal)] shrink-0">
                     {item.isRead ? '✓' : '•'}
+                  </span>
+                  <span className="w-4 h-4 mt-0.5 rounded-ae-sm flex items-center justify-center shrink-0">
+                    <SiteFavicon
+                      src={item.favicon}
+                      url={item.url}
+                      title={item.title || getHostname(item.url)}
+                      size="xs"
+                      className="w-3.5 h-3.5 rounded-ae-sm object-contain"
+                      fallback={<Globe className="w-3 h-3 text-chrome-muted" />}
+                    />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-caption font-medium text-chrome truncate">

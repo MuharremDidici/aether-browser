@@ -197,10 +197,11 @@ export async function executeShortcutAction(
       break;
     case 'tab.hibernateAll': {
       const count = await api.tabs.hibernateInactive();
-      showToast(
-        count > 0 ? `${count} ${tr('tabs.hibernated')}` : tr('eco.hibernateNow'),
-        'success'
-      );
+      if (count > 0) {
+        showToast(`${count} ${tr('tabs.hibernated')}`, 'success');
+      } else {
+        showToast(tr('tabs.noIdleTabsToSleep'), 'info');
+      }
       break;
     }
     case 'nav.focusOmnibox':

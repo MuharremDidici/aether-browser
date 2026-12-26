@@ -10,7 +10,6 @@ import { SectionTitle, SettingCard } from './SettingsPrimitives';
 import { AiPostureCard } from './ai-import/AiPostureCard';
 import { AiProviderCard } from './ai-import/AiProviderCard';
 import { AiPhase4Card } from './ai-import/AiPhase4Card';
-import { SidebarAppsCard } from './ai-import/SidebarAppsCard';
 import {
   CsvPasswordsImportBox,
   DetectedBrowsersList,
@@ -30,7 +29,6 @@ export const AiAssistantSection: React.FC<{
       <AiPostureCard compact={compact} onSettingSaved={onSettingSaved} />
       <AiProviderCard compact={compact} onSettingSaved={onSettingSaved} />
       <AiPhase4Card compact={compact} />
-      <SidebarAppsCard compact={compact} onSettingSaved={onSettingSaved} />
     </>
   );
 };

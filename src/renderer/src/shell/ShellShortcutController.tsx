@@ -39,6 +39,44 @@ export interface ShellShortcutControllerProps {
   onDismissFullscreenChrome?: () => void;
 }
 
+/** Browser-chrome actions allowed to fire inside focused editable targets regardless of keybinding. */
+const EDITABLE_ALLOWED_ACTIONS: ReadonlySet<ShortcutActionId> = new Set([
+  'nav.focusOmnibox',
+  'view.commandPalette',
+  'tab.new',
+  'tab.close',
+  'tab.reopen',
+  'tab.next',
+  'tab.prev',
+  'tab.search',
+  'window.new',
+  'tools.findInPage',
+  'tools.findNext',
+  'tools.findPrev',
+  'nav.reload',
+  'nav.hardReload',
+  'nav.back',
+  'nav.forward',
+  'nav.home',
+  'app.settings',
+  'window.fullscreen',
+  'tools.devTools',
+]);
+
+function hasScopedSearchSurface(target: HTMLElement | null, activeTabUrl?: string): boolean {
+  if (target?.closest?.('[data-aether-scoped-search="true"]')) {
+    return true;
+  }
+  if (
+    activeTabUrl?.toLowerCase().startsWith('aether://vault') &&
+    typeof document !== 'undefined' &&
+    Boolean(document.querySelector('[data-aether-scoped-search="true"]'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Isolated shortcut & keydown dispatcher using TabsRefContext and BookmarksActionsContext. */
 export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = React.memo(
   ({ fullscreenChromeRevealed = false, onDismissFullscreenChrome }) => {
@@ -335,45 +373,51 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         if (isAltGraph) {
           return;
         }
-        if (isEditableTarget && !isFunctionKey) {
-          const editableAllowed =
-            (ctrl &&
-              !e.altKey &&
-              ((!e.shiftKey &&
-                (key === 'l' ||
-                  key === 'k' ||
-                  key === 't' ||
-                  key === 'w' ||
-                  key === 'n' ||
-                  key === 'f' ||
-                  key === 'r' ||
-                  key === ',' ||
-                  key === 'tab')) ||
-                (e.shiftKey && key === 'tab'))) ||
-            (e.altKey &&
-              !ctrl &&
-              !e.shiftKey &&
-              (key === 'left' || key === 'right' || key === 'home' || key === 'd'));
-          if (!editableAllowed) {
-            return;
-          }
-        }
-
-        const combo = eventToKeyCombo(e);
-        if (combo) {
-          const customAction = comboToActionMapRef.current.get(combo);
-          if (customAction) {
-            e.preventDefault();
-            dispatch(customAction);
-            return;
-          }
-        }
 
         const hasOverride = (actionId: ShortcutActionId): boolean =>
           Boolean(
             overridesRef.current &&
               Object.prototype.hasOwnProperty.call(overridesRef.current, actionId)
           );
+
+        const combo = eventToKeyCombo(e);
+        const mappedAction = combo ? comboToActionMapRef.current.get(combo) : undefined;
+        const hasModifierOrFn = ctrl || e.altKey || isFunctionKey;
+
+        if (mappedAction) {
+          // Let scoped internal search surfaces (e.g. VaultPage) handle bare Ctrl+K directly;
+          // Command Palette remains reachable via Ctrl+Shift+P, button, or custom bindings.
+          if (mappedAction === 'view.commandPalette' && combo === 'Ctrl+K') {
+            const esc = escapeContextRef.current;
+            const activeTab = (tabsRef.current ?? []).find(
+              (tab) => tab.id === esc.activeTabId && tab.workspaceId === esc.activeWorkspaceId
+            );
+            if (hasScopedSearchSurface(target, activeTab?.url)) {
+              return;
+            }
+          }
+
+          if (!isEditableTarget || (hasModifierOrFn && EDITABLE_ALLOWED_ACTIONS.has(mappedAction))) {
+            e.preventDefault();
+            dispatch(mappedAction);
+            return;
+          }
+          return;
+        }
+
+        if (isEditableTarget && !isFunctionKey) {
+          if (e.altKey && !ctrl && !e.shiftKey && key === 'd' && !hasOverride('nav.focusOmnibox')) {
+            e.preventDefault();
+            dispatch('nav.focusOmnibox');
+            return;
+          }
+          if (ctrl && e.shiftKey && !e.altKey && key === 'p' && !hasOverride('view.commandPalette')) {
+            e.preventDefault();
+            dispatch('view.commandPalette');
+            return;
+          }
+          return;
+        }
 
         if (e.key === 'F3') {
           const findAction: ShortcutActionId = e.shiftKey ? 'tools.findPrev' : 'tools.findNext';

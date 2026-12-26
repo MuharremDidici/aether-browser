@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Layers } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL } from '@shared/constants';
 import {
   CapabilityGate,
@@ -11,7 +11,6 @@ import {
 import { tl, useI18n } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
-import { MouseGesturesCard } from './MouseGesturesCard';
 import { StartupSessionsCard } from './StartupSessionsCard';
 
 function normalizeValidHomepageUrl(raw: string): string | null {
@@ -44,7 +43,7 @@ function isValidDownloadDirectory(raw: string): boolean {
 export const StartupSection: React.FC<{
   compact?: boolean;
   onSettingSaved?: () => void;
-}> = ({ compact = false, onSettingSaved }) => {
+}> = ({ onSettingSaved }) => {
   const api = useApi();
   const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
@@ -295,21 +294,8 @@ export const StartupSection: React.FC<{
         </form>
       </SettingCard>
 
-      <SettingCard title={t('islands.title')}>
-        <SettingRow label={t('islands.autoGroup')}>
-          <ToggleSwitch
-            ariaLabel={t('islands.autoGroup')}
-            checked={Boolean(settings.autoTabIslands)}
-            onChange={(v) =>
-              void runSettingUpdate(() => api.settings.update({ autoTabIslands: v }))
-            }
-          />
-        </SettingRow>
-        <p className="text-caption text-chrome-muted flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
-          {t('islands.autoGroupDesc')}
-        </p>
-        <div className="flex flex-wrap gap-1.5 pt-1">
+      <SettingCard title={tl(t, 'settings.capabilitiesTitle', 'Active persona capabilities')}>
+        <div className="flex flex-wrap gap-1.5">
           <CapabilityGate feature="spacesEnabled">
             <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
               {tl(t, 'startup.capability.spaces', 'Spaces')}
@@ -351,8 +337,6 @@ export const StartupSection: React.FC<{
           </span>
         </div>
       </SettingCard>
-
-      <MouseGesturesCard compact={compact} onSettingSaved={onSettingSaved} />
 
       <StartupSessionsCard />
     </>

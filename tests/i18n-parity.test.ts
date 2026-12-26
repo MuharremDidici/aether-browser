@@ -216,6 +216,64 @@ describe('i18n 8-Locale Translation Parity', () => {
       }
     }
   });
+
+  it('includes all remediation shared-contract UX/i18n keys and cleans leaked tokens/jargon', () => {
+    const contractKeys = [
+      'shield.offShort',
+      'tabs.noIdleTabsToSleep',
+      'tabs.sleepingCount',
+      'islands.ungroupAction',
+      'islands.convertToGroup',
+      'nav.openMenu',
+      'nav.toggleSidebar',
+      'quickLinks.edit',
+      'quickLinks.moveLeft',
+      'quickLinks.moveRight',
+      'settings.tabsNavigation',
+      'settings.tabsNavigationDesc',
+      'onboarding.recommendedForPersona',
+      'onboarding.layoutPersonaHint',
+    ];
+
+    for (const key of contractKeys) {
+      const enVal = TRANSLATIONS.en[key] ?? '';
+      const expectedVars = extractPlaceholders(enVal);
+      for (const loc of LOCALES) {
+        const val = TRANSLATIONS[loc][key] ?? '';
+        expect(val.trim().length, `Expected non-empty ${loc}.${key}`).toBeGreaterThan(0);
+        expect(extractPlaceholders(val), `Placeholder mismatch for ${loc}.${key}`).toEqual(
+          expectedVars
+        );
+      }
+    }
+
+    // Verify no leaked internal enum/camelCase tokens, hardcoded px sizes, or platform-specific hints
+    for (const loc of LOCALES) {
+      const dict = TRANSLATIONS[loc];
+      expect(dict['tasks.checkpointBannerTitle']).not.toContain('PausedForCheckpoint');
+      expect(dict['vault.pkSignCount']).not.toMatch(/\b(?:imzaSayısı|signCount)\b/);
+      expect(dict['shell.islandDesc']).not.toMatch(/48\s*px/i);
+      expect(dict['sidebarPanel.resizeHint']).not.toMatch(/260[–-]640\s*px/i);
+      expect(dict['compact.autoHideSidebar']).not.toMatch(/\(0px\)/i);
+      expect(dict['tunnel.exitCountryHint']).not.toContain('Kick');
+      expect(dict['tunnel.customProxyHint']).not.toContain('Kick');
+      expect(dict['tunnel.torCloudflareHint']).not.toContain('Kick');
+      expect(dict['tunnel.fastDpiShort']).not.toContain('DPI');
+    }
+
+    // Verify Turkish glossary consistency
+    const tr = TRANSLATIONS.tr;
+    expect(tr['pilot.postureAssist']).toContain('Yardımcı');
+    expect(tr['skills.postureAssist']).toBe('Yardımcı');
+    expect(tr['ai.postureAssist']).toBe('Yardımcı');
+    expect(tr['ai.switchToAssist']).toContain('Yardımcı');
+    expect(tr['boost.reset']).toBe('Site Özelleştirmeyi Sıfırla');
+    expect(tr['boost.generateAi']).toBe('AI ile Site Özelleştirme Oluştur');
+    expect(tr['glance.close']).toBe('Hızlı Önizlemeyi Kapat');
+    expect(tr['glance.openInSplit']).toBe('Bölünmüş Görünümde Aç');
+    expect(tr['shell.spatialDesc']).not.toContain('Alt çalışma alanı');
+    expect(tr['shield.blockedShort']).not.toBe('eng.');
+  });
 });
 
 describe('detectBrowserLanguage OS locale mapping', () => {
