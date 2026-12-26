@@ -5,11 +5,18 @@ import {
   normalizeHttpUrl,
 } from '../../../utils/urlValidation';
 
-export function isDirectUrlOrBang(raw: string): boolean {
+/**
+ * Detects whether an NTP query should navigate directly as a URL.
+ * Intentionally excludes `!bang` shortcuts so they stay routed through search-engine bangs.
+ */
+export function isDirectNtpUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('!')) return false;
   return isSharedDirectUrlOrBang(trimmed);
 }
+
+/** @deprecated Renamed to `isDirectNtpUrl`; kept temporarily for unowned `tests/utils-and-icons.test.tsx`. */
+export const isDirectUrlOrBang = isDirectNtpUrl;
 
 export interface QuickDial {
   id: string;

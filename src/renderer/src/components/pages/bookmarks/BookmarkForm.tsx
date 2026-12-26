@@ -74,7 +74,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
       </datalist>
     </div>
     {(titleError || urlError) && (
-      <p className="text-micro text-status-danger-fg">{titleError || urlError}</p>
+      <p className="text-caption text-status-danger-fg">{titleError || urlError}</p>
     )}
     <div className="flex justify-end gap-2">
       <button
@@ -131,7 +131,7 @@ export const NewFolderForm: React.FC<{
       {t('common.cancel')}
     </button>
     {folderError && (
-      <p className="w-full text-micro text-status-danger-fg">{folderError}</p>
+      <p className="w-full text-caption text-status-danger-fg">{folderError}</p>
     )}
   </form>
 );

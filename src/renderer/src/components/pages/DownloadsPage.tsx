@@ -273,7 +273,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
   );
 
   return (
-    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
+    <div className={`h-full flex flex-col bg-tonal-surface-lowest text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}>
       <div
         className={`${compact ? 'w-full' : 'max-w-[1160px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
@@ -302,14 +302,14 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         setConfirmClearCompleted(false);
                         runAction(() => api.downloads.clearCompleted());
                       }}
-                      className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
+                      className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-caption"
                     >
                       {t('common.confirm')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmClearCompleted(false)}
-                      className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
+                      className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption"
                     >
                       {t('common.cancel')}
                     </button>
@@ -446,7 +446,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
         onClose={() => setConfirmDangerousItem(null)}
         ariaLabel={t('downloads.execRisk')}
         title={t('downloads.execRisk')}
-        icon={<AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+        icon={<AlertTriangle className="w-4 h-4 text-status-warning-fg" />}
         closeLabel={t('common.close')}
         maxWidthClassName="max-w-sm"
         scrim
@@ -457,7 +457,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
               {t('downloads.confirmDangerous', { name: confirmDangerousItem.filename })}
             </p>
             {confirmDangerousItem.dangerReason && (
-              <div className="px-3 py-2 rounded-ae-xl bg-status-warning-bg border border-status-warning-border text-micro text-status-warning-fg">
+              <div className="px-3 py-2 rounded-ae-xl bg-status-warning-bg border border-status-warning-border text-caption text-status-warning-fg">
                 {confirmDangerousItem.dangerReason}
               </div>
             )}

@@ -22,7 +22,7 @@ export const WorkExpeditionSidebar: React.FC<WorkExpeditionSidebarProps> = ({
         {tl('work.stepLogTitle', 'Expedition Steps')}
       </h2>
       {!activeExpedition || activeExpedition.steps.length === 0 ? (
-        <p className="text-micro text-chrome-muted">
+        <p className="text-caption text-chrome-muted">
           {tl('work.noStepsYet', 'No expedition steps recorded yet.')}
         </p>
       ) : (
@@ -53,7 +53,7 @@ export const WorkExpeditionSidebar: React.FC<WorkExpeditionSidebarProps> = ({
         {tl('work.recentExpeditions', 'Recent Expeditions')}
       </h2>
       {expeditions.length === 0 ? (
-        <p className="text-micro text-chrome-muted">
+        <p className="text-caption text-chrome-muted">
           {tl('work.noExpeditions', 'No expeditions yet.')}
         </p>
       ) : (

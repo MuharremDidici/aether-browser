@@ -436,7 +436,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                     type="button"
                     disabled={cancelling}
                     onClick={() => void handleCancelExpedition()}
-                    className="aether-btn-danger px-3 py-1.5 text-micro"
+                    className="aether-btn-danger px-3 py-1.5 text-caption"
                   >
                     <Square aria-hidden="true" className="w-3 h-3 fill-current" />
                     <span>{tl('work.cancelExpedition', 'Cancel')}</span>
@@ -446,7 +446,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   type="button"
                   disabled={exporting}
                   onClick={() => void handleExportMarkdown()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90 transition-opacity disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-caption font-semibold hover:opacity-90 transition-opacity disabled:opacity-45"
                 >
                   {exporting ? (
                     <Loader2
@@ -462,7 +462,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                   <button
                     type="button"
                     onClick={() => setPreviewOpen((v) => !v)}
-                    className="aether-btn-secondary px-2.5 py-1.5 rounded-ae-md text-micro"
+                    className="aether-btn-secondary px-2.5 py-1.5 rounded-ae-md text-caption"
                   >
                     <FileCode2 aria-hidden="true" className="w-3.5 h-3.5" />
                     <span>

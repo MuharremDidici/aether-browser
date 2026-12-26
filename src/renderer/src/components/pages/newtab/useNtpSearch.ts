@@ -14,7 +14,7 @@ import {
   shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
 } from '../../omnibox/omniboxUtils';
-import { isDirectUrlOrBang } from './ntpTypes';
+import { isDirectNtpUrl } from './ntpTypes';
 
 interface UseNtpSearchParams {
   api: AetherAPI;
@@ -241,7 +241,7 @@ export function useNtpSearch({
       }
     }
 
-    if (isDirectUrlOrBang(q)) {
+    if (isDirectNtpUrl(q)) {
       openUrl(q);
       return;
     }

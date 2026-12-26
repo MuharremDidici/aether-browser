@@ -110,14 +110,14 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
               />
               <button
                 type="submit"
-                className="aether-btn-primary px-2 py-1 rounded-ae-md text-micro shrink-0"
+                className="aether-btn-primary px-2 py-1 rounded-ae-md text-caption shrink-0"
               >
                 {t('common.save')}
               </button>
               <button
                 type="button"
                 onClick={onCancelRename}
-                className="aether-btn-secondary px-1.5 py-1 rounded-ae-md text-micro shrink-0"
+                className="aether-btn-secondary px-1.5 py-1 rounded-ae-md text-caption shrink-0"
               >
                 {t('common.cancel')}
               </button>
@@ -147,14 +147,14 @@ export const BookmarksFolderSidebar: React.FC<BookmarksFolderSidebarProps> = ({
                 <button
                   type="button"
                   onClick={() => onConfirmDelete(f)}
-                  className="aether-btn-danger px-1.5 py-0.5 rounded-ae-xs text-micro"
+                  className="aether-btn-danger px-1.5 py-0.5 rounded-ae-xs text-caption"
                 >
                   {t('common.confirm')}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelDelete}
-                  className="aether-btn-secondary px-1 py-0.5 rounded-ae-xs text-micro"
+                  className="aether-btn-secondary px-1 py-0.5 rounded-ae-xs text-caption"
                 >
                   {t('common.cancel')}
                 </button>

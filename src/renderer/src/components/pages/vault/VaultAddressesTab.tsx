@@ -58,7 +58,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
 
           <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressLabel')}
               </span>
               <input
@@ -70,7 +70,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressFullName')}
               </span>
               <input
@@ -81,7 +81,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressEmail')}
               </span>
               <input
@@ -93,7 +93,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressPhone')}
               </span>
               <input
@@ -104,7 +104,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1 sm:col-span-2">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressLine1')}
               </span>
               <input
@@ -115,7 +115,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1 sm:col-span-2">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressLine2')}
               </span>
               <input
@@ -126,7 +126,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressCity')}
               </span>
               <input
@@ -137,7 +137,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressState')}
               </span>
               <input
@@ -148,7 +148,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressPostal')}
               </span>
               <input
@@ -159,7 +159,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.addressCountry')}
               </span>
               <input
@@ -237,7 +237,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
                       {addr.label || addr.fullName}
                     </div>
                     {addr.fullName && addr.label !== addr.fullName && (
-                      <div className="text-micro text-chrome-secondary truncate">
+                      <div className="text-caption text-chrome-secondary truncate">
                         {addr.fullName}
                       </div>
                     )}
@@ -269,14 +269,14 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
                             addresses.setConfirmDeleteAddressId(null);
                             await addresses.handleDeleteAddress(addr.id);
                           }}
-                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-caption"
                         >
                           {t('vault.confirmDelete')}
                         </button>
                         <button
                           type="button"
                           onClick={() => addresses.setConfirmDeleteAddressId(null)}
-                          className="aether-btn-secondary px-2 py-1 rounded-ae-md text-micro"
+                          className="aether-btn-secondary px-2 py-1 rounded-ae-md text-caption"
                         >
                           {t('common.cancel')}
                         </button>
@@ -295,7 +295,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-chrome text-micro text-chrome-secondary space-y-0.5 leading-snug">
+                <div className="pt-2 border-t border-chrome text-caption text-chrome-secondary space-y-0.5 leading-snug">
                   {addr.line1 && <div>{addr.line1}</div>}
                   {addr.line2 && <div>{addr.line2}</div>}
                   {(addr.city || addr.state || addr.postalCode) && (
@@ -303,7 +303,7 @@ export const VaultAddressesTab: React.FC<VaultAddressesTabProps> = ({
                   )}
                   {addr.country && <div>{addr.country}</div>}
                   {(addr.email || addr.phone) && (
-                    <div className="pt-1 text-micro text-chrome-muted flex flex-wrap gap-x-3 gap-y-0.5">
+                    <div className="pt-1 text-caption text-chrome-muted flex flex-wrap gap-x-3 gap-y-0.5">
                       {addr.email && <span>{addr.email}</span>}
                       {addr.phone && <span>{addr.phone}</span>}
                     </div>

@@ -8,19 +8,19 @@ import type { VaultCardsController } from './useVaultCards';
 import { formatCardExpiry, formatCardNumberDisplay } from './vaultTypes';
 
 const BRAND_ACCENT_BAR: Record<CardBrandKey, string> = {
-  visa: 'bg-[var(--aether-tonal-indigo)]',
-  mastercard: 'bg-[var(--aether-warning-fg)]',
-  amex: 'bg-[var(--aether-tonal-teal)]',
-  discover: 'bg-[var(--aether-accent)]',
+  visa: 'bg-tonal-indigo',
+  mastercard: 'bg-status-warning-fg',
+  amex: 'bg-tonal-teal',
+  discover: 'bg-accent',
   generic: 'bg-[var(--aether-border-strong)]',
 };
 
 const BRAND_BADGE_TONE: Record<CardBrandKey, string> = {
-  visa: 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent-text)]',
-  mastercard: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]',
-  amex: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]',
-  discover: 'bg-[var(--aether-accent-soft)] text-[var(--aether-accent-text)]',
-  generic: 'bg-[var(--aether-tonal-surface)] text-chrome-secondary',
+  visa: 'bg-accent-soft text-accent-text',
+  mastercard: 'bg-status-warning-bg text-status-warning-fg',
+  amex: 'bg-tonal-teal-soft text-tonal-on-teal-soft',
+  discover: 'bg-accent-soft text-accent-text',
+  generic: 'bg-tonal-surface text-chrome-secondary',
 };
 
 interface VaultCardsTabProps {
@@ -56,8 +56,8 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
       </div>
 
       {cards.requireVerifyOnReveal && (
-        <div className="flex items-center gap-2 rounded-ae-xl bg-[var(--aether-tonal-surface)] border border-chrome px-3.5 py-2 text-micro text-chrome-secondary">
-          <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+        <div className="flex items-center gap-2 rounded-ae-xl bg-tonal-surface border border-chrome px-3.5 py-2 text-caption text-chrome-secondary">
+          <ShieldCheck className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
           <span>
             {tl(
               t,
@@ -89,7 +89,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
 
           <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.cardLabel')}
               </span>
               <input
@@ -101,7 +101,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.cardholderName')}
               </span>
               <input
@@ -114,7 +114,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
             <div className="space-y-1 sm:col-span-2">
               <label
                 htmlFor="vault-card-number-input"
-                className="text-micro font-medium text-chrome-muted block"
+                className="text-caption font-medium text-chrome-muted block"
               >
                 {t('vault.cardNumber')}
               </label>
@@ -145,7 +145,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
               </div>
             </div>
             <div className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted block">
+              <span className="text-caption font-medium text-chrome-muted block">
                 {t('vault.cardExpiry')}
               </span>
               <div className="grid grid-cols-2 gap-2">
@@ -168,7 +168,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
               </div>
             </div>
             <label className="space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">
+              <span className="text-caption font-medium text-chrome-muted">
                 {t('vault.cardCvc')}
               </span>
               <input
@@ -263,10 +263,10 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
             return (
               <div
                 key={card.id}
-                className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-chrome p-3.5 space-y-3"
+                className="rounded-ae-2xl bg-tonal-surface-low border border-chrome p-3.5 space-y-3"
               >
                 {/* Token-driven Aether payment card surface */}
-                <div className="relative rounded-ae-xl p-4 bg-[var(--aether-tonal-tile)] border border-chrome shadow-ae-rest overflow-hidden">
+                <div className="relative rounded-ae-xl p-4 bg-tonal-tile border border-chrome shadow-ae-rest overflow-hidden">
                   <span
                     aria-hidden="true"
                     className={`pointer-events-none absolute top-0 inset-x-0 h-[3px] ${brandAccentBar}`}
@@ -275,7 +275,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         aria-hidden="true"
-                        className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] border border-chrome flex items-center justify-center shrink-0 text-[var(--aether-tonal-teal)]"
+                        className="w-8 h-8 rounded-ae-md bg-tonal-surface border border-chrome flex items-center justify-center shrink-0 text-tonal-teal"
                       >
                         <CreditCard className="w-4 h-4" />
                       </span>
@@ -298,7 +298,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                         aria-label={`${isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}: ${displayLabel}`}
                         title={isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}
                         onClick={() => void cards.toggleRevealPaymentCard(card.id)}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
+                        className="p-1.5 rounded-ae-md hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       </button>
@@ -308,7 +308,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                         aria-label={`${t('common.copy')} ${displayLabel}`}
                         title={t('common.copy')}
                         onClick={() => handleCopyFullField('cardNumber')}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
+                        className="p-1.5 rounded-ae-md hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
@@ -318,7 +318,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                         aria-label={`${t('common.edit')} ${displayLabel}`}
                         title={t('common.edit')}
                         onClick={() => void cards.openEditCardForm(card.id)}
-                        className="p-1.5 rounded-ae-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-50"
+                        className="p-1.5 rounded-ae-md hover:bg-tonal-surface text-chrome-muted hover:text-chrome disabled:opacity-50"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -330,14 +330,14 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                               cards.setConfirmDeleteCardId(null);
                               await cards.handleDeletePaymentCard(card.id);
                             }}
-                            className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro font-semibold"
+                            className="aether-btn-danger px-2 py-1 rounded-ae-md text-caption font-semibold"
                           >
                             {t('vault.confirmDelete')}
                           </button>
                           <button
                             type="button"
                             onClick={() => cards.setConfirmDeleteCardId(null)}
-                            className="aether-btn-secondary px-2 py-1 rounded-ae-md text-micro"
+                            className="aether-btn-secondary px-2 py-1 rounded-ae-md text-caption"
                           >
                             {t('common.cancel')}
                           </button>
@@ -364,7 +364,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                   {/* Bottom metadata row */}
                   <div className="mt-4 flex items-end justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
-                      <div className="text-micro font-medium text-chrome-muted">
+                      <div className="text-caption font-medium text-chrome-muted">
                         {t('vault.cardholderName')}
                       </div>
                       <div className="text-caption font-medium truncate text-chrome">
@@ -373,12 +373,12 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     </div>
                     <div className="flex items-end gap-4 shrink-0 text-end">
                       {full?.cvc && (
-                        <div className="font-mono text-caption font-semibold text-chrome tabular-nums px-2 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface)] border border-chrome">
+                        <div className="font-mono text-caption font-semibold text-chrome tabular-nums px-2 py-0.5 rounded-ae-sm bg-tonal-surface border border-chrome">
                           {`${cvcLabel}: ${full.cvc}`}
                         </div>
                       )}
                       <div>
-                        <div className="text-micro font-medium text-chrome-muted">
+                        <div className="text-caption font-medium text-chrome-muted">
                           {t('vault.cardExpires')}
                         </div>
                         <div className="font-mono text-caption font-semibold text-chrome tabular-nums">
@@ -395,7 +395,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     type="button"
                     disabled={isVerifying}
                     onClick={() => handleCopyFullField('cardNumber')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-caption font-medium shadow-ae-rest disabled:opacity-50"
                   >
                     <Copy className="w-3 h-3 text-tonal-teal" />
                     <span>{t('vault.copyCardNumber')}</span>
@@ -404,7 +404,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     type="button"
                     disabled={isVerifying}
                     onClick={() => handleCopyFullField('cvc')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-caption font-medium shadow-ae-rest disabled:opacity-50"
                   >
                     <Copy className="w-3 h-3 text-tonal-indigo" />
                     <span>{t('vault.copyCardCvc')}</span>
@@ -413,7 +413,7 @@ export const VaultCardsTab: React.FC<VaultCardsTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void onCopySecret(card.cardholderName, t('vault.cardholderName'))}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-micro font-medium shadow-ae-rest"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome text-caption font-medium shadow-ae-rest"
                     >
                       <Copy className="w-3 h-3 text-chrome-muted" />
                       <span>{t('vault.copyCardholder')}</span>

@@ -102,8 +102,8 @@ export const SearchSettingsSection: React.FC<{
                 key={engine.id}
                 className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors ${
                   settings.defaultSearchEngineId === engine.id
-                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
-                    : 'hover:bg-[var(--aether-tonal-surface)]'
+                    ? 'ring-2 ring-tonal-indigo'
+                    : 'hover:bg-tonal-surface'
                 }`}
               >
                 <button
@@ -118,9 +118,9 @@ export const SearchSettingsSection: React.FC<{
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-body font-semibold truncate">{engine.name}</div>
-                    <div className="text-micro text-chrome-muted truncate">{engine.searchUrl}</div>
+                    <div className="text-caption text-chrome-muted truncate">{engine.searchUrl}</div>
                   </div>
-                  <span className="text-micro font-mono px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] shrink-0">
+                  <span className="text-micro font-mono px-2 py-0.5 rounded-ae-md bg-tonal-surface text-tonal-teal shrink-0">
                     !{engine.keyword}
                   </span>
                 </button>
@@ -130,14 +130,14 @@ export const SearchSettingsSection: React.FC<{
                       <button
                         type="button"
                         onClick={() => void handleDeleteCustomEngine(engine.id)}
-                        className="px-2 py-0.5 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
+                        className="px-2 py-0.5 rounded-ae-md bg-status-danger-bg text-status-danger-fg text-micro font-semibold"
                       >
                         {t('common.confirm')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteEngineId(null)}
-                        className="px-2 py-0.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro"
+                        className="px-2 py-0.5 rounded-ae-md bg-tonal-surface text-chrome-muted text-micro"
                       >
                         {t('common.cancel')}
                       </button>
@@ -147,7 +147,7 @@ export const SearchSettingsSection: React.FC<{
                       type="button"
                       aria-label={`${t('common.delete')} ${engine.name}`}
                       onClick={() => setConfirmDeleteEngineId(engine.id)}
-                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                      className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-ae-md hover:bg-status-danger-bg text-chrome-muted hover:text-status-danger-fg shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -162,7 +162,7 @@ export const SearchSettingsSection: React.FC<{
         <form onSubmit={handleAddCustomEngine} noValidate className="space-y-3">
           <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
             <label className="block space-y-1">
-              <span className="text-micro text-chrome-muted">{t('settings.engineName')}</span>
+              <span className="text-caption text-chrome-muted">{t('settings.engineName')}</span>
               <input
                 required
                 aria-label={t('settings.engineName')}
@@ -173,7 +173,7 @@ export const SearchSettingsSection: React.FC<{
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-micro text-chrome-muted">{t('settings.engineKeyword')}</span>
+              <span className="text-caption text-chrome-muted">{t('settings.engineKeyword')}</span>
               <input
                 required
                 aria-label={t('settings.engineKeyword')}
@@ -184,7 +184,7 @@ export const SearchSettingsSection: React.FC<{
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-micro text-chrome-muted">{t('settings.engineUrl')}</span>
+              <span className="text-caption text-chrome-muted">{t('settings.engineUrl')}</span>
               <input
                 required
                 aria-label={t('settings.engineUrl')}

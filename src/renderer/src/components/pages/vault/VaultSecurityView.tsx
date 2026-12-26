@@ -240,9 +240,9 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                 }}
                 className={`text-start p-4 rounded-ae-xl transition-[background-color,box-shadow] space-y-2 disabled:opacity-45 disabled:cursor-not-allowed ${
                   isActive
-                    ? 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-teal)] shadow-ae-rest'
+                    ? 'bg-tonal-tile ring-1 ring-tonal-teal shadow-ae-rest'
                     : isSelected
-                      ? 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)] shadow-ae-rest'
+                      ? 'bg-tonal-tile ring-1 ring-tonal-indigo shadow-ae-rest'
                       : 'bg-tonal-surface hover:bg-tonal-surface-high'
                 }`}
               >
@@ -260,7 +260,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                   )}
                 </div>
                 <div className="text-body font-semibold text-chrome">{card.title}</div>
-                <p className="text-micro text-chrome-muted leading-snug">{card.desc}</p>
+                <p className="text-caption text-chrome-muted leading-snug">{card.desc}</p>
               </button>
             );
           })}
@@ -288,7 +288,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
 
             {currentMode === 'master-password' && (
               <div className="space-y-1">
-                <span className="text-micro text-chrome-muted block">
+                <span className="text-caption text-chrome-muted block">
                   {t('vault.switchModeCurrentPassHint')}
                 </span>
                 <div className="relative">
@@ -384,7 +384,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
       </section>
 
       {/* Biometrics, Reveal Verification, Timeouts & Master Password */}
-      <section className="rounded-ae-2xl bg-tonal-surface-low divide-y divide-[var(--aether-border)] overflow-hidden">
+      <section className="rounded-ae-2xl bg-tonal-surface-low divide-y divide-chrome overflow-hidden">
         {/* Windows Hello row */}
         {helloStatus && (
           <div className="p-4 flex flex-wrap items-center justify-between gap-3">
@@ -401,7 +401,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
                 </span>
               </div>
               {!helloStatus.available && (
-                <p className="text-micro text-chrome-muted">
+                <p className="text-caption text-chrome-muted">
                   {t('vault.helloUnavailableTooltip')}
                 </p>
               )}
@@ -424,7 +424,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
               <div className="text-body font-semibold text-chrome">
                 {t('vault.requireVerifyOnReveal')}
               </div>
-              <p className="text-micro text-chrome-muted">
+              <p className="text-caption text-chrome-muted">
                 {t('vault.requireVerifyOnRevealDesc')}
               </p>
             </div>
@@ -446,7 +446,7 @@ export const VaultSecurityView: React.FC<VaultSecurityViewProps> = ({
             >
               {t('vault.autoLock')}
             </label>
-            <p className="text-micro text-chrome-muted">{t('vault.autoLockBackendNote')}</p>
+            <p className="text-caption text-chrome-muted">{t('vault.autoLockBackendNote')}</p>
           </div>
           <select
             id="security-auto-lock-select"

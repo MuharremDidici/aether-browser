@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { ArrowRight, ChevronDown, Search, X } from 'lucide-react';
 import type { OmniboxSuggestion, SearchEngine, Workspace } from '@shared/types';
 import { OmniboxSuggestions } from '../../omnibox/OmniboxSuggestions';
@@ -55,24 +55,74 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
   const searchBlurTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const enginePickerRef = useRef<HTMLDivElement>(null);
+  const engineTriggerRef = useRef<HTMLButtonElement>(null);
+  const engineMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!engineMenuOpen) return;
+    const menuEl = engineMenuRef.current;
+    const selectedItem = menuEl?.querySelector<HTMLButtonElement>(
+      '[role="menuitemradio"][aria-checked="true"]:not(:disabled)'
+    );
+    const firstItem =
+      selectedItem ??
+      menuEl?.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)');
+    firstItem?.focus();
     const onPointerDown = (e: MouseEvent) => {
       if (enginePickerRef.current && !enginePickerRef.current.contains(e.target as Node)) {
         onEngineMenuOpenChange(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onEngineMenuOpenChange(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onEngineMenuOpenChange(false);
+        engineTriggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [engineMenuOpen, onEngineMenuOpenChange]);
+
+  const handleEngineMenuKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onEngineMenuOpenChange(false);
+        engineTriggerRef.current?.focus();
+        return;
+      }
+      const items = Array.from(
+        e.currentTarget.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitemradio"]:not(:disabled)'
+        )
+      );
+      if (items.length === 0) return;
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[currentIndex >= 0 ? (currentIndex + 1) % items.length : 0]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[
+          currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1
+        ]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      }
+    },
+    [onEngineMenuOpenChange]
+  );
 
   useEffect(() => {
     return () => {
@@ -94,18 +144,20 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
         <div
           className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-ae-pill border transition-[border-color,box-shadow,background-color] ${
             isPrivateMode
-              ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
+              ? 'border-status-private-border focus-within:border-status-private-fg focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
               : 'border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
           }`}
         >
           <div ref={enginePickerRef} className="relative shrink-0">
             <button
+              ref={engineTriggerRef}
               type="button"
               aria-label={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
+              aria-haspopup="menu"
               aria-expanded={engineMenuOpen}
               title={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
               onClick={() => onEngineMenuOpenChange((v) => !v)}
-              className="inline-flex items-center gap-1 h-7 px-2 rounded-ae-md text-micro font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-ae-md text-caption font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
               <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
@@ -113,8 +165,10 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
 
             {engineMenuOpen && (
               <div
+                ref={engineMenuRef}
                 role="menu"
                 aria-label={t('settings.defaultSearch')}
+                onKeyDown={handleEngineMenuKeyDown}
                 className="surface-popover aether-pop-in absolute start-0 top-9 z-popover w-44 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-caption"
               >
                 {allSearchEngines.map((eng) => {
@@ -188,6 +242,10 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
                 onManualSelection();
                 onSelectedIndexChange((i) => Math.max(i - 1, 0));
               } else if (e.key === 'Escape') {
+                if (showSuggestions) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
                 onSearchFocusedChange(false);
               }
             }}
@@ -212,7 +270,7 @@ export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
               type="submit"
               aria-label={t('common.go')}
               title={t('common.go')}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-ae-md bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-ae-md bg-accent text-accent-fg hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
             >
               <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>

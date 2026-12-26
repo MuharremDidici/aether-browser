@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Trash2 } from 'lucide-react';
+import { Clock, RotateCcw, Trash2 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
   useActiveTab,
@@ -11,6 +11,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import { isInternalUrl } from '../../utils/format';
+import { logIgnoredError } from '../../utils/logIgnoredError';
 import { openUrlInBrowser } from '../../utils/navigation';
 import { useVirtualList } from '../../hooks/useVirtualList';
 import { getLocalizedWorkspaceName } from '../TabItem';
@@ -20,6 +21,12 @@ import { HistoryEntryRow } from './history/HistoryEntryRow';
 import { HistoryFiltersBar } from './history/HistoryFiltersBar';
 
 const HISTORY_PAGE_SIZE = 50;
+const UNDO_HISTORY_TIMEOUT_MS = 5000;
+
+interface PendingHistoryDelete {
+  entry: HistoryEntry;
+  index: number;
+}
 
 type HistoryVirtualRow =
   | { kind: 'header'; key: string; label: string; count: number }
@@ -45,9 +52,58 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmDomainKey, setConfirmDomainKey] = useState<string | null>(null);
   const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
+  const [pendingDeleteUndo, setPendingDeleteUndo] = useState<PendingHistoryDelete | null>(null);
+  const pendingDeleteUndoRef = useRef<PendingHistoryDelete | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const entriesRef = useLatestRef(entries);
+  const apiRef = useLatestRef(api);
+  const mountedRef = useRef(true);
   const querySeqRef = useRef(0);
   const loadedLimitRef = useRef(HISTORY_PAGE_SIZE);
   const activeTabIdRef = useLatestRef(activeTabId);
+
+  const commitPendingDelete = useCallback(
+    (entryId: string) => {
+      void apiRef.current.history.delete(entryId).catch(() => {
+        if (mountedRef.current) {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      });
+    },
+    [apiRef, showToast, t]
+  );
+
+  const flushPendingDelete = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const pending = pendingDeleteUndoRef.current;
+    if (!pending) return;
+    pendingDeleteUndoRef.current = null;
+    if (mountedRef.current) {
+      setPendingDeleteUndo(null);
+    }
+    commitPendingDelete(pending.entry.id);
+  }, [commitPendingDelete]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      const pending = pendingDeleteUndoRef.current;
+      if (pending) {
+        pendingDeleteUndoRef.current = null;
+        void apiRef.current.history
+          .delete(pending.entry.id)
+          .catch((err) => logIgnoredError('HistoryPage.flushDeleteOnUnmount', err));
+      }
+    };
+  }, [apiRef]);
   const prevTabLoadingRef = useRef<{ id: string | null; isLoading: boolean; url: string }>({
     id: activeTab?.id ?? null,
     isLoading: Boolean(activeTab?.isLoading),
@@ -97,7 +153,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
         );
         if (querySeqRef.current !== seq) return;
         setHasMore(list.length > targetLimit);
-        const trimmed = list.slice(0, targetLimit);
+        const pendingId = pendingDeleteUndoRef.current?.entry.id;
+        const trimmed = list
+          .slice(0, targetLimit)
+          .filter((item) => item.id !== pendingId);
         setEntries(trimmed);
         const validIds = new Set(trimmed.map((item) => item.id));
         setSelectedIds((prev) => {
@@ -134,7 +193,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
       if (querySeqRef.current !== seq) return;
       loadedLimitRef.current = nextLimit;
       setHasMore(list.length > nextLimit);
-      const trimmed = list.slice(0, nextLimit);
+      const pendingId = pendingDeleteUndoRef.current?.entry.id;
+      const trimmed = list
+        .slice(0, nextLimit)
+        .filter((item) => item.id !== pendingId);
       setEntries((prev) => {
         const existingById = new Map(prev.map((item) => [item.id, item]));
         const next: HistoryEntry[] = [];
@@ -201,9 +263,11 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
         );
         if (querySeqRef.current !== seq) return;
         setEntries((current) => {
-          const recentIds = new Set(recent.map((r) => r.id));
-          const tail = current.filter((item) => !recentIds.has(item.id));
-          return [...recent, ...tail];
+          const pendingId = pendingDeleteUndoRef.current?.entry.id;
+          const filteredRecent = recent.filter((r) => r.id !== pendingId);
+          const recentIds = new Set(filteredRecent.map((r) => r.id));
+          const tail = current.filter((item) => !recentIds.has(item.id) && item.id !== pendingId);
+          return [...filteredRecent, ...tail];
         });
       } catch {
         // ignore background live-refresh failure
@@ -291,6 +355,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   const handleClearWorkspace = async () => {
     if (effectiveScope === 'all' || selectedWsObj?.isPrivate) return;
+    flushPendingDelete();
     try {
       await api.history.clear('all', effectiveScope);
       setSelectedIds(new Set());
@@ -327,6 +392,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   const handleDeleteSelected = async () => {
     if (selectedIds.size === 0) return;
+    flushPendingDelete();
     const ids = Array.from(selectedIds);
     try {
       const deleted = await api.history.deleteBatch(ids);
@@ -375,24 +441,68 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     [copyUrl]
   );
   const handleDeleteEntry = useCallback(
-    async (id: string) => {
-      try {
-        await api.history.delete(id);
-        await load(true);
-      } catch {
-        showToast(t('common.actionFailed'), 'error');
-      }
+    (id: string) => {
+      const currentEntries = entriesRef.current;
+      const index = currentEntries.findIndex((item) => item.id === id);
+      if (index === -1) return;
+      const target = currentEntries[index];
+      if (!target) return;
+
+      flushPendingDelete();
+
+      const pending: PendingHistoryDelete = { entry: target, index };
+      pendingDeleteUndoRef.current = pending;
+      setPendingDeleteUndo(pending);
+      setEntries((prev) => prev.filter((item) => item.id !== id));
+      setSelectedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setConfirmDomainKey((prev) => (prev === id ? null : prev));
+
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        const staged = pendingDeleteUndoRef.current;
+        if (!staged || staged.entry.id !== id) return;
+        pendingDeleteUndoRef.current = null;
+        if (mountedRef.current) {
+          setPendingDeleteUndo(null);
+        }
+        commitPendingDelete(id);
+      }, UNDO_HISTORY_TIMEOUT_MS);
+
+      showToast(t('history.entryDeletedUndo'), 'info');
     },
-    [api, load, showToast, t]
+    [commitPendingDelete, entriesRef, flushPendingDelete, showToast, t]
   );
+
+  const handleUndoDeleteEntry = useCallback(() => {
+    const staged = pendingDeleteUndoRef.current;
+    if (!staged) return;
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    pendingDeleteUndoRef.current = null;
+    setPendingDeleteUndo(null);
+    setEntries((prev) => {
+      if (prev.some((item) => item.id === staged.entry.id)) return prev;
+      const next = [...prev];
+      const insertAt = Math.max(0, Math.min(staged.index, next.length));
+      next.splice(insertAt, 0, staged.entry);
+      return next;
+    });
+  }, []);
 
   return (
     <div
-      className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}
+      className={`h-full flex flex-col bg-tonal-surface-lowest text-chrome ${compact ? 'p-3' : 'p-4 sm:p-6'}`}
     >
       <a
         href="#history-main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-tonal-indigo focus:text-tonal-on-indigo focus:text-caption focus:font-semibold focus:shadow-ae-raised"
       >
         {t('common.skipToContent')}
       </a>
@@ -473,6 +583,29 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
           onCancelDeleteSelected={() => setConfirmDeleteSelected(false)}
           t={t}
         />
+
+        {pendingDeleteUndo && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-ae-lg bg-tonal-surface-low border border-chrome text-caption shrink-0"
+          >
+            <span className="truncate text-chrome-secondary">
+              {t('history.entryDeletedUndo')}:{' '}
+              <strong className="text-chrome font-medium">
+                {pendingDeleteUndo.entry.title || pendingDeleteUndo.entry.url}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={handleUndoDeleteEntry}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t('common.undo')}</span>
+            </button>
+          </div>
+        )}
 
         <div
           id="history-main-content"

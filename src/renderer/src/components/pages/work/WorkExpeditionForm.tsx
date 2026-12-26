@@ -37,7 +37,7 @@ export const WorkExpeditionForm: React.FC<WorkExpeditionFormProps> = ({
   >
     <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-end">
       <label className="block space-y-1">
-        <span className="text-micro font-medium text-chrome-muted">
+        <span className="text-caption font-medium text-chrome-muted">
           {tl('work.goalLabel', 'Research Goal')}
         </span>
         <input
@@ -55,7 +55,7 @@ export const WorkExpeditionForm: React.FC<WorkExpeditionFormProps> = ({
 
       <div className="flex items-end gap-2">
         <label className="space-y-1">
-          <span className="block text-micro font-medium text-chrome-muted">
+          <span className="block text-caption font-medium text-chrome-muted">
             {tl('work.budgetLabel', 'Step Budget')}
           </span>
           <select
@@ -92,7 +92,7 @@ export const WorkExpeditionForm: React.FC<WorkExpeditionFormProps> = ({
     </div>
 
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-micro text-chrome-muted">
+      <div className="flex items-center justify-between text-caption text-chrome-muted">
         <span className="font-medium">
           {tl('work.selectTabsLabel', 'Source Tabs')}
         </span>

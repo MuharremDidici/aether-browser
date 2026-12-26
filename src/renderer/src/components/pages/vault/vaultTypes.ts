@@ -79,9 +79,9 @@ export function formatAddressSummary(addr: VaultAddress): string {
 
 export function getHealthScoreColor(score: number | undefined): string {
   const value = score ?? 100;
-  if (value >= 85) return 'text-[var(--aether-tonal-teal)]';
-  if (value >= 60) return 'text-[var(--aether-warning-fg)]';
-  return 'text-[var(--aether-danger-fg)]';
+  if (value >= 85) return 'text-tonal-teal';
+  if (value >= 60) return 'text-status-warning-fg';
+  return 'text-status-danger-fg';
 }
 
 export function pruneRecordByKeySet<T>(

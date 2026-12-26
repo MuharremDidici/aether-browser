@@ -102,7 +102,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
       }}
       ariaLabel={t('vault.changeMaster')}
       title={t('vault.changeMaster')}
-      icon={<KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+      icon={<KeyRound className="w-4 h-4 text-tonal-teal" />}
       closeLabel={t('common.close')}
       maxWidthClassName="max-w-sm"
       initialFocusRef={currentMasterInputRef}
@@ -150,7 +150,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
         />
 
         {isSameAsCurrent && (
-          <div className="text-micro text-status-danger-fg px-1">
+          <div className="text-caption text-status-danger-fg px-1">
             {t('vault.changeMasterError')}
           </div>
         )}
@@ -169,13 +169,13 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
         />
 
         {hasMismatch && (
-          <div className="text-micro text-status-danger-fg px-1">
+          <div className="text-caption text-status-danger-fg px-1">
             {t('vault.mismatch')}
           </div>
         )}
 
         {helloEnabled && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-surface text-micro text-chrome-secondary">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-ae-lg bg-tonal-surface text-caption text-chrome-secondary">
             <Fingerprint className="w-4 h-4 shrink-0 text-tonal-teal" />
             <span>{t('vault.helloClearedOnPasswordChange')}</span>
           </div>

@@ -280,7 +280,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 onClick={() => void runPerfIpc(() => api.performance.setEcoMode(m.mode))}
                 className={`p-3.5 rounded-ae-lg bg-tonal-surface text-start transition-colors ${
                   settings.eco.mode === m.mode
-                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    ? 'ring-2 ring-tonal-indigo'
                     : 'hover:bg-tonal-surface-high'
                 }`}
               >
@@ -288,13 +288,13 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   {m.icon}
                   {m.label}
                 </div>
-                <div className="text-micro text-chrome-muted mt-1">{m.desc}</div>
+                <div className="text-caption text-chrome-muted mt-1">{m.desc}</div>
               </button>
             ))}
           </div>
 
           <div
-            className={`grid gap-3 pt-3 border-t border-[var(--aether-border)] text-caption ${
+            className={`grid gap-3 pt-3 border-t border-chrome text-caption ${
               compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
             }`}
           >

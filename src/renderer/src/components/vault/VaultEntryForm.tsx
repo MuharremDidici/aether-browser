@@ -206,7 +206,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             type="button"
             aria-pressed={!isNote}
             onClick={() => onChangeCategory('login')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md text-caption font-semibold transition-colors ${
               !isNote
                 ? 'bg-tonal-indigo text-tonal-on-indigo'
                 : 'text-chrome-muted hover:text-chrome'
@@ -219,7 +219,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             type="button"
             aria-pressed={isNote}
             onClick={() => onChangeCategory('note')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-ae-md text-caption font-semibold transition-colors ${
               isNote
                 ? 'bg-tonal-indigo text-tonal-on-indigo'
                 : 'text-chrome-muted hover:text-chrome'
@@ -233,7 +233,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
 
       <div className={`grid gap-2.5 ${compact || isNote ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
         <label className="block space-y-1">
-          <span className="text-micro font-medium text-chrome-muted">{t('vault.siteTitle')}</span>
+          <span className="text-caption font-medium text-chrome-muted">{t('vault.siteTitle')}</span>
           <input
             required
             value={title}
@@ -249,7 +249,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         {!isNote && (
           <>
             <label className="block space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">{t('vault.origin')}</span>
+              <span className="text-caption font-medium text-chrome-muted">{t('vault.origin')}</span>
               <input
                 value={origin}
                 onChange={(e) => {
@@ -262,13 +262,13 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 }`}
               />
               {!originValid && (
-                <span className="block text-micro text-status-danger-fg">
+                <span className="block text-caption text-status-danger-fg">
                   {t('vault.origin')}
                 </span>
               )}
             </label>
             <label className="block space-y-1">
-              <span className="text-micro font-medium text-chrome-muted">{t('vault.username')}</span>
+              <span className="text-caption font-medium text-chrome-muted">{t('vault.username')}</span>
               <input
                 required
                 value={username}
@@ -282,7 +282,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             </label>
             <div className="space-y-1.5">
               <label className="block space-y-1">
-                <span className="text-micro font-medium text-chrome-muted">{t('vault.password')}</span>
+                <span className="text-caption font-medium text-chrome-muted">{t('vault.password')}</span>
                 <div className="flex gap-1.5">
                   <div className="relative flex-1 min-w-0">
                     <input
@@ -314,7 +314,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                     type="button"
                     onClick={onGeneratePassword}
                     title={t('vault.generate')}
-                    className="flex items-center gap-1 px-2.5 py-2 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-micro font-semibold shrink-0"
+                    className="flex items-center gap-1 px-2.5 py-2 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90 text-caption font-semibold shrink-0"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     {t('vault.generate')}
@@ -337,7 +337,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
       {/* Optional TOTP (login only) */}
       {!isNote && (
         <label className="block space-y-1">
-          <span className="text-micro font-medium text-chrome-muted">{t('vault.totpSecret')}</span>
+          <span className="text-caption font-medium text-chrome-muted">{t('vault.totpSecret')}</span>
           <div className="relative">
             <input
               type={showTotpSecret ? 'text' : 'password'}
@@ -366,7 +366,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             </button>
           </div>
           {!totpValid && (
-            <span className="block text-micro text-status-danger-fg">
+            <span className="block text-caption text-status-danger-fg">
               {t('vault.invalidTotp')}
             </span>
           )}
@@ -376,7 +376,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
       {/* Tags chip input */}
       {onChangeTags && (
         <div className="space-y-1.5">
-          <label htmlFor="vault-entry-tags-input" className="text-micro font-medium text-chrome-muted block">
+          <label htmlFor="vault-entry-tags-input" className="text-caption font-medium text-chrome-muted block">
             {t('vault.tagsLabel')}
           </label>
           <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest border border-transparent focus-within:border-accent">
@@ -428,7 +428,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
 
       {/* Multiline notes textarea */}
       <label className="block space-y-1">
-        <span className="text-micro font-medium text-chrome-muted">
+        <span className="text-caption font-medium text-chrome-muted">
           {isNote ? t('vault.noteContent') : t('notes.title')}
         </span>
         <textarea
@@ -441,7 +441,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
       </label>
 
       {formError && (
-        <p className="text-micro text-status-danger-fg">{formError}</p>
+        <p className="text-caption text-status-danger-fg">{formError}</p>
       )}
 
       <div className="flex justify-end gap-2 pt-1">

@@ -32,11 +32,11 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
 
   const tunnelDotClass =
     tunnelStatus.state === 'connected'
-      ? 'bg-[var(--aether-tonal-teal)]'
+      ? 'bg-tonal-teal'
       : tunnelStatus.state === 'connecting'
-        ? 'bg-[var(--aether-warning-fg)] animate-pulse motion-reduce:animate-none'
+        ? 'bg-status-warning-fg animate-pulse motion-reduce:animate-none'
         : tunnelStatus.state === 'error'
-          ? 'bg-[var(--aether-danger-fg)]'
+          ? 'bg-status-danger-fg'
           : 'bg-chrome-muted/50';
 
   const tunnelLabel =
@@ -58,15 +58,15 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
 
   const tunnelToneClass =
     tunnelStatus.state === 'connected'
-      ? 'text-[var(--aether-tonal-teal)]'
+      ? 'text-tonal-teal'
       : tunnelStatus.state === 'connecting'
-        ? 'text-[var(--aether-warning-fg)]'
+        ? 'text-status-warning-fg'
         : tunnelStatus.state === 'error'
-          ? 'text-[var(--aether-danger-fg)]'
+          ? 'text-status-danger-fg'
           : 'text-chrome-muted';
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-micro text-chrome-muted">
+    <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-chrome-muted">
       {showShieldStats && (
         <button
           type="button"
@@ -75,8 +75,8 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
           aria-label={`${t('newtab.adsBlocked')}: ${blockedDisplay}`}
           className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
         >
-          <Shield className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
-          <strong className="font-mono text-[var(--aether-tonal-teal)] font-semibold tabular-nums">{blockedDisplay}</strong>
+          <Shield className="w-3 h-3 text-tonal-teal shrink-0" />
+          <strong className="font-mono text-tonal-teal font-semibold tabular-nums">{blockedDisplay}</strong>
           <span className="hidden sm:inline">{t('shield.adsBlocked')}</span>
         </button>
       )}
@@ -96,8 +96,8 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
             aria-label={`${t('newtab.ramSaved')}: ${ramSavedDisplay}`}
             className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
           >
-            <Moon className="w-3 h-3 text-[var(--aether-tonal-indigo)] shrink-0" />
-            <strong className="font-mono text-[var(--aether-tonal-indigo)] font-semibold tabular-nums">{ramSavedDisplay}</strong>
+            <Moon className="w-3 h-3 text-tonal-indigo shrink-0" />
+            <strong className="font-mono text-tonal-indigo font-semibold tabular-nums">{ramSavedDisplay}</strong>
             <span className="hidden md:inline">{t('eco.ramSaved')}</span>
           </button>
 
@@ -112,7 +112,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
                 title={`${t('perf.totalCpu')}: ${cpuDisplay} · ${t('perf.totalRam')}: ${ramDisplay}`}
                 className="hidden lg:inline-flex items-center gap-1 hover:text-chrome transition-colors font-mono tabular-nums"
               >
-                <Cpu className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+                <Cpu className="w-3 h-3 text-tonal-teal shrink-0" />
                 <span>{cpuDisplay}</span>
                 <span className="opacity-45">·</span>
                 <span>{ramDisplay}</span>
@@ -131,7 +131,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
             aria-label={`${t('newtab.activeEco')}: ${ecoLabel}`}
             className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
           >
-            <Leaf className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+            <Leaf className="w-3 h-3 text-tonal-teal shrink-0" />
             <span>{ecoLabel}</span>
           </button>
         </>

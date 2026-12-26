@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   CreditCard,
@@ -82,6 +82,59 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
   const { t } = useI18n();
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const vaultMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const vaultMenuRef = useRef<HTMLDivElement>(null);
+  const firstMenuItemRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!vaultMenuOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const firstItem =
+        firstMenuItemRef.current && !firstMenuItemRef.current.disabled
+          ? firstMenuItemRef.current
+          : vaultMenuRef.current?.querySelector<HTMLButtonElement>(
+              '[role="menuitem"]:not(:disabled)'
+            );
+      firstItem?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [vaultMenuOpen]);
+
+  const handleCloseVaultMenu = useCallback(() => {
+    setVaultMenuOpen(false);
+    vaultMenuBtnRef.current?.focus();
+  }, []);
+
+  const handleVaultMenuKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCloseVaultMenu();
+        return;
+      }
+      const items = Array.from(
+        e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+      );
+      if (items.length === 0) return;
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[currentIndex >= 0 ? (currentIndex + 1) % items.length : 0]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[
+          currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1
+        ]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      }
+    },
+    [handleCloseVaultMenu]
+  );
 
   const vaultSettingsLabel = t('vault.settingsMenu');
 
@@ -153,20 +206,24 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
 
             <AnchoredPopover
               isOpen={vaultMenuOpen}
-              onClose={() => setVaultMenuOpen(false)}
+              onClose={handleCloseVaultMenu}
               ariaLabel={vaultSettingsLabel}
               anchorRef={vaultMenuBtnRef}
+              initialFocusRef={firstMenuItemRef}
               align="end"
               size="sm"
               bodyClassName="overflow-y-auto flex-1 min-h-0"
             >
               <div
+                ref={vaultMenuRef}
                 role="menu"
                 aria-label={vaultSettingsLabel}
-                className="divide-y divide-[var(--aether-border)] text-caption"
+                onKeyDown={handleVaultMenuKeyDown}
+                className="divide-y divide-chrome text-caption"
               >
                 <div className="p-1.5 space-y-0.5">
                   <button
+                    ref={firstMenuItemRef}
                     type="button"
                     role="menuitem"
                     onClick={() => {
@@ -260,7 +317,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                   <label
                     htmlFor="vault-auto-lock-select"
                     title={t('vault.autoLockBackendNote')}
-                    className="text-micro font-medium text-chrome-secondary truncate"
+                    className="text-caption font-medium text-chrome-secondary truncate"
                   >
                     {t('vault.autoLock')}
                   </label>
@@ -269,7 +326,7 @@ export const VaultHeader: React.FC<VaultHeaderProps> = ({
                     aria-label={t('vault.autoLock')}
                     value={autoLockMinutes}
                     onChange={(e) => onChangeAutoLock(Number(e.target.value))}
-                    className="px-2 py-1 rounded-ae-md bg-tonal-tile border border-chrome text-micro text-chrome shadow-ae-rest"
+                    className="px-2 py-1 rounded-ae-md bg-tonal-tile border border-chrome text-caption text-chrome shadow-ae-rest"
                   >
                     {AUTO_LOCK_OPTIONS.map((m) => (
                       <option key={m} value={m}>

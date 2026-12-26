@@ -32,7 +32,7 @@ export const PerformanceSettingsSection: React.FC<{
           <button
             type="button"
             onClick={() => void openInternalPage('performance')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-ae-lg bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 transition-opacity"
           >
             <Activity className="w-3.5 h-3.5" />
             {t('eco.openTaskManager')}
@@ -50,8 +50,8 @@ export const PerformanceSettingsSection: React.FC<{
               onClick={() => void onRunUpdate(() => api.performance.setEcoMode(m))}
               className={`py-2.5 px-3 rounded-ae-lg text-caption font-medium shadow-ae-rest transition-colors ${
                 settings.eco.mode === m
-                  ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
-                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                  ? 'bg-tonal-tile ring-2 ring-tonal-indigo text-chrome font-semibold'
+                  : 'bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary'
               }`}
             >
               {ecoModeLabels[m]}
@@ -61,7 +61,7 @@ export const PerformanceSettingsSection: React.FC<{
       </SettingCard>
 
       <SettingCard title={t('settings.fineGovernance')}>
-        <div className="divide-y divide-[var(--aether-border)]">
+        <div className="divide-y divide-chrome">
           <SettingRow label={t('settings.hibernateAfter')}>
             <select
               aria-label={t('settings.hibernateAfter')}
@@ -115,7 +115,7 @@ export const PerformanceSettingsSection: React.FC<{
           <div className="flex items-center justify-between gap-4 py-2.5 text-body">
             <span className="flex items-center gap-2 flex-wrap">
               <span className="font-medium">{t('settings.hwAccel')}</span>
-              <span className="px-1.5 py-0.5 rounded-ae-xs bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro font-semibold">
+              <span className="px-1.5 py-0.5 rounded-ae-xs bg-status-warning-bg text-status-warning-fg text-micro font-semibold">
                 {t('settings.restartRequired')}
               </span>
             </span>

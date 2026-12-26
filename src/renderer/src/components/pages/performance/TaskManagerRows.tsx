@@ -81,7 +81,7 @@ export const TabTaskRow: React.FC<{
           >
             <div className="font-medium truncate flex items-center gap-1.5">
               {isHibernated && (
-                <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
+                <Moon className="w-3.5 h-3.5 text-status-warning-fg shrink-0" />
               )}
               <span className="truncate">{tabLabel}</span>
             </div>

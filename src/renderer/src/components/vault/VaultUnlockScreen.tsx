@@ -155,15 +155,9 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div className="space-y-1 min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-title font-bold tracking-[-0.02em] text-chrome">
-                  {t('vault.createTitle')}
-                </h1>
-                <span className="inline-flex items-center gap-1 text-micro font-mono text-chrome-muted">
-                  <Lock className="w-3 h-3 text-tonal-teal" />
-                  AES-256-GCM · scrypt
-                </span>
-              </div>
+              <h1 className="font-display text-title font-bold tracking-[-0.02em] text-chrome">
+                {t('vault.createTitle')}
+              </h1>
               <p className="text-caption text-chrome-secondary leading-relaxed">
                 {t('vault.onboardingSubtitle')}
               </p>
@@ -180,7 +174,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
             </div>
           )}
 
-          <div className="divide-y divide-[var(--aether-border)] border-t border-b border-chrome">
+          <div className="divide-y divide-chrome border-t border-b border-chrome">
             {/* 1. Seamless Passwordless (Recommended) */}
             <div className="py-4 flex flex-col sm:flex-row sm:items-center gap-3.5">
               <div className="w-9 h-9 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
@@ -571,10 +565,6 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               {t('vault.desc')}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 text-micro font-mono text-chrome-muted">
-            <Lock className="w-3 h-3 text-tonal-teal" />
-            AES-256-GCM · scrypt
-          </span>
         </div>
 
         {lockoutSecs > 0 && (

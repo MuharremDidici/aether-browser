@@ -113,7 +113,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
       }}
       ariaLabel={t('vault.importExportBtn')}
       title={t('vault.importExportBtn')}
-      icon={<ArrowDownToLine className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+      icon={<ArrowDownToLine className="w-4 h-4 text-tonal-teal" />}
       closeLabel={t('common.close')}
       maxWidthClassName="max-w-lg"
       scrim
@@ -126,7 +126,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
               <FileUp className="w-4 h-4 text-tonal-indigo" />
               <span>{t('vault.importTitle')}</span>
             </h3>
-            <p className="text-micro text-chrome-muted">{t('vault.importDesc')}</p>
+            <p className="text-caption text-chrome-muted">{t('vault.importDesc')}</p>
           </div>
 
           <div
@@ -142,7 +142,7 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
             }}
             className={`rounded-ae-xl border-2 border-dashed p-5 text-center space-y-3 transition-colors ${
               dragging
-                ? 'border-[var(--aether-tonal-indigo)] bg-tonal-surface'
+                ? 'border-tonal-indigo bg-tonal-surface'
                 : 'border-chrome bg-tonal-surface-low'
             }`}
           >
@@ -197,10 +197,10 @@ export const VaultImportExportModal: React.FC<VaultImportExportModalProps> = ({
               <ArrowUpFromLine className="w-4 h-4 text-tonal-teal" />
               <span>{t('vault.exportTitle')}</span>
             </h3>
-            <p className="text-micro text-chrome-muted">{t('vault.exportDesc')}</p>
+            <p className="text-caption text-chrome-muted">{t('vault.exportDesc')}</p>
           </div>
 
-          <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro leading-relaxed">
+          <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-caption leading-relaxed">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{t('vault.exportWarning')}</span>
           </div>

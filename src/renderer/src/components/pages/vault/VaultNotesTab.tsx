@@ -152,7 +152,7 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
                         <button
                           type="button"
                           onClick={() => void onConfirmDelete(note.id)}
-                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-caption"
                         >
                           {t('vault.confirmDelete')}
                         </button>
@@ -225,7 +225,7 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
                     }}
                     className={`w-full text-start p-3 rounded-ae-lg transition-[background-color,box-shadow] shadow-ae-rest space-y-1 ${
                       selected
-                        ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
+                        ? 'bg-tonal-tile ring-2 ring-tonal-indigo'
                         : 'bg-tonal-tile hover:bg-tonal-surface'
                     }`}
                   >
@@ -239,7 +239,7 @@ export const VaultNotesTab: React.FC<VaultNotesTabProps> = ({
                       )}
                     </div>
                     {note.notes && (
-                      <p className="text-micro text-chrome-muted line-clamp-2 break-words">
+                      <p className="text-caption text-chrome-muted line-clamp-2 break-words">
                         {note.notes}
                       </p>
                     )}

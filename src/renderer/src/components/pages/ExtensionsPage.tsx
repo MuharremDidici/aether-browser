@@ -57,7 +57,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
 
     return (
       <div
-        className={`p-4 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
+        className={`p-4 rounded-ae-2xl bg-tonal-surface-low space-y-3 transition-opacity ${
           ext.enabled ? '' : 'opacity-80'
         }`}
       >
@@ -72,7 +72,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                   className="w-6 h-6 object-contain"
                 />
               ) : (
-                <Puzzle className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
+                <Puzzle className="w-5 h-5 text-tonal-indigo" />
               )}
             </div>
             <div className="min-w-0 flex-1">
@@ -124,7 +124,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               aria-label={`${t('extensions.pinToToolbar')}: ${ext.name}`}
               title={pinned ? t('extensions.unpinFromToolbar') : t('extensions.pinToToolbar')}
               onClick={() => onPin(ext.id, !pinned)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg text-micro font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg text-caption font-medium transition-colors ${
                 pinned
                   ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold'
                   : 'bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary shadow-ae-rest'
@@ -147,7 +147,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                     setConfirmingRemove(false);
                     onRemove(ext.id);
                   }}
-                  className="aether-btn-danger px-2.5 py-1.5 text-micro"
+                  className="aether-btn-danger px-2.5 py-1.5 text-caption"
                 >
                   {t('extensions.removeConfirm', { name: ext.name })}
                 </button>
@@ -166,7 +166,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                 aria-label={`${t('extensions.remove')} ${ext.name}`}
                 title={t('extensions.remove')}
                 onClick={() => setConfirmingRemove(true)}
-                className="aether-btn-danger px-2.5 py-1.5 text-micro"
+                className="aether-btn-danger px-2.5 py-1.5 text-caption"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{t('extensions.remove')}</span>
@@ -176,7 +176,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
         </div>
 
         {confirmingRemove && (
-          <p role="alert" className="text-micro text-status-danger-fg bg-status-danger-bg border border-status-danger-border rounded-ae-lg px-3 py-2">
+          <p role="alert" className="text-caption text-status-danger-fg bg-status-danger-bg border border-status-danger-border rounded-ae-lg px-3 py-2">
             {t('extensions.removeConfirmDesc')}
           </p>
         )}
@@ -195,7 +195,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               </span>
             ))
           ) : (
-            <span className="text-micro text-chrome-muted">{t('extensions.noPermissions')}</span>
+            <span className="text-caption text-chrome-muted">{t('extensions.noPermissions')}</span>
           )}
         </div>
       </div>
@@ -358,10 +358,10 @@ export const ExtensionsPage: React.FC = () => {
   };
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome">
+    <div className="w-full h-full overflow-y-auto bg-tonal-surface-lowest text-chrome">
       <a
         href="#extensions-main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-tonal-indigo focus:text-tonal-on-indigo focus:text-caption focus:font-semibold focus:shadow-ae-raised"
       >
         {t('common.skipToContent')}
       </a>
@@ -489,7 +489,7 @@ export const ExtensionsPage: React.FC = () => {
               <div className="text-body font-semibold text-chrome">
                 {t('extensions.globalToggle')}
               </div>
-              <p className="text-micro text-chrome-muted mt-0.5">
+              <p className="text-caption text-chrome-muted mt-0.5">
                 {t('extensions.globalToggleDesc')}
               </p>
             </div>
@@ -505,7 +505,7 @@ export const ExtensionsPage: React.FC = () => {
         <div id="extensions-main-content" tabIndex={-1} className="focus:outline-none">
         {extensionsLoading && extensions.length === 0 ? (
           <div className="py-12 flex items-center justify-center">
-            <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin motion-reduce:animate-none" />
+            <div className="w-5 h-5 rounded-full border-2 border-tonal-indigo border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>
         ) : filtered.length === 0 ? (
           <div className="rounded-ae-2xl bg-tonal-surface-low">
@@ -534,7 +534,7 @@ export const ExtensionsPage: React.FC = () => {
         {/* Honest WebView2 Capability & Chrome Web Store Notice */}
         <div
           data-testid="extensions-webview2-notice"
-          className="p-4 rounded-ae-xl bg-tonal-surface-low flex items-start gap-2.5 text-micro text-chrome-secondary"
+          className="p-4 rounded-ae-xl bg-tonal-surface-low flex items-start gap-2.5 text-caption text-chrome-secondary"
         >
           <Info className="w-4 h-4 text-tonal-teal mt-0.5 shrink-0" />
           <div className="space-y-0.5">
@@ -546,7 +546,7 @@ export const ExtensionsPage: React.FC = () => {
         </div>
 
         {/* Quiet Private Mode Footer Note */}
-        <p className="text-micro text-chrome-muted pt-1">
+        <p className="text-caption text-chrome-muted pt-1">
           {t('extensions.privateNotice')}
         </p>
       </div>

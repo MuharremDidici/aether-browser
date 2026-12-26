@@ -1,19 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Edit2,
-  Globe,
-  MoreHorizontal,
-  Plus,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react';
+import { Plus, RotateCcw } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import { useLatestRef } from '../../../hooks/useLatestRef';
 import { useBookmarks, useHostFaviconMap, useToast } from '../../../store/useBrowserStore';
 import { isSafeChromeImageSrc } from '../../../utils/format';
-import { DEFAULT_DIAL_FALLBACK_COLOR, getContrastTextColor } from '../../../utils/theme';
+import { DEFAULT_DIAL_FALLBACK_COLOR } from '../../../utils/theme';
+import { QuickDialForm } from './QuickDialForm';
+import { QuickDialTile } from './QuickDialTile';
 import { DIAL_COLORS, normalizeQuickDialUrl, type QuickDial } from './ntpTypes';
 
 function extractHostSafe(rawUrl: string): string {
@@ -415,161 +408,70 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     [dialsRef, onChangeDialsRef]
   );
 
+  const handleToggleMenu = useCallback((id: string) => {
+    setOpenMenuId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const handleCloseMenu = useCallback(() => {
+    setOpenMenuId(null);
+  }, []);
+
+  const handleFaviconError = useCallback((id: string) => {
+    setFailedFavicons((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  }, []);
+
   return (
     <div ref={gridContainerRef} className="w-full max-w-2xl mx-auto space-y-5">
       {addingDial && (
-        <form
-          noValidate
+        <QuickDialForm
+          mode="add"
+          title={newTitle}
+          url={newUrl}
+          color={newColor}
+          error={addUrlError}
+          onTitleChange={(val) => {
+            setNewTitle(val);
+            if (addUrlError) setAddUrlError('');
+          }}
+          onUrlChange={(val) => {
+            setNewUrl(val);
+            if (addUrlError) setAddUrlError('');
+          }}
+          onColorChange={setNewColor}
           onSubmit={handleAddDial}
-          className="p-3.5 rounded-ae-lg bg-chrome-surface border border-chrome-strong space-y-3"
-        >
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <input
-              autoFocus
-              required
-              aria-label={t('newtab.siteNamePlaceholder')}
-              value={newTitle}
-              onChange={(e) => {
-                setNewTitle(e.target.value);
-                if (addUrlError) setAddUrlError('');
-              }}
-              placeholder={t('newtab.siteNamePlaceholder')}
-              className="aether-input flex-1 min-w-[110px]"
-            />
-            <input
-              required
-              aria-label={t('common.urlLabel')}
-              value={newUrl}
-              onChange={(e) => {
-                setNewUrl(e.target.value);
-                if (addUrlError) setAddUrlError('');
-              }}
-              placeholder="https://example.com"
-              className="aether-input flex-[1.4] min-w-[140px]"
-            />
-            <div className="flex items-center gap-1.5 shrink-0 ms-auto">
-              <button
-                type="submit"
-                className="aether-btn-primary whitespace-nowrap"
-              >
-                {t('newtab.pin')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingDial(false);
-                  setNewTitle('');
-                  setNewUrl('');
-                  setAddUrlError('');
-                }}
-                className="aether-btn-secondary whitespace-nowrap"
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-micro text-chrome-muted">{t('newtab.colorLabel')}:</span>
-              {DIAL_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`${t('newtab.colorLabel')} ${hex}`}
-                  aria-pressed={newColor === hex}
-                  onClick={() => setNewColor(hex)}
-                  className={`w-4 h-4 rounded-ae-pill border transition-transform ${
-                    newColor === hex
-                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110 border-transparent'
-                      : 'border-chrome opacity-80 hover:opacity-100'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
-            {addUrlError && (
-              <span className="text-micro text-status-danger-fg">{addUrlError}</span>
-            )}
-          </div>
-        </form>
+          onCancel={() => {
+            setAddingDial(false);
+            setNewTitle('');
+            setNewUrl('');
+            setAddUrlError('');
+          }}
+          t={t}
+        />
       )}
 
       {editingDialId && (
-        <form
-          noValidate
+        <QuickDialForm
+          mode="edit"
+          title={editTitle}
+          url={editUrl}
+          color={editColor}
+          error={editUrlError}
+          onTitleChange={(val) => {
+            setEditTitle(val);
+            if (editUrlError) setEditUrlError('');
+          }}
+          onUrlChange={(val) => {
+            setEditUrl(val);
+            if (editUrlError) setEditUrlError('');
+          }}
+          onColorChange={setEditColor}
           onSubmit={handleSaveEditDial}
-          className="p-3.5 rounded-ae-lg bg-chrome-surface border border-chrome-strong space-y-3"
-        >
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-            <span className="text-micro font-semibold text-accent px-1 shrink-0 whitespace-nowrap">
-              {t('newtab.editShortcut')}
-            </span>
-            <input
-              autoFocus
-              required
-              aria-label={t('newtab.siteNamePlaceholder')}
-              value={editTitle}
-              onChange={(e) => {
-                setEditTitle(e.target.value);
-                if (editUrlError) setEditUrlError('');
-              }}
-              placeholder={t('newtab.siteNamePlaceholder')}
-              className="aether-input flex-1 min-w-[100px]"
-            />
-            <input
-              required
-              aria-label={t('common.urlLabel')}
-              value={editUrl}
-              onChange={(e) => {
-                setEditUrl(e.target.value);
-                if (editUrlError) setEditUrlError('');
-              }}
-              placeholder="https://example.com"
-              className="aether-input flex-[1.4] min-w-[130px]"
-            />
-            <div className="flex items-center gap-1.5 shrink-0 ms-auto">
-              <button
-                type="submit"
-                className="aether-btn-primary whitespace-nowrap"
-              >
-                {t('common.save')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingDialId(null);
-                  setEditUrlError('');
-                }}
-                className="aether-btn-secondary whitespace-nowrap"
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-micro text-chrome-muted">{t('newtab.colorLabel')}:</span>
-              {DIAL_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`${t('newtab.colorLabel')} ${hex}`}
-                  aria-pressed={editColor === hex}
-                  onClick={() => setEditColor(hex)}
-                  className={`w-4 h-4 rounded-ae-pill border transition-transform ${
-                    editColor === hex
-                      ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-110 border-transparent'
-                      : 'border-chrome opacity-80 hover:opacity-100'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
-            {editUrlError && (
-              <span className="text-micro text-status-danger-fg">{editUrlError}</span>
-            )}
-          </div>
-        </form>
+          onCancel={() => {
+            setEditingDialId(null);
+            setEditUrlError('');
+          }}
+          t={t}
+        />
       )}
 
       {deletedUndo && (
@@ -589,149 +491,37 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
       )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 w-full">
-        {dials.map((dial, index) => {
-          const faviconSrc = resolveDialFavicon(dial);
-          const showFavicon = Boolean(faviconSrc) && !failedFavicons[dial.id];
-          const menuOpen = openMenuId === dial.id;
-          const hostLabel = extractHostSafe(dial.url) || dial.url;
-
-          return (
-            <div
-              key={dial.id}
-              data-dial-id={dial.id}
-              onPointerDown={(e) => startPointerDrag(e, dial)}
-              className={`group relative rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface select-none transition-[background-color,transform,opacity] duration-ae-state ${
-                menuOpen ? 'z-popover' : ''
-              } ${
-                dragOverDialId === dial.id && draggedDialId !== dial.id
-                  ? 'ring-2 ring-accent scale-[1.02]'
-                  : ''
-              } ${draggedDialId === dial.id ? 'opacity-45 scale-95' : ''}`}
-            >
-              <button
-                type="button"
-                aria-label={dial.title}
-                onClick={() => {
-                  if (didDragRef.current) return;
-                  setOpenMenuId(null);
-                  onOpenUrl(dial.url);
-                }}
-                className="w-full flex items-center gap-3 p-3 rounded-ae-lg cursor-pointer text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
-              >
-                <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface shrink-0">
-                  {showFavicon && faviconSrc ? (
-                    <img
-                      src={faviconSrc}
-                      alt=""
-                      onError={() =>
-                        setFailedFavicons((prev) => ({ ...prev, [dial.id]: true }))
-                      }
-                      className="w-5 h-5 rounded-ae-xs object-contain"
-                    />
-                  ) : (
-                    <span
-                      className="flex items-center justify-center w-7 h-7 rounded-ae-sm font-semibold text-caption tracking-tight"
-                      style={{
-                        backgroundColor: dial.color,
-                        color: getContrastTextColor(dial.color),
-                      }}
-                    >
-                      {dial.badge || dial.title.charAt(0).toUpperCase() || (
-                        <Globe className="w-4 h-4" />
-                      )}
-                    </span>
-                  )}
-                </div>
-
-                <div className="min-w-0 flex-1 pe-4">
-                  <div className="text-body font-semibold text-chrome truncate leading-tight">
-                    {dial.title}
-                  </div>
-                  <div className="text-micro font-mono text-chrome-muted truncate leading-tight mt-0.5">
-                    {hostLabel}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                ref={(el) => {
-                  menuTriggerRefs.current[dial.id] = el;
-                }}
-                type="button"
-                aria-label={`${t('newtab.shortcutActions')}: ${dial.title}`}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                title={t('newtab.shortcutActions')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setOpenMenuId((prev) => (prev === dial.id ? null : dial.id));
-                }}
-                className={`absolute top-2 end-2 w-6 h-6 rounded-ae-sm bg-tonal-surface flex items-center justify-center transition-opacity hover:text-accent ${
-                  menuOpen
-                    ? 'opacity-100 text-accent'
-                    : 'opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
-                }`}
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-
-              {menuOpen && (
-                <div
-                  ref={(el) => {
-                    menuRefs.current[dial.id] = el;
-                  }}
-                  role="menu"
-                  aria-label={dial.title}
-                  data-dial-menu="true"
-                  onKeyDown={handleMenuKeyDown}
-                  onClick={(e) => e.stopPropagation()}
-                  className="surface-popover aether-pop-in absolute top-9 end-2 z-popover w-36 rounded-ae-md bg-chrome-elevated border border-chrome-strong py-1 text-micro"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => startEditDial(dial)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
-                  >
-                    <Edit2 className="w-3 h-3 text-chrome-muted" />
-                    <span>{t('common.edit')}</span>
-                  </button>
-                  {index > 0 && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => reorderDials(index, index - 1)}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
-                    >
-                      <ChevronLeft className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
-                      <span>{t('newtab.moveLeft')}</span>
-                    </button>
-                  )}
-                  {index < dials.length - 1 && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => reorderDials(index, index + 1)}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-chrome-hover text-chrome"
-                    >
-                      <ChevronRight className="w-3 h-3 text-chrome-muted rtl:rotate-180" />
-                      <span>{t('newtab.moveRight')}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleRemoveDial(dial.id, dial.title)}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-start hover:bg-status-danger-bg text-status-danger-fg"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{t('common.delete')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {dials.map((dial, index) => (
+          <QuickDialTile
+            key={dial.id}
+            dial={dial}
+            index={index}
+            totalCount={dials.length}
+            faviconSrc={resolveDialFavicon(dial)}
+            faviconFailed={Boolean(failedFavicons[dial.id])}
+            hostLabel={extractHostSafe(dial.url) || dial.url}
+            menuOpen={openMenuId === dial.id}
+            isDragged={draggedDialId === dial.id}
+            isDragOver={dragOverDialId === dial.id}
+            didDragRef={didDragRef}
+            menuTriggerRef={(el) => {
+              menuTriggerRefs.current[dial.id] = el;
+            }}
+            menuRef={(el) => {
+              menuRefs.current[dial.id] = el;
+            }}
+            onPointerDown={startPointerDrag}
+            onOpenUrl={onOpenUrl}
+            onCloseMenu={handleCloseMenu}
+            onToggleMenu={handleToggleMenu}
+            onMenuKeyDown={handleMenuKeyDown}
+            onFaviconError={handleFaviconError}
+            onEdit={startEditDial}
+            onReorder={reorderDials}
+            onRemove={handleRemoveDial}
+            t={t}
+          />
+        ))}
 
         <button
           type="button"
@@ -744,7 +534,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? DEFAULT_DIAL_FALLBACK_COLOR);
             setAddingDial((v) => !v);
           }}
-          className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-start"
+          className="group h-[64px] flex items-center gap-3 p-3 rounded-ae-lg border border-dashed border-chrome-strong hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-start"
         >
           <div className="flex items-center justify-center w-10 h-10 rounded-ae-md bg-tonal-surface-low group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
             <Plus className="w-4 h-4" />

@@ -28,7 +28,7 @@ export const ResourceLimiterSection: React.FC<{
               </span>
             )}
           </h2>
-          <p className="text-micro text-chrome-muted mt-0.5">{t('limiter.subtitle')}</p>
+          <p className="text-caption text-chrome-muted mt-0.5">{t('limiter.subtitle')}</p>
         </div>
       </div>
 
@@ -36,7 +36,7 @@ export const ResourceLimiterSection: React.FC<{
         {/* CPU Limiter */}
         <div
           className={`rounded-ae-lg bg-tonal-surface p-3.5 space-y-3 ${
-            limiter.cpuLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
+            limiter.cpuLimitEnabled ? 'ring-2 ring-tonal-indigo' : ''
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -51,7 +51,7 @@ export const ResourceLimiterSection: React.FC<{
             />
           </div>
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-micro text-chrome-muted">
+            <div className="flex items-center justify-between text-caption text-chrome-muted">
               <span>{t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })}</span>
               <span className="font-mono tabular-nums text-tonal-teal font-semibold">
                 {limiter.cpuLimitPercent}%
@@ -79,7 +79,7 @@ export const ResourceLimiterSection: React.FC<{
         {/* RAM Limiter */}
         <div
           className={`rounded-ae-lg bg-tonal-surface p-3.5 space-y-3 ${
-            limiter.ramLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
+            limiter.ramLimitEnabled ? 'ring-2 ring-tonal-indigo' : ''
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -94,7 +94,7 @@ export const ResourceLimiterSection: React.FC<{
             />
           </div>
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-micro text-chrome-muted">
+            <div className="flex items-center justify-between text-caption text-chrome-muted">
               <span>{t('limiter.ramCap', { mb: limiter.ramLimitMb })}</span>
               <span className="font-mono tabular-nums text-tonal-teal font-semibold">
                 {formatMB(limiter.ramLimitMb)}
@@ -111,7 +111,7 @@ export const ResourceLimiterSection: React.FC<{
               onChange={(e) => onSchedule({ ramLimitMb: Number(e.target.value) })}
               className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
             />
-            <div className="flex items-center justify-between gap-2 pt-1 text-micro text-chrome-muted">
+            <div className="flex items-center justify-between gap-2 pt-1 text-caption text-chrome-muted">
               <span className="leading-snug">{t('limiter.ramHardLimit')}</span>
               <ToggleSwitch
                 ariaLabel={t('limiter.ramHardLimit')}
@@ -126,7 +126,7 @@ export const ResourceLimiterSection: React.FC<{
         {/* Network Limiter */}
         <div
           className={`rounded-ae-lg bg-tonal-surface p-3.5 space-y-3 ${
-            limiter.networkLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
+            limiter.networkLimitEnabled ? 'ring-2 ring-tonal-indigo' : ''
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -160,7 +160,7 @@ export const ResourceLimiterSection: React.FC<{
                   }}
                   className="w-full min-w-0 px-2 py-1 rounded-ae-md bg-tonal-surface-low border border-transparent focus:border-accent text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
                 />
-                <span className="text-micro text-chrome-muted shrink-0">
+                <span className="text-caption text-chrome-muted shrink-0">
                   {t('perf.kbpsUnit')}
                 </span>
               </div>
@@ -184,7 +184,7 @@ export const ResourceLimiterSection: React.FC<{
                   }}
                   className="w-full min-w-0 px-2 py-1 rounded-ae-md bg-tonal-surface-low border border-transparent focus:border-accent text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
                 />
-                <span className="text-micro text-chrome-muted shrink-0">
+                <span className="text-caption text-chrome-muted shrink-0">
                   {t('perf.kbpsUnit')}
                 </span>
               </div>
