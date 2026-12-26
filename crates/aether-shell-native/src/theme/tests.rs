@@ -279,7 +279,7 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
         ThemePreset::Light,
         ThemeModifiers::new(PrivateOverride::Disabled, true, false),
     );
-    assert_eq!(Rgb8::from(hc_light.warning_fg), Rgb8::new(0x5C, 0x2D, 0x08));
+    assert_eq!(Rgb8::from(hc_light.warning_fg), Rgb8::new(0x3B, 0x1C, 0x03));
     assert!(wcag_contrast_ratio(hc_light.warning_fg, hc_light.bg) >= 7.5);
 
     let private_hc = ShellThemeTokens::resolve(
@@ -293,7 +293,7 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
     );
     assert_eq!(
         Rgb8::from(private_hc.danger_fg),
-        Rgb8::new(0xFE, 0xCD, 0xD3)
+        Rgb8::new(0xFF, 0xD6, 0xDC)
     );
     assert_eq!(
         Rgb8::from(private_hc.warning_fg),
@@ -301,9 +301,9 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
     );
     assert_eq!(
         Rgb8::from(private_hc.success_fg),
-        Rgb8::new(0xA7, 0xF3, 0xD0)
+        Rgb8::new(0xBB, 0xF7, 0xD0)
     );
-    assert_eq!(Rgb8::from(private_hc.info_fg), Rgb8::new(0xED, 0xE9, 0xFE));
+    assert_eq!(Rgb8::from(private_hc.info_fg), Rgb8::new(0xF3, 0xF0, 0xFF));
 
     let nord = ShellThemeTokens::resolve(ThemePreset::Nord, ThemeModifiers::default());
     assert_eq!(Rgb8::from(nord.accent), Rgb8::new(0x7A, 0xA2, 0xF7));
@@ -312,9 +312,17 @@ fn shell_theme_tokens_match_palette_and_index_css_zero_blur() {
 
     let paper = ShellThemeTokens::resolve(ThemePreset::Paper, ThemeModifiers::default());
     assert_eq!(Rgb8::from(paper.text_muted), Rgb8::new(0x52, 0x49, 0x3D));
+    assert_eq!(Rgb8::from(paper.warning_fg), Rgb8::new(0x63, 0x35, 0x05));
+    assert_eq!(Rgb8::from(paper.info_fg), Rgb8::new(0x1E, 0x3A, 0x8A));
     assert_eq!(paper.border, super::Rgba8::rgba(38, 30, 18, 24));
     assert_eq!(paper.border_strong, super::Rgba8::rgba(38, 30, 18, 48));
+    assert!((paper.glass_opacity - 0.86).abs() < 1e-6);
     assert_eq!(paper.transition_ms, 160);
+
+    let light = ShellThemeTokens::resolve(ThemePreset::Light, ThemeModifiers::default());
+    assert!((light.glass_opacity - 0.86).abs() < 1e-6);
+    let dark = ShellThemeTokens::resolve(ThemePreset::Dark, ThemeModifiers::default());
+    assert!((dark.glass_opacity - 0.88).abs() < 1e-6);
 
     assert_eq!(crate::layout::VERTICAL_RAIL_COLLAPSED_WIDTH, 56.0);
     assert_eq!(crate::layout::OMNIBOX_MAX_WIDTH, 560.0);

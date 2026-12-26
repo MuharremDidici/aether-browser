@@ -64,7 +64,9 @@ export default {
       textColor: {
         accent: {
           DEFAULT: 'rgb(var(--aether-accent-text-rgb) / <alpha-value>)',
+          hover: 'var(--aether-accent-hover)',
           fg: 'var(--aether-accent-fg)',
+          text: 'rgb(var(--aether-accent-text-rgb) / <alpha-value>)',
         },
       },
       borderColor: {

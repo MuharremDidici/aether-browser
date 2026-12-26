@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import designTokens from '../src/shared/design-tokens.json';
 import {
@@ -8,12 +10,97 @@ import {
 
 type ThemeKey = keyof typeof designTokens.themes;
 
+const REPO_ROOT = path.resolve(__dirname, '..');
+const INDEX_CSS_PATH = path.join(REPO_ROOT, 'src/renderer/src/index.css');
+
 const THEME_KEYS = Object.keys(designTokens.themes) as ThemeKey[];
 const HIGH_CONTRAST_THEMES = new Set<ThemeKey>([
   'high-contrast-light',
   'high-contrast-dark',
   'private-high-contrast',
 ]);
+
+interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseCssColor(raw: string): RgbaColor {
+  const value = raw.trim();
+  if (value.startsWith('#')) {
+    const hex = value.slice(1);
+    if (!/^[0-9a-f]{6}$/i.test(hex)) {
+      throw new Error(`Expected 6-digit hex color, got: ${raw}`);
+    }
+    const n = parseInt(hex, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+  }
+  const rgbaMatch = value.match(
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i
+  );
+  if (!rgbaMatch) {
+    throw new Error(`Unsupported CSS color: ${raw}`);
+  }
+  return {
+    r: Number(rgbaMatch[1]),
+    g: Number(rgbaMatch[2]),
+    b: Number(rgbaMatch[3]),
+    a: rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1,
+  };
+}
+
+function toHex(c: RgbaColor): string {
+  return (
+    '#' +
+    [c.r, c.g, c.b]
+      .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function compositeOver(overlay: string, base: string): string {
+  const fg = parseCssColor(overlay);
+  const bg = parseCssColor(base);
+  const a = fg.a;
+  return toHex({
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1,
+  });
+}
+
+function parseFaviconToneRule(
+  css: string,
+  selectorPrefix: string,
+  toneIdx: number
+): { bg: string; fg: string } {
+  const escaped = selectorPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `${escaped}\\.aether-favicon-tone-${toneIdx}\\s*\\{[^}]*background-color:\\s*([^;]+);[^}]*color:\\s*([^;]+);`,
+    'm'
+  );
+  const match = css.match(re);
+  if (!match) {
+    throw new Error(`Missing CSS rule for ${selectorPrefix}.aether-favicon-tone-${toneIdx}`);
+  }
+  return { bg: match[1]!.trim(), fg: match[2]!.trim() };
+}
+
+function parseCssBlockColors(css: string, selector: string): { bg: string; fg: string } {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `${escaped}\\s*\\{[^}]*background-color:\\s*([^;]+);[^}]*color:\\s*([^;]+);`,
+    'm'
+  );
+  const match = css.match(re);
+  if (!match) {
+    throw new Error(`Missing CSS block for ${selector}`);
+  }
+  return { bg: match[1]!.trim(), fg: match[2]!.trim() };
+}
 
 describe('WCAG 11 themes x 9 accent presets contrast matrix', () => {
   it('covers exactly 11 themes and 9 accent presets (99 combinations)', () => {
@@ -152,8 +239,12 @@ describe('WCAG 11 themes x 9 accent presets contrast matrix', () => {
         ['text/surface', tokens.text, tokens.surface],
         ['textSecondary/surface', tokens.textSecondary, tokens.surface],
         ['textMuted/surface', tokens.textMuted, tokens.surface],
+        ['textMuted/tonalTile', tokens.textMuted, tokens.tonalTile],
+        ['textMuted/tonalSurfaceHighest', tokens.textMuted, tokens.tonalSurfaceHighest],
         ['accentText/surface', tokens.accentText, tokens.surface],
         ['accentText/elevated', tokens.accentText, tokens.elevated],
+        ['accentText/tonalTile', tokens.accentText, tokens.tonalTile],
+        ['accentText/tonalSurfaceHighest', tokens.accentText, tokens.tonalSurfaceHighest],
         ['tonalOnIndigo/tonalIndigo', tokens.tonalOnIndigo, tokens.tonalIndigo],
         ['tonalOnTeal/tonalTeal', tokens.tonalOnTeal, tokens.tonalTeal],
       ];
@@ -166,6 +257,168 @@ describe('WCAG 11 themes x 9 accent presets contrast matrix', () => {
         const ratio = getContrastRatio(fg, bg);
         if (ratio < minRatio) {
           failures.push(`${themeKey} ${label} (${fg} on ${bg}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`);
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('verifies composited semantic badges (danger/warning/success/info/private) on tonalSurfaceHighest, tonalTile, and sidebarBg across all 11 themes', () => {
+    const failures: string[] = [];
+    const semanticPairs = [
+      ['dangerFg', 'dangerBg'],
+      ['warningFg', 'warningBg'],
+      ['successFg', 'successBg'],
+      ['infoFg', 'infoBg'],
+      ['privateFg', 'privateBg'],
+    ] as const;
+    const baseSurfaces = [
+      'tonalSurfaceHighest',
+      'tonalTile',
+      'sidebarBg',
+      'surface',
+      'elevated',
+      'tonalSurfaceLow',
+    ] as const;
+
+    for (const themeKey of THEME_KEYS) {
+      const tokens = designTokens.themes[themeKey];
+      const isHc = HIGH_CONTRAST_THEMES.has(themeKey);
+      const minRatio = isHc ? 7.0 : 4.5;
+
+      for (const [fgKey, bgKey] of semanticPairs) {
+        const fgHex = tokens[fgKey];
+        const overlayBg = tokens[bgKey];
+        for (const baseKey of baseSurfaces) {
+          const composited = compositeOver(overlayBg, tokens[baseKey]);
+          const ratio = getContrastRatio(fgHex, composited);
+          if (ratio < minRatio) {
+            failures.push(
+              `${themeKey} ${fgKey} (${fgHex}) on ${bgKey}@${baseKey} (${composited}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+            );
+          }
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('verifies switchTrackOff UI contrast across all 11 themes and surfaces', () => {
+    const failures: string[] = [];
+    const baseSurfaces = [
+      'surface',
+      'elevated',
+      'tonalTile',
+      'tonalSurfaceHighest',
+      'sidebarBg',
+    ] as const;
+
+    for (const themeKey of THEME_KEYS) {
+      const tokens = designTokens.themes[themeKey];
+      const isHc = HIGH_CONTRAST_THEMES.has(themeKey);
+      const minRatio = isHc ? 4.5 : 3.0;
+
+      for (const baseKey of baseSurfaces) {
+        const ratio = getContrastRatio(tokens.switchTrackOff, tokens[baseKey]);
+        if (ratio < minRatio) {
+          failures.push(
+            `${themeKey} switchTrackOff (${tokens.switchTrackOff}) on ${baseKey} (${tokens[baseKey]}) = ${ratio.toFixed(2)}:1 < ${minRatio}:1`
+          );
+        }
+      }
+
+      const thumbRatio = getContrastRatio(tokens.switchTrackOff, tokens.switchThumbOff);
+      if (thumbRatio < 3.0) {
+        failures.push(
+          `${themeKey} switchTrackOff (${tokens.switchTrackOff}) vs switchThumbOff (${tokens.switchThumbOff}) = ${thumbRatio.toFixed(2)}:1 < 3.0:1`
+        );
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('verifies active-tab luminance separation across all 11 themes', () => {
+    const failures: string[] = [];
+
+    for (const themeKey of THEME_KEYS) {
+      const tokens = designTokens.themes[themeKey];
+      const highVsLow = getContrastRatio(tokens.tonalSurfaceHighest, tokens.tonalSurfaceLow);
+      const highVsSidebar = getContrastRatio(tokens.tonalSurfaceHighest, tokens.sidebarBg);
+      const tileVsLow = getContrastRatio(tokens.tonalTile, tokens.tonalSurfaceLow);
+
+      if (highVsLow < 1.35) {
+        failures.push(
+          `${themeKey} tonalSurfaceHighest/tonalSurfaceLow = ${highVsLow.toFixed(2)}:1 < 1.35:1`
+        );
+      }
+      if (highVsSidebar < 1.30) {
+        failures.push(
+          `${themeKey} tonalSurfaceHighest/sidebarBg = ${highVsSidebar.toFixed(2)}:1 < 1.30:1`
+        );
+      }
+      if (tileVsLow < 1.08) {
+        failures.push(
+          `${themeKey} tonalTile/tonalSurfaceLow = ${tileVsLow.toFixed(2)}:1 < 1.08:1`
+        );
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('verifies .aether-favicon-tone-0..7 pass >=4.5:1 AA (and HC overrides >=7.0:1 AAA) across all 11 themes', () => {
+    const css = fs.readFileSync(INDEX_CSS_PATH, 'utf8');
+    const failures: string[] = [];
+    const baseSurfaces = [
+      'tonalTile',
+      'tonalSurfaceHighest',
+      'surface',
+      'elevated',
+      'tonalSurfaceLow',
+      'sidebarBg',
+    ] as const;
+
+    const hcLightOverride = parseCssBlockColors(css, '.high-contrast:not(.dark) .aether-favicon-badge');
+    const hcDarkOverride = parseCssBlockColors(
+      css,
+      'html.aether-private-mode.high-contrast .aether-favicon-badge'
+    );
+
+    for (const themeKey of THEME_KEYS) {
+      const tokens = designTokens.themes[themeKey];
+      const isHc = HIGH_CONTRAST_THEMES.has(themeKey);
+
+      if (isHc) {
+        const badgeRule = tokens.isDark ? hcDarkOverride : hcLightOverride;
+        const ratio = getContrastRatio(badgeRule.fg, badgeRule.bg);
+        if (ratio < 7.0) {
+          failures.push(
+            `${themeKey} high-contrast .aether-favicon-badge (${badgeRule.fg} on ${badgeRule.bg}) = ${ratio.toFixed(2)}:1 < 7.0:1`
+          );
+        }
+        continue;
+      }
+
+      const selectorPrefix =
+        themeKey === 'paper'
+          ? '.theme-paper '
+          : tokens.isDark
+            ? 'html.aether-private-mode '
+            : '';
+
+      for (let toneIdx = 0; toneIdx <= 7; toneIdx++) {
+        const rule = parseFaviconToneRule(css, selectorPrefix, toneIdx);
+        for (const baseKey of baseSurfaces) {
+          const composited = compositeOver(rule.bg, tokens[baseKey]);
+          const ratio = getContrastRatio(rule.fg, composited);
+          if (ratio < 4.5) {
+            failures.push(
+              `${themeKey} .aether-favicon-tone-${toneIdx} (${rule.fg}) on ${baseKey} (${composited}) = ${ratio.toFixed(2)}:1 < 4.5:1`
+            );
+          }
         }
       }
     }

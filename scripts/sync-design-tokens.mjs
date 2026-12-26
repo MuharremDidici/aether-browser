@@ -10,6 +10,7 @@ const TOKENS_PATH = path.join(REPO_ROOT, 'src/shared/design-tokens.json');
 const INDEX_CSS_PATH = path.join(REPO_ROOT, 'src/renderer/src/index.css');
 const GENERATED_TS_PATH = path.join(REPO_ROOT, 'src/shared/generatedTokens.ts');
 const SHELL_LAYOUT_RS_PATH = path.join(REPO_ROOT, 'crates/aether-shell-native/src/layout/mod.rs');
+const SHELL_THEME_TOKENS_RS_PATH = path.join(REPO_ROOT, 'crates/aether-shell-native/src/theme/tokens.rs');
 
 const START_MARKER = '/* @aether-tokens:start */';
 const END_MARKER = '/* @aether-tokens:end */';
@@ -295,6 +296,205 @@ function verifyRustLayoutConstants(tokens, stale) {
   }
 }
 
+const RUST_THEME_COLOR_FIELDS = [
+  ['bg', 'bg'],
+  ['surface', 'surface'],
+  ['input', 'input'],
+  ['elevated', 'elevated'],
+  ['hover', 'hover'],
+  ['text', 'text'],
+  ['text_secondary', 'textSecondary'],
+  ['text_muted', 'textMuted'],
+  ['border', 'border'],
+  ['border_strong', 'borderStrong'],
+  ['accent', 'accent'],
+  ['accent_hover', 'accentHover'],
+  ['accent_fg', 'accentFg'],
+  ['danger_fg', 'dangerFg'],
+  ['warning_fg', 'warningFg'],
+  ['success_fg', 'successFg'],
+  ['info_fg', 'infoFg'],
+  ['private_accent', 'privateAccent'],
+];
+
+const RUST_THEME_BLOCK_SPECS = [
+  {
+    label: 'Light',
+    tokenKey: 'light',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Light => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'Paper',
+    tokenKey: 'paper',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Paper => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'Dark',
+    tokenKey: 'dark',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Dark => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'Midnight',
+    tokenKey: 'midnight',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Midnight => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'Nord',
+    tokenKey: 'nord',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Nord => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'RosePine',
+    tokenKey: 'rose-pine',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::RosePine => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'Forest',
+    tokenKey: 'forest',
+    checkGlassOpacity: true,
+    pattern: /(ThemePreset::Forest => ShellThemeTokens \{)([\s\S]*?)(\n        \},)/,
+    sep: ':',
+  },
+  {
+    label: 'private',
+    tokenKey: 'private',
+    checkGlassOpacity: true,
+    pattern: /(fn base_private_tokens\([^)]*\) -> ShellThemeTokens \{\s*ShellThemeTokens \{)([\s\S]*?)(\n    \})/,
+    sep: ':',
+  },
+  {
+    label: 'private-high-contrast',
+    tokenKey: 'private-high-contrast',
+    checkGlassOpacity: false,
+    pattern: /(if tokens\.is_private \{)([\s\S]*?)(\n        return;\n    \})/,
+    sep: '=',
+  },
+  {
+    label: 'high-contrast-dark',
+    tokenKey: 'high-contrast-dark',
+    checkGlassOpacity: false,
+    pattern: /(if tokens\.is_dark \{)([\s\S]*?)(\n    \} else \{)/,
+    sep: '=',
+  },
+  {
+    label: 'high-contrast-light',
+    tokenKey: 'high-contrast-light',
+    checkGlassOpacity: false,
+    pattern: /(if tokens\.is_dark \{[\s\S]*?\} else \{)([\s\S]*?)(\n    \}\n\})/,
+    sep: '=',
+  },
+];
+
+function formatRustColorExpr(cssColor) {
+  const cleaned = String(cssColor).trim();
+  const hexMatch = cleaned.match(/^#([0-9a-f]{6})$/i);
+  if (hexMatch) {
+    const h = hexMatch[1].toUpperCase();
+    return `Rgba8::rgb(0x${h.slice(0, 2)}, 0x${h.slice(2, 4)}, 0x${h.slice(4, 6)})`;
+  }
+  const rgbaMatch = cleaned.match(/^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/i);
+  if (rgbaMatch) {
+    const alphaByte = Math.round(Number(rgbaMatch[4]) * 255);
+    return `Rgba8::rgba(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]}, ${alphaByte})`;
+  }
+  throw new Error(`Unsupported color token format for Rust theme sync: ${cssColor}`);
+}
+
+function extractGlassAlpha(glassBg) {
+  const m = String(glassBg).match(/\/\s*([0-9]+(?:\.[0-9]+)?)\s*\)/);
+  if (!m) {
+    throw new Error(`Could not extract glass opacity alpha from: ${glassBg}`);
+  }
+  return Number(m[1]);
+}
+
+function formatRustFloat(value) {
+  return Number(value).toFixed(2);
+}
+
+function syncOrVerifyRustThemeTokens(tokens, mode, stale) {
+  let content = normalizeEol(fs.readFileSync(SHELL_THEME_TOKENS_RS_PATH, 'utf8'));
+  let updated = false;
+
+  for (const spec of RUST_THEME_BLOCK_SPECS) {
+    const theme = tokens.themes[spec.tokenKey];
+    if (!theme) {
+      stale.push(`src/shared/design-tokens.json (missing theme: ${spec.tokenKey})`);
+      continue;
+    }
+    const blockMatch = content.match(spec.pattern);
+    if (!blockMatch) {
+      stale.push(`crates/aether-shell-native/src/theme/tokens.rs (missing block: ${spec.label})`);
+      continue;
+    }
+
+    let body = blockMatch[2];
+    const fieldPrefix = spec.sep === '=' ? 'tokens\\.' : '';
+
+    for (const [rustField, jsonKey] of RUST_THEME_COLOR_FIELDS) {
+      if (!(jsonKey in theme)) {
+        stale.push(`src/shared/design-tokens.json (missing ${spec.tokenKey}.${jsonKey})`);
+        continue;
+      }
+      const expectedExpr = formatRustColorExpr(theme[jsonKey]);
+      const fieldRe = new RegExp(`(${fieldPrefix}${rustField}\\s*${spec.sep}\\s*)Rgba8::(?:rgb|rgba)\\([^)]+\\)`);
+      const fieldMatch = body.match(fieldRe);
+      if (!fieldMatch) {
+        stale.push(`crates/aether-shell-native/src/theme/tokens.rs (${spec.label}.${rustField} missing)`);
+      } else {
+        const currentExpr = fieldMatch[0].slice(fieldMatch[1].length);
+        if (currentExpr !== expectedExpr) {
+          if (mode === 'sync') {
+            body = body.replace(fieldRe, `$1${expectedExpr}`);
+            updated = true;
+          } else {
+            stale.push(
+              `crates/aether-shell-native/src/theme/tokens.rs (${spec.label}.${rustField}=${currentExpr} != ${expectedExpr})`
+            );
+          }
+        }
+      }
+    }
+
+    if (spec.checkGlassOpacity) {
+      const expectedAlpha = extractGlassAlpha(theme.glassBg);
+      const glassRe = /(glass_opacity\s*:\s*)([0-9]+(?:\.[0-9]+)?)/;
+      const glassMatch = body.match(glassRe);
+      if (!glassMatch) {
+        stale.push(`crates/aether-shell-native/src/theme/tokens.rs (${spec.label}.glass_opacity missing)`);
+      } else if (Number(glassMatch[2]) !== expectedAlpha) {
+        const expectedLiteral = formatRustFloat(expectedAlpha);
+        if (mode === 'sync') {
+          body = body.replace(glassRe, `$1${expectedLiteral}`);
+          updated = true;
+        } else {
+          stale.push(
+            `crates/aether-shell-native/src/theme/tokens.rs (${spec.label}.glass_opacity=${glassMatch[2]} != ${expectedLiteral})`
+          );
+        }
+      }
+    }
+
+    if (mode === 'sync' && body !== blockMatch[2]) {
+      content = content.replace(spec.pattern, `$1${body}$3`);
+    }
+  }
+
+  return { content, updated };
+}
+
 function main() {
   const isCheck = process.argv.includes('--check');
   const tokens = JSON.parse(fs.readFileSync(TOKENS_PATH, 'utf8'));
@@ -326,18 +526,36 @@ function main() {
     if (currentCss !== expectedCss) stale.push('src/renderer/src/index.css');
     if (currentTs !== expectedTs) stale.push('src/shared/generatedTokens.ts');
     verifyRustLayoutConstants(tokens, stale);
+    syncOrVerifyRustThemeTokens(tokens, 'check', stale);
     if (stale.length > 0) {
       console.error(`Design token artifacts are out of sync: ${stale.join(', ')}. Run \`pnpm run tokens:sync\`.`);
       process.exit(1);
     }
-    console.log(`Design tokens are in sync (${RUST_LAYOUT_CONST_MAP.length}/${RUST_LAYOUT_CONST_MAP.length} Rust layout constants verified).`);
+    console.log(
+      `Design tokens are in sync (${RUST_LAYOUT_CONST_MAP.length}/${RUST_LAYOUT_CONST_MAP.length} Rust layout constants, ${RUST_THEME_BLOCK_SPECS.length}/${RUST_THEME_BLOCK_SPECS.length} Rust theme blocks verified).`
+    );
     return;
   }
 
   const nextCssOut = cssEol === '\r\n' ? expectedCss.replace(/\n/g, '\r\n') : expectedCss;
   fs.writeFileSync(INDEX_CSS_PATH, nextCssOut, 'utf8');
   fs.writeFileSync(GENERATED_TS_PATH, expectedTs, 'utf8');
-  console.log('Synced design tokens to src/renderer/src/index.css and src/shared/generatedTokens.ts');
+
+  const syncStale = [];
+  const currentTokensRsRaw = fs.readFileSync(SHELL_THEME_TOKENS_RS_PATH, 'utf8');
+  const tokensRsEol = currentTokensRsRaw.includes('\r\n') ? '\r\n' : '\n';
+  const { content: nextTokensRs, updated: tokensRsUpdated } = syncOrVerifyRustThemeTokens(tokens, 'sync', syncStale);
+  if (syncStale.length > 0) {
+    console.error(`Could not sync Rust theme tokens: ${syncStale.join(', ')}.`);
+    process.exit(1);
+  }
+  if (tokensRsUpdated) {
+    const outTokensRs = tokensRsEol === '\r\n' ? nextTokensRs.replace(/\n/g, '\r\n') : nextTokensRs;
+    fs.writeFileSync(SHELL_THEME_TOKENS_RS_PATH, outTokensRs, 'utf8');
+  }
+  console.log(
+    `Synced design tokens to src/renderer/src/index.css, src/shared/generatedTokens.ts${tokensRsUpdated ? ', and crates/aether-shell-native/src/theme/tokens.rs' : ''}`
+  );
 }
 
 main();

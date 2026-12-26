@@ -82,19 +82,19 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             hover: Rgba8::rgb(0xE1, 0xE2, 0xE6),
             text: Rgba8::rgb(0x19, 0x1C, 0x1F),
             text_secondary: Rgba8::rgb(0x46, 0x46, 0x4F),
-            text_muted: Rgba8::rgb(0x5B, 0x5A, 0x66),
+            text_muted: Rgba8::rgb(0x4D, 0x4D, 0x57),
             border: Rgba8::rgba(24, 28, 80, 20),
             border_strong: Rgba8::rgba(24, 28, 80, 38),
             accent: Rgba8::rgb(0x25, 0x63, 0xEB),
             accent_hover: Rgba8::rgb(0x1D, 0x4E, 0xD8),
             accent_fg: Rgba8::rgb(0xFF, 0xFF, 0xFF),
-            danger_fg: Rgba8::rgb(0xB9, 0x1C, 0x1C),
-            warning_fg: Rgba8::rgb(0x92, 0x40, 0x0E),
-            success_fg: Rgba8::rgb(0x04, 0x78, 0x57),
-            info_fg: Rgba8::rgb(0x1D, 0x4E, 0xD8),
+            danger_fg: Rgba8::rgb(0x99, 0x1B, 0x1B),
+            warning_fg: Rgba8::rgb(0x78, 0x35, 0x0F),
+            success_fg: Rgba8::rgb(0x06, 0x4E, 0x3B),
+            info_fg: Rgba8::rgb(0x1E, 0x3A, 0x8A),
             private_accent: Rgba8::rgb(0x7C, 0x3A, 0xED),
             border_width_px: 1.0,
-            glass_opacity: 0.84,
+            glass_opacity: 0.86,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -120,13 +120,13 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             accent: Rgba8::rgb(0x25, 0x63, 0xEB),
             accent_hover: Rgba8::rgb(0x1D, 0x4E, 0xD8),
             accent_fg: Rgba8::rgb(0xFF, 0xFF, 0xFF),
-            danger_fg: Rgba8::rgb(0x99, 0x1B, 0x1B),
-            warning_fg: Rgba8::rgb(0x85, 0x4D, 0x0E),
-            success_fg: Rgba8::rgb(0x16, 0x65, 0x34),
-            info_fg: Rgba8::rgb(0x1D, 0x4E, 0xD8),
+            danger_fg: Rgba8::rgb(0x7F, 0x1D, 0x1D),
+            warning_fg: Rgba8::rgb(0x63, 0x35, 0x05),
+            success_fg: Rgba8::rgb(0x14, 0x53, 0x2D),
+            info_fg: Rgba8::rgb(0x1E, 0x3A, 0x8A),
             private_accent: Rgba8::rgb(0x7C, 0x3A, 0xED),
             border_width_px: 1.0,
-            glass_opacity: 0.84,
+            glass_opacity: 0.86,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -158,7 +158,7 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             info_fg: Rgba8::rgb(0x93, 0xC5, 0xFD),
             private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
             border_width_px: 1.0,
-            glass_opacity: 0.80,
+            glass_opacity: 0.88,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -190,7 +190,7 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             info_fg: Rgba8::rgb(0x93, 0xC5, 0xFD),
             private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
             border_width_px: 1.0,
-            glass_opacity: 0.80,
+            glass_opacity: 0.88,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -216,13 +216,13 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             accent: Rgba8::rgb(0x7A, 0xA2, 0xF7),
             accent_hover: Rgba8::rgb(0x94, 0xB8, 0xFF),
             accent_fg: Rgba8::rgb(0x0F, 0x17, 0x2A),
-            danger_fg: Rgba8::rgb(0xFC, 0xA5, 0xA5),
+            danger_fg: Rgba8::rgb(0xFE, 0xCA, 0xCA),
             warning_fg: Rgba8::rgb(0xFD, 0xE6, 0x8A),
             success_fg: Rgba8::rgb(0x86, 0xEF, 0xAC),
             info_fg: Rgba8::rgb(0xBA, 0xE6, 0xFD),
             private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
             border_width_px: 1.0,
-            glass_opacity: 0.80,
+            glass_opacity: 0.88,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -251,10 +251,10 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             danger_fg: Rgba8::rgb(0xFD, 0xA4, 0xAF),
             warning_fg: Rgba8::rgb(0xFC, 0xD3, 0x4D),
             success_fg: Rgba8::rgb(0x9C, 0xCF, 0xD8),
-            info_fg: Rgba8::rgb(0xC4, 0xA7, 0xE7),
+            info_fg: Rgba8::rgb(0xD5, 0xC1, 0xF5),
             private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
             border_width_px: 1.0,
-            glass_opacity: 0.80,
+            glass_opacity: 0.88,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -286,7 +286,7 @@ fn base_preset_tokens(preset: ThemePreset) -> ShellThemeTokens {
             info_fg: Rgba8::rgb(0x99, 0xF6, 0xE4),
             private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
             border_width_px: 1.0,
-            glass_opacity: 0.80,
+            glass_opacity: 0.88,
             backdrop_blur: false,
             shadow_enabled: true,
             transition_ms: 160,
@@ -322,7 +322,7 @@ fn base_private_tokens(preset: ThemePreset) -> ShellThemeTokens {
         info_fg: Rgba8::rgb(0xDD, 0xD6, 0xFE),
         private_accent: Rgba8::rgb(0xA7, 0x8B, 0xFA),
         border_width_px: 1.0,
-        glass_opacity: 0.78,
+        glass_opacity: 0.88,
         backdrop_blur: false,
         shadow_enabled: true,
         transition_ms: 160,
@@ -351,10 +351,10 @@ fn apply_high_contrast(tokens: &mut ShellThemeTokens) {
         tokens.accent = Rgba8::rgb(0xC4, 0xB5, 0xFD);
         tokens.accent_hover = Rgba8::rgb(0xDD, 0xD6, 0xFE);
         tokens.accent_fg = Rgba8::rgb(0x00, 0x00, 0x00);
-        tokens.danger_fg = Rgba8::rgb(0xFE, 0xCD, 0xD3);
+        tokens.danger_fg = Rgba8::rgb(0xFF, 0xD6, 0xDC);
         tokens.warning_fg = Rgba8::rgb(0xFE, 0xF0, 0x8A);
-        tokens.success_fg = Rgba8::rgb(0xA7, 0xF3, 0xD0);
-        tokens.info_fg = Rgba8::rgb(0xED, 0xE9, 0xFE);
+        tokens.success_fg = Rgba8::rgb(0xBB, 0xF7, 0xD0);
+        tokens.info_fg = Rgba8::rgb(0xF3, 0xF0, 0xFF);
         tokens.private_accent = Rgba8::rgb(0xC4, 0xB5, 0xFD);
         return;
     }
@@ -375,8 +375,8 @@ fn apply_high_contrast(tokens: &mut ShellThemeTokens) {
         tokens.accent_fg = Rgba8::rgb(0x00, 0x00, 0x00);
         tokens.danger_fg = Rgba8::rgb(0xFE, 0xCD, 0xD3);
         tokens.warning_fg = Rgba8::rgb(0xFE, 0xF0, 0x8A);
-        tokens.success_fg = Rgba8::rgb(0xA7, 0xF3, 0xD0);
-        tokens.info_fg = Rgba8::rgb(0xBF, 0xDB, 0xFE);
+        tokens.success_fg = Rgba8::rgb(0xBB, 0xF7, 0xD0);
+        tokens.info_fg = Rgba8::rgb(0xDB, 0xEA, 0xFE);
         tokens.private_accent = Rgba8::rgb(0xC4, 0xB5, 0xFD);
     } else {
         tokens.bg = Rgba8::rgb(0xFF, 0xFF, 0xFF);
@@ -392,10 +392,10 @@ fn apply_high_contrast(tokens: &mut ShellThemeTokens) {
         tokens.accent = Rgba8::rgb(0x12, 0x31, 0x80);
         tokens.accent_hover = Rgba8::rgb(0x0C, 0x22, 0x5A);
         tokens.accent_fg = Rgba8::rgb(0xFF, 0xFF, 0xFF);
-        tokens.danger_fg = Rgba8::rgb(0x7F, 0x1D, 0x1D);
-        tokens.warning_fg = Rgba8::rgb(0x5C, 0x2D, 0x08);
-        tokens.success_fg = Rgba8::rgb(0x06, 0x4E, 0x3B);
-        tokens.info_fg = Rgba8::rgb(0x1E, 0x3A, 0x8A);
+        tokens.danger_fg = Rgba8::rgb(0x45, 0x0A, 0x0A);
+        tokens.warning_fg = Rgba8::rgb(0x3B, 0x1C, 0x03);
+        tokens.success_fg = Rgba8::rgb(0x02, 0x2C, 0x22);
+        tokens.info_fg = Rgba8::rgb(0x0F, 0x25, 0x63);
         tokens.private_accent = Rgba8::rgb(0x4C, 0x1D, 0x95);
     }
 }
