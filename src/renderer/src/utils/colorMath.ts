@@ -282,23 +282,41 @@ export interface StudioPaletteTokens {
 
 /**
  * Computes OKLCH Studio Palette tokens with guaranteed WCAG AA (>=4.5:1) or AAA (>=7.0:1)
- * accent text contrast on `surfaceHex`.
+ * accent text contrast across `surfaceHex` and optional raised surfaces (`elevatedHex`,
+ * `tonalSurfaceHighestHex`), reporting the worst-case (minimum) contrast ratio in `wcagRatio`.
  */
 export function computeStudioPaletteTokens(
   config: StudioPaletteConfig = DEFAULT_STUDIO_PALETTE,
   darkPolarity = true,
-  surfaceHex = darkPolarity ? '#191c1f' : '#ffffff'
+  surfaceHex = darkPolarity ? '#191c1f' : '#f8f9fc',
+  elevatedHex?: string,
+  tonalSurfaceHighestHex?: string
 ): StudioPaletteTokens {
   const accentHex = oklchToHex(config.luminance, config.chroma, config.hue);
   const { r, g, b } = hexToRgb(accentHex);
   const wcagLevel = config.wcagLevel === 'AAA' ? 'AAA' : 'AA';
   const minContrast = wcagLevel === 'AAA' ? 7.0 : 4.5;
-  const accentText = computeAccessibleAccentText(accentHex, darkPolarity, surfaceHex, minContrast);
+  const accentText = computeAccessibleAccentText(
+    accentHex,
+    darkPolarity,
+    surfaceHex,
+    minContrast,
+    elevatedHex,
+    tonalSurfaceHighestHex
+  );
   const accentHover = computeAccentHover(accentHex, darkPolarity);
   const accentFg = getContrastTextColor(accentHex);
   const softAlpha = darkPolarity ? 0.16 : 0.11;
   const ringAlpha = darkPolarity ? 0.34 : 0.26;
   const tintAlpha = darkPolarity ? 0.065 : 0.05;
+
+  const surfaceRatios = [getContrastRatio(accentText, surfaceHex)];
+  if (elevatedHex) {
+    surfaceRatios.push(getContrastRatio(accentText, elevatedHex));
+  }
+  if (tonalSurfaceHighestHex) {
+    surfaceRatios.push(getContrastRatio(accentText, tonalSurfaceHighestHex));
+  }
 
   return {
     accentHex,
@@ -309,7 +327,7 @@ export function computeStudioPaletteTokens(
     accentRing: `rgba(${r}, ${g}, ${b}, ${ringAlpha})`,
     workspaceTint: `rgba(${r}, ${g}, ${b}, ${tintAlpha})`,
     ambient: `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.045), transparent 72%)`,
-    wcagRatio: getContrastRatio(accentText, surfaceHex),
+    wcagRatio: Math.min(...surfaceRatios),
     wcagLevel,
     microGrain: Boolean(config.microGrain),
   };

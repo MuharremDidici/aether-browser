@@ -96,6 +96,10 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-text-secondary-rgb: ${hexToRgbTriplet(theme.textSecondary)};`);
   lines.push(`  --aether-text-muted: ${theme.textMuted};`);
   lines.push(`  --aether-text-muted-rgb: ${hexToRgbTriplet(theme.textMuted)};`);
+  lines.push(`  --aether-text-hibernated: ${theme.textHibernated};`);
+  lines.push(`  --aether-text-hibernated-rgb: ${hexToRgbTriplet(theme.textHibernated)};`);
+  lines.push(`  --aether-text-protocol: ${theme.textProtocol};`);
+  lines.push(`  --aether-text-protocol-rgb: ${hexToRgbTriplet(theme.textProtocol)};`);
   lines.push(`  --aether-accent: ${theme.accent};`);
   lines.push(`  --aether-accent-rgb: ${hexToRgbTriplet(theme.accent)};`);
   lines.push(`  --aether-accent-hover: ${theme.accentHover};`);
@@ -114,6 +118,8 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --aether-status-warning-fg-rgb: ${hexToRgbTriplet(theme.warningFg)};`);
   lines.push(`  --aether-warning-bg: ${theme.warningBg};`);
   lines.push(`  --aether-warning-border: ${theme.warningBorder};`);
+  lines.push(`  --aether-warning-dot: ${theme.warningDot};`);
+  lines.push(`  --aether-warning-dot-rgb: ${hexToRgbTriplet(theme.warningDot)};`);
   lines.push(`  --aether-success-fg: ${theme.successFg};`);
   lines.push(`  --aether-status-success-fg-rgb: ${hexToRgbTriplet(theme.successFg)};`);
   lines.push(`  --aether-success-bg: ${theme.successBg};`);
@@ -137,11 +143,30 @@ function renderThemeBlock(spec, theme, tokens) {
   lines.push(`  --reader-border: ${theme.readerBorder};`);
   lines.push(`  --reader-hover: ${theme.readerHover};`);
   lines.push(`  --reader-pill: ${theme.readerPill};`);
+  lines.push(`  --aether-group-blue: ${theme.groupColors.blue};`);
+  lines.push(`  --aether-group-indigo: var(--aether-group-blue);`);
+  lines.push(`  --aether-group-purple: ${theme.groupColors.purple};`);
+  lines.push(`  --aether-group-violet: var(--aether-group-purple);`);
+  lines.push(`  --aether-group-emerald: ${theme.groupColors.emerald};`);
+  lines.push(`  --aether-group-amber: ${theme.groupColors.amber};`);
+  lines.push(`  --aether-group-rose: ${theme.groupColors.rose};`);
+  lines.push(`  --aether-group-cyan: ${theme.groupColors.cyan};`);
+  lines.push(`  --aether-group-orange: ${theme.groupColors.orange};`);
+  lines.push(`  --aether-group-slate: ${theme.groupColors.slate};`);
 
   if (spec.key === 'light') {
     const chromeTop = tokens.layout.classicTitlebarHeight + tokens.layout.classicToolbarHeight;
     lines.push(`  --aether-chrome-top: ${chromeTop}px;`);
     lines.push(`  --aether-tab-h: ${tokens.layout.horizontalTabHeight}px;`);
+    lines.push(`  --aether-aura-caption-h: 38px;`);
+    lines.push(`  --aether-bookmarks-bar-h: ${tokens.layout.bookmarksBarHeight}px;`);
+    lines.push(`  --aether-vertical-row-h: ${tokens.layout.verticalTabHeight}px;`);
+    lines.push(`  --aether-sidebar-surface-bg: var(--aether-sidebar-bg);`);
+    lines.push(`  --aether-frame-bg: var(--aether-bg);`);
+    lines.push(`  --aether-chrome-bar-bg: var(--aether-bg);`);
+    lines.push(`  --aether-surface-glass-bg: var(--aether-glass-bg, var(--aether-surface));`);
+    lines.push(`  --aether-surface-popover-bg: var(--aether-glass-popover, var(--aether-surface));`);
+    lines.push(`  --aether-surface-capsule-bg: var(--aether-glass-elevated, var(--aether-elevated));`);
     lines.push(`  --r-xs: ${tokens.radius.xs}px;`);
     lines.push(`  --r-sm: ${tokens.radius.sm}px;`);
     lines.push(`  --r-md: ${tokens.radius.md}px;`);

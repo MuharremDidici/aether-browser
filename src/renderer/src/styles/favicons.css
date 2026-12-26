@@ -1,0 +1,114 @@
+/* Optical favicon micro-frames & dual-polarity WCAG AA/AAA squircle monogram tones */
+@layer components {
+  .aether-favicon-frame {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-sm, 6px);
+    background-color: var(--aether-favicon-bg, rgba(128, 128, 128, 0.05));
+    border: 1px solid var(--aether-favicon-border, var(--aether-border));
+    flex-shrink: 0;
+  }
+
+  /* Colorful real site favicons avoid double-box chrome on light/paper themes */
+  .aether-favicon-frame-image,
+  .aether-favicon-frame-bare {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .aether-favicon-frame-internal {
+    background-color: var(--aether-accent-soft);
+    border-color: var(--aether-accent-ring);
+  }
+
+  .aether-favicon-frame-error {
+    background-color: var(--aether-danger-bg);
+    border-color: var(--aether-danger-border);
+  }
+
+  .aether-favicon-frame-hibernated {
+    background-color: var(--aether-warning-bg);
+    border-color: var(--aether-warning-border);
+  }
+
+  .aether-favicon-suspended {
+    border-style: dashed;
+    border-color: var(--aether-border-strong);
+  }
+
+  /* Harmonious dual-polarity squircle monogram fallback (WCAG >= 4.5:1 across all 11 themes) */
+  .aether-favicon-badge {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border: 1px solid currentColor;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .aether-favicon-monogram {
+    line-height: 1;
+    user-select: none;
+  }
+}
+
+/* Keep gentle luminance backing behind monochrome real site favicons on dark themes & HC modes */
+:is(.dark, .theme-midnight, .theme-nord, .theme-rose-pine, .theme-forest, html.aether-private-mode, .high-contrast) .aether-favicon-frame-image:not(.aether-favicon-suspended) {
+  background-color: var(--aether-favicon-bg);
+  border-color: var(--aether-favicon-border);
+}
+
+/* Unlayered so Tailwind v3 does not purge dynamically generated aether-favicon-tone-${toneIdx} classes */
+.aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.10); border-color: rgba(37, 99, 235, 0.28); color: #1e3a8a; }
+.aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.10); border-color: rgba(15, 118, 110, 0.28); color: #0f4f4a; }
+.aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.10); border-color: rgba(124, 58, 237, 0.28); color: #4c1d95; }
+.aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.10); border-color: rgba(180, 83, 9, 0.28); color: #713f12; }
+.aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.09); border-color: rgba(190, 24, 93, 0.28); color: #831843; }
+.aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.10); border-color: rgba(4, 120, 87, 0.28); color: #064e3b; }
+.aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.10); border-color: rgba(3, 105, 161, 0.28); color: #0c4a6e; }
+.aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.10); border-color: rgba(71, 85, 105, 0.28); color: #1e293b; }
+
+.theme-paper .aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.08); border-color: rgba(37, 99, 235, 0.26); color: #172554; }
+.theme-paper .aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.08); border-color: rgba(15, 118, 110, 0.26); color: #064e3b; }
+.theme-paper .aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.08); border-color: rgba(124, 58, 237, 0.26); color: #3b0764; }
+.theme-paper .aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.08); border-color: rgba(180, 83, 9, 0.26); color: #451a03; }
+.theme-paper .aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.08); border-color: rgba(190, 24, 93, 0.26); color: #500724; }
+.theme-paper .aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.08); border-color: rgba(4, 120, 87, 0.26); color: #022c22; }
+.theme-paper .aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.08); border-color: rgba(3, 105, 161, 0.26); color: #082f49; }
+.theme-paper .aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.08); border-color: rgba(71, 85, 105, 0.26); color: #0f172a; }
+
+.dark .aether-favicon-tone-0,
+html.aether-private-mode .aether-favicon-tone-0 { background-color: rgba(96, 165, 250, 0.15); border-color: rgba(96, 165, 250, 0.34); color: #bfdbfe; }
+.dark .aether-favicon-tone-1,
+html.aether-private-mode .aether-favicon-tone-1 { background-color: rgba(45, 212, 191, 0.15); border-color: rgba(45, 212, 191, 0.34); color: #99f6e4; }
+.dark .aether-favicon-tone-2,
+html.aether-private-mode .aether-favicon-tone-2 { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #ddd6fe; }
+.dark .aether-favicon-tone-3,
+html.aether-private-mode .aether-favicon-tone-3 { background-color: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.34); color: #fde68a; }
+.dark .aether-favicon-tone-4,
+html.aether-private-mode .aether-favicon-tone-4 { background-color: rgba(251, 113, 133, 0.15); border-color: rgba(251, 113, 133, 0.34); color: #fecdd3; }
+.dark .aether-favicon-tone-5,
+html.aether-private-mode .aether-favicon-tone-5 { background-color: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.34); color: #a7f3d0; }
+.dark .aether-favicon-tone-6,
+html.aether-private-mode .aether-favicon-tone-6 { background-color: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.34); color: #bae6fd; }
+.dark .aether-favicon-tone-7,
+html.aether-private-mode .aether-favicon-tone-7 { background-color: rgba(203, 213, 225, 0.14); border-color: rgba(203, 213, 225, 0.32); color: #e2e8f0; }
+
+.high-contrast:not(.dark) .aether-favicon-badge {
+  background-color: #f8fafc;
+  border-color: #0f172a;
+  color: #0f172a;
+}
+
+.dark.high-contrast .aether-favicon-badge,
+html.aether-private-mode.high-contrast .aether-favicon-badge {
+  background-color: #14161f;
+  border-color: rgba(255, 255, 255, 0.72);
+  color: #ffffff;
+}

@@ -375,7 +375,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   vaultAutoLockMinutes: 15,
   shortcutOverrides: {},
   onboardingCompleted: false,
-  micaBackdrop: false,
+  micaBackdrop: true,
   extensionsEnabled: true,
   personaPreset: 'minimal',
   aiPosture: 'pure',
@@ -477,18 +477,80 @@ export const BANG_DEFINITIONS: BangDefinition[] = [
   { bang: '!a', name: 'Amazon', urlTemplate: 'https://www.amazon.com/s?k={query}' },
 ];
 
-export const TAB_GROUP_COLORS: Record<
-  TabGroupColor,
-  { hex: string; label: string; labelKey: string }
-> = {
-  indigo: { hex: '#6366f1', label: 'Indigo', labelKey: 'groups.colorIndigo' },
-  emerald: { hex: '#10b981', label: 'Emerald', labelKey: 'groups.colorEmerald' },
-  amber: { hex: '#f59e0b', label: 'Amber', labelKey: 'groups.colorAmber' },
-  rose: { hex: '#f43f5e', label: 'Rose', labelKey: 'groups.colorRose' },
-  cyan: { hex: '#06b6d4', label: 'Cyan', labelKey: 'groups.colorCyan' },
-  violet: { hex: '#8b5cf6', label: 'Violet', labelKey: 'groups.colorViolet' },
-  orange: { hex: '#f97316', label: 'Orange', labelKey: 'groups.colorOrange' },
-  slate: { hex: '#64748b', label: 'Slate', labelKey: 'groups.colorSlate' },
+export interface TabGroupColorEntry {
+  hex: string;
+  lightHex: string;
+  darkHex: string;
+  cssVar: string;
+  label: string;
+  labelKey: string;
+}
+
+export const TAB_GROUP_COLORS: Record<TabGroupColor, TabGroupColorEntry> = {
+  indigo: {
+    hex: '#818cf8',
+    lightHex: '#3b5bdb',
+    darkHex: '#818cf8',
+    cssVar: 'var(--aether-group-blue)',
+    label: 'Indigo',
+    labelKey: 'groups.colorIndigo',
+  },
+  emerald: {
+    hex: '#34d399',
+    lightHex: '#047857',
+    darkHex: '#34d399',
+    cssVar: 'var(--aether-group-emerald)',
+    label: 'Emerald',
+    labelKey: 'groups.colorEmerald',
+  },
+  amber: {
+    hex: '#fbbf24',
+    lightHex: '#a16207',
+    darkHex: '#fbbf24',
+    cssVar: 'var(--aether-group-amber)',
+    label: 'Amber',
+    labelKey: 'groups.colorAmber',
+  },
+  rose: {
+    hex: '#fb7185',
+    lightHex: '#be123c',
+    darkHex: '#fb7185',
+    cssVar: 'var(--aether-group-rose)',
+    label: 'Rose',
+    labelKey: 'groups.colorRose',
+  },
+  cyan: {
+    hex: '#22d3ee',
+    lightHex: '#0e7490',
+    darkHex: '#22d3ee',
+    cssVar: 'var(--aether-group-cyan)',
+    label: 'Cyan',
+    labelKey: 'groups.colorCyan',
+  },
+  violet: {
+    hex: '#c084fc',
+    lightHex: '#7048e8',
+    darkHex: '#c084fc',
+    cssVar: 'var(--aether-group-purple)',
+    label: 'Violet',
+    labelKey: 'groups.colorViolet',
+  },
+  orange: {
+    hex: '#fb923c',
+    lightHex: '#c2410c',
+    darkHex: '#fb923c',
+    cssVar: 'var(--aether-group-orange)',
+    label: 'Orange',
+    labelKey: 'groups.colorOrange',
+  },
+  slate: {
+    hex: '#94a3b8',
+    lightHex: '#475569',
+    darkHex: '#94a3b8',
+    cssVar: 'var(--aether-group-slate)',
+    label: 'Slate',
+    labelKey: 'groups.colorSlate',
+  },
 };
 
 export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
