@@ -56,7 +56,7 @@
   --aether-tonal-surface-low: #f2f3f7;
   --aether-tonal-surface: #edeef2;
   --aether-tonal-surface-high: #e7e8ec;
-  --aether-tonal-surface-highest: #d5d8e2;
+  --aether-tonal-surface-highest: #c9cdd8;
   --aether-tonal-surface-lowest: #ffffff;
   --aether-tonal-tile: #ffffff;
   --aether-tonal-indigo: #2461e6;
@@ -91,32 +91,32 @@
   --aether-text-rgb: 25 28 31;
   --aether-text-secondary: #46464f;
   --aether-text-secondary-rgb: 70 70 79;
-  --aether-text-muted: #5b5a66;
-  --aether-text-muted-rgb: 91 90 102;
+  --aether-text-muted: #4d4d57;
+  --aether-text-muted-rgb: 77 77 87;
   --aether-accent: #2563eb;
   --aether-accent-rgb: 37 99 235;
   --aether-accent-hover: #1d4ed8;
   --aether-accent-soft: rgb(var(--aether-accent-rgb) / 0.10);
   --aether-accent-ring: rgb(var(--aether-accent-rgb) / 0.26);
   --aether-accent-fg: #ffffff;
-  --aether-accent-text: #1d4ed8;
-  --aether-accent-text-rgb: 29 78 216;
+  --aether-accent-text: #1e3a8a;
+  --aether-accent-text-rgb: 30 58 138;
   --aether-workspace-tint: rgb(var(--aether-accent-rgb) / 0.05);
   --aether-ambient: none;
-  --aether-danger-fg: #b91c1c;
-  --aether-status-danger-fg-rgb: 185 28 28;
+  --aether-danger-fg: #991b1b;
+  --aether-status-danger-fg-rgb: 153 27 27;
   --aether-danger-bg: rgba(220, 38, 38, 0.1);
   --aether-danger-border: rgba(220, 38, 38, 0.28);
-  --aether-warning-fg: #92400e;
-  --aether-status-warning-fg-rgb: 146 64 14;
+  --aether-warning-fg: #78350f;
+  --aether-status-warning-fg-rgb: 120 53 15;
   --aether-warning-bg: rgba(217, 119, 6, 0.12);
   --aether-warning-border: rgba(217, 119, 6, 0.3);
-  --aether-success-fg: #047857;
-  --aether-status-success-fg-rgb: 4 120 87;
+  --aether-success-fg: #064e3b;
+  --aether-status-success-fg-rgb: 6 78 59;
   --aether-success-bg: rgba(5, 150, 105, 0.1);
   --aether-success-border: rgba(5, 150, 105, 0.28);
-  --aether-info-fg: #1d4ed8;
-  --aether-status-info-fg-rgb: 29 78 216;
+  --aether-info-fg: #1e3a8a;
+  --aether-status-info-fg-rgb: 30 58 138;
   --aether-info-bg: rgba(37, 99, 235, 0.1);
   --aether-info-border: rgba(37, 99, 235, 0.28);
   --aether-private-fg: #5b21b6;
@@ -127,7 +127,7 @@
   --aether-private-border: rgba(124, 58, 237, 0.34);
   --aether-private-badge-bg: rgba(124, 58, 237, 0.16);
   --aether-private-accent: #7c3aed;
-  --aether-switch-track-off: #67748b;
+  --aether-switch-track-off: #5a657b;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #ffffff;
   --reader-fg: #111827;
@@ -226,20 +226,20 @@
   --aether-accent-text-rgb: 30 64 175;
   --aether-workspace-tint: rgb(var(--aether-accent-rgb) / 0.06);
   --aether-ambient: none;
-  --aether-danger-fg: #991b1b;
-  --aether-status-danger-fg-rgb: 153 27 27;
+  --aether-danger-fg: #7f1d1d;
+  --aether-status-danger-fg-rgb: 127 29 29;
   --aether-danger-bg: rgba(185, 28, 28, 0.1);
   --aether-danger-border: rgba(185, 28, 28, 0.28);
-  --aether-warning-fg: #78430b;
-  --aether-status-warning-fg-rgb: 120 67 11;
+  --aether-warning-fg: #633505;
+  --aether-status-warning-fg-rgb: 99 53 5;
   --aether-warning-bg: rgba(180, 83, 9, 0.12);
   --aether-warning-border: rgba(180, 83, 9, 0.3);
-  --aether-success-fg: #166534;
-  --aether-status-success-fg-rgb: 22 101 52;
+  --aether-success-fg: #14532d;
+  --aether-status-success-fg-rgb: 20 83 45;
   --aether-success-bg: rgba(21, 128, 61, 0.1);
   --aether-success-border: rgba(21, 128, 61, 0.28);
-  --aether-info-fg: #1e40af;
-  --aether-status-info-fg-rgb: 30 64 175;
+  --aether-info-fg: #1e3a8a;
+  --aether-status-info-fg-rgb: 30 58 138;
   --aether-info-bg: rgba(37, 99, 235, 0.1);
   --aether-info-border: rgba(37, 99, 235, 0.28);
   --aether-private-fg: #5b21b6;
@@ -514,8 +514,8 @@
   --aether-accent-text-rgb: 169 199 255;
   --aether-workspace-tint: rgb(var(--aether-accent-rgb) / 0.065);
   --aether-ambient: none;
-  --aether-danger-fg: #fca5a5;
-  --aether-status-danger-fg-rgb: 252 165 165;
+  --aether-danger-fg: #fecaca;
+  --aether-status-danger-fg-rgb: 254 202 202;
   --aether-danger-bg: rgba(244, 63, 94, 0.15);
   --aether-danger-border: rgba(252, 165, 165, 0.34);
   --aether-warning-fg: #fde68a;
@@ -563,7 +563,7 @@
   --aether-tonal-surface-low: #1f1d2e;
   --aether-tonal-surface: #242136;
   --aether-tonal-surface-high: #28253d;
-  --aether-tonal-surface-highest: #332f4c;
+  --aether-tonal-surface-highest: #3d375c;
   --aether-tonal-surface-lowest: #171522;
   --aether-tonal-tile: #28253d;
   --aether-tonal-indigo: #c4a7e7;
@@ -622,8 +622,8 @@
   --aether-status-success-fg-rgb: 156 207 216;
   --aether-success-bg: rgba(16, 185, 129, 0.14);
   --aether-success-border: rgba(156, 207, 216, 0.34);
-  --aether-info-fg: #c4a7e7;
-  --aether-status-info-fg-rgb: 196 167 231;
+  --aether-info-fg: #d5c1f5;
+  --aether-status-info-fg-rgb: 213 193 245;
   --aether-info-bg: rgba(91, 141, 239, 0.16);
   --aether-info-border: rgba(91, 141, 239, 0.34);
   --aether-private-fg: #ede9fe;
@@ -853,7 +853,7 @@ html.aether-private-mode {
   --aether-tonal-surface-high: #e2e8f0;
   --aether-tonal-surface-highest: #cbd5e1;
   --aether-tonal-surface-lowest: #ffffff;
-  --aether-tonal-tile: #ffffff;
+  --aether-tonal-tile: #e8edf4;
   --aether-tonal-indigo: #123180;
   --aether-tonal-indigo-hover: #0c225a;
   --aether-tonal-on-indigo: #ffffff;
@@ -898,21 +898,21 @@ html.aether-private-mode {
   --aether-accent-text-rgb: 18 49 128;
   --aether-workspace-tint: rgb(var(--aether-accent-rgb) / 0.05);
   --aether-ambient: none;
-  --aether-danger-fg: #7f1d1d;
-  --aether-status-danger-fg-rgb: 127 29 29;
-  --aether-danger-bg: rgba(185, 28, 28, 0.14);
+  --aether-danger-fg: #450a0a;
+  --aether-status-danger-fg-rgb: 69 10 10;
+  --aether-danger-bg: rgba(185, 28, 28, 0.08);
   --aether-danger-border: #991b1b;
-  --aether-warning-fg: #5c2d08;
-  --aether-status-warning-fg-rgb: 92 45 8;
-  --aether-warning-bg: rgba(180, 83, 9, 0.16);
+  --aether-warning-fg: #3b1c03;
+  --aether-status-warning-fg-rgb: 59 28 3;
+  --aether-warning-bg: rgba(180, 83, 9, 0.09);
   --aether-warning-border: #92400e;
-  --aether-success-fg: #064e3b;
-  --aether-status-success-fg-rgb: 6 78 59;
-  --aether-success-bg: rgba(6, 95, 70, 0.14);
+  --aether-success-fg: #022c22;
+  --aether-status-success-fg-rgb: 2 44 34;
+  --aether-success-bg: rgba(6, 95, 70, 0.08);
   --aether-success-border: #065f46;
-  --aether-info-fg: #1e3a8a;
-  --aether-status-info-fg-rgb: 30 58 138;
-  --aether-info-bg: rgba(37, 99, 235, 0.14);
+  --aether-info-fg: #0f2563;
+  --aether-status-info-fg-rgb: 15 37 99;
+  --aether-info-bg: rgba(37, 99, 235, 0.08);
   --aether-info-border: #1d4ed8;
   --aether-private-fg: #3b0764;
   --aether-status-private-fg-rgb: 59 7 100;
@@ -1002,13 +1002,13 @@ html.aether-private-mode {
   --aether-status-warning-fg-rgb: 254 240 138;
   --aether-warning-bg: rgba(245, 158, 11, 0.22);
   --aether-warning-border: rgba(253, 224, 71, 0.75);
-  --aether-success-fg: #a7f3d0;
-  --aether-status-success-fg-rgb: 167 243 208;
+  --aether-success-fg: #bbf7d0;
+  --aether-status-success-fg-rgb: 187 247 208;
   --aether-success-bg: rgba(16, 185, 129, 0.22);
   --aether-success-border: rgba(110, 231, 183, 0.75);
-  --aether-info-fg: #bfdbfe;
-  --aether-status-info-fg-rgb: 191 219 254;
-  --aether-info-bg: rgba(122, 168, 255, 0.22);
+  --aether-info-fg: #dbeafe;
+  --aether-status-info-fg-rgb: 219 234 254;
+  --aether-info-bg: rgba(122, 168, 255, 0.16);
   --aether-info-border: rgba(191, 219, 254, 0.72);
   --aether-private-fg: #ede9fe;
   --aether-status-private-fg-rgb: 237 233 254;
@@ -1018,7 +1018,7 @@ html.aether-private-mode {
   --aether-private-border: rgba(221, 214, 254, 0.75);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.32);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #8394ae;
+  --aether-switch-track-off: #94a5be;
   --aether-switch-thumb-off: #000000;
   --reader-bg: #000000;
   --reader-fg: #ffffff;
@@ -1043,7 +1043,7 @@ html.aether-private-mode.high-contrast {
   --aether-tonal-surface-low: #120e1f;
   --aether-tonal-surface: #181329;
   --aether-tonal-surface-high: #1c1630;
-  --aether-tonal-surface-highest: #271f42;
+  --aether-tonal-surface-highest: #352b57;
   --aether-tonal-surface-lowest: #0c0914;
   --aether-tonal-tile: #1c1630;
   --aether-tonal-indigo: #c4b5fd;
@@ -1090,20 +1090,20 @@ html.aether-private-mode.high-contrast {
   --aether-accent-text-rgb: 237 233 254;
   --aether-workspace-tint: rgba(196, 181, 253, 0.12);
   --aether-ambient: none;
-  --aether-danger-fg: #fecdd3;
-  --aether-status-danger-fg-rgb: 254 205 211;
+  --aether-danger-fg: #ffd6dc;
+  --aether-status-danger-fg-rgb: 255 214 220;
   --aether-danger-bg: rgba(244, 63, 94, 0.26);
   --aether-danger-border: rgba(253, 164, 175, 0.8);
   --aether-warning-fg: #fef08a;
   --aether-status-warning-fg-rgb: 254 240 138;
   --aether-warning-bg: rgba(245, 158, 11, 0.24);
   --aether-warning-border: rgba(253, 224, 71, 0.8);
-  --aether-success-fg: #a7f3d0;
-  --aether-status-success-fg-rgb: 167 243 208;
+  --aether-success-fg: #bbf7d0;
+  --aether-status-success-fg-rgb: 187 247 208;
   --aether-success-bg: rgba(16, 185, 129, 0.24);
   --aether-success-border: rgba(110, 231, 183, 0.8);
-  --aether-info-fg: #ede9fe;
-  --aether-status-info-fg-rgb: 237 233 254;
+  --aether-info-fg: #f3f0ff;
+  --aether-status-info-fg-rgb: 243 240 255;
   --aether-info-bg: rgba(167, 139, 250, 0.28);
   --aether-info-border: rgba(221, 214, 254, 0.78);
   --aether-private-fg: #ffffff;
@@ -1114,7 +1114,7 @@ html.aether-private-mode.high-contrast {
   --aether-private-border: rgba(221, 214, 254, 0.82);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.34);
   --aether-private-accent: #c4b5fd;
-  --aether-switch-track-off: #8d7abf;
+  --aether-switch-track-off: #a393cf;
   --aether-switch-thumb-off: #000000;
   --reader-bg: #0c0914;
   --reader-fg: #ffffff;
@@ -1399,14 +1399,14 @@ html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) [
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-mica-header {
   background-color: var(--aether-mica-top-bg);
   background-image: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: var(--aether-specular);
 }
 
 html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-mica-header,
 html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-mica-header {
   background-color: var(--aether-mica-top-bg);
   background-image: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  box-shadow: var(--aether-specular);
 }
 
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-titlebar,
@@ -1855,8 +1855,8 @@ html.aether-private-mode .aether-stage-frame {
   }
 
   .aether-group-drop-active {
-    border-color: var(--aether-group-color, var(--aether-accent));
-    box-shadow: 0 0 0 2px var(--aether-group-color, var(--aether-accent)),
+    border-color: var(--aether-accent);
+    box-shadow: 0 0 0 2px var(--aether-accent),
       var(--aether-shadow-rest);
   }
 
@@ -1978,31 +1978,40 @@ html.aether-private-mode .aether-favicon-frame-image:not(.aether-favicon-suspend
 }
 
 /* Unlayered so Tailwind v3 does not purge dynamically generated aether-favicon-tone-${toneIdx} classes */
-.aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.12); border-color: rgba(37, 99, 235, 0.28); color: #1d4ed8; }
-.aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.12); border-color: rgba(15, 118, 110, 0.28); color: #0f766e; }
-.aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.12); border-color: rgba(124, 58, 237, 0.28); color: #6d28d9; }
-.aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.12); border-color: rgba(180, 83, 9, 0.28); color: #92400e; }
-.aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.11); border-color: rgba(190, 24, 93, 0.28); color: #be185d; }
-.aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.12); border-color: rgba(4, 120, 87, 0.28); color: #047857; }
-.aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.12); border-color: rgba(3, 105, 161, 0.28); color: #0369a1; }
-.aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.12); border-color: rgba(71, 85, 105, 0.28); color: #334155; }
+.aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.10); border-color: rgba(37, 99, 235, 0.28); color: #1e3a8a; }
+.aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.10); border-color: rgba(15, 118, 110, 0.28); color: #0f4f4a; }
+.aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.10); border-color: rgba(124, 58, 237, 0.28); color: #4c1d95; }
+.aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.10); border-color: rgba(180, 83, 9, 0.28); color: #713f12; }
+.aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.09); border-color: rgba(190, 24, 93, 0.28); color: #831843; }
+.aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.10); border-color: rgba(4, 120, 87, 0.28); color: #064e3b; }
+.aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.10); border-color: rgba(3, 105, 161, 0.28); color: #0c4a6e; }
+.aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.10); border-color: rgba(71, 85, 105, 0.28); color: #1e293b; }
+
+.theme-paper .aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.08); border-color: rgba(37, 99, 235, 0.26); color: #172554; }
+.theme-paper .aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.08); border-color: rgba(15, 118, 110, 0.26); color: #064e3b; }
+.theme-paper .aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.08); border-color: rgba(124, 58, 237, 0.26); color: #3b0764; }
+.theme-paper .aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.08); border-color: rgba(180, 83, 9, 0.26); color: #451a03; }
+.theme-paper .aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.08); border-color: rgba(190, 24, 93, 0.26); color: #500724; }
+.theme-paper .aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.08); border-color: rgba(4, 120, 87, 0.26); color: #022c22; }
+.theme-paper .aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.08); border-color: rgba(3, 105, 161, 0.26); color: #082f49; }
+.theme-paper .aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.08); border-color: rgba(71, 85, 105, 0.26); color: #0f172a; }
 
 .dark .aether-favicon-tone-0,
-html.aether-private-mode .aether-favicon-tone-0 { background-color: rgba(96, 165, 250, 0.16); border-color: rgba(96, 165, 250, 0.34); color: #93c5fd; }
+html.aether-private-mode .aether-favicon-tone-0 { background-color: rgba(96, 165, 250, 0.15); border-color: rgba(96, 165, 250, 0.34); color: #bfdbfe; }
 .dark .aether-favicon-tone-1,
-html.aether-private-mode .aether-favicon-tone-1 { background-color: rgba(45, 212, 191, 0.16); border-color: rgba(45, 212, 191, 0.34); color: #5eead4; }
+html.aether-private-mode .aether-favicon-tone-1 { background-color: rgba(45, 212, 191, 0.15); border-color: rgba(45, 212, 191, 0.34); color: #99f6e4; }
 .dark .aether-favicon-tone-2,
-html.aether-private-mode .aether-favicon-tone-2 { background-color: rgba(167, 139, 250, 0.18); border-color: rgba(167, 139, 250, 0.36); color: #c4b5fd; }
+html.aether-private-mode .aether-favicon-tone-2 { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #ddd6fe; }
 .dark .aether-favicon-tone-3,
-html.aether-private-mode .aether-favicon-tone-3 { background-color: rgba(251, 191, 36, 0.16); border-color: rgba(251, 191, 36, 0.34); color: #fcd34d; }
+html.aether-private-mode .aether-favicon-tone-3 { background-color: rgba(251, 191, 36, 0.15); border-color: rgba(251, 191, 36, 0.34); color: #fde68a; }
 .dark .aether-favicon-tone-4,
-html.aether-private-mode .aether-favicon-tone-4 { background-color: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.34); color: #fda4af; }
+html.aether-private-mode .aether-favicon-tone-4 { background-color: rgba(251, 113, 133, 0.15); border-color: rgba(251, 113, 133, 0.34); color: #fecdd3; }
 .dark .aether-favicon-tone-5,
-html.aether-private-mode .aether-favicon-tone-5 { background-color: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.34); color: #6ee7b7; }
+html.aether-private-mode .aether-favicon-tone-5 { background-color: rgba(52, 211, 153, 0.15); border-color: rgba(52, 211, 153, 0.34); color: #a7f3d0; }
 .dark .aether-favicon-tone-6,
-html.aether-private-mode .aether-favicon-tone-6 { background-color: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.34); color: #7dd3fc; }
+html.aether-private-mode .aether-favicon-tone-6 { background-color: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.34); color: #bae6fd; }
 .dark .aether-favicon-tone-7,
-html.aether-private-mode .aether-favicon-tone-7 { background-color: rgba(203, 213, 225, 0.15); border-color: rgba(203, 213, 225, 0.32); color: #e2e8f0; }
+html.aether-private-mode .aether-favicon-tone-7 { background-color: rgba(203, 213, 225, 0.14); border-color: rgba(203, 213, 225, 0.32); color: #e2e8f0; }
 
 .high-contrast:not(.dark) .aether-favicon-badge {
   background-color: #f8fafc;
@@ -2300,8 +2309,8 @@ html.aether-mica.aether-eco .aether-glass-capsule {
   z-index: 1;
   opacity: var(--aether-grain-opacity, 0.035);
   background-image:
-    radial-gradient(rgba(128, 128, 128, 0.35) 0.5px, transparent 0.5px),
-    radial-gradient(rgba(255, 255, 255, 0.25) 0.5px, transparent 0.5px);
+    radial-gradient(color-mix(in srgb, var(--aether-text) 18%, transparent) 0.5px, transparent 0.5px),
+    radial-gradient(color-mix(in srgb, var(--aether-surface) 25%, transparent) 0.5px, transparent 0.5px);
   background-size: 64px 64px;
   background-position: 0 0, 32px 32px;
 }

@@ -48,7 +48,7 @@ export function relativeLuminance(hex: string): number {
   const { r, g, b } = hexToRgb(hex);
   const toLinear = (c: number) => {
     const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
   };
   return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
 }
@@ -272,7 +272,6 @@ export interface StudioPaletteTokens {
   accentFg: '#0f172a' | '#ffffff';
   accentText: string;
   accentSoft: string;
-  accentSoft30: string;
   accentRing: string;
   workspaceTint: string;
   ambient: string;
@@ -307,7 +306,6 @@ export function computeStudioPaletteTokens(
     accentFg,
     accentText,
     accentSoft: `rgba(${r}, ${g}, ${b}, ${softAlpha})`,
-    accentSoft30: `rgba(${r}, ${g}, ${b}, 0.28)`,
     accentRing: `rgba(${r}, ${g}, ${b}, ${ringAlpha})`,
     workspaceTint: `rgba(${r}, ${g}, ${b}, ${tintAlpha})`,
     ambient: `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.045), transparent 72%)`,

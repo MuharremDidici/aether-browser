@@ -19,14 +19,10 @@ import {
   computeStudioPaletteTokens,
   getContrastRatio,
   getContrastTextColor,
-  hexToOklch,
   hexToRgb,
   mixHex,
   normalizeHexColor,
-  oklchToHex,
   relativeLuminance,
-  rgbToHex,
-  shiftHueHex,
   type StudioPaletteTokens,
 } from './colorMath';
 
@@ -36,14 +32,8 @@ export {
   computeStudioPaletteTokens,
   getContrastRatio,
   getContrastTextColor,
-  hexToOklch,
-  hexToRgb,
-  mixHex,
   normalizeHexColor,
-  oklchToHex,
   relativeLuminance,
-  rgbToHex,
-  shiftHueHex,
   type StudioPaletteTokens,
 };
 
@@ -58,7 +48,7 @@ export const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
   'paper',
 ]);
 
-export interface AccentPreset {
+interface AccentPreset {
   id: string;
   label: string;
   hex: string;
@@ -67,7 +57,7 @@ export interface AccentPreset {
   soft: string;
 }
 
-export interface ThemePalettePreview {
+interface ThemePalettePreview {
   bg: string;
   surface: string;
   elevated: string;
@@ -75,7 +65,7 @@ export interface ThemePalettePreview {
   text: string;
 }
 
-export interface ThemeDefinition {
+interface ThemeDefinition {
   id: ThemeMode;
   polarity: 'light' | 'dark' | 'system';
   labelKey: string;
@@ -253,7 +243,7 @@ export function applyAetherModsToDocument(
   }
 }
 
-export type ThemeScheduleSettings = Pick<BrowserSettings, 'theme'> &
+type ThemeScheduleSettings = Pick<BrowserSettings, 'theme'> &
   Partial<{
     themeScheduleEnabled: boolean;
     themeScheduleLightStart: string;
@@ -400,7 +390,7 @@ function getEffectiveTonalSurfaceHighestHex(theme: ThemeMode, highContrast = fal
   const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
   const darkPolarity = polarity === 'dark';
   if (highContrast) {
-    return darkPolarity ? '#2b3242' : '#cbd5e1';
+    return DESIGN_TOKENS.themes[darkPolarity ? 'high-contrast-dark' : 'high-contrast-light'].tonalSurfaceHighest;
   }
   return DESIGN_TOKENS.themes[effective]?.tonalSurfaceHighest ?? (darkPolarity ? '#32363c' : '#d5d8e2');
 }
@@ -467,7 +457,7 @@ export function applyMicaBackdrop(enabled: boolean): void {
   }
 }
 
-export interface ApplySettingsThemeOverrides {
+interface ApplySettingsThemeOverrides {
   theme?: ThemeMode;
   accentId?: string;
   customAccentHex?: string;
@@ -479,7 +469,7 @@ export interface ApplySettingsThemeOverrides {
   studioPalette?: StudioPaletteConfig;
 }
 
-export type SettingsThemeInput = Pick<
+type SettingsThemeInput = Pick<
   BrowserSettings,
   'theme' | 'accentId' | 'customAccentHex' | 'highContrast' | 'micaBackdrop' | 'studioPalette'
 > & {
@@ -513,7 +503,7 @@ export function applySettingsTheme(
   });
 }
 
-export interface ApplyThemeOptions {
+interface ApplyThemeOptions {
   theme: ThemeMode;
   accentId: string;
   ecoReducedMotion: boolean;
@@ -658,9 +648,7 @@ export function applyThemeToDocument(
       : '#282334'
     : getEffectiveElevatedHex(theme, resolvedHighContrast);
   const tonalSurfaceHighestHex = effectivePrivate
-    ? resolvedHighContrast
-      ? '#271f42'
-      : '#352b54'
+    ? DESIGN_TOKENS.themes[resolvedHighContrast ? 'private-high-contrast' : 'private'].tonalSurfaceHighest
     : getEffectiveTonalSurfaceHighestHex(theme, resolvedHighContrast);
   const minContrast = resolvedHighContrast ? 7.0 : 4.5;
   const uiMinContrast = resolvedHighContrast ? 7.0 : 3.0;
