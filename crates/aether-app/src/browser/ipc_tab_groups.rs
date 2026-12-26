@@ -132,7 +132,9 @@ pub(crate) fn reposition_tab_for_group_change(
     true
 }
 
-/// Resolves or initializes the tab island ID when opening a child tab from `parent_tab_id`.
+/// Resolves or initializes the internal ephemeral tab island grouping ID (`isl-<prefix>`) when
+/// opening a child tab from `parent_tab_id`. This ID is strictly an internal grouping key — the
+/// renderer derives human-readable display labels from the island's dominant hostname/title.
 pub(crate) fn assign_tab_island_on_create(
     tabs: &mut [Tab],
     auto_tab_islands: bool,

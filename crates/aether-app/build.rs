@@ -102,13 +102,67 @@ fn find_windows_sdk_rc_exe(arch: &str) -> Option<PathBuf> {
     Some(PathBuf::from("rc.exe"))
 }
 
-fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
-    let ico_escaped = ico_path.to_string_lossy().replace('\\', "/");
-    let rc_path = out_path.join("aether_icon.rc");
-    let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
+fn try_prepare_mingw_default_manifest_override(out_path: &Path) -> Option<PathBuf> {
+    let override_dir = out_path.join("mingw_manifest_override");
+    fs::create_dir_all(&override_dir).ok()?;
+    let empty_c = override_dir.join("empty_manifest.c");
+    let empty_obj = override_dir.join("default-manifest.o");
+    fs::write(
+        &empty_c,
+        "/* suppresses duplicate MinGW default-manifest.o */\n",
+    )
+    .ok()?;
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(cc) = env::var("CC") {
+        if !cc.trim().is_empty() {
+            candidates.push(cc);
+        }
+    }
+    candidates.push("gcc".to_string());
+    candidates.push("x86_64-w64-mingw32-gcc".to_string());
+    candidates.push("cc".to_string());
+
+    for compiler in candidates {
+        if let Ok(status) = Command::new(&compiler)
+            .arg("-c")
+            .arg(&empty_c)
+            .arg("-o")
+            .arg(&empty_obj)
+            .status()
+        {
+            if status.success() && empty_obj.is_file() {
+                return Some(override_dir);
+            }
+        }
+    }
+    None
+}
+
+fn embed_windows_resources(
+    out_path: &Path,
+    ico_path: Option<&Path>,
+    manifest_path: Option<&Path>,
+    arch: &str,
+) {
+    let mut rc_content = String::new();
+    if let Some(ico) = ico_path {
+        let ico_escaped = ico.to_string_lossy().replace('\\', "/");
+        rc_content.push_str(&format!("1 ICON \"{ico_escaped}\"\n"));
+    }
+    if let Some(manifest) = manifest_path {
+        let manifest_escaped = manifest.to_string_lossy().replace('\\', "/");
+        // Resource ID 1, type 24 (RT_MANIFEST) embeds PerMonitorV2 + Win10/11 <supportedOS>.
+        rc_content.push_str(&format!("1 24 \"{manifest_escaped}\"\n"));
+    }
+    if rc_content.is_empty() {
+        return;
+    }
+
+    let rc_path = out_path.join("aether_resources.rc");
     if let Err(e) = fs::write(&rc_path, rc_content) {
         println!(
-            "cargo:warning=Failed to write Windows icon resource script {}: {e}",
+            "cargo:warning=Failed to write Windows resource script {}: {e}",
             rc_path.display()
         );
         return;
@@ -118,7 +172,7 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
 
     // Try MSVC Windows SDK `rc.exe` first when targeting MSVC
     if is_msvc {
-        let res_path = out_path.join("aether_icon.res");
+        let res_path = out_path.join("aether_resources.res");
         if let Some(rc_exe) = find_windows_sdk_rc_exe(arch) {
             if let Ok(status) = Command::new(&rc_exe)
                 .arg("/nologo")
@@ -134,13 +188,13 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
             }
         }
         println!(
-            "cargo:warning=rc.exe failed to compile Windows icon {} (arch={arch}); trying windres fallback",
-            ico_path.display()
+            "cargo:warning=rc.exe failed to compile Windows resources {} (arch={arch}); trying windres fallback",
+            rc_path.display()
         );
     }
 
     // GNU/MinGW fallback via `windres`
-    let obj_path = out_path.join("aether_icon.o");
+    let obj_path = out_path.join("aether_resources.o");
     match Command::new("windres")
         .arg(&rc_path)
         .arg("-O")
@@ -150,18 +204,26 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
         .status()
     {
         Ok(status) if status.success() && obj_path.is_file() => {
+            if !is_msvc && manifest_path.is_some() {
+                // MinGW/WinLibs GCC specs automatically link a bundled `default-manifest.o` via `%s`
+                // that conflicts with custom `1 24` manifests (`.rsrc merge failure`). Supplying an
+                // empty `default-manifest.o` via `-B` ensures ONLY Aether's PerMonitorV2 manifest is linked.
+                if let Some(override_dir) = try_prepare_mingw_default_manifest_override(out_path) {
+                    println!("cargo:rustc-link-arg-bins=-B{}", override_dir.display());
+                }
+            }
             println!("cargo:rustc-link-arg-bins={}", obj_path.display());
         }
         Ok(status) => {
             println!(
-                "cargo:warning=Failed to embed Windows icon {}: windres exited with {status}",
-                ico_path.display()
+                "cargo:warning=Failed to embed Windows resources {}: windres exited with {status}",
+                rc_path.display()
             );
         }
         Err(e) => {
             println!(
-                "cargo:warning=Failed to embed Windows icon {}: could not invoke windres ({e})",
-                ico_path.display()
+                "cargo:warning=Failed to embed Windows resources {}: could not invoke windres ({e})",
+                rc_path.display()
             );
         }
     }
@@ -196,6 +258,7 @@ fn ensure_renderer_out_dir_exists() {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=../../assets/aether-icon.ico");
     println!("cargo:rerun-if-changed=../../out/renderer");
     ensure_renderer_out_dir_exists();
@@ -216,21 +279,37 @@ fn main() {
         _ => "x64",
     };
 
-    // 1. Embed Windows application icon (.ico) into aether-browser.exe (MSVC rc.exe or GNU windres)
+    // 1. Embed Windows application icon (.ico) and PerMonitorV2 + Win10/11 app.manifest into
+    //    aether-browser.exe via a single compiled resource object (MSVC rc.exe or GNU windres).
     if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
-        let ico_path = PathBuf::from(&manifest_dir)
+        let crate_dir = PathBuf::from(&manifest_dir);
+        let ico_path = crate_dir
             .join("..")
             .join("..")
             .join("assets")
             .join("aether-icon.ico");
-        if ico_path.is_file() {
-            embed_windows_icon(&out_path, &ico_path, arch);
+        let manifest_path = crate_dir.join("app.manifest");
+
+        let ico_opt = if ico_path.is_file() {
+            Some(ico_path.as_path())
         } else {
             println!(
                 "cargo:warning=Missing Windows application icon at {}",
                 ico_path.display()
             );
-        }
+            None
+        };
+        let manifest_opt = if manifest_path.is_file() {
+            Some(manifest_path.as_path())
+        } else {
+            println!(
+                "cargo:warning=Missing Windows application manifest at {}",
+                manifest_path.display()
+            );
+            None
+        };
+
+        embed_windows_resources(&out_path, ico_opt, manifest_opt, arch);
     }
 
     // 2. Copy WebView2Loader.dll alongside aether-browser.exe

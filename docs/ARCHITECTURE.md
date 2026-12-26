@@ -2,19 +2,19 @@
 
 **Version:** 4.6.2  
 **Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `x25519-dalek` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` [optional `extensions-pkg`] · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
-**Chrome UI Stack:** Unified Single-Engine WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, DWM Mica/Acrylic)  
+**Chrome UI Stack:** Isolated 3-Environment WebView2 (`SharedTabEnvManager`: dedicated `chrome_env` + shared `direct_env` + lazy `tunneled_env`) — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `chrome_env`, Win11 22H2+ DWM Mica)  
 **Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development; `aether-chrome-gpui` (edition 2024) is standalone/excluded from the default Cargo workspace
 
 ---
 
-## 1. Multi-Process Native Rust + Unified WebView2 Architecture
+## 1. Multi-Process Native Rust + 3-Environment WebView2 Architecture
 
-Aether Browser compiles to a native Rust host executable (`target/release/aether-browser.exe`, built on `tao` + `http = "1"` + `webview2-com`) with **zero Electron and zero Node.js**. UI chrome is rendered by React 19 + TypeScript + Vite 6 + Tailwind inside `chrome_webview`, hosted in the same **`SharedTabEnvManager` `direct_env`** as user web tabs while remaining isolated by profile name, custom scheme registration, and IPC dispatch guards. **`aether-shell-native`** is a lean Win32 frame & layout crate providing DWM Mica/Acrylic, Rounded Corners, `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds.
+Aether Browser compiles to a native Rust host executable (`target/release/aether-browser.exe`, built on `tao` + `http = "1"` + `webview2-com`, with an embedded Win32 `PerMonitorV2` + Windows 10/11 `<supportedOS>` manifest) with **zero Electron and zero Node.js**. UI chrome is rendered by React 19 + TypeScript + Vite 6 + Tailwind inside `chrome_webview`, hosted in a **dedicated, isolated `chrome_env`** inside `SharedTabEnvManager` (`<data_root>/chrome-ui`, `SetProfileName("aether-chrome")`, extensions disabled, `aether-chrome://` scheme registered exclusively here). User web tabs run in a separate shared **`direct_env`** (`--enable-quic`) or a **lazy `tunneled_env`** instantiated only when DPI-bypass/Tor/custom-proxy lanes are active. **`aether-shell-native`** is a lean Win32 frame & layout crate providing DWM Mica/Acrylic (gated to Windows 11 22H2 build `>= 22621`), Rounded Corners, `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds.
 
 ```mermaid
 flowchart TB
     subgraph OS["Windows 10 / 11 OS Process Space"]
-        subgraph RustHost["Native Rust Host Process (aether-browser.exe)"]
+        subgraph RustHost["Native Rust Host Process (aether-browser.exe · PerMonitorV2 Manifest)"]
             MAIN["crates/aether-app/src/main.rs & app_runtime/<br/>tao Event Loop, --profile/--app/--pwa/--workspace, Condvar Ticker"]
             BROWSER["crates/aether-app/src/browser/<br/>SharedTabEnvManager, SidebarAppWebView, CRX2/CRX3 Extensions,<br/>PWA Launcher (.lnk), EcoQoS/Suspension, Telemetry, IPC Router"]
             HOOKS["crates/aether-app/src/webview2_hooks/<br/>4-Layer Chrome Isolation, Shield + CNAME DoH Worker, BounceTracker,<br/>Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools, Cutouts, AX Tree"]
@@ -28,22 +28,25 @@ flowchart TB
             EMBED["crates/aether-app/src/assets.rs<br/>rust-embed out/renderer/ over aether-chrome://localhost + Strict CSP<br/>256-entry Favicon LRU + 24-entry/6 MB Thumb LRU"]
         end
 
-        subgraph DirectEnv["SharedTabEnvManager direct_env (AppContainer Sandbox · --enable-quic)"]
+        subgraph ChromeEnv["SharedTabEnvManager chrome_env (Isolated UDF: chrome-ui · Extensions Disabled)"]
             subgraph ChromeWV["chrome_webview (SetProfileName('aether-chrome') · aether-chrome://localhost ONLY)"]
                 REACT["React 19 + Vite 6 + Tailwind (8 locales)<br/>Split Contexts + Docked Sidebar + SpaceRoute Prompt + GlanceOverlay"]
                 CLIENT["nativeTransport / aetherClient.ts<br/>window.ipc JSON-RPC Bridge"]
                 REACT <--> CLIENT
             end
-            TABS["Workspace Web Tabs (SetProfileName per workspace)<br/>Private Tabs (SetIsInPrivateModeEnabled) · TrySuspend + EcoQoS"]
-            HIB["Hibernated Tabs (DESTROYED — 0 MB Renderer RAM)"]
-            SIDEBAR["Docked Right SidebarAppWebView (260..=640 px)"]
         end
 
-        TUNENV["Lazy tunneled_env (Shared UDF · Created Only When Tunnel/Lane Active)"]
+        subgraph DirectEnv["SharedTabEnvManager direct_env (Primary UDF · --enable-quic · MV3 Extensions)"]
+            TABS["Workspace Web Tabs (SetProfileName per workspace / Default)<br/>Private Tabs (SetIsInPrivateModeEnabled) · TrySuspend + EcoQoS"]
+            HIB["Hibernated Tabs (DESTROYED — 0 MB Renderer RAM)"]
+            SIDEBAR["Docked Right SidebarAppWebView (260..=640 px) + Native Glance WebView2"]
+        end
+
+        TUNENV["Lazy tunneled_env (Shared Primary UDF w/ tunneled Fallback · Created Only When Tunnel/Lane Active)"]
         CLI["aether-cli (`aether mcp-serve`)<br/>9 MCP Tools (Live Pipe or Offline --state)"]
     end
 
-    EMBED -->|"aether-chrome://localhost (direct_env ONLY)"| ChromeWV
+    EMBED -->|"aether-chrome://localhost (chrome_env ONLY)"| ChromeWV
     CLIENT <-->|"JSON-RPC postMessage / __aetherResolve / __aetherEmit"| BROWSER
     CLI <-->|"Named Pipe + mcp-bridge.json Bearer Token"| MCPBRIDGE
     MCPBRIDGE --> MAIN
@@ -54,15 +57,20 @@ flowchart TB
     BROWSER --> VAULT
     BROWSER --> PILOT
     BROWSER -.->|"WM_NCHITTEST / DWM Policy / Split Bounds"| SHELL
+    HOOKS --> ChromeEnv
     HOOKS --> DirectEnv
     HOOKS -->|"Tunnel / Workspace Lane Active"| TUNENV
 ```
 
 ### Core Architectural Pillars
-1. **Unified `SharedTabEnvManager` & Lean `aether-shell-native`:**
-   - `SharedTabEnvManager` hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` custom scheme registered **only** on `direct_env`, `SetIsReputationCheckingRequired(false)`) alongside workspace web tabs inside `direct_env` (`--enable-quic`), plus a lazy `tunneled_env` instantiated only when needed.
-   - **4-Layer Chrome Isolation:** `aether-chrome://*` resource filtering, `FrameNavigationStarting` allow-list guards (both `chrome_webview` and web tabs), `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach exclusively to `chrome_webview`. Web tabs are blocked from navigating or requesting `aether-chrome:` / `aether-chrome.localhost` (`403 Forbidden`). Release builds remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` at startup (`main.rs`) and pass `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
-   - `aether-shell-native` handles Win32 DWM Mica/Acrylic/Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy`), `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds (`compute_split_bounds_n`).
+1. **3-Environment `SharedTabEnvManager` (`chrome_env` / `direct_env` / lazy `tunneled_env`) & Lean `aether-shell-native`:**
+   - **`chrome_env` (Privileged Chrome UI Process Isolation):** Dedicated UserDataFolder (`<data_root>/chrome-ui`), `SetProfileName("aether-chrome")`, `enable_browser_extensions = false`, `SetIsReputationCheckingRequired(false)`, and exclusive registration of the `aether-chrome://` custom scheme. Isolating `chrome_webview` in its own WebView2 environment provides three concrete guarantees:
+     1. **Security & Extension Isolation:** Untrusted web content and MV3 browser extensions in `direct_env`/`tunneled_env` never share a Chromium browser process, profile store, or custom-scheme registration with the privileged `window.ipc` chrome UI.
+     2. **Lock-Free Direct ↔ Tunneled Switching:** Because `chrome_webview` never holds a lock on `primary_user_data_dir`, toggling DPI-bypass/Tor modes can shut down `direct_env` and spin up `tunneled_env` on the same shared cookie jar without restarting or tearing down the UI shell.
+     3. **Crash Containment:** `rebuild_chrome_webview_on_crash` can invalidate and rebuild `chrome_env` cleanly without disturbing live web tabs in `direct_env`/`tunneled_env` (and tab environment exits never take down the shell).
+   - **`direct_env` & Lazy `tunneled_env` (Web Content):** `direct_env` hosts regular workspace tabs (`--enable-quic`, per-workspace `SetProfileName("ws-<id>")` or native `Default` for `ws-default`), private tabs (`ws-private` + `SetIsInPrivateModeEnabled(true)`), `SidebarAppWebView`, and native Glance WebView2 inside `primary_user_data_dir`. `tunneled_env` (`--proxy-server=http://127.0.0.1:<port>`, `--disable-quic`) is instantiated lazily only when a tunnel or workspace lane is active, sharing `primary_user_data_dir` (with deterministic port-free `<data_root>/tunneled` fallback during live multi-window switches).
+   - **4-Layer Chrome Isolation:** `aether-chrome://*` custom-scheme registration (`chrome_env` only) + resource filtering, `FrameNavigationStarting` allow-list guards (both `chrome_webview` and web tabs), `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach exclusively to `chrome_webview`. Web tabs are blocked from navigating or requesting `aether-chrome:` / `aether-chrome.localhost` (`403 Forbidden`). Release builds remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` at startup (`main.rs`) and pass `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+   - `aether-shell-native` handles Win32 DWM Mica/Acrylic (gated to Windows 11 22H2 build `>= 22621`) and Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy`), `WM_NCHITTEST` / `HTMAXBUTTON` Snap Layouts, theme tokens, and multi-pane split bounds (`compute_split_bounds_n`).
 2. **2-Engine `aether-shield`, CNAME Uncloaking & `BounceTracker`:**
    - Compiles **2** `adblock::Engine` instances (`content_engine` + `malware_engine`) alongside **`tracker_rule_hashes`** and **`annoyance_rule_hashes`** for per-category toggling without duplicating full engines.
    - **CNAME Uncloaking (`resource_filter.rs`, `cname.rs`):** Bounded TTL `CnameCache` (`2,048` entries, `300 s` TTL / `60 s` error backoff) + `CloakedCookieHostSet` + non-blocking `"aether-cname-doh"` DoH worker (`sync_channel(256)` via `try_send`, Cloudflare/Google JSON & RFC 8484 wire format). Synchronously evaluates chains via `shield.evaluate_cname_chain(...)`, returning `204` on block and stripping outgoing `Cookie` headers on cloaked cookie hosts (note: WebView2 COM response headers are read-only for `Set-Cookie`).
@@ -141,7 +149,7 @@ aether-browser/
 ### 3.1 Renderer ↔ Rust Transport (`window.ipc` JSON-RPC)
 - **Request:** `nativeTransport/*` sends `window.ipc.postMessage(JSON.stringify({ id, channel, args }))` exclusively from `chrome_webview` (`aether-chrome://localhost`).
 - **Dispatch:** `browser/ipc_router.rs` routes by domain prefix to modular handlers (`ipc_tabs`, `ipc_workspaces`, `ipc_security`, `ipc_tunnel`, `ipc_vault`, `ipc_sync`, `ipc_extensions`, `ipc_media_ai`, `ipc_v4`, etc.).
-- **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-metrics-updated`, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
+- **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-patch` for single-tab metadata deltas, `event:tab-metrics-updated`, `event:max-button-hover` for native Win11 Snap Layouts button state sync, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
 - **Preview Fallback:** Outside WebView2, `previewFallback/*` supplies matching mock implementations for `pnpm dev` and Vitest.
 
 ### 3.2 Key IPC Domains (Including v4.6.2 Additions)
@@ -200,7 +208,7 @@ All state resides under `%APPDATA%\AetherBrowser\` managed by `aether-core::stor
 | `mcp-bridge.json` | `aether-app` | Owner-only hardened discovery file (`version`, `pipePath`, 256-bit `token`, `pid`, `dataDir`, `createdAtMs`); removed on `Pure` downgrade / exit |
 | `filter_lists/` & snapshot cache | `aether-shield` | Cached community filter lists + warm binary engine snapshot |
 | `extensions/` | `aether-app` | Verified unpacked MV3 extension directories (`64 MB` / `2,048` file caps) |
-| `SharedTabEnvManager` dirs | `aether-app` | Unified `direct_env` (`chrome_webview` `aether-chrome` + web tabs) and lazy `tunneled_env` |
+| `SharedTabEnvManager` dirs | `aether-app` | Isolated 3-env layout: `chrome_env` (`<data_root>/chrome-ui`, `aether-chrome`), shared `direct_env` (`WebView2Profile` or `<data_root>/direct`), and lazy `tunneled_env` (shared primary UDF with `<data_root>/tunneled` fallback) |
 
 ---
 

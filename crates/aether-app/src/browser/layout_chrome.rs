@@ -317,10 +317,25 @@ impl BrowserEngine {
                 }
             }
             if let Some(active_id) = self.tab_state.active_tab_id.clone() {
-                self.show_tab_at_phys(&active_id, 0, 0, phys_w as i32, phys_h as i32, eff_scale);
+                self.show_tab_at_phys(
+                    &active_id,
+                    0,
+                    0,
+                    phys_w as i32,
+                    phys_h as i32,
+                    eff_scale,
+                    true,
+                );
             }
             return;
         }
+
+        let is_maximized = window.is_maximized();
+        let effective_corner_radius = if is_maximized {
+            0
+        } else {
+            self.chrome.viewport_corner_radius
+        };
 
         for id in &all_tab_ids {
             if !visible_ids.contains(id) {
@@ -352,11 +367,11 @@ impl BrowserEngine {
                 self.hide_tab_webview(overflow_id, low_mem_bg);
             }
             for (tab_id, rect) in shown_pane_ids.iter().zip(bounds_n.panes.iter()) {
-                self.show_tab_at_logical(tab_id, *rect, eff_scale);
+                self.show_tab_at_logical(tab_id, *rect, eff_scale, is_maximized);
             }
         } else if let Some(active_id) = self.tab_state.active_tab_id.clone() {
             let bounds = compute_single_bounds(logical_w, logical_h, eff_insets);
-            self.show_tab_at_logical(&active_id, bounds, eff_scale);
+            self.show_tab_at_logical(&active_id, bounds, eff_scale, is_maximized);
         }
 
         if let Some(sb_rect) = sidebar_rect {
@@ -378,7 +393,7 @@ impl BrowserEngine {
                     eff_scale,
                     cutouts,
                     false,
-                    self.chrome.viewport_corner_radius,
+                    effective_corner_radius,
                 );
                 webview2_hooks::cutouts::bring_webview_to_top(swv);
                 #[cfg(target_os = "windows")]
@@ -413,17 +428,33 @@ impl BrowserEngine {
         }
     }
 
-    fn show_tab_at_logical(&mut self, tab_id: &str, rect: aether_core::layout::Rect, scale: f64) {
+    fn show_tab_at_logical(
+        &mut self,
+        tab_id: &str,
+        rect: aether_core::layout::Rect,
+        scale: f64,
+        is_maximized: bool,
+    ) {
         if rect.width <= 0 || rect.height <= 0 {
             self.hide_tab_webview(tab_id, false);
             return;
         }
         set_tab_logical_bounds(tab_id, rect);
         let (px, py, pw, ph) = logical_rect_to_phys_bounds(rect, scale);
-        self.show_tab_at_phys(tab_id, px, py, pw, ph, scale);
+        self.show_tab_at_phys(tab_id, px, py, pw, ph, scale, is_maximized);
     }
 
-    fn show_tab_at_phys(&mut self, tab_id: &str, px: i32, py: i32, pw: i32, ph: i32, scale: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn show_tab_at_phys(
+        &mut self,
+        tab_id: &str,
+        px: i32,
+        py: i32,
+        pw: i32,
+        ph: i32,
+        scale: f64,
+        is_maximized: bool,
+    ) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -447,7 +478,7 @@ impl BrowserEngine {
                 webview2_hooks::set_memory_usage_target_low(wv, false);
             }
             let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
-            let effective_radius = if is_fullscreen {
+            let effective_radius = if is_fullscreen || is_maximized {
                 0
             } else {
                 self.chrome.viewport_corner_radius
@@ -508,6 +539,7 @@ impl BrowserEngine {
             "chrome:ready" => {
                 if !window.is_visible() {
                     window.set_visible(true);
+                    crate::compositor::flush_initial_window_paint(window);
                     self.on_window_focused();
                 }
                 Ok(json!(true))

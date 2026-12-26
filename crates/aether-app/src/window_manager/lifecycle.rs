@@ -142,11 +142,9 @@ impl WindowManagerState {
             global_launcher_enabled,
             global_launcher_override.as_deref(),
         );
-        // Reveal the HWND immediately with the theme-matched GDI brush already painted so
-        // cold visibility stays well inside the UI E2E latency budget with zero white flash,
-        // and without forcing DWM Mica behind an opaque window when `mica_active == false`.
-        window.set_visible(true);
-        compositor::flush_initial_window_paint(&window);
+        // Keep the initial HWND hidden until Chrome WebView2 boots and fires `chrome:ready`
+        // (backed by the 150ms `schedule_window_reveal_fallback` safety timer) so users never
+        // see a blank solid GDI window flash before first Chrome paint.
         let initially_visible = window.is_visible();
 
         let window_id = window.id();
@@ -187,7 +185,9 @@ impl WindowManagerState {
         } else if let Some(p) = payload {
             engine.init_detached_window_tab(p, &window);
         }
-        engine.on_window_focused();
+        if initially_visible {
+            engine.on_window_focused();
+        }
 
         let phys = window.inner_size();
         self.window_z_order.push(window_id);
@@ -307,6 +307,7 @@ impl WindowManagerState {
                 webview2_hooks::send_webview_to_bottom(&rc);
                 bw.chrome_webview = Rc::clone(&rc);
                 bw.engine.set_chrome_webview(Rc::clone(&rc));
+                bw.engine.reset_tabs_broadcast_cache();
                 bw.engine.refresh_chrome_process_pids(&*rc);
                 bw.engine.layout_webviews(&bw.window);
             }

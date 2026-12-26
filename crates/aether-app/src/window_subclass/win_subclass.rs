@@ -18,6 +18,8 @@ use super::win_fullscreen::{get_fullscreen_rect, is_hwnd_fullscreen, query_monit
 use crate::browser;
 use crate::compositor;
 use crate::events::UserEvent;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tao::dpi::PhysicalPosition;
@@ -26,18 +28,168 @@ use tao::window::Window;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{FillRect, ScreenToClient, HDC};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    VK_ESCAPE,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetWindow, IsChild, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    PostMessageW, SetForegroundWindow, ShowWindow, GA_ROOT, GW_CHILD, HTCAPTION, HTTRANSPARENT,
-    MINMAXINFO, SW_RESTORE, SW_SHOW, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KILLFOCUS, WM_MOVING,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETFOCUS, WM_WINDOWPOSCHANGING,
+    PostMessageW, SetForegroundWindow, ShowWindow, GA_ROOT, GW_CHILD, HTCAPTION, HTMAXBUTTON,
+    HTTRANSPARENT, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE, SW_RESTORE, SW_SHOW, WINDOWPOS,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HOTKEY, WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE, WM_SETFOCUS, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
 };
 
 const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
 const CHILD_SUBCLASS_ID: usize = 0xAE74_0002;
+
+/// Tracks non-client `HTMAXBUTTON` hover/press state per top-level HWND so HTML `WindowControls`
+/// stays visually synchronized while Windows 11 Snap Layouts flyouts remain 100% native.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MaxButtonNcState {
+    hovered: bool,
+    pressed: bool,
+    tracking_nc_leave: bool,
+    last_emitted: (bool, bool),
+}
+
+impl MaxButtonNcState {
+    fn take_emit_if_changed(&mut self) -> Option<(bool, bool)> {
+        let next = (self.hovered, self.pressed);
+        if next != self.last_emitted {
+            self.last_emitted = next;
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn on_nc_mouse_move(&mut self, over_max: bool) -> (bool, Option<(bool, bool)>) {
+        if over_max {
+            let need_track = !self.tracking_nc_leave;
+            if need_track {
+                self.tracking_nc_leave = true;
+            }
+            self.hovered = true;
+            (need_track, self.take_emit_if_changed())
+        } else {
+            self.hovered = false;
+            self.pressed = false;
+            (false, self.take_emit_if_changed())
+        }
+    }
+
+    fn on_nc_mouse_leave(&mut self) -> Option<(bool, bool)> {
+        self.tracking_nc_leave = false;
+        self.hovered = false;
+        self.pressed = false;
+        self.take_emit_if_changed()
+    }
+
+    fn on_nc_lbutton_down(&mut self, over_max: bool) -> (bool, bool, Option<(bool, bool)>) {
+        if over_max {
+            let need_track = !self.tracking_nc_leave;
+            if need_track {
+                self.tracking_nc_leave = true;
+            }
+            self.hovered = true;
+            self.pressed = true;
+            (true, need_track, self.take_emit_if_changed())
+        } else {
+            self.pressed = false;
+            (false, false, self.take_emit_if_changed())
+        }
+    }
+
+    fn on_nc_lbutton_up(&mut self, over_max: bool) -> (bool, bool, Option<(bool, bool)>) {
+        let was_pressed = self.pressed;
+        self.pressed = false;
+        if over_max {
+            if was_pressed {
+                // Toggling maximize/restore moves the button out from under the cursor immediately.
+                self.hovered = false;
+                self.tracking_nc_leave = false;
+            } else {
+                self.hovered = true;
+            }
+            (was_pressed, true, self.take_emit_if_changed())
+        } else {
+            self.hovered = false;
+            (false, false, self.take_emit_if_changed())
+        }
+    }
+
+    fn on_reset(&mut self) -> Option<(bool, bool)> {
+        self.hovered = false;
+        self.pressed = false;
+        self.tracking_nc_leave = false;
+        self.take_emit_if_changed()
+    }
+}
+
+#[inline]
+const fn maximize_toggle_syscommand(is_zoomed: bool) -> u32 {
+    if is_zoomed {
+        SC_RESTORE
+    } else {
+        SC_MAXIMIZE
+    }
+}
+
+thread_local! {
+    static MAX_BUTTON_NC_STATES: RefCell<HashMap<isize, MaxButtonNcState>> =
+        RefCell::new(HashMap::new());
+}
+
+fn emit_max_button_hover_state(raw_hwnd: isize, hovered: bool, pressed: bool) {
+    ACTIVE_WIN_MGR.with(|slot| {
+        if let Some(ref arc) = *slot.borrow() {
+            if let Ok(mgr) = arc.try_borrow() {
+                if let Some((&window_id, _)) = mgr
+                    .windows
+                    .iter()
+                    .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                {
+                    let _ = mgr.proxy.send_event(UserEvent::EmitEvent {
+                        window_id,
+                        channel: "event:max-button-hover".to_string(),
+                        payload: serde_json::json!({
+                            "hovered": hovered,
+                            "pressed": pressed,
+                        }),
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn arm_nonclient_mouse_leave_tracking(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE | TME_NONCLIENT,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `tme.cbSize` is initialized to the exact struct size and `hwnd` is live.
+    unsafe {
+        let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
+fn reset_max_button_nc_state_for_hwnd(raw_hwnd: isize) {
+    let emit = MAX_BUTTON_NC_STATES.with(|map| {
+        map.borrow_mut()
+            .get_mut(&raw_hwnd)
+            .and_then(MaxButtonNcState::on_reset)
+    });
+    if let Some((hovered, pressed)) = emit {
+        emit_max_button_hover_state(raw_hwnd, hovered, pressed);
+    }
+}
 
 fn lparam_screen_pt(lparam: LPARAM) -> (i32, i32) {
     let raw = lparam.0 as u32;
@@ -229,6 +381,87 @@ unsafe extern "system" fn parent_subclass_proc(
                 }
             }
         }
+        WM_NCMOUSEMOVE => {
+            let raw_hwnd = hwnd.0 as isize;
+            let over_max = wparam.0 == HTMAXBUTTON as usize;
+            let (need_track, emit) = MAX_BUTTON_NC_STATES.with(|map| {
+                let mut guard = map.borrow_mut();
+                if !over_max && !guard.contains_key(&raw_hwnd) {
+                    return (false, None);
+                }
+                guard
+                    .entry(raw_hwnd)
+                    .or_default()
+                    .on_nc_mouse_move(over_max)
+            });
+            if need_track {
+                arm_nonclient_mouse_leave_tracking(hwnd);
+            }
+            if let Some((hovered, pressed)) = emit {
+                emit_max_button_hover_state(raw_hwnd, hovered, pressed);
+            }
+            // Fall through to DefSubclassProc so Windows 11 Snap Layouts flyout triggers natively.
+        }
+        WM_NCMOUSELEAVE => {
+            let raw_hwnd = hwnd.0 as isize;
+            let emit = MAX_BUTTON_NC_STATES.with(|map| {
+                map.borrow_mut()
+                    .get_mut(&raw_hwnd)
+                    .and_then(MaxButtonNcState::on_nc_mouse_leave)
+            });
+            if let Some((hovered, pressed)) = emit {
+                emit_max_button_hover_state(raw_hwnd, hovered, pressed);
+            }
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            let raw_hwnd = hwnd.0 as isize;
+            let over_max = wparam.0 == HTMAXBUTTON as usize;
+            let (consume, need_track, emit) = MAX_BUTTON_NC_STATES.with(|map| {
+                let mut guard = map.borrow_mut();
+                if !over_max && !guard.contains_key(&raw_hwnd) {
+                    return (false, false, None);
+                }
+                guard
+                    .entry(raw_hwnd)
+                    .or_default()
+                    .on_nc_lbutton_down(over_max)
+            });
+            if need_track {
+                arm_nonclient_mouse_leave_tracking(hwnd);
+            }
+            if let Some((hovered, pressed)) = emit {
+                emit_max_button_hover_state(raw_hwnd, hovered, pressed);
+            }
+            if consume {
+                // Return 0 to prevent DefWindowProc from entering a classic caption modal loop
+                // on a frameless window while preserving WM_NCLBUTTONUP delivery.
+                return LRESULT(0);
+            }
+        }
+        WM_NCLBUTTONUP => {
+            let raw_hwnd = hwnd.0 as isize;
+            let over_max = wparam.0 == HTMAXBUTTON as usize;
+            let (toggle_maximize, consume, emit) = MAX_BUTTON_NC_STATES.with(|map| {
+                let mut guard = map.borrow_mut();
+                if !over_max && !guard.contains_key(&raw_hwnd) {
+                    return (false, false, None);
+                }
+                guard
+                    .entry(raw_hwnd)
+                    .or_default()
+                    .on_nc_lbutton_up(over_max)
+            });
+            if let Some((hovered, pressed)) = emit {
+                emit_max_button_hover_state(raw_hwnd, hovered, pressed);
+            }
+            if toggle_maximize {
+                let cmd = maximize_toggle_syscommand(IsZoomed(hwnd).as_bool());
+                let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+            }
+            if consume {
+                return LRESULT(0);
+            }
+        }
         WM_ENTERSIZEMOVE => {
             let raw_hwnd = hwnd.0 as isize;
             IN_SIZEMOVE_HWNDS.with(|set| {
@@ -279,6 +512,7 @@ unsafe extern "system" fn parent_subclass_proc(
         }
         WM_CANCELMODE => {
             let raw_hwnd = hwnd.0 as isize;
+            reset_max_button_nc_state_for_hwnd(raw_hwnd);
             let in_sizemove = IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
             if in_sizemove {
                 CANCELLED_SIZEMOVE_HWNDS.with(|set| {
@@ -298,6 +532,9 @@ unsafe extern "system" fn parent_subclass_proc(
             let in_sizemove = IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
             let pending_start = PENDING_DRAG_START_HWND.with(|slot| slot.get() == raw_hwnd);
             let focus_to_descendant = is_same_or_descendant_hwnd(hwnd, new_focus);
+            if !focus_to_descendant {
+                reset_max_button_nc_state_for_hwnd(raw_hwnd);
+            }
             let is_drag_win = is_hwnd_active_drag_window(raw_hwnd);
             if should_abort_drag_on_killfocus(
                 is_drag_win,
@@ -316,6 +553,9 @@ unsafe extern "system" fn parent_subclass_proc(
             let new_cap = HWND(lparam.0 as *mut _);
             let lost_to_unrelated =
                 !new_cap.is_invalid() && !is_same_or_descendant_hwnd(hwnd, new_cap);
+            if lost_to_unrelated {
+                reset_max_button_nc_state_for_hwnd(raw_hwnd);
+            }
             let is_drag_win = is_hwnd_active_drag_window(raw_hwnd);
             if should_abort_drag_on_capture_changed(
                 is_drag_win,
@@ -426,6 +666,9 @@ unsafe extern "system" fn parent_subclass_proc(
                 map.borrow_mut().remove(&raw);
             });
             MAX_BUTTON_RECTS.with(|map| {
+                map.borrow_mut().remove(&raw);
+            });
+            MAX_BUTTON_NC_STATES.with(|map| {
                 map.borrow_mut().remove(&raw);
             });
             IN_SIZEMOVE_HWNDS.with(|set| {
@@ -643,5 +886,65 @@ pub fn start_native_window_drag(window: &Window) {
             WPARAM(HTCAPTION as usize),
             LPARAM(packed),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{maximize_toggle_syscommand, MaxButtonNcState};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_MAXIMIZE, SC_RESTORE};
+
+    #[test]
+    fn htmaxbutton_nc_state_tracks_hover_dedup_press_click_and_leave() {
+        let mut st = MaxButtonNcState::default();
+
+        // First hover over HTMAXBUTTON arms TME_NONCLIENT|TME_LEAVE and emits once
+        assert_eq!(st.on_nc_mouse_move(true), (true, Some((true, false))));
+        // Subsequent moves inside HTMAXBUTTON do not re-arm tracking or spam IPC
+        assert_eq!(st.on_nc_mouse_move(true), (false, None));
+
+        // Left button down over HTMAXBUTTON consumes message and sets pressed=true
+        assert_eq!(
+            st.on_nc_lbutton_down(true),
+            (true, false, Some((true, true)))
+        );
+
+        // Matching left button up over HTMAXBUTTON triggers maximize toggle, clears hover/press, consumes
+        assert_eq!(
+            st.on_nc_lbutton_up(true),
+            (true, true, Some((false, false)))
+        );
+
+        // Stray button up without prior button down does NOT toggle maximize
+        assert_eq!(
+            st.on_nc_lbutton_up(true),
+            (false, true, Some((true, false)))
+        );
+
+        // Moving onto another NC area (e.g. HTCAPTION) clears hover immediately
+        assert_eq!(st.on_nc_mouse_move(false), (false, Some((false, false))));
+        assert_eq!(st.on_nc_mouse_move(false), (false, None));
+
+        // Hover -> press -> leave (e.g. moving into Snap Layouts flyout or client area) resets cleanly
+        assert_eq!(st.on_nc_mouse_move(true), (true, Some((true, false))));
+        assert_eq!(
+            st.on_nc_lbutton_down(true),
+            (true, false, Some((true, true)))
+        );
+        assert_eq!(st.on_nc_mouse_leave(), Some((false, false)));
+        assert_eq!(st.on_nc_mouse_leave(), None);
+        // After leave, button up over HTMAXBUTTON cannot fire stale click
+        assert_eq!(
+            st.on_nc_lbutton_up(true),
+            (false, true, Some((true, false)))
+        );
+
+        // Focus loss / cancel mode resets cleanly
+        assert_eq!(st.on_reset(), Some((false, false)));
+        assert_eq!(st.on_reset(), None);
+
+        // Maximize vs Restore syscommand mapping
+        assert_eq!(maximize_toggle_syscommand(false), SC_MAXIMIZE);
+        assert_eq!(maximize_toggle_syscommand(true), SC_RESTORE);
     }
 }

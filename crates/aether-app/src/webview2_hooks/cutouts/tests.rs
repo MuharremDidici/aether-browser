@@ -165,37 +165,38 @@ fn region_signature_cache_evicts_oldest_bounded_at_512() {
 }
 
 #[test]
-fn zero_cutout_mpo_fast_path_skips_empty_to_empty_and_resets_once_on_non_empty_to_empty() {
+fn zero_cutout_mpo_fast_path_skips_maximized_empty_and_rounds_unmaximized_framed() {
     let mut cache = RegionSignatureCache::default();
     let hwnd: isize = 0x5555_0001;
 
-    // Even with corner_radius = 12 (Spatial framed mode), 0 cutouts must stay on the MPO fast-path.
+    // Maximized (`corner_radius = 0`) + 0 cutouts must stay on the MPO fast-path.
     let empty_cutouts: Vec<OverlayCutoutRect> = Vec::new();
     let carved_empty = collect_carved_cutout_rects(0, 40, 1280, 760, 1.0, &empty_cutouts);
     assert!(carved_empty.is_empty());
 
-    let sig_empty_1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &empty_cutouts).unwrap();
+    let sig_empty_1 = RegionSignature::new(0, 40, 1280, 760, 0, 1.0, &empty_cutouts).unwrap();
+    let r0 = effective_outer_region_radius(0, 1.0, 1280, 760);
+    assert_eq!(r0, 0);
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_empty_1, !carved_empty.is_empty()),
+        cache.decide_region_action(hwnd, &sig_empty_1, !carved_empty.is_empty(), r0),
         ZeroCutoutDecision::SkipMpoFastPath
     );
-    cache.record(hwnd, sig_empty_1, false);
+    cache.record_with_carved(hwnd, sig_empty_1, false, r0, Vec::new());
     assert!(!cache.has_region(hwnd));
 
     // Same empty geometry hits cache -> CachedNoop
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_empty_1, false),
+        cache.decide_region_action(hwnd, &sig_empty_1, false, r0),
         ZeroCutoutDecision::CachedNoop
     );
 
-    // Resized empty -> empty still skips SetWindowRgn (no GDI calls, MPO stays active)
-    let sig_empty_resized =
-        RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &empty_cutouts).unwrap();
+    // Resized maximized empty -> empty still skips SetWindowRgn (no GDI calls, MPO stays active)
+    let sig_empty_resized = RegionSignature::new(0, 40, 1440, 900, 0, 1.0, &empty_cutouts).unwrap();
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_empty_resized, false),
+        cache.decide_region_action(hwnd, &sig_empty_resized, false, 0),
         ZeroCutoutDecision::SkipMpoFastPath
     );
-    cache.record(hwnd, sig_empty_resized, false);
+    cache.record_with_carved(hwnd, sig_empty_resized, false, 0, Vec::new());
     assert!(!cache.has_region(hwnd));
 
     // Degenerate / full-viewport-only cutouts also produce 0 carved rects -> SkipMpoFastPath
@@ -203,38 +204,58 @@ fn zero_cutout_mpo_fast_path_skips_empty_to_empty_and_resets_once_on_non_empty_t
     let carved_scrim = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &full_scrim);
     assert!(carved_scrim.is_empty());
 
-    // Transition empty -> non-empty applies GDI region and marks has_region = true
+    // Transition empty -> non-empty popover applies GDI region and marks has_region = true
     let popover = vec![sample_cutout(1080.0, 52.0, 320.0, 400.0, 12.0)];
     let carved_popover = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &popover);
     assert_eq!(carved_popover.len(), 1);
-    let sig_popover = RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &popover).unwrap();
+    let sig_popover = RegionSignature::new(0, 40, 1440, 900, 0, 1.0, &popover).unwrap();
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_popover, !carved_popover.is_empty()),
+        cache.decide_region_action(hwnd, &sig_popover, !carved_popover.is_empty(), 0),
         ZeroCutoutDecision::ApplyCarvedRegion
     );
-    cache.record(hwnd, sig_popover, true);
+    cache.record_with_carved(hwnd, sig_popover, true, 0, carved_popover);
     assert!(cache.has_region(hwnd));
 
-    // Transition non-empty -> empty resets SetWindowRgn(hwnd, None, true) ONCE and clears has_region
+    // Transition non-empty -> maximized empty resets SetWindowRgn(hwnd, None, true) ONCE and clears has_region
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_empty_resized, false),
+        cache.decide_region_action(hwnd, &sig_empty_resized, false, 0),
         ZeroCutoutDecision::ResetRegionOnce
     );
-    cache.record(hwnd, sig_empty_resized, false);
+    cache.record_with_carved(hwnd, sig_empty_resized, false, 0, Vec::new());
     assert!(!cache.has_region(hwnd));
 
-    // Subsequent empty -> empty (even after another resize) skips SetWindowRgn again
-    let sig_empty_3 = RegionSignature::new(0, 40, 1600, 900, 12, 1.0, &empty_cutouts).unwrap();
+    // Unmaximized framed mode (`corner_radius = 12`) applies rounded outer region even with 0 cutouts
+    let r12 = effective_outer_region_radius(12, 1.0, 1280, 760);
+    assert_eq!(r12, 12);
+    let sig_framed = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &empty_cutouts).unwrap();
     assert_eq!(
-        cache.decide_region_action(hwnd, &sig_empty_3, false),
+        cache.decide_region_action(hwnd, &sig_framed, false, r12),
+        ZeroCutoutDecision::ApplyCarvedRegion
+    );
+    cache.record_with_carved(hwnd, sig_framed, true, r12, Vec::new());
+    assert!(cache.has_region(hwnd));
+
+    // Maximizing back (`corner_radius = 0`, 0 cutouts) resets SetWindowRgn(hwnd, None, true) once
+    let sig_empty_3 = RegionSignature::new(0, 40, 1600, 900, 0, 1.0, &empty_cutouts).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_3, false, 0),
+        ZeroCutoutDecision::ResetRegionOnce
+    );
+    cache.record_with_carved(hwnd, sig_empty_3, false, 0, Vec::new());
+    assert!(!cache.has_region(hwnd));
+
+    // Subsequent maximized empty resize returns to SkipMpoFastPath
+    let sig_empty_4 = RegionSignature::new(0, 40, 1920, 1040, 0, 1.0, &empty_cutouts).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_4, false, 0),
         ZeroCutoutDecision::SkipMpoFastPath
     );
 
-    // Outer viewport GDI radius stays 0 even when spatial corner_radius > 0 so transient
-    // popovers never snap the rectangular MPO viewport into jagged 1-bit rounded corners.
-    assert_eq!(effective_outer_region_radius(0), 0);
-    assert_eq!(effective_outer_region_radius(12), 0);
-    assert_eq!(effective_outer_region_radius(24), 0);
+    // DPI-scaled effective outer radius verification
+    assert_eq!(effective_outer_region_radius(0, 1.0, 1280, 760), 0);
+    assert_eq!(effective_outer_region_radius(12, 1.0, 1280, 760), 12);
+    assert_eq!(effective_outer_region_radius(12, 1.25, 1600, 900), 15);
+    assert_eq!(effective_outer_region_radius(24, 1.5, 1920, 1080), 36);
 }
 
 #[test]
