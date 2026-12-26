@@ -25,10 +25,26 @@ pub(super) fn sanitize_citation_url(raw: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
+fn collect_allowed_citation_urls(sources: &[WorkSourceMeta]) -> HashSet<String> {
+    let mut allowed = HashSet::new();
+    for src in sources {
+        if let Some(u) = sanitize_citation_url(&src.url) {
+            allowed.insert(u);
+        }
+        for link in &src.links {
+            if let Some(u) = sanitize_citation_url(&link.url) {
+                allowed.insert(u);
+            }
+        }
+    }
+    allowed
+}
+
 fn parse_citations_array(val: Option<&Value>, sources: &[WorkSourceMeta]) -> Vec<SourceCitation> {
     let Some(arr) = val.and_then(|v| v.as_array()) else {
         return Vec::new();
     };
+    let allowed_urls = collect_allowed_citation_urls(sources);
     let mut out = Vec::new();
     for item in arr.iter().take(4) {
         let Some(obj) = item.as_object() else {
@@ -38,6 +54,10 @@ fn parse_citations_array(val: Option<&Value>, sources: &[WorkSourceMeta]) -> Vec
         let Some(url) = sanitize_citation_url(raw_url) else {
             continue;
         };
+        // Disallow ungrounded LLM-emitted http(s) citations not backed by extracted source tabs/links.
+        if !allowed_urls.contains(&url) {
+            continue;
+        }
         let matched = sources.iter().find(|s| s.url == url);
         let tab_id = obj
             .get("tabId")
@@ -648,7 +668,7 @@ pub(super) fn build_work_canvas_from_llm_reply(
             }
             if resolved_row_url.is_none() {
                 if let Some(ref direct) = direct_row_url {
-                    if link_lookup.is_empty() || allowed_urls.contains(direct) {
+                    if allowed_urls.contains(direct) {
                         resolved_row_url = Some(direct.clone());
                     }
                 }
@@ -656,7 +676,7 @@ pub(super) fn build_work_canvas_from_llm_reply(
             if resolved_row_url.is_none() {
                 resolved_row_url = cells.iter().flat_map(|c| c.citations.iter()).find_map(|c| {
                     let safe = sanitize_citation_url(&c.url)?;
-                    (link_lookup.is_empty() || allowed_urls.contains(&safe)).then_some(safe)
+                    allowed_urls.contains(&safe).then_some(safe)
                 });
             }
             if resolved_row_url.is_none() && !all_link_candidates.is_empty() {

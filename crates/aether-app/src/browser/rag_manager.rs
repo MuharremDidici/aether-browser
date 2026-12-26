@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const RAG_INDEX_FILE_NAME: &str = "pilot_rag_index.json";
+const MAX_RAG_INDEX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_SEARCH_LIMIT: usize = 10;
 const MAX_SEARCH_LIMIT: usize = 50;
 const MAX_NOTE_CHUNKS: usize = 64;
@@ -54,7 +55,9 @@ fn load_rag_index_from_disk(
     forgetful_domains: &[String],
 ) -> Result<usize, String> {
     let path = pilot_rag_index_path(data_dir);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
+    let Some(raw) =
+        super::ipc_v4::read_bounded_regular_file(&path, MAX_RAG_INDEX_FILE_BYTES, "RAG index")?
+    else {
         return Ok(0);
     };
     if raw.trim().is_empty() {
@@ -91,12 +94,13 @@ fn save_rag_index_to_disk(data_dir: &Path, index: &HybridRagIndex) -> Result<(),
     let payload = index.export_json()?;
     write_bytes_atomic(&path, payload.as_bytes())
         .map_err(|e| format!("Failed to save RAG index: {e}"))?;
-    if let Err(err) = harden_sensitive_file(&path) {
-        eprintln!(
-            "[aether-pilot] warning: could not harden ACL on {}: {err}",
+    harden_sensitive_file(&path).map_err(|err| {
+        let _ = std::fs::remove_file(&path);
+        format!(
+            "Refusing to persist RAG index without hardened ACL on {}: {err}",
             path.display()
-        );
-    }
+        )
+    })?;
     Ok(())
 }
 
@@ -326,18 +330,18 @@ impl BrowserEngine {
             }
         }
 
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
         let data_dir = self.runtime.data_dir.clone();
         let needs_load = self
             .pilot_lock()
             .runtime()
             .is_some_and(|rt| rt.rag.is_empty());
         if needs_load {
-            let forgetful_domains = self
-                .storage_lock()
-                .settings_ref()
-                .shield
-                .forgetful_domains
-                .clone();
             let loaded_any = {
                 let mut slot = self.pilot_lock();
                 if let Some(rt) = slot.runtime_mut() {
@@ -363,7 +367,7 @@ impl BrowserEngine {
             }
         }
 
-        let Some((results, indexed_count)) = self.pilot_lock().runtime().map(|rt| {
+        let Some((raw_results, indexed_count)) = self.pilot_lock().runtime().map(|rt| {
             (
                 rt.rag.search(&query, limit, workspace_filter.as_deref()),
                 rt.rag.len(),
@@ -371,7 +375,28 @@ impl BrowserEngine {
         }) else {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
         };
-        let results_json: Vec<Value> = results.iter().map(rag_result_to_ipc_json).collect();
+        // Re-filter against live forgetful_domains and private/strict workspaces so policy updates
+        // take effect immediately even before an explicit reindex.
+        let results_json: Vec<Value> = raw_results
+            .iter()
+            .filter(|r| {
+                let ws = r.workspace_id.trim();
+                if ws.eq_ignore_ascii_case("ws-private")
+                    || ws.to_ascii_lowercase().starts_with("private:")
+                    || private_ws.contains(ws)
+                    || strict_ws.contains(ws)
+                {
+                    return false;
+                }
+                if r.kind != RagDocKind::Note
+                    && is_url_forgetful(&r.citation.url, &forgetful_domains)
+                {
+                    return false;
+                }
+                true
+            })
+            .map(rag_result_to_ipc_json)
+            .collect();
 
         json!({
             "ok": true,

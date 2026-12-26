@@ -8,6 +8,7 @@ use aether_pilot::{
     spotlight_untrusted_web_data, CssSanitizeError, SpotlightedWebData, TabPrivacyContext,
 };
 use serde_json::json;
+use zeroize::Zeroizing;
 
 pub(super) fn sanitize_boost_css_dual(raw: &str) -> Result<String, CssSanitizeError> {
     sanitize_boost_css(raw).map(|validated| strip_boost_css_safe(&validated))
@@ -174,13 +175,14 @@ impl BrowserEngine {
             };
         }
 
+        crate::browser::ipc_media_ai::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let settings = self.storage_lock().settings();
-        let (provider, endpoint, model, api_key) =
+        let (provider, endpoint, model, raw_api_key) =
             crate::browser::ipc_media_ai::resolve_effective_ai_config(&settings, None);
         let provider = provider.trim().to_string();
         let endpoint = endpoint.trim().to_string();
         let model = model.trim().to_string();
-        let api_key = api_key.trim().to_string();
+        let api_key = Zeroizing::new(raw_api_key.trim().to_string());
         let is_local = !BrowserEngine::ai_is_external_provider(&provider, &endpoint);
         let provider_configured = match provider.to_ascii_lowercase().as_str() {
             "ollama" | "lmstudio" | "llamacpp" => !endpoint.is_empty() || !model.is_empty(),
@@ -189,10 +191,18 @@ impl BrowserEngine {
             _ => !endpoint.is_empty() && (!api_key.is_empty() || is_local),
         };
         let target_domain_url = boost_domain_url_for_forgetful(&clean_domain);
+        let active_tab_opt = self
+            .tab_state
+            .active_tab_id
+            .as_deref()
+            .and_then(|aid| self.tabs.iter().find(|t| t.id == aid));
+        let active_tab_is_forgetful = active_tab_opt.is_some_and(|t| {
+            super::super::forgetful::is_url_forgetful(&t.url, &settings.shield.forgetful_domains)
+        });
         let is_target_forgetful = super::super::forgetful::is_url_forgetful(
             &target_domain_url,
             &settings.shield.forgetful_domains,
-        );
+        ) || active_tab_is_forgetful;
         let active_ws_private_or_strict = self.is_private_window_context()
             || self.tab_state.active_workspace_id == "ws-private"
             || self
@@ -201,11 +211,7 @@ impl BrowserEngine {
                 .iter()
                 .find(|w| w.id == self.tab_state.active_workspace_id)
                 .is_some_and(|w| w.is_private || w.strict_isolation);
-        let (is_private, strict_isolation) = self
-            .tab_state
-            .active_tab_id
-            .as_deref()
-            .and_then(|aid| self.tabs.iter().find(|t| t.id == aid))
+        let (is_private, strict_isolation) = active_tab_opt
             .map(|t| {
                 let (ws_priv, ws_strict) = self
                     .tab_state

@@ -461,7 +461,7 @@ fn jsonrpc_stdio_server_handles_initialize_list_and_all_five_tools() {
 }
 
 #[test]
-fn resolve_sibling_browser_exe_prefers_browser_over_gpui_and_handles_missing() {
+fn resolve_sibling_browser_exe_ignores_archived_gpui_and_finds_browser() {
     let dir = std::env::temp_dir().join(format!("aether-cli-sibling-test-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -479,10 +479,7 @@ fn resolve_sibling_browser_exe_prefers_browser_over_gpui_and_handles_missing() {
         "aether-gpui"
     });
     std::fs::write(&gpui_exe, b"gpui").unwrap();
-    assert_eq!(
-        resolve_sibling_browser_exe(&self_exe),
-        Some(gpui_exe.clone())
-    );
+    assert_eq!(resolve_sibling_browser_exe(&self_exe), None);
 
     let browser_exe = dir.join(if cfg!(windows) {
         "aether-browser.exe"
@@ -493,6 +490,98 @@ fn resolve_sibling_browser_exe_prefers_browser_over_gpui_and_handles_missing() {
     assert_eq!(resolve_sibling_browser_exe(&self_exe), Some(browser_exe));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_tool_schemas_advertise_no_wait_checkpoint_and_click_checks_href_multilingual() {
+    let defs = mcp_tool_definitions();
+    let tools = defs["tools"].as_array().unwrap();
+    for name in [
+        "aether_open_url",
+        "aether_tidy_tabs",
+        "aether_navigate",
+        "aether_click",
+        "aether_type",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        assert!(
+            tool["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key("no_wait_checkpoint"),
+            "missing no_wait_checkpoint on {name}"
+        );
+    }
+
+    let mut rt = sample_runtime();
+    rt.state.ax_trees.insert(
+        "tab-work-1".into(),
+        vec![
+            RawAxNode {
+                backend_node_id: 201,
+                role: "link".into(),
+                name: "Continue".into(),
+                value: None,
+                href: Some("https://shop.example/checkout".into()),
+                form_action: None,
+                input_type: None,
+                bounds: AxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 80.0,
+                    height: 24.0,
+                },
+                display_none: false,
+                visibility_hidden: false,
+                opacity: 1.0,
+                aria_hidden: false,
+                foreground_rgb: None,
+                background_rgb: None,
+                is_interactive: true,
+                children: vec![],
+            },
+            RawAxNode {
+                backend_node_id: 202,
+                role: "button".into(),
+                name: "Satın Al".into(),
+                value: None,
+                href: None,
+                form_action: None,
+                input_type: None,
+                bounds: AxRect {
+                    x: 0.0,
+                    y: 30.0,
+                    width: 80.0,
+                    height: 24.0,
+                },
+                display_none: false,
+                visibility_hidden: false,
+                opacity: 1.0,
+                aria_hidden: false,
+                foreground_rgb: None,
+                background_rgb: None,
+                is_interactive: true,
+                children: vec![],
+            },
+        ],
+    );
+    assert!(matches!(
+        rt.click_handle("tab-work-1", "e1", None, None),
+        Err(CliError::CheckpointRequired {
+            tier: RiskTier::Tier3HardStop,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rt.click_handle("tab-work-1", "e2", Some(ActionKind::ClickSafe), None),
+        Err(CliError::CheckpointRequired {
+            tier: RiskTier::Tier3HardStop,
+            ..
+        })
+    ));
 }
 
 #[test]

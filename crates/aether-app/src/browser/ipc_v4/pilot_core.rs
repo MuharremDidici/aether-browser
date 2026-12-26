@@ -14,6 +14,39 @@ use uuid::Uuid;
 
 pub(super) use aether_pilot::{tidy_group_color, tidy_group_display_name};
 
+const MAX_PENDING_CHECKPOINTS: usize = 32;
+const MAX_PILOT_MEMORY_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Reads a regular, non-symlink file capped at `max_bytes` to prevent symlink escapes and OOM.
+pub(in crate::browser) fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Failed to inspect {label}: {err}")),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("Refusing symlink or non-regular {label} file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("{label} exceeded maximum size ({max_bytes} bytes)"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open {label}: {e}"))?;
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read {label}: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("{label} exceeded maximum size ({max_bytes} bytes)"));
+    }
+    let text = String::from_utf8(buf).map_err(|e| format!("{label} is not valid UTF-8: {e}"))?;
+    Ok(Some(text))
+}
+
 pub(super) fn pilot_memory_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("pilot_memory.json")
 }
@@ -23,7 +56,8 @@ pub(super) fn load_pilot_memory_from_disk(
     store: &mut MemoryStore,
 ) -> Result<usize, String> {
     let path = pilot_memory_file_path(data_dir);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
+    let Some(raw) = read_bounded_regular_file(&path, MAX_PILOT_MEMORY_FILE_BYTES, "pilot memory")?
+    else {
         return Ok(0);
     };
     if raw.trim().is_empty() {
@@ -44,12 +78,13 @@ pub(super) fn save_pilot_memory_to_disk(
         .map_err(|e| format!("Failed to export pilot memory: {e}"))?;
     write_bytes_atomic(&path, json.as_bytes())
         .map_err(|e| format!("Failed to save pilot memory: {e}"))?;
-    if let Err(err) = harden_sensitive_file(&path) {
-        eprintln!(
-            "[aether-pilot] warning: could not harden ACL on {}: {err}",
+    harden_sensitive_file(&path).map_err(|err| {
+        let _ = std::fs::remove_file(&path);
+        format!(
+            "Refusing to persist pilot memory without hardened ACL on {}: {err}",
             path.display()
-        );
-    }
+        )
+    })?;
     Ok(())
 }
 
@@ -105,6 +140,11 @@ impl BrowserEngine {
         deferred_mcp: Option<DeferredMcpAction>,
     ) -> Result<Value, String> {
         let now_secs = now_millis() / 1000;
+        if self.pending_checkpoints.len() >= MAX_PENDING_CHECKPOINTS {
+            return Err(format!(
+                "Too many pending HITL checkpoints (max {MAX_PENDING_CHECKPOINTS}); resolve or wait for expiry"
+            ));
+        }
         let grant = {
             let mut slot = self.pilot_lock();
             let rt = slot
@@ -637,6 +677,33 @@ impl BrowserEngine {
             .shield
             .forgetful_domains
             .clone();
+        if apply {
+            if let Some(ws_id) = ws_filter {
+                let ws_forbidden = ws_id == "ws-private"
+                    || locked.contains(ws_id)
+                    || self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == ws_id)
+                        .is_none_or(|w| {
+                            w.is_private
+                                || w.strict_isolation
+                                || matches!(
+                                    super::mcp_classify::parse_mcp_external_policy(
+                                        &w.external_agent_policy
+                                    ),
+                                    aether_pilot::ExternalAgentPolicy::Blocked
+                                        | aether_pilot::ExternalAgentPolicy::ReadOnly
+                                )
+                        });
+                if ws_forbidden {
+                    return Err(format!(
+                        "Workspace '{ws_id}' policy forbids mutating tidy_tabs(apply=true)"
+                    ));
+                }
+            }
+        }
         let raw_tabs: Vec<RawTabMetadata> = self
             .tabs
             .iter()
@@ -648,19 +715,21 @@ impl BrowserEngine {
                 {
                     return false;
                 }
-                let ws_blocked = self
+                let ws_disallowed = self
                     .tab_state
                     .workspaces
                     .iter()
                     .find(|w| w.id == t.workspace_id)
                     .is_none_or(|w| {
+                        let policy = super::mcp_classify::parse_mcp_external_policy(
+                            &w.external_agent_policy,
+                        );
                         w.is_private
                             || w.strict_isolation
-                            || super::mcp_classify::parse_mcp_external_policy(
-                                &w.external_agent_policy,
-                            ) == aether_pilot::ExternalAgentPolicy::Blocked
+                            || policy == aether_pilot::ExternalAgentPolicy::Blocked
+                            || (apply && policy == aether_pilot::ExternalAgentPolicy::ReadOnly)
                     });
-                !ws_blocked && ws_filter.is_none_or(|ws| t.workspace_id == ws)
+                !ws_disallowed && ws_filter.is_none_or(|ws| t.workspace_id == ws)
             })
             .map(|t| RawTabMetadata {
                 tab_id: t.id.clone(),

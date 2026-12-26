@@ -2,41 +2,41 @@
 
 use super::super::ipc_v4::{
     bytes_to_hex, derive_mcp_click_action_kind, get_cached_ax_snapshot, is_password_ax_binding,
-    resolve_binding_tree_path, DeferredMcpAction, DeferredMcpCommand,
+    parse_mcp_ax_action_result, resolve_binding_tree_path, DeferredMcpAction, DeferredMcpCommand,
 };
 use super::super::{BrowserEngine, TabWebView};
-use super::policy::{build_pilot_actor, escalate_action_kind_for_tier};
+use super::policy::{build_pilot_actor, enforce_allowed_origins, escalate_action_kind_for_tier};
 use super::{
     compute_target_hash, is_run_cancelled, record_verified_toctou, set_last_dispatch_risk_tier,
-    take_verified_toctou, PilotToolDispatchRequest, ERR_INTERNAL, ERR_INVALID_PARAMS,
-    ERR_NOT_FOUND, ERR_POLICY_DENIED,
+    take_verified_toctou, PilotRunConstraints, PilotToolDispatchRequest, ERR_INTERNAL,
+    ERR_INVALID_PARAMS, ERR_NOT_FOUND, ERR_POLICY_DENIED,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks::cdp::ax_tree::{
     build_click_handle_script_with_key, build_type_handle_script_with_key, get_tab_ax_nonce,
-    verify_handle_live_async_with_key,
+    verify_and_execute_handle_action_async, verify_handle_live_async_with_key,
 };
-use crate::webview2_hooks::AsWebViewRef;
 use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
 use aether_pilot::{
-    canonical_origin, classify_action, enforce_llm_policy, LlmEndpointKind, RiskTier,
+    canonical_origin, classify_action, enforce_llm_policy, is_file_url, LlmEndpointKind,
     UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
 };
 use serde_json::json;
-use std::collections::HashSet;
 use tao::window::Window;
 
+pub(super) struct PilotToolExecCtx<'a> {
+    pub(super) target_tab_id: &'a str,
+    pub(super) forgetful_domains: &'a [String],
+    pub(super) endpoint_kind: LlmEndpointKind,
+    pub(super) constraints: &'a PilotRunConstraints,
+}
+
 impl BrowserEngine {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn pilot_tool_navigate(
         &mut self,
         req: PilotToolDispatchRequest,
         call: &PilotToolCall,
-        target_tab_id: &str,
-        forgetful_domains: &[String],
-        endpoint_kind: LlmEndpointKind,
-        allowed_tools: Option<&HashSet<String>>,
-        min_tier_override: Option<RiskTier>,
+        exec_ctx: &PilotToolExecCtx<'_>,
         window: &Window,
     ) {
         let raw_url = req
@@ -52,18 +52,39 @@ impl BrowserEngine {
             )));
             return;
         };
-        let (tab, tab_privacy) =
-            match self.tab_privacy_and_blocked(target_tab_id, forgetful_domains) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = req.responder.send(Err(err));
-                    return;
-                }
-            };
-        if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+        if let Err(err) =
+            enforce_allowed_origins(exec_ctx.constraints.allowed_origins.as_deref(), &clean_url)
+        {
+            let _ = req.responder.send(Err(err));
+            return;
+        }
+        let (tab, mut tab_privacy) = match self
+            .tab_privacy_and_blocked(exec_ctx.target_tab_id, exec_ctx.forgetful_domains)
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = req.responder.send(Err(err));
+                return;
+            }
+        };
+        // Evaluate forgetful status on destination clean_url as well as the current tab URL.
+        if super::super::forgetful::is_url_forgetful(&clean_url, exec_ctx.forgetful_domains) {
+            tab_privacy.is_forgetful = true;
+        }
+        if (is_file_url(&tab.url) || is_file_url(&clean_url))
+            && !exec_ctx.endpoint_kind.is_local_only()
+        {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
-                "Strict-isolation or forgetful tab blocked for cloud LLM".to_string(),
+                "Local file:// navigation is blocked for cloud LLM endpoints".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if enforce_llm_policy(&tab_privacy, exec_ctx.endpoint_kind).is_err() {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Strict-isolation or forgetful tab/destination blocked for cloud LLM".to_string(),
                 Some(json!({ "decision": "denied" })),
             )));
             return;
@@ -71,7 +92,7 @@ impl BrowserEngine {
         let current_origin = canonical_origin(&tab.url).ok();
         let base_kind = classify_pilot_tool_action(call, current_origin.as_deref(), None);
         let ws_ctx = self.workspace_policy_context(&tab.workspace_id);
-        let actor = build_pilot_actor(allowed_tools, min_tier_override);
+        let actor = build_pilot_actor(exec_ctx.constraints);
         let policy_req = UnifiedActionRequest {
             actor,
             posture: self.pilot_posture(),
@@ -141,15 +162,10 @@ impl BrowserEngine {
             .send(Ok(json!({ "ok": true, "tabId": tab.id, "url": clean_url })));
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn pilot_tool_click_or_type(
         &mut self,
         req: PilotToolDispatchRequest,
-        target_tab_id: &str,
-        forgetful_domains: &[String],
-        endpoint_kind: LlmEndpointKind,
-        allowed_tools: Option<&HashSet<String>>,
-        min_tier_override: Option<RiskTier>,
+        exec_ctx: &PilotToolExecCtx<'_>,
     ) {
         let is_click = req.tool_name == "click";
         let handle = req
@@ -165,15 +181,30 @@ impl BrowserEngine {
             .map(String::from)
             .unwrap_or_default();
 
-        let (tab, mut tab_privacy) =
-            match self.tab_privacy_and_blocked(target_tab_id, forgetful_domains) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = req.responder.send(Err(err));
-                    return;
-                }
-            };
-        if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+        let (tab, mut tab_privacy) = match self
+            .tab_privacy_and_blocked(exec_ctx.target_tab_id, exec_ctx.forgetful_domains)
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = req.responder.send(Err(err));
+                return;
+            }
+        };
+        if let Err(err) =
+            enforce_allowed_origins(exec_ctx.constraints.allowed_origins.as_deref(), &tab.url)
+        {
+            let _ = req.responder.send(Err(err));
+            return;
+        }
+        if is_file_url(&tab.url) && !exec_ctx.endpoint_kind.is_local_only() {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Local file:// interactions are blocked for cloud LLM endpoints".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if enforce_llm_policy(&tab_privacy, exec_ctx.endpoint_kind).is_err() {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
                 "Strict-isolation or forgetful tab blocked for cloud LLM".to_string(),
@@ -203,10 +234,11 @@ impl BrowserEngine {
             )));
             return;
         };
-        if !is_click && is_password_ax_binding(&binding) {
+        if is_password_ax_binding(&binding) {
+            let verb = if is_click { "Clicking" } else { "Typing into" };
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
-                "Typing into password fields is hard-blocked".to_string(),
+                format!("{verb} password fields is hard-blocked"),
                 Some(json!({ "decision": "denied" })),
             )));
             return;
@@ -228,9 +260,15 @@ impl BrowserEngine {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| tab.url.clone())
         };
-        if super::super::forgetful::is_url_forgetful(&target_url, forgetful_domains) {
+        if let Err(err) =
+            enforce_allowed_origins(exec_ctx.constraints.allowed_origins.as_deref(), &target_url)
+        {
+            let _ = req.responder.send(Err(err));
+            return;
+        }
+        if super::super::forgetful::is_url_forgetful(&target_url, exec_ctx.forgetful_domains) {
             tab_privacy.is_forgetful = true;
-            if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+            if enforce_llm_policy(&tab_privacy, exec_ctx.endpoint_kind).is_err() {
                 let _ = req.responder.send(Err((
                     ERR_POLICY_DENIED,
                     "Outbound target URL matches a forgetful domain and is blocked".to_string(),
@@ -302,7 +340,7 @@ impl BrowserEngine {
             aether_pilot::ActionKind::FormInput
         };
         let ws_ctx = self.workspace_policy_context(&tab.workspace_id);
-        let actor = build_pilot_actor(allowed_tools, min_tier_override);
+        let actor = build_pilot_actor(exec_ctx.constraints);
         let policy_req = UnifiedActionRequest {
             actor,
             posture: self.pilot_posture(),
@@ -405,19 +443,30 @@ impl BrowserEngine {
                 ),
             )
         };
-        match AsWebViewRef::wv_eval(wv, &script) {
-            Ok(()) => {
-                let _ = req.responder.send(Ok(json!({
-                    "ok": true,
-                    "action": action_name,
-                    "tabId": tab.id,
-                    "handle": handle,
-                    "verifiedDomHash": hash_hex,
-                })));
-            }
-            Err(e) => {
-                let _ = req.responder.send(Err((ERR_INTERNAL, e, None)));
-            }
-        }
+        let tid = tab.id.clone();
+        let h = handle.clone();
+        let action = action_name.to_string();
+        let responder = req.responder;
+        verify_and_execute_handle_action_async(
+            wv,
+            tree,
+            handle,
+            binding,
+            tree_path,
+            store_key,
+            script,
+            move |res| {
+                let rpc_res = match res {
+                    Ok(raw) => parse_mcp_ax_action_result(&raw, &action, &tid, &h, &hash_hex),
+                    Err((true, msg)) => Err((
+                        ERR_POLICY_DENIED,
+                        msg,
+                        Some(json!({ "decision": "checkpoint_invalid" })),
+                    )),
+                    Err((false, msg)) => Err((ERR_INTERNAL, msg, None)),
+                };
+                let _ = responder.send(rpc_res);
+            },
+        );
     }
 }

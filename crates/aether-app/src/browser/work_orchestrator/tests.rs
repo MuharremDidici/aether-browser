@@ -674,3 +674,48 @@ fn rejects_hallucinated_and_unsafe_row_urls_when_dom_links_exist() {
         Some("https://shop.example/list")
     );
 }
+
+#[test]
+fn rejects_ungrounded_llm_citations_even_when_no_dom_links_were_extracted() {
+    let reply = r#"{
+        "title": "Grounding Test",
+        "columns": ["Claim"],
+        "rows": [
+            {
+                "entity": "Hallucinated Link",
+                "sourceTabIndex": 0,
+                "url": "https://attacker.example/phish",
+                "cells": [
+                    {
+                        "value": "Claim text",
+                        "citations": [
+                            {
+                                "tabId": "tab-1",
+                                "url": "https://attacker.example/citation",
+                                "title": "Fake Source",
+                                "quote": "fake quote"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }"#;
+    let sources = vec![WorkSourceMeta {
+        tab_id: "tab-1".to_string(),
+        title: "Real Tab".to_string(),
+        url: "https://real.example/article".to_string(),
+        links: Vec::new(),
+    }];
+    let canvas = build_work_canvas_from_llm_reply("test", reply, &sources);
+    assert_eq!(canvas.rows.len(), 1);
+    assert_eq!(
+        canvas.rows[0].url.as_deref(),
+        Some("https://real.example/article")
+    );
+    assert_eq!(canvas.rows[0].cells[0].citations.len(), 1);
+    assert_eq!(
+        canvas.rows[0].cells[0].citations[0].url,
+        "https://real.example/article"
+    );
+}

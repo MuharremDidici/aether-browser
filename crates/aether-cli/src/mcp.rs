@@ -101,7 +101,8 @@ pub fn mcp_tool_definitions() -> Value {
                         "workspace_id": { "type": "string" },
                         "little": { "type": "boolean" },
                         "action_kind": { "type": "string" },
-                        "checkpoint_grant": { "type": "object" }
+                        "checkpoint_grant": { "type": "object" },
+                        "no_wait_checkpoint": { "type": "boolean" }
                     },
                     "additionalProperties": false
                 }
@@ -127,7 +128,8 @@ pub fn mcp_tool_definitions() -> Value {
                         "workspace_id": { "type": "string" },
                         "apply": { "type": "boolean" },
                         "action_kind": { "type": "string" },
-                        "checkpoint_grant": { "type": "object" }
+                        "checkpoint_grant": { "type": "object" },
+                        "no_wait_checkpoint": { "type": "boolean" }
                     },
                     "additionalProperties": false
                 }
@@ -168,7 +170,8 @@ pub fn mcp_tool_definitions() -> Value {
                         "tab_id": { "type": "string" },
                         "url": { "type": "string" },
                         "action_kind": { "type": "string" },
-                        "checkpoint_grant": { "type": "object" }
+                        "checkpoint_grant": { "type": "object" },
+                        "no_wait_checkpoint": { "type": "boolean" }
                     },
                     "additionalProperties": false
                 }
@@ -183,7 +186,8 @@ pub fn mcp_tool_definitions() -> Value {
                         "tab_id": { "type": "string" },
                         "handle": { "type": "string" },
                         "action_kind": { "type": "string" },
-                        "checkpoint_grant": { "type": "object" }
+                        "checkpoint_grant": { "type": "object" },
+                        "no_wait_checkpoint": { "type": "boolean" }
                     },
                     "additionalProperties": false
                 }
@@ -198,7 +202,8 @@ pub fn mcp_tool_definitions() -> Value {
                         "tab_id": { "type": "string" },
                         "handle": { "type": "string" },
                         "text": { "type": "string" },
-                        "checkpoint_grant": { "type": "object" }
+                        "checkpoint_grant": { "type": "object" },
+                        "no_wait_checkpoint": { "type": "boolean" }
                     },
                     "additionalProperties": false
                 }

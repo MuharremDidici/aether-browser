@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl BrowserEngine {
     pub(in crate::browser) fn next_translate_revision(&mut self, tab_id: &str) -> u64 {
@@ -833,24 +833,20 @@ impl BrowserEngine {
         // One-shot post-settle scan catches late-hydrating SPA content without idle polling.
         if should_schedule_post_settle {
             let proxy = self.proxy.clone();
-            std::thread::spawn(move || {
-                let step = Duration::from_millis(50);
-                let mut elapsed = Duration::ZERO;
-                while elapsed < POST_SETTLE_DELAY {
-                    if cancel_flag.load(Ordering::Acquire) {
-                        return;
+            if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+                POST_SETTLE_DELAY,
+                move || {
+                    if !cancel_flag.load(Ordering::Acquire) {
+                        let _ = proxy.send_event(UserEvent::PageTranslatePostSettleScan {
+                            tab_id,
+                            job_id,
+                            nav_epoch,
+                        });
                     }
-                    std::thread::sleep(step);
-                    elapsed += step;
-                }
-                if !cancel_flag.load(Ordering::Acquire) {
-                    let _ = proxy.send_event(UserEvent::PageTranslatePostSettleScan {
-                        tab_id,
-                        job_id,
-                        nav_epoch,
-                    });
-                }
-            });
+                },
+            ) {
+                eprintln!("[aether-translate] failed to schedule post-settle scan: {err}");
+            }
         }
     }
 

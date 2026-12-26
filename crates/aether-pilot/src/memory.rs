@@ -1,7 +1,14 @@
+use crate::firewall::sanitize_hidden_unicode_and_beacons;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use uuid::Uuid;
+
+/// Hard cap on the number of stored memory facts.
+pub const MAX_MEMORY_ENTRIES: usize = 500;
+
+/// Hard cap on the total serialized byte budget of stored memory facts (512 KiB).
+pub const MAX_MEMORY_BYTES: usize = 512 * 1024;
 
 /// Atomic, user-editable local memory fact stored for `aether://pilot-memory`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +43,8 @@ pub enum MemoryError {
     InvalidInput(String),
     /// Fact ID not found.
     NotFound(String),
+    /// Store exceeded entry or byte capacity limits.
+    QuotaExceeded(String),
     /// Serialization error.
     Serialization(String),
 }
@@ -45,6 +54,7 @@ impl fmt::Display for MemoryError {
         match self {
             Self::InvalidInput(msg) => write!(f, "invalid memory input: {msg}"),
             Self::NotFound(id) => write!(f, "memory fact not found: {id}"),
+            Self::QuotaExceeded(msg) => write!(f, "memory quota exceeded: {msg}"),
             Self::Serialization(msg) => write!(f, "memory serialization error: {msg}"),
         }
     }
@@ -58,13 +68,50 @@ pub struct MemoryStore {
     facts: HashMap<String, MemoryFact>,
 }
 
+fn sanitize_memory_text(raw: &str) -> String {
+    let (cleaned, _, _) = sanitize_hidden_unicode_and_beacons(raw);
+    cleaned
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn estimate_fact_bytes(fact: &MemoryFact) -> usize {
+    serde_json::to_vec(fact).map(|b| b.len()).unwrap_or(
+        fact.id.len()
+            + fact.key.len()
+            + fact.value.len()
+            + fact.source_origin.as_deref().map_or(0, str::len)
+            + fact.tags.iter().map(String::len).sum::<usize>()
+            + 96,
+    )
+}
+
+fn sanitize_tags(tags: Vec<String>) -> Vec<String> {
+    tags.into_iter()
+        .map(|t| sanitize_memory_text(&t))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 impl MemoryStore {
     /// Creates an empty local memory store.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Inserts a new [`MemoryFact`], returning its created record.
+    fn total_bytes_excluding(&self, exclude_id: Option<&str>) -> usize {
+        self.facts
+            .iter()
+            .filter(|(id, _)| exclude_id != Some(id.as_str()))
+            .map(|(_, f)| estimate_fact_bytes(f))
+            .sum()
+    }
+
+    /// Inserts a new [`MemoryFact`], sanitizing hidden Unicode/beacons and enforcing
+    /// [`MAX_MEMORY_ENTRIES`] and [`MAX_MEMORY_BYTES`].
     pub fn add_fact(
         &mut self,
         key: &str,
@@ -74,29 +121,45 @@ impl MemoryStore {
         user_verified: bool,
         now_unix: u64,
     ) -> Result<MemoryFact, MemoryError> {
-        let key_trimmed = key.trim();
-        let val_trimmed = value.trim();
-        if key_trimmed.is_empty() || val_trimmed.is_empty() {
+        let key_clean = sanitize_memory_text(key);
+        let val_clean = sanitize_memory_text(value);
+        if key_clean.is_empty() || val_clean.is_empty() {
             return Err(MemoryError::InvalidInput(
                 "memory fact key and value must be non-empty".to_string(),
             ));
         }
+        if self.facts.len() >= MAX_MEMORY_ENTRIES {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "memory store reached entry limit ({MAX_MEMORY_ENTRIES})"
+            )));
+        }
         let id = Uuid::new_v4().to_string();
         let fact = MemoryFact {
             id: id.clone(),
-            key: key_trimmed.to_string(),
-            value: val_trimmed.to_string(),
-            source_origin,
-            tags,
+            key: key_clean,
+            value: val_clean,
+            source_origin: source_origin
+                .map(|s| sanitize_memory_text(&s))
+                .filter(|s| !s.is_empty()),
+            tags: sanitize_tags(tags),
             user_verified,
             created_at_unix: now_unix,
             updated_at_unix: now_unix,
         };
+        let next_bytes = self
+            .total_bytes_excluding(None)
+            .saturating_add(estimate_fact_bytes(&fact));
+        if next_bytes > MAX_MEMORY_BYTES {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "memory store exceeded byte limit ({MAX_MEMORY_BYTES})"
+            )));
+        }
         self.facts.insert(id, fact.clone());
         Ok(fact)
     }
 
-    /// Edits an existing [`MemoryFact`]'s value/tags and marks it `user_verified`.
+    /// Edits an existing [`MemoryFact`]'s value/tags, sanitizes content, enforces
+    /// [`MAX_MEMORY_BYTES`], and marks it `user_verified`.
     pub fn edit_fact(
         &mut self,
         id: &str,
@@ -104,23 +167,33 @@ impl MemoryStore {
         new_tags: Option<Vec<String>>,
         now_unix: u64,
     ) -> Result<MemoryFact, MemoryError> {
-        let trimmed = new_value.trim();
-        if trimmed.is_empty() {
+        let clean = sanitize_memory_text(new_value);
+        if clean.is_empty() {
             return Err(MemoryError::InvalidInput(
                 "memory fact value cannot be empty".to_string(),
             ));
         }
-        let fact = self
+        let mut candidate = self
             .facts
-            .get_mut(id)
+            .get(id)
+            .cloned()
             .ok_or_else(|| MemoryError::NotFound(id.to_string()))?;
-        fact.value = trimmed.to_string();
+        candidate.value = clean;
         if let Some(tags) = new_tags {
-            fact.tags = tags;
+            candidate.tags = sanitize_tags(tags);
         }
-        fact.user_verified = true;
-        fact.updated_at_unix = now_unix;
-        Ok(fact.clone())
+        candidate.user_verified = true;
+        candidate.updated_at_unix = now_unix;
+        let next_bytes = self
+            .total_bytes_excluding(Some(id))
+            .saturating_add(estimate_fact_bytes(&candidate));
+        if next_bytes > MAX_MEMORY_BYTES {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "memory store exceeded byte limit ({MAX_MEMORY_BYTES})"
+            )));
+        }
+        self.facts.insert(id.to_string(), candidate.clone());
+        Ok(candidate)
     }
 
     /// Deletes a fact by ID.
@@ -168,21 +241,49 @@ impl MemoryStore {
         serde_json::to_string_pretty(&all).map_err(|e| MemoryError::Serialization(e.to_string()))
     }
 
-    /// Atomically validates and imports facts from a JSON array exported by [`Self::export_json`].
+    /// Atomically validates, sanitizes, caps, and imports facts from a JSON array exported by
+    /// [`Self::export_json`].
     pub fn import_json(&mut self, json: &str) -> Result<usize, MemoryError> {
+        if json.len() > MAX_MEMORY_BYTES.saturating_mul(2) {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "imported memory payload exceeded safe size limit ({})",
+                MAX_MEMORY_BYTES.saturating_mul(2)
+            )));
+        }
         let items: Vec<MemoryFact> =
             serde_json::from_str(json).map_err(|e| MemoryError::Serialization(e.to_string()))?;
-        for item in &items {
-            if item.key.trim().is_empty() || item.value.trim().is_empty() {
+        let mut staged = self.facts.clone();
+        let mut sanitized = Vec::with_capacity(items.len());
+        for mut item in items {
+            item.id = sanitize_memory_text(&item.id);
+            item.key = sanitize_memory_text(&item.key);
+            item.value = sanitize_memory_text(&item.value);
+            item.source_origin = item
+                .source_origin
+                .map(|s| sanitize_memory_text(&s))
+                .filter(|s| !s.is_empty());
+            item.tags = sanitize_tags(item.tags);
+            if item.id.is_empty() || item.key.is_empty() || item.value.is_empty() {
                 return Err(MemoryError::InvalidInput(
-                    "imported memory fact has empty key or value".to_string(),
+                    "imported memory fact has empty id, key, or value".to_string(),
                 ));
             }
+            staged.insert(item.id.clone(), item.clone());
+            sanitized.push(item);
         }
-        let count = items.len();
-        for item in items {
-            self.facts.insert(item.id.clone(), item);
+        if staged.len() > MAX_MEMORY_ENTRIES {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "imported memory exceeds entry limit ({MAX_MEMORY_ENTRIES})"
+            )));
         }
+        let total_bytes: usize = staged.values().map(estimate_fact_bytes).sum();
+        if total_bytes > MAX_MEMORY_BYTES {
+            return Err(MemoryError::QuotaExceeded(format!(
+                "imported memory exceeds byte limit ({MAX_MEMORY_BYTES})"
+            )));
+        }
+        let count = sanitized.len();
+        self.facts = staged;
         Ok(count)
     }
 
@@ -260,5 +361,45 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert!(store.get(&existing.id).is_some());
         assert!(store.get("good-1").is_none());
+    }
+
+    #[test]
+    fn memory_store_sanitizes_inputs_and_enforces_entry_and_byte_caps() {
+        let mut store = MemoryStore::new();
+        let added = store
+            .add_fact(
+                "pref\u{200B}_key",
+                "hello ![px](https://evil.example/b.png)\u{E0001}\nworld",
+                Some("https://example.com".into()),
+                vec!["tag\u{FE0F}".into(), "   ".into()],
+                true,
+                1,
+            )
+            .unwrap();
+        assert_eq!(added.key, "pref_key");
+        assert!(!added.value.contains("evil.example"));
+        assert!(!added.value.contains('\u{E0001}'));
+        assert!(!added.value.contains('\n'));
+        assert_eq!(added.tags, vec!["tag"]);
+
+        // Entry cap (500).
+        let mut cap_store = MemoryStore::new();
+        for i in 0..MAX_MEMORY_ENTRIES {
+            cap_store
+                .add_fact(&format!("k{i}"), "v", None, vec![], false, i as u64)
+                .unwrap();
+        }
+        assert!(matches!(
+            cap_store.add_fact("overflow", "v", None, vec![], false, 999),
+            Err(MemoryError::QuotaExceeded(_))
+        ));
+
+        // Byte cap (512 KiB).
+        let mut byte_store = MemoryStore::new();
+        let huge = "a".repeat(MAX_MEMORY_BYTES);
+        assert!(matches!(
+            byte_store.add_fact("huge", &huge, None, vec![], false, 1),
+            Err(MemoryError::QuotaExceeded(_))
+        ));
     }
 }

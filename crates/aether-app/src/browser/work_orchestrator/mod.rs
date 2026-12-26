@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
+use zeroize::Zeroizing;
 
 /// DOM extraction request prefix routed through `extract_translatable_nodes_async`.
 /// Carries the `__aether_ai__:` gate prefix so the extractor accepts it without altering
@@ -69,10 +71,12 @@ pub(super) struct PendingWorkCollector {
     provider: String,
     endpoint: String,
     model: String,
-    api_key: String,
+    api_key: Zeroizing<String>,
     endpoint_kind: LlmEndpointKind,
     slots: Vec<WorkTabSlot>,
     received_count: usize,
+    deadline: Instant,
+    max_duration_secs: u64,
 }
 
 /// Per-window in-memory state for Aether Work expeditions and cached canvases.

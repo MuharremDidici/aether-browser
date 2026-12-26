@@ -18,12 +18,12 @@ pub(super) use prompts_config::{
 };
 pub(in crate::browser) use prompts_config::{
     effective_ai_origin, format_memory_preferences_block, record_saved_ai_key_origin,
-    resolve_effective_ai_config,
+    resolve_effective_ai_config, set_ai_key_origins_data_dir,
 };
 
 use crate::translator::{self, AiImageAttachment};
 use aether_pilot::{
-    enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext,
+    enforce_llm_policy, is_file_url, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -289,7 +289,10 @@ pub(super) fn apply_visual_attachment_policy_and_guard(
         endpoint_kind,
     )?;
     for url in taint_urls {
-        if is_http_or_https_url(url) {
+        if is_file_url(url) && !endpoint_kind.is_local_only() {
+            return Err(IMAGE_PRIVACY_CLOUD_ERROR.to_string());
+        }
+        if is_http_or_https_url(url) || is_file_url(url) {
             let _ = firewall.taint_tracker.mark_tainted(url);
         }
     }
@@ -311,7 +314,7 @@ pub(super) fn apply_visual_attachment_policy_and_guard(
 
 /// Decodes and validates a raw CDP `Page.captureScreenshot` JSON response in memory (zero disk
 /// writes), enforcing PNG header validity and the 4 MiB decoded cap.
-pub(super) fn parse_captured_viewport_png(
+pub(in crate::browser) fn parse_captured_viewport_png(
     raw_opt: Option<String>,
     source_tab_id: &str,
     is_private: bool,

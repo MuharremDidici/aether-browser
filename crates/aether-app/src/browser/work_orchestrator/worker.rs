@@ -10,9 +10,10 @@ use super::{
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks::WorkExtractedLink;
-use aether_pilot::{enforce_llm_policy, is_http_or_https_url, LlmEndpointKind};
+use aether_pilot::{enforce_llm_policy, is_file_url, is_http_or_https_url, LlmEndpointKind};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 type BuiltWorkMessages = (Vec<(String, String)>, Vec<WorkSourceMeta>);
 
@@ -52,7 +53,7 @@ pub(super) fn build_work_messages(
             "Tab #{idx}\ntabId: {}\nTitle: {}\nURL: {}\nContent:\n{}",
             slot.tab_id, slot.title, slot.url, reindexed_text
         );
-        let mark_tainted = is_http_or_https_url(&slot.url);
+        let mark_tainted = is_http_or_https_url(&slot.url) || is_file_url(&slot.url);
         let spot = BrowserEngine::ai_with_session_firewall(|fw| {
             fw.inspect_and_spotlight(
                 &slot.privacy,
@@ -135,6 +136,21 @@ pub(super) fn spawn_work_worker(
                     canvas: None,
                     summary: String::new(),
                     error: Some("Cancelled".to_string()),
+                });
+                return;
+            }
+            if Instant::now() >= collector.deadline {
+                collector.cancel_flag.store(true, Ordering::Release);
+                let _ = proxy.send_event(UserEvent::WorkExpeditionFinished {
+                    window_id,
+                    expedition_id: collector.expedition_id,
+                    ok: false,
+                    canvas: None,
+                    summary: String::new(),
+                    error: Some(format!(
+                        "Expedition exceeded {}s maxDurationSecs deadline",
+                        collector.max_duration_secs
+                    )),
                 });
                 return;
             }

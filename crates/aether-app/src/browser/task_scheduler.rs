@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use tao::window::Window;
 
 const TASKS_FILE_NAME: &str = "pilot_tasks.json";
+const MAX_TASKS_FILE_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MAX_STEPS: u32 = 6;
 const DEFAULT_MAX_DURATION_SECS: u64 = 60;
 
@@ -161,7 +162,8 @@ pub(crate) fn evaluate_scheduled_task_headless_step(
 
 impl BrowserEngine {
     fn workspace_is_private_or_strict(&self, workspace_id: &str) -> bool {
-        if workspace_id.trim().eq_ignore_ascii_case("ws-private") {
+        let lower = workspace_id.trim().to_ascii_lowercase();
+        if lower == "ws-private" || lower.starts_with("private:") {
             return true;
         }
         if self
@@ -179,6 +181,8 @@ impl BrowserEngine {
     }
 
     pub(super) fn workspace_policy_context(&self, workspace_id: &str) -> WorkspacePolicyContext {
+        let lower = workspace_id.trim().to_ascii_lowercase();
+        let is_priv_prefix = lower == "ws-private" || lower.starts_with("private:");
         let matched = self
             .tab_state
             .workspaces
@@ -193,14 +197,14 @@ impl BrowserEngine {
             });
         match matched {
             Some(ws) => WorkspacePolicyContext {
-                is_private: ws.is_private || ws.id.eq_ignore_ascii_case("ws-private"),
+                is_private: ws.is_private || is_priv_prefix,
                 strict_isolation: ws.strict_isolation,
                 configured_policy: super::ipc_v4::parse_mcp_external_policy(
                     &ws.external_agent_policy,
                 ),
             },
             None => WorkspacePolicyContext {
-                is_private: workspace_id.eq_ignore_ascii_case("ws-private"),
+                is_private: is_priv_prefix,
                 strict_isolation: false,
                 configured_policy: ExternalAgentPolicy::ReadOnly,
             },
@@ -211,8 +215,17 @@ impl BrowserEngine {
     pub(crate) fn load_pilot_tasks_from_disk(&mut self) {
         let data_dir = self.runtime.data_dir.clone();
         let path = pilot_tasks_file_path(&data_dir);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return;
+        let raw = match super::ipc_v4::read_bounded_regular_file(
+            &path,
+            MAX_TASKS_FILE_BYTES,
+            "pilot tasks",
+        ) {
+            Ok(Some(content)) => content,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("[aether-pilot] warning: {err}");
+                return;
+            }
         };
         if raw.trim().is_empty() {
             return;
@@ -238,12 +251,13 @@ impl BrowserEngine {
         let path = pilot_tasks_file_path(&self.runtime.data_dir);
         write_bytes_atomic(&path, payload.as_bytes())
             .map_err(|e| format!("Failed to save pilot tasks: {e}"))?;
-        if let Err(err) = harden_sensitive_file(&path) {
-            eprintln!(
-                "[aether-pilot] warning: could not harden ACL on {}: {err}",
+        harden_sensitive_file(&path).map_err(|err| {
+            let _ = std::fs::remove_file(&path);
+            format!(
+                "Refusing to persist pilot tasks without hardened ACL on {}: {err}",
                 path.display()
-            );
-        }
+            )
+        })?;
         let _ = self
             .proxy
             .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
@@ -547,15 +561,14 @@ impl BrowserEngine {
                 break;
             }
             let goal = format!("Scheduled run for task '{}' ({})", task.name, skill.name);
-            let run_res = self.handle_pilot_skills_run(
-                &[json!({
-                    "id": skill.id,
-                    "goal": goal,
-                    "workspaceId": task.workspace_id,
-                    "allowedOrigins": task.allowed_origins,
-                    "maxSteps": task.max_steps,
-                    "maxDurationSecs": task.max_duration_secs,
-                })],
+            let run_res = self.run_skill_for_scheduled_task(
+                &skill.id,
+                &goal,
+                &task.workspace_id,
+                &task.allowed_origins,
+                task.max_steps,
+                task.max_duration_secs,
+                &task.id,
                 Some(window),
             );
             let run_ok = run_res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -771,6 +784,15 @@ mod tests {
             "workspaceId": "ws-private"
         })]);
         assert_eq!(priv_res["ok"], json!(false));
+
+        let priv_prefix_res = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "priv-prefix-task",
+            "name": "Private Prefix Nope",
+            "skillId": "compare-tabs",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "private:ephemeral-1"
+        })]);
+        assert_eq!(priv_prefix_res["ok"], json!(false));
 
         // Force save_pilot_tasks_to_disk() to fail by placing a directory at the target file path.
         std::fs::create_dir_all(pilot_tasks_file_path(&dir)).unwrap();

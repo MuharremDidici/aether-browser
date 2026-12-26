@@ -23,7 +23,7 @@ pub use mcp::{
 
 use aether_core::models::{default_workspaces, SpaceRoutingRule, TabGroup, Workspace};
 use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
-use aether_pilot::agent_loop::{classify_pilot_tool_action, PilotToolCall};
+use aether_pilot::agent_loop::{classify_click_action_from_meta, monotonic_action_kind};
 use aether_pilot::checkpoints::{
     classify_action, ActionKind, CheckpointAuthority, CheckpointGrant, RiskTier,
 };
@@ -39,18 +39,20 @@ use aether_pilot::tidy_boost::{
 };
 use args::validate_routable_url;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// Prevents callers from downgrading the server-derived [`ActionKind`] risk tier.
-fn monotonic_action_kind(derived: ActionKind, caller_hint: Option<ActionKind>) -> ActionKind {
-    match caller_hint {
-        Some(hint) if classify_action(hint) > classify_action(derived) => hint,
-        _ => derived,
-    }
+struct AuthCommandContext<'a> {
+    workspace_id: &'a str,
+    cmd: &'a AetherCliCommand,
+    grant: Option<&'a CheckpointGrant>,
+    expected_tab_id: &'a str,
+    expected_origin: &'a str,
+    expected_action: ActionKind,
+    target_hash: &'a [u8; 32],
 }
 
 /// Builds a [`WorkspacePolicyContext`] ensuring `ws-private`, `is_private`, and
@@ -187,29 +189,22 @@ impl CliRuntime {
             .ok_or_else(|| CliError::NotFound(format!("workspace '{workspace_id}' not found")))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn authorize_workspace_command(
         &mut self,
-        workspace_id: &str,
-        cmd: &AetherCliCommand,
-        grant: Option<&CheckpointGrant>,
-        expected_tab_id: &str,
-        expected_origin: &str,
-        expected_action: ActionKind,
-        target_hash: &[u8; 32],
+        auth: AuthCommandContext<'_>,
     ) -> Result<ExternalAgentPolicy, CliError> {
-        if workspace_id == "ws-private" {
+        if auth.workspace_id == "ws-private" {
             return Err(CliError::PolicyDenied(
                 "external agents are hard-blocked in 'ws-private'".to_string(),
             ));
         }
-        let ws = self.find_workspace(workspace_id)?;
+        let ws = self.find_workspace(auth.workspace_id)?;
         let ctx = policy_context_for_workspace(ws);
         let effective = ctx.effective_policy();
-        let decision = McpCommandRouter::authorize(&ctx, cmd);
+        let decision = McpCommandRouter::authorize(&ctx, auth.cmd);
 
         // Enforce Tier-3 hard stop regardless of command shape if caller requests a Tier-3 action.
-        let requested_tier = classify_action(expected_action);
+        let requested_tier = classify_action(auth.expected_action);
         let effective_decision =
             if requested_tier == RiskTier::Tier3HardStop && decision == McpDecision::Allowed {
                 McpDecision::RequiresCheckpoint {
@@ -224,17 +219,17 @@ impl CliRuntime {
             McpDecision::Allowed => Ok(effective),
             McpDecision::Denied { reason } => Err(CliError::PolicyDenied(reason)),
             McpDecision::RequiresCheckpoint { tier, reason } => {
-                let Some(grant) = grant else {
+                let Some(grant) = auth.grant else {
                     return Err(CliError::CheckpointRequired { tier, reason });
                 };
                 let now = self.now_unix();
                 self.checkpoint_authority
                     .verify_and_consume_for_origin(
                         grant,
-                        expected_tab_id,
-                        expected_origin,
-                        expected_action,
-                        target_hash,
+                        auth.expected_tab_id,
+                        auth.expected_origin,
+                        auth.expected_action,
+                        auth.target_hash,
                         now,
                     )
                     .map_err(CliError::CheckpointInvalid)?;
@@ -246,15 +241,16 @@ impl CliRuntime {
     /// Lists visible non-private tabs, optionally filtered by `workspace_id`.
     pub fn list_tabs(&mut self, workspace_id: Option<&str>) -> Result<Vec<CliTab>, CliError> {
         if let Some(ws_id) = workspace_id {
-            self.authorize_workspace_command(
-                ws_id,
-                &AetherCliCommand::TabsList,
-                None,
-                "",
-                "",
-                ActionKind::ReadDom,
-                &[0u8; 32],
-            )?;
+            let zero_hash = [0u8; 32];
+            self.authorize_workspace_command(AuthCommandContext {
+                workspace_id: ws_id,
+                cmd: &AetherCliCommand::TabsList,
+                grant: None,
+                expected_tab_id: "",
+                expected_origin: "",
+                expected_action: ActionKind::ReadDom,
+                target_hash: &zero_hash,
+            })?;
         }
 
         let blocked_workspaces: HashMap<&str, bool> = self
@@ -345,15 +341,15 @@ impl CliRuntime {
             },
         };
 
-        let effective_policy = self.authorize_workspace_command(
-            &target_ws_id,
-            &cmd,
-            checkpoint_grant,
-            &scope_tab_id,
-            &canonical_url,
-            effective_action,
-            &target_hash,
-        )?;
+        let effective_policy = self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &target_ws_id,
+            cmd: &cmd,
+            grant: checkpoint_grant,
+            expected_tab_id: &scope_tab_id,
+            expected_origin: &canonical_url,
+            expected_action: effective_action,
+            target_hash: &target_hash,
+        })?;
 
         let tab = CliTab {
             id: format!("tab-{}", Uuid::new_v4()),
@@ -390,17 +386,18 @@ impl CliRuntime {
             ));
         }
 
-        self.authorize_workspace_command(
-            &tab.workspace_id,
-            &AetherCliCommand::AxTree {
+        let zero_hash = [0u8; 32];
+        self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &tab.workspace_id,
+            cmd: &AetherCliCommand::AxTree {
                 tab_id: tab.id.clone(),
             },
-            None,
-            &tab.id,
-            &tab.url,
-            ActionKind::ReadDom,
-            &[0u8; 32],
-        )?;
+            grant: None,
+            expected_tab_id: &tab.id,
+            expected_origin: &tab.url,
+            expected_action: ActionKind::ReadDom,
+            target_hash: &zero_hash,
+        })?;
 
         let raw_nodes = self
             .state
@@ -470,20 +467,20 @@ impl CliRuntime {
                 .map(str::to_string)
                 .or_else(|| target_workspaces.iter().next().cloned())
                 .unwrap_or_else(|| "ws-default".to_string());
-            self.authorize_workspace_command(
-                &auth_ws,
-                &AetherCliCommand::Click {
+            self.authorize_workspace_command(AuthCommandContext {
+                workspace_id: &auth_ws,
+                cmd: &AetherCliCommand::Click {
                     tab_id: scope_id.clone(),
                     handle: "tidy".to_string(),
                     page_url: "https://aether.local/tidy".to_string(),
                     action_kind: effective_action,
                 },
-                checkpoint_grant,
-                &scope_id,
-                "https://aether.local/tidy",
-                effective_action,
-                &target_hash,
-            )?;
+                grant: checkpoint_grant,
+                expected_tab_id: &scope_id,
+                expected_origin: "https://aether.local/tidy",
+                expected_action: effective_action,
+                target_hash: &target_hash,
+            })?;
         }
 
         let raw_meta: Vec<RawTabMetadata> = visible_tabs
@@ -571,17 +568,18 @@ impl CliRuntime {
                 "external agents are hard-blocked on private tabs".to_string(),
             ));
         }
-        self.authorize_workspace_command(
-            &tab.workspace_id,
-            &AetherCliCommand::Screenshot {
+        let zero_hash = [0u8; 32];
+        self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &tab.workspace_id,
+            cmd: &AetherCliCommand::Screenshot {
                 tab_id: tab.id.clone(),
             },
-            None,
-            &tab.id,
-            &tab.url,
-            ActionKind::ReadDom,
-            &[0u8; 32],
-        )?;
+            grant: None,
+            expected_tab_id: &tab.id,
+            expected_origin: &tab.url,
+            expected_action: ActionKind::ReadDom,
+            target_hash: &zero_hash,
+        })?;
         Err(CliError::MethodNotFound(
             "screenshot requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode does not capture rendered pixels"
                 .to_string(),
@@ -616,18 +614,18 @@ impl CliRuntime {
         };
         let eff_action = monotonic_action_kind(derived_action, action_kind);
         let hash = compute_action_target_hash(&canonical);
-        self.authorize_workspace_command(
-            &tab.workspace_id,
-            &AetherCliCommand::Navigate {
+        self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &tab.workspace_id,
+            cmd: &AetherCliCommand::Navigate {
                 tab_id: tab.id.clone(),
                 url: canonical.clone(),
             },
-            checkpoint_grant,
-            &tab.id,
-            &canonical,
-            eff_action,
-            &hash,
-        )?;
+            grant: checkpoint_grant,
+            expected_tab_id: &tab.id,
+            expected_origin: &canonical,
+            expected_action: eff_action,
+            target_hash: &hash,
+        })?;
         if let Some(mut_tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
             mut_tab.url = canonical.clone();
         }
@@ -670,42 +668,34 @@ impl CliRuntime {
             .find(|t| t.id == tab_id)
             .ok_or_else(|| CliError::NotFound(format!("tab '{tab_id}' not found")))?
             .clone();
-        let derived_by_input = match binding
-            .input_type
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("submit") => ActionKind::FormSubmit,
-            Some("file") => ActionKind::FileUpload,
-            Some("password") => ActionKind::LoginOAuth,
-            _ => ActionKind::ClickSafe,
-        };
-        let label_action = classify_pilot_tool_action(
-            &PilotToolCall {
-                id: "cli-click".to_string(),
-                name: "click".to_string(),
-                arguments: json!({ "handle": handle }),
-            },
-            canonical_origin(&tab.url).ok().as_deref(),
-            Some(&binding.name),
+        let target_url = binding
+            .href
+            .clone()
+            .or_else(|| binding.form_action.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tab.url.clone());
+        let derived_action = classify_click_action_from_meta(
+            &binding.role,
+            &binding.name,
+            binding.input_type.as_deref(),
+            binding.href.as_deref(),
+            binding.form_action.as_deref(),
         );
-        let derived_action = monotonic_action_kind(derived_by_input, Some(label_action));
         let eff_action = monotonic_action_kind(derived_action, action_kind);
-        self.authorize_workspace_command(
-            &tab.workspace_id,
-            &AetherCliCommand::Click {
+        self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &tab.workspace_id,
+            cmd: &AetherCliCommand::Click {
                 tab_id: tab.id.clone(),
                 handle: handle.to_string(),
-                page_url: tab.url.clone(),
+                page_url: target_url,
                 action_kind: eff_action,
             },
-            checkpoint_grant,
-            &tab.id,
-            &tab.url,
-            eff_action,
-            &binding.dom_node_hash,
-        )?;
+            grant: checkpoint_grant,
+            expected_tab_id: &tab.id,
+            expected_origin: &tab.url,
+            expected_action: eff_action,
+            target_hash: &binding.dom_node_hash,
+        })?;
         Err(CliError::MethodNotFound(
             "click requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode validated policy and AX handle only"
                 .to_string(),
@@ -744,20 +734,26 @@ impl CliRuntime {
             .find(|t| t.id == tab_id)
             .ok_or_else(|| CliError::NotFound(format!("tab '{tab_id}' not found")))?
             .clone();
-        self.authorize_workspace_command(
-            &tab.workspace_id,
-            &AetherCliCommand::Type {
+        let target_url = binding
+            .form_action
+            .clone()
+            .or_else(|| binding.href.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| tab.url.clone());
+        self.authorize_workspace_command(AuthCommandContext {
+            workspace_id: &tab.workspace_id,
+            cmd: &AetherCliCommand::Type {
                 tab_id: tab.id.clone(),
                 handle: handle.to_string(),
                 text: text.to_string(),
-                page_url: tab.url.clone(),
+                page_url: target_url,
             },
-            checkpoint_grant,
-            &tab.id,
-            &tab.url,
-            ActionKind::FormInput,
-            &binding.dom_node_hash,
-        )?;
+            grant: checkpoint_grant,
+            expected_tab_id: &tab.id,
+            expected_origin: &tab.url,
+            expected_action: ActionKind::FormInput,
+            target_hash: &binding.dom_node_hash,
+        })?;
         Err(CliError::MethodNotFound(
             "type requires a live browser bridge (--bridge <mcp-bridge.json>); offline mode validated policy and AX handle only"
                 .to_string(),

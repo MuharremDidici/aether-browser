@@ -38,13 +38,24 @@ pub(super) fn is_expedition_skill(
     posture != PilotPosture::Pilot && !has_mutating
 }
 
+const MAX_SKILLS_FILE_BYTES: u64 = 1024 * 1024;
+
 impl BrowserEngine {
     /// Loads persisted custom skills from `<data_dir>/pilot_skills.json` when Pilot is active.
     pub(crate) fn load_pilot_skills_from_disk(&mut self) {
         let data_dir = self.runtime.data_dir.clone();
         let path = pilot_skills_file_path(&data_dir);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return;
+        let raw = match super::super::ipc_v4::read_bounded_regular_file(
+            &path,
+            MAX_SKILLS_FILE_BYTES,
+            "pilot skills",
+        ) {
+            Ok(Some(content)) => content,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("[aether-pilot] warning: {err}");
+                return;
+            }
         };
         if raw.trim().is_empty() {
             return;
@@ -72,12 +83,13 @@ impl BrowserEngine {
         let path = pilot_skills_file_path(&self.runtime.data_dir);
         write_bytes_atomic(&path, json.as_bytes())
             .map_err(|e| format!("Failed to save pilot skills: {e}"))?;
-        if let Err(err) = harden_sensitive_file(&path) {
-            eprintln!(
-                "[aether-pilot] warning: could not harden ACL on {}: {err}",
+        harden_sensitive_file(&path).map_err(|err| {
+            let _ = std::fs::remove_file(&path);
+            format!(
+                "Refusing to persist pilot skills without hardened ACL on {}: {err}",
                 path.display()
-            );
-        }
+            )
+        })?;
         let _ = self
             .proxy
             .send_event(crate::events::UserEvent::PilotStateReloadBroadcast {
@@ -181,6 +193,40 @@ impl BrowserEngine {
     pub(crate) fn handle_pilot_skills_run(
         &mut self,
         args: &[Value],
+        window: Option<&tao::window::Window>,
+    ) -> Value {
+        self.execute_skill_with_optional_task_id(args, None, window)
+    }
+
+    /// Executes a declarative skill on behalf of a scheduled task, tagging the actor as
+    /// `AgentActor::ScheduledTask` (never exposed to untrusted renderer IPC).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_skill_for_scheduled_task(
+        &mut self,
+        skill_id: &str,
+        goal: &str,
+        workspace_id: &str,
+        allowed_origins: &[String],
+        max_steps: u32,
+        max_duration_secs: u64,
+        task_id: &str,
+        window: Option<&tao::window::Window>,
+    ) -> Value {
+        let payload = json!({
+            "id": skill_id,
+            "goal": goal,
+            "workspaceId": workspace_id,
+            "allowedOrigins": allowed_origins,
+            "maxSteps": max_steps,
+            "maxDurationSecs": max_duration_secs,
+        });
+        self.execute_skill_with_optional_task_id(&[payload], Some(task_id), window)
+    }
+
+    fn execute_skill_with_optional_task_id(
+        &mut self,
+        args: &[Value],
+        scheduled_task_id: Option<&str>,
         window: Option<&tao::window::Window>,
     ) -> Value {
         let (is_dormant, posture) = self.pilot_dormant_and_posture();
@@ -382,6 +428,9 @@ impl BrowserEngine {
             if let Some(ws_id) = workspace_id {
                 payload["workspaceId"] = json!(ws_id);
             }
+            if !allowed_origins.is_empty() {
+                payload["allowedOrigins"] = json!(allowed_origins);
+            }
             if let Some(secs) = max_duration_secs {
                 payload["maxDurationSecs"] = json!(secs);
             }
@@ -394,13 +443,18 @@ impl BrowserEngine {
         }
 
         let target_tab = tab_id.or_else(|| tab_ids.into_iter().next());
-        match self.start_pilot_run_with_bounds(
+        let bounds = super::super::pilot_runner::PilotRunBounds {
+            allowed_tools: Some(skill.allowed_tools),
+            min_tier_override: skill.min_tier_override,
+            allowed_origins: (!allowed_origins.is_empty()).then_some(allowed_origins),
+            scheduled_task_id: scheduled_task_id.map(String::from),
+            max_duration_secs,
+        };
+        match self.start_pilot_run_with_struct(
             &rendered_prompt,
             target_tab.as_deref(),
             skill.max_steps,
-            Some(skill.allowed_tools),
-            skill.min_tier_override,
-            max_duration_secs,
+            bounds,
         ) {
             Ok(res) => json!({
                 "ok": true,

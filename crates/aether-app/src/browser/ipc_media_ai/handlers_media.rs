@@ -155,7 +155,7 @@ impl BrowserEngine {
         let privacy_block = self.translation_privacy_block(Some(&tab_id), None);
         let blocked_privacy = privacy_block.is_some();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let res = translator::translate_batch_scoped(texts, &target_lang, blocked_privacy);
             let _ = proxy.send_event(UserEvent::TranslateBatchReady {
                 tab_id,
@@ -163,7 +163,9 @@ impl BrowserEngine {
                 ipc_id,
                 translated: res,
             });
-        });
+        }) {
+            eprintln!("[aether-translate] background pool saturated for batch translation: {err}");
+        }
     }
 
     pub fn on_translate_dom_extract_failed(&mut self, tab_id: String, ipc_id: String) {
@@ -438,7 +440,10 @@ impl BrowserEngine {
         };
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
-        std::thread::spawn(move || {
+        let proxy_err = proxy.clone();
+        let ipc_err = ipc_id.clone();
+        let lang_err = raw_target_lang.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match translator::translate_single_detailed(
                 &text,
                 &source_lang,
@@ -468,7 +473,18 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let _ = proxy_err.send_event(UserEvent::ResolveIpc {
+                id: ipc_err,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "errorCode": TranslateErrorCode::Network.as_str(),
+                    "error": format!("Translation queue saturated: {err}"),
+                    "targetLang": lang_err,
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 
