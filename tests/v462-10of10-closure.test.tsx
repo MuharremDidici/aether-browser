@@ -811,7 +811,9 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
 
     outerKeySpy.mockClear();
     const vaultEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    vaultMenu.dispatchEvent(vaultEsc);
+    act(() => {
+      vaultMenu.dispatchEvent(vaultEsc);
+    });
     expect(vaultEsc.defaultPrevented).toBe(true);
     expect(outerKeySpy).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(vaultTrigger);
@@ -878,7 +880,9 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
 
     ntpOuterSpy.mockClear();
     const ntpEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    engineMenu.dispatchEvent(ntpEsc);
+    act(() => {
+      engineMenu.dispatchEvent(ntpEsc);
+    });
     expect(ntpEsc.defaultPrevented).toBe(true);
     expect(ntpOuterSpy).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(engineTrigger);
@@ -1067,15 +1071,19 @@ describe('v4.6.2 10/10 Closure Regressions', () => {
       return null;
     };
 
-    render(
-      <ApiContext.Provider value={api}>
-        <SettingsCoreContext.Provider value={makeSettingsCore()}>
-          <OverlayProvider api={api}>
-            <Probe />
-          </OverlayProvider>
-        </SettingsCoreContext.Provider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <SettingsCoreContext.Provider value={makeSettingsCore()}>
+            <OverlayProvider api={api}>
+              <Probe />
+            </OverlayProvider>
+          </SettingsCoreContext.Provider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
 
     act(() => {
       void actions.openGlance?.('https://example.com', 'tab-1');
