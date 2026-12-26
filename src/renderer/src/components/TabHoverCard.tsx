@@ -4,7 +4,7 @@ import type { Tab, Workspace } from '@shared/types';
 import { TabMetricsContext, type TabMetricsMap } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorVar } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { SiteFavicon } from './chrome/SiteFavicon';
@@ -83,7 +83,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
     }
   }, [left, top, tab.id, title, host, measuredHeight, showThumbnail, tab.thumbnailUrl]);
 
-  const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
+  const wsHex = workspace ? getGroupColorVar(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
   const isInternalPage = tab.url.startsWith('aether://');
   const liveMemoryKB = useLiveTabMemoryKB(tab);

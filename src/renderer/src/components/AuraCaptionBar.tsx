@@ -34,7 +34,7 @@ import {
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { WindowControls } from './chrome/WindowControls';
 import {
-  getGroupColorHex,
+  getGroupColorVar,
   normalizeHexColor,
 } from '../utils/theme';
 
@@ -70,7 +70,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   });
 
   const wsColor = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorVar(activeWorkspace.color)
     : 'var(--aether-accent)';
   const isWorkspaceOpen = activePopover === 'workspace';
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';

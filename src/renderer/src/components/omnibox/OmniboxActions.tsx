@@ -131,15 +131,17 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
+  const effectiveTheme =
+    activeWorkspace?.themeOverride ||
+    (settings.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings.theme);
+  const darkPolarity = isPrivateMode ? true : resolveThemePolarity(effectiveTheme) === 'dark';
+
   const activeWorkspaceHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ??
+      getGroupColorHex(activeWorkspace.color, darkPolarity)
     : SHARED_DIAL_COLORS[0];
 
   const activeWorkspaceTextColor = useMemo(() => {
-    const effectiveTheme =
-      activeWorkspace?.themeOverride ||
-      (settings.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings.theme);
-    const darkPolarity = isPrivateMode ? true : resolveThemePolarity(effectiveTheme) === 'dark';
     const surfaceHex = isPrivateMode
       ? settings.highContrast
         ? DESIGN_TOKENS.themes['private-high-contrast'].surface
@@ -151,7 +153,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       surfaceHex,
       settings.highContrast ? 7.0 : 4.5
     );
-  }, [activeWorkspaceHex, activeWorkspace?.themeOverride, isPrivateMode, settings]);
+  }, [activeWorkspaceHex, darkPolarity, effectiveTheme, isPrivateMode, settings.highContrast]);
 
   const blockedOnPage = activeTab?.blockedCount ?? 0;
   const showPasswordKey =

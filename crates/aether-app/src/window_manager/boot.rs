@@ -152,6 +152,11 @@ pub(crate) fn build_chrome_boot_script(
     } else {
         settings.chrome_style.trim()
     };
+    let tab_layout = if settings.tab_layout.trim() == "vertical" {
+        "vertical"
+    } else {
+        "horizontal"
+    };
     let boot_json = serde_json::json!({
         "theme": clean_theme,
         "accentColor": accent_color,
@@ -165,10 +170,11 @@ pub(crate) fn build_chrome_boot_script(
         "ecoMode": eco_mode,
         "eco": { "mode": eco_mode },
         "chromeStyle": chrome_style,
+        "tabLayout": tab_layout,
     })
     .to_string();
     format!(
-        "(()=>{{try{{const r=document.documentElement;const b={boot_json};window.__AETHER_BOOT__=b;r.setAttribute('data-theme',b.theme);if(b.micaBackdrop){{r.classList.add('aether-mica');r.setAttribute('data-mica-backdrop','true');}}if(b.isPrivate){{r.classList.add('aether-private-mode','dark');r.setAttribute('data-private-mode','true');}}if(b.highContrast)r.classList.add('high-contrast');const t=b.theme;const dk=b.isPrivate||t==='dark'||t==='midnight'||t==='nord'||t==='rose-pine'||t==='forest'||((t==='system'||t==='auto')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(dk)r.classList.add('dark');if(!b.isPrivate&&t!=='dark'&&t!=='light'&&t!=='system'&&t!=='auto')r.classList.add('theme-'+t);if(b.eco&&b.eco.mode==='ultra-eco')r.classList.add('eco-reduced-motion','aether-eco');r.style.setProperty('--aether-accent',b.accentColor);}}catch(_){{}}}})();"
+        "(()=>{{try{{const r=document.documentElement;const b={boot_json};window.__AETHER_BOOT__=b;r.setAttribute('data-theme',b.theme);if(b.tabLayout)r.setAttribute('data-tab-layout',b.tabLayout);if(b.micaBackdrop){{r.classList.add('aether-mica');r.setAttribute('data-mica-backdrop','true');}}if(b.isPrivate){{r.classList.add('aether-private-mode','dark');r.setAttribute('data-private-mode','true');}}if(b.highContrast)r.classList.add('high-contrast');const t=b.theme;const dk=b.isPrivate||t==='dark'||t==='midnight'||t==='nord'||t==='rose-pine'||t==='forest'||((t==='system'||t==='auto')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(dk)r.classList.add('dark');if(!b.isPrivate&&t!=='dark'&&t!=='light'&&t!=='system'&&t!=='auto')r.classList.add('theme-'+t);if(b.eco&&b.eco.mode==='ultra-eco')r.classList.add('eco-reduced-motion','aether-eco');r.style.setProperty('--aether-accent',b.accentColor);}}catch(_){{}}}})();"
     )
 }
 
@@ -304,11 +310,25 @@ pub(super) fn schedule_window_reveal_fallback(
 
 #[cfg(test)]
 mod tests {
-    use super::WINDOW_REVEAL_FALLBACK_DELAY;
+    use super::{build_chrome_boot_script, WINDOW_REVEAL_FALLBACK_DELAY};
+    use aether_core::models::BrowserSettings;
     use std::time::Duration;
 
     #[test]
     fn window_reveal_fallback_delay_is_bounded_around_150ms() {
         assert_eq!(WINDOW_REVEAL_FALLBACK_DELAY, Duration::from_millis(150));
+    }
+
+    #[test]
+    fn boot_script_emits_tab_layout_and_sets_data_tab_layout_pre_paint() {
+        let mut settings = BrowserSettings::default();
+        settings.tab_layout = "horizontal".into();
+        let horiz = build_chrome_boot_script("paper", &settings, true, false);
+        assert!(horiz.contains("\"tabLayout\":\"horizontal\""));
+        assert!(horiz.contains("r.setAttribute('data-tab-layout',b.tabLayout)"));
+
+        settings.tab_layout = "vertical".into();
+        let vert = build_chrome_boot_script("dark", &settings, false, false);
+        assert!(vert.contains("\"tabLayout\":\"vertical\""));
     }
 }

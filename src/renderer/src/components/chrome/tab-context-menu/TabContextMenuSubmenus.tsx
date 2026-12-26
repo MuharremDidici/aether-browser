@@ -4,7 +4,7 @@ import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { AetherAPI } from '@shared/ipc';
 import type { Tab, TabFolder, TabGroup, TabGroupColor, Workspace } from '@shared/types';
 import { tl } from '../../../i18n';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../../utils/workspace';
 import { clearTabSelection } from '../../TabItem';
 
@@ -105,7 +105,7 @@ export const TabContextMenuWorkspaces: React.FC<TabContextMenuWorkspacesProps> =
                 >
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: getGroupColorHex(ws.color) }}
+                    style={{ backgroundColor: getGroupColorVar(ws.color) }}
                   />
                   <span className="truncate text-caption font-medium">{wsLabel}</span>
                 </button>
@@ -219,7 +219,7 @@ export const TabContextMenuFolders: React.FC<TabContextMenuFoldersProps> = ({
                   className="w-2.5 h-2.5 rounded-full shrink-0"
                   style={{
                     backgroundColor: folder.color
-                      ? getGroupColorHex(folder.color)
+                      ? getGroupColorVar(folder.color)
                       : 'var(--aether-accent)',
                   }}
                 />
@@ -314,7 +314,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
       >
         <span
           className="w-2.5 h-2.5 rounded-full shrink-0"
-          style={{ backgroundColor: getGroupColorHex(g.color) }}
+          style={{ backgroundColor: getGroupColorVar(g.color) }}
         />
         <span className="truncate flex-1">{g.name}</span>
         {tab.groupId === g.id && (
@@ -368,7 +368,7 @@ export const TabContextMenuGroups: React.FC<TabContextMenuGroupsProps> = ({
         <div className="flex items-center gap-0.5 flex-wrap">
           {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
             const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]) || TAB_GROUP_COLORS[c]?.label || c;
-            const hex = getGroupColorHex(c);
+            const hex = getGroupColorVar(c);
             return (
               <button
                 key={c}

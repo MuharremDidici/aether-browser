@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowLeftRight, Check, Columns2, Plus, Search } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../../../utils/format';
-import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../../../utils/theme';
 import { AnchoredPopover, type AnchorRectLike } from '../../AnchoredPopover';
 import { SiteFavicon } from '../SiteFavicon';
 
@@ -147,7 +147,7 @@ export const SplitPanePickerPopover: React.FC<SplitPanePickerPopoverProps> = ({
             const isHighlighted = idx === safeHighlightedIndex;
             const ws = workspaceById.get(candidate.workspaceId);
             const wsColor = ws
-              ? normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color)
+              ? normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color)
               : 'var(--aether-tonal-indigo)';
             const title = getDisplayTabTitle(candidate, t);
             const subtitle = getTabSubtitle(candidate.url);

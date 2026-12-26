@@ -1,7 +1,14 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { Lock, Palette, Pencil, Trash2, Unlock } from 'lucide-react';
 import type { Workspace } from '@shared/types';
-import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
+import { SettingsCoreContext } from '../../../store/useBrowserStore';
+import {
+  getContrastTextColor,
+  getGroupColorHex,
+  normalizeHexColor,
+  resolveScheduledTheme,
+  resolveThemePolarity,
+} from '../../../utils/theme';
 import { getLocalizedWorkspaceName } from '../../../utils/workspace';
 import { renderWorkspaceIcon } from '../../chrome/ToolbarPrimitives';
 
@@ -34,8 +41,14 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
   onCancelDelete,
   t,
 }) => {
+  const settingsCtx = useContext(SettingsCoreContext);
+  const settings = settingsCtx?.settings;
+  const effectiveTheme =
+    ws.themeOverride ||
+    (settings?.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings?.theme ?? 'dark');
+  const darkPolarity = Boolean(ws.isPrivate) || resolveThemePolarity(effectiveTheme) === 'dark';
   const displayName = getLocalizedWorkspaceName(ws, t);
-  const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+  const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color, darkPolarity);
 
   return (
     <div

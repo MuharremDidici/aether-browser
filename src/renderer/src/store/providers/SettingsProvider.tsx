@@ -22,6 +22,7 @@ import {
   getGroupColorHex,
   getSavedAccentId,
   getSavedCustomAccentHex,
+  resolveThemePolarity,
   saveAccentId,
   saveCustomAccentHex,
   shouldReduceMotionForEco,
@@ -383,9 +384,11 @@ export const SettingsProvider: React.FC<
         workspaceThemeOverride
       );
 
+    const effectiveDarkPolarity =
+      privateModeOverride || resolveThemePolarity(effectiveTheme) === 'dark';
     const workspaceTintHex =
       !workspaceThemeOverride.accentOverride?.trim() && workspaceThemeOverride.workspaceColor
-        ? getGroupColorHex(workspaceThemeOverride.workspaceColor)
+        ? getGroupColorHex(workspaceThemeOverride.workspaceColor, effectiveDarkPolarity)
         : undefined;
 
     const themeSig = JSON.stringify([

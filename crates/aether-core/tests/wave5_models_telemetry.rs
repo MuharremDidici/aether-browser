@@ -221,8 +221,12 @@ fn extensions_manifest_and_permissions_roundtrip_and_persist() {
 #[test]
 fn wave5_settings_tunnel_and_tab_fields_preserve_backward_compat() {
     let legacy_settings: BrowserSettings = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
-    assert!(!legacy_settings.mica_backdrop);
+    assert!(legacy_settings.mica_backdrop);
     assert!(legacy_settings.extensions_enabled);
+
+    let mica_off_settings: BrowserSettings =
+        serde_json::from_str(r#"{"micaBackdrop":false}"#).unwrap();
+    assert!(!mica_off_settings.mica_backdrop);
 
     // Users who previously saved `"shellEngine": "native-d2d"` in settings.json must
     // still deserialize cleanly into the unified single-shell BrowserSettings without error.

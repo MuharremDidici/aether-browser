@@ -22,7 +22,7 @@ import { handoffAiPrompt } from '../utils/aiPromptHandoff';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { AI_MAX_CONTEXT_TABS } from './panels/ai/aiChatUtils';
 import { buildReplacedPaneSlots, isSplitViewShowingForTab } from '../utils/splitView';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../utils/theme';
 import type { AnchorRectLike } from './AnchoredPopover';
 import { SplitPanePickerPopover } from './chrome/split-view/SplitPanePickerPopover';
 import {
@@ -460,7 +460,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
             const paneTitle = pane.tab ? getDisplayTabTitle(pane.tab, t) : '—';
             const isPaneActive = activeIndex === idx;
             const wsColor = pane.ws
-              ? normalizeHexColor(pane.ws.accentOverride) ?? getGroupColorHex(pane.ws.color)
+              ? normalizeHexColor(pane.ws.accentOverride) ?? getGroupColorVar(pane.ws.color)
               : idx === 0
                 ? 'var(--aether-tonal-teal)'
                 : 'var(--aether-tonal-indigo)';

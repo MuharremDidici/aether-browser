@@ -49,11 +49,18 @@ export function useThemeAppearanceController(
 
   const effectiveCustomHex = settings.customAccentHex || getSavedCustomAccentHex();
   const wsAccentOverride = activeWorkspace?.accentOverride?.trim() ?? '';
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const wsThemeOverride = activeWorkspace?.themeOverride;
+  const displayedTheme = wsThemeOverride
+    ? wsThemeOverride
+    : settings.themeScheduleEnabled
+      ? resolveScheduledTheme(settings)
+      : settings.theme;
+  const darkPolarity = isPrivateMode || isDarkTheme(displayedTheme);
   const workspaceTintHex =
     !wsAccentOverride && activeWorkspace?.color
-      ? getGroupColorHex(activeWorkspace.color)
+      ? getGroupColorHex(activeWorkspace.color, darkPolarity)
       : undefined;
-  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const effectivePreviewAccentId = wsAccentOverride
     ? wsAccentOverride.startsWith('#')
       ? 'custom'
@@ -70,13 +77,6 @@ export function useThemeAppearanceController(
     settings.eco.reduceMotion
   );
   const highContrast = Boolean(settings.highContrast);
-  const wsThemeOverride = activeWorkspace?.themeOverride;
-  const displayedTheme = wsThemeOverride
-    ? wsThemeOverride
-    : settings.themeScheduleEnabled
-      ? resolveScheduledTheme(settings)
-      : settings.theme;
-  const darkPolarity = isDarkTheme(displayedTheme);
   const globalAccent = resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
 
   const [hexInput, setHexInput] = useState(globalAccent.hex);

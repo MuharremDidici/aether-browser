@@ -28,6 +28,8 @@ import {
   getContrastTextColor,
   getGroupColorHex,
   normalizeHexColor,
+  resolveScheduledTheme,
+  resolveThemePolarity,
   shouldReduceMotionForEco,
 } from '../utils/theme';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
@@ -51,6 +53,10 @@ export const GlassDrawer: React.FC = React.memo(() => {
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = (settings.framedCanvas ?? true) && !windowStateCtx?.windowState?.isMaximized;
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
+  const effectiveTheme =
+    activeWorkspace?.themeOverride ||
+    (settings.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings.theme);
+  const darkPolarity = isPrivateWorkspace || resolveThemePolarity(effectiveTheme) === 'dark';
 
   useEffect(() => {
     let cancelled = false;
@@ -114,7 +120,8 @@ export const GlassDrawer: React.FC = React.memo(() => {
           <div className="grid grid-cols-2 gap-1.5">
             {workspaces.map((ws) => {
               const isActive = ws.id === activeWorkspaceId;
-              const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+              const wsColor =
+                normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color, darkPolarity);
               const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
               return (
                 <button

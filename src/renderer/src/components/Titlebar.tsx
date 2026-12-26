@@ -4,7 +4,7 @@ import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { useActiveTab, useApi, usePopoverState, useSettingsCore, useWorkspaceSummary } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { SHARED_DIAL_COLORS, getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { SHARED_DIAL_COLORS, getGroupColorVar, normalizeHexColor } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -23,7 +23,7 @@ export const Titlebar: React.FC = React.memo(() => {
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   const workspaceColorHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorVar(activeWorkspace.color)
     : SHARED_DIAL_COLORS[0];
 
   const handleTitlebarMouseDown = useWindowDragHandle({

@@ -14,7 +14,7 @@ import { getTabsInFolder, type TabFolderTreeNode } from '../../../store/tabIslan
 import { useApi, useToast } from '../../../store/useBrowserStore';
 import { tl, useI18n } from '../../../i18n';
 import { isSafeNavigationUrl } from '../../../utils/format';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { VERTICAL_ROW_CONTAINMENT, type VerticalTabRowSharedProps } from './types';
 import { VerticalTabRow } from './VerticalTabRow';
@@ -163,7 +163,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
             ? liveItems.length
             : folderTabs.length
         : folderTabs.length;
-      const folderHex = folder.color ? getGroupColorHex(folder.color) : 'var(--aether-accent)';
+      const folderHex = folder.color ? getGroupColorVar(folder.color) : 'var(--aether-accent)';
       const isConfirmingDelete = confirmDeleteFolderId === folder.id;
 
       return (

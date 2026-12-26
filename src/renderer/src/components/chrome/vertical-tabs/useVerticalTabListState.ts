@@ -12,7 +12,7 @@ import {
 import { useApi } from '../../../store/useBrowserStore';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { getSplitPaneTabIds } from '../../../utils/splitView';
-import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../../../utils/theme';
 import { pruneTabSelection } from '../../TabItem';
 import { buildVerticalUnpinnedEntries, computeVisibleUnpinnedIds } from './types';
 
@@ -98,7 +98,7 @@ export function useVerticalTabListState({
   const workspaceColorById = useMemo(() => {
     const map = new Map<string, string>();
     for (const ws of workspaces) {
-      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color));
     }
     return map;
   }, [workspaces]);

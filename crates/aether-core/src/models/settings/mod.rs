@@ -161,7 +161,7 @@ pub struct BrowserSettings {
     pub shortcut_overrides: HashMap<String, String>,
     #[serde(default)]
     pub onboarding_completed: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub mica_backdrop: bool,
     #[serde(default = "default_true")]
     pub extensions_enabled: bool,
@@ -236,7 +236,7 @@ impl Default for BrowserSettings {
             vault_auto_lock_minutes: default_vault_auto_lock_minutes(),
             shortcut_overrides: HashMap::new(),
             onboarding_completed: false,
-            mica_backdrop: false,
+            mica_backdrop: true,
             extensions_enabled: true,
             persona_preset: PersonaPreset::Minimal,
             ai_posture: AiPosture::Pure,

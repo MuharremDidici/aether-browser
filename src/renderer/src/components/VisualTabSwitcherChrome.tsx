@@ -2,7 +2,7 @@ import React from 'react';
 import { Kanban, Layers, LayoutGrid, Moon, Search, Volume2, Wand2, X } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { tl } from '../i18n';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorVar } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 
 function isDocumentRtl(): boolean {
@@ -206,7 +206,7 @@ export const VisualTabSwitcherFilters: React.FC<{
     {workspaces.map((ws) => {
       const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
       if (count === 0) return null;
-      const hex = getGroupColorHex(ws.color);
+      const hex = getGroupColorVar(ws.color);
       const active = scopeFilter === ws.id;
       return (
         <button

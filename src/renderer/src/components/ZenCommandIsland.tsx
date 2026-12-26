@@ -38,7 +38,7 @@ import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { isSplitViewShowingForTab } from '../utils/splitView';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../utils/theme';
 import { TranslateStatesContext } from '../store/contexts';
 import { deriveTranslateStatus, isTranslatableWebUrl } from '../utils/translate';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -133,7 +133,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
   if (!zenMode) return null;
 
   const wsColorHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorVar(activeWorkspace.color)
     : '#2563eb';
   const host = activeTab ? getHostname(activeTab.url) : '';
   const displayLabel = host || (activeTab ? getDisplayTabTitle(activeTab, t) : 'Aether');

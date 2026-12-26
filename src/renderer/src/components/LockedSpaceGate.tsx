@@ -5,7 +5,7 @@ import { useApi, useSidebarState, useToast, useWorkspacesSelector } from '../sto
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../utils/theme';
 import { ModalShell } from './ModalShell';
 import { Button, ChromeIcon } from './ui';
 import { logIgnoredError } from '../utils/logIgnoredError';
@@ -66,7 +66,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   if (!ws || !isLocked) return null;
 
   const displayName = getLocalizedWorkspaceName(ws, t);
-  const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+  const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color);
   const fallbackUnlockedWs = workspaces.find(
     (other) =>
       other.id !== ws.id &&

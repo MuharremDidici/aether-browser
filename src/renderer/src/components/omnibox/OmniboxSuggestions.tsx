@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { OmniboxSuggestion, Workspace } from '@shared/types';
 import { useI18n } from '../../i18n';
-import { getGroupColorHex, normalizeHexColor } from '../../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../../utils/theme';
 import { isSafeChromeImageSrc } from '../../utils/format';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import { formatDisplaySubtitle, getHighlightSegments } from './omniboxUtils';
@@ -133,7 +133,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               ? workspaceMap.get(item.workspaceId)
               : undefined;
           const wsColor = ws
-            ? normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color)
+            ? normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color)
             : undefined;
 
           return (

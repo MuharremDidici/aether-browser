@@ -69,7 +69,7 @@ impl WindowManagerState {
             .unwrap_or_else(|_| {
                 let default_cfg = aether_core::models::BrowserSettings::default();
                 (
-                    false,
+                    default_cfg.mica_backdrop,
                     "dark".into(),
                     compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
                     true,
@@ -235,7 +235,7 @@ impl WindowManagerState {
             .unwrap_or_else(|_| {
                 let default_cfg = aether_core::models::BrowserSettings::default();
                 (
-                    false,
+                    default_cfg.mica_backdrop,
                     "dark".to_string(),
                     compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
                 )

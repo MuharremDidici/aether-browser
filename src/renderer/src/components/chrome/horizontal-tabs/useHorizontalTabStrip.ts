@@ -21,7 +21,7 @@ import { useTabDrag } from '../../../hooks/useTabDrag';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import {
   SHARED_DIAL_COLORS,
-  getGroupColorHex,
+  getGroupColorVar,
   normalizeHexColor,
   shouldReduceMotionForEco,
 } from '../../../utils/theme';
@@ -130,12 +130,12 @@ export function useHorizontalTabStrip() {
   } = useTabIslands();
 
   const workspaceColorHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorVar(activeWorkspace.color)
     : SHARED_DIAL_COLORS[0];
   const workspaceColorById = useMemo(() => {
     const map = new Map<string, string>();
     for (const ws of workspaces) {
-      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color));
     }
     return map;
   }, [workspaces]);

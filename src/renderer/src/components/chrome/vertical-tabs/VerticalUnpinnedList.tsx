@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { TabGroup } from '@shared/types';
 import { getTabDragTransformStyle } from '../../../hooks/useTabDrag';
 import { useApi } from '../../../store/useBrowserStore';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { TabIslandContextMenu, type IslandContextMenuState } from '../TabIslandContextMenu';
 import {
@@ -62,7 +62,7 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
         {entries.map((entry) => {
           if (entry.kind === 'group') {
             const { group, tabs: groupTabs, previewTabs, collapsed: isGroupCollapsed } = entry;
-            const hex = getGroupColorHex(group.color);
+            const hex = getGroupColorVar(group.color);
             const isDropTarget = Boolean(
               dragState &&
                 !dragState.isDetaching &&

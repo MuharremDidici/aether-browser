@@ -35,7 +35,7 @@ export const DESIGN_TOKENS = {
   layout: {
     islandCaptionHeight: 44,
     islandCompactCaptionHeight: 38,
-    spatialCaptionHeight: 36,
+    spatialCaptionHeight: 38,
     classicTitlebarHeight: 40,
     classicCompactTitlebarHeight: 34,
     classicToolbarHeight: 44,

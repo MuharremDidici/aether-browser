@@ -1,9 +1,15 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { Check } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor, ThemeMode, WorkspaceRouteMode } from '@shared/types';
+import { SettingsCoreContext } from '../../../store/useBrowserStore';
 import { tl } from '../../../i18n';
-import { getContrastTextColor, getGroupColorHex } from '../../../utils/theme';
+import {
+  getContrastTextColor,
+  getGroupColorHex,
+  resolveScheduledTheme,
+  resolveThemePolarity,
+} from '../../../utils/theme';
 import { Checkbox } from '../../Checkbox';
 import { renderWorkspaceIcon } from '../../chrome/ToolbarPrimitives';
 import { WorkspaceThemeOverrideFields } from './WorkspaceThemeOverrideFields';
@@ -113,6 +119,12 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
   onCancel,
   t,
 }) => {
+  const settingsCtx = useContext(SettingsCoreContext);
+  const settings = settingsCtx?.settings;
+  const effectiveTheme =
+    themeOverride ||
+    (settings?.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings?.theme ?? 'dark');
+  const darkPolarity = Boolean(isPrivate) || resolveThemePolarity(effectiveTheme) === 'dark';
   const [invalidHex, setInvalidHex] = useState(false);
 
   return (
@@ -137,7 +149,7 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
     />
     <div className="flex items-center gap-1.5 flex-wrap">
       {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
-        const hex = getGroupColorHex(c);
+        const hex = getGroupColorHex(c, darkPolarity);
         const selected = color === c;
         const colorLabel = getColorLabel(c);
         return (

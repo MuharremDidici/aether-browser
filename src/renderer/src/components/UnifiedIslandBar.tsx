@@ -33,7 +33,7 @@ import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
 import {
   SHARED_DIAL_COLORS,
-  getGroupColorHex,
+  getGroupColorVar,
   normalizeHexColor,
   shouldReduceMotionForEco,
 } from '../utils/theme';
@@ -128,7 +128,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   }, [activePopover]);
 
   const workspaceColorHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorVar(activeWorkspace.color)
     : SHARED_DIAL_COLORS[0];
 
   const cycleWorkspaceByWheel = (e: React.WheelEvent<HTMLButtonElement>) => {

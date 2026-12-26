@@ -2,7 +2,7 @@ import React from 'react';
 import { Copy, ExternalLink, FilterX, Globe, Trash2 } from 'lucide-react';
 import type { HistoryEntry, Workspace } from '@shared/types';
 import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../../utils/format';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { Checkbox } from '../../Checkbox';
 import { getLocalizedWorkspaceName } from '../../TabItem';
 
@@ -92,7 +92,7 @@ export const HistoryEntryRow: React.FC<HistoryEntryRowProps> = React.memo(
           <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted shrink-0">
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: getGroupColorHex(workspace.color) }}
+              style={{ backgroundColor: getGroupColorVar(workspace.color) }}
             />
             {getLocalizedWorkspaceName(workspace, t)}
           </span>

@@ -207,7 +207,11 @@ export const EcoPopover: React.FC = () => {
     try {
       const count = await api.tabs.hibernateInactive();
       if (!mountedRef.current) return;
-      showToast(`${count} ${t('tabs.hibernated')}`, count > 0 ? 'success' : 'info');
+      if (count > 0) {
+        showToast(`${count} ${t('tabs.hibernated')}`, 'success');
+      } else {
+        showToast(t('tabs.noIdleTabsToSleep'), 'info');
+      }
       setActivePopover('none');
     } catch {
       if (mountedRef.current) showToast(t('common.actionFailed'), 'error');

@@ -346,16 +346,79 @@ describe('v4.7 10/10 Full Audit Remediation Suite', () => {
       hRender.container.querySelector(`button[aria-label="${tr['islands.ungroupAction']}"]`)
     ).toBeTruthy();
 
-    // Auto islands use unified .aether-group-card + Ungroup icon without CSS capitalize
+    // Auto islands use unified .aether-group-card + Ungroup icon without CSS capitalize,
+    // and TabIslandContextMenu adopts canonical <Menu>/<MenuItem>/<MenuDivider> primitives
     const unpinnedSrc = readRepoFile(
       'src/renderer/src/components/chrome/vertical-tabs/VerticalUnpinnedList.tsx'
     );
     expect(unpinnedSrc).toContain('aether-group-card');
+    expect(unpinnedSrc).toContain('getGroupColorVar(');
     const vHeaderSrc = readRepoFile(
       'src/renderer/src/components/chrome/vertical-tabs/VerticalTabGroupHeader.tsx'
     );
     expect(vHeaderSrc).toContain('Ungroup');
     expect(vHeaderSrc).not.toContain('capitalize');
+    const islandCtxSrc = readRepoFile(
+      'src/renderer/src/components/chrome/TabIslandContextMenu.tsx'
+    );
+    expect(islandCtxSrc).toContain('<Menu');
+    expect(islandCtxSrc).toContain('<MenuItem');
+    expect(islandCtxSrc).toContain('<MenuDivider');
+
+    // Manual Tab Groups render polarity-aware CSS var(--aether-group-amber) rather than raw dark pastel #fbbf24
+    const manualGroup = {
+      id: 'grp-amber',
+      name: 'Research',
+      color: 'amber' as const,
+      collapsed: false,
+      workspaceId: 'ws-default',
+    };
+    const groupedTab = makeTab({ id: 'g-1', groupId: 'grp-amber', title: 'Docs' });
+    const hGroupNodes = buildHorizontalUnpinnedItems({
+      api,
+      unpinnedTabs: [groupedTab],
+      visibleUnpinnedIds: ['g-1'],
+      groupMap: new Map([[manualGroup.id, manualGroup]]),
+      autoTabIslands: true,
+      ungroupedDomains: [],
+      collapsedIslands: {},
+      toggleIslandCollapsed: () => {},
+      ungroupIslandDomain: () => {},
+      setTabContextMenu: () => {},
+      setGroupContextMenu: () => {},
+      t: (k: string) => (tr as Record<string, string>)[k] ?? k,
+      capsule: true,
+      ecoReducedMotion: false,
+      activeTabId: 'g-1',
+      focusableTabId: 'g-1',
+      selectedSet: new Set(),
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
+      workspaceColorHex: 'var(--aether-group-blue)',
+      workspaceColorById: new Map(),
+      isUnifiedStrip: false,
+      dragState: null,
+      onActivate: () => {},
+      onMultiSelect: () => {},
+      onClose: () => {},
+      onToggleMute: () => {},
+      onContextMenu: () => {},
+      onPointerDownTab: () => {},
+      onHoverStart: () => {},
+      onHoverEnd: () => {},
+    });
+    const hGroupRender = await flushRender(
+      <BrowserProvider>
+        <SettingsOverride overrides={{ language: 'tr' }}>
+          <I18nProvider>
+            <TabsCoreTestProvider value={makeTabsCoreValue([groupedTab], 'g-1')}>
+              <div>{hGroupNodes}</div>
+            </TabsCoreTestProvider>
+          </I18nProvider>
+        </SettingsOverride>
+      </BrowserProvider>
+    );
+    expect(hGroupRender.container.innerHTML).toContain('var(--aether-group-amber');
+    expect(hGroupRender.container.innerHTML.toLowerCase()).not.toContain('#fbbf24');
   });
 
   it('Pillar 2: restores Spatial Aura discoverability, uniform h-7 controls, optical Omnibox centering, idle actions, and HTMAXBUTTON hover sync', async () => {
@@ -537,9 +600,22 @@ describe('v4.7 10/10 Full Audit Remediation Suite', () => {
     const mainTagMatch = splitStageSrc.match(/<main[\s\S]*?>/);
     expect(mainTagMatch?.[0] ?? '').not.toContain('border-t');
 
-    // ClearType subpixel rendering restored globally on Windows
+    // ClearType subpixel rendering restored globally on Windows (including <body> in index.html)
     const fontsCss = readRepoFile('src/renderer/src/styles/fonts.css');
     expect(fontsCss).toContain('-webkit-font-smoothing: auto');
+    const indexHtml = readRepoFile('src/renderer/index.html');
+    const bodyTag = indexHtml.match(/<body[^>]*>/)?.[0] ?? '';
+    expect(bodyTag).not.toContain('antialiased');
+
+    // spatialCaptionHeight is unified to 38px across JSON tokens, TS generatedTokens, CSS, and Rust layout
+    const tokensJson = JSON.parse(readRepoFile('src/shared/design-tokens.json')) as {
+      layout: { spatialCaptionHeight: number };
+    };
+    expect(tokensJson.layout.spatialCaptionHeight).toBe(38);
+    expect(readRepoFile('src/shared/generatedTokens.ts')).toContain('spatialCaptionHeight: 38');
+    expect(readRepoFile('crates/aether-shell-native/src/layout/mod.rs')).toContain(
+      'pub const SPATIAL_CAPTION_HEIGHT: f32 = 38.0;'
+    );
 
     // Sensible Spatial Aura defaults
     expect(DEFAULT_SETTINGS.showBookmarksBar).toBe(false);
@@ -774,9 +850,10 @@ describe('v4.7 10/10 Full Audit Remediation Suite', () => {
       expect(showToast).toHaveBeenCalledWith(tr['tabs.noIdleTabsToSleep'], 'info');
     });
 
-    // All 4 zero-idle sleep call sites emit 'info' with tabs.noIdleTabsToSleep
+    // All 5 zero-idle sleep call sites emit 'info' with tabs.noIdleTabsToSleep
     for (const rel of [
       'src/renderer/src/components/chrome/vertical-tabs/VerticalRailFooter.tsx',
+      'src/renderer/src/components/popovers/EcoPopover.tsx',
       'src/renderer/src/components/VisualTabSwitcher.tsx',
       'src/renderer/src/components/command-palette/buildActions.tsx',
       'src/renderer/src/shell/shortcutRunner.ts',
@@ -970,16 +1047,22 @@ describe('v4.7 10/10 Full Audit Remediation Suite', () => {
     const buildRs = readRepoFile('crates/aether-app/build.rs');
     expect(buildRs).toContain('app.manifest');
 
-    // 2. Mica backdrop gated on Win11 22H2 (22621)
+    // 2. Mica backdrop gated on Win11 22H2 (22621) and enabled by default in Rust BrowserSettings
     const compositorRs = readRepoFile('crates/aether-app/src/compositor.rs');
     expect(compositorRs).toContain('is_windows_11_22h2_or_newer');
+    const rustSettingsRs = readRepoFile('crates/aether-core/src/models/settings/mod.rs');
+    expect(rustSettingsRs).toContain('mica_backdrop: true');
+    expect(rustSettingsRs).toMatch(/#\[serde\(default = "default_true"\)\]\s+pub mica_backdrop: bool/);
 
-    // 3. Deferred cold-start reveal until chrome:ready + fallback timer
+    // 3. Deferred cold-start reveal until chrome:ready + fallback timer + pre-paint data-tab-layout
     const lifecycleRs = readRepoFile('crates/aether-app/src/window_manager/lifecycle.rs');
     const bootRs = readRepoFile('crates/aether-app/src/window_manager/boot.rs');
     const layoutChromeRs = readRepoFile('crates/aether-app/src/browser/layout_chrome.rs');
     expect(lifecycleRs).toContain('schedule_window_reveal_fallback');
+    expect(lifecycleRs).toContain('default_cfg.mica_backdrop');
     expect(bootRs).toContain('WINDOW_REVEAL_FALLBACK_DELAY');
+    expect(bootRs).toContain('"tabLayout"');
+    expect(bootRs).toContain("r.setAttribute('data-tab-layout',b.tabLayout)");
     expect(layoutChromeRs).toContain('chrome:ready');
 
     // 4. Cutouts preserve maximized MPO fast-path while rounding unmaximized framed viewports

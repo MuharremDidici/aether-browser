@@ -1,7 +1,7 @@
 import React from 'react';
 import { Globe, Lock, Search, Trash2, X } from 'lucide-react';
 import type { Workspace } from '@shared/types';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { getLocalizedWorkspaceName } from '../../TabItem';
 
 interface HistoryFiltersBarProps {
@@ -48,7 +48,7 @@ export const HistoryFiltersBar: React.FC<HistoryFiltersBarProps> = ({
           <span className="ms-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-tile shadow-ae-rest text-micro text-chrome shrink-0">
             <span
               className="w-2 h-2 rounded-full"
-              style={{ backgroundColor: getGroupColorHex(activeWorkspace.color) }}
+              style={{ backgroundColor: getGroupColorVar(activeWorkspace.color) }}
             />
             {getLocalizedWorkspaceName(activeWorkspace, t)}
           </span>
@@ -72,7 +72,7 @@ export const HistoryFiltersBar: React.FC<HistoryFiltersBarProps> = ({
             >
               <span
                 className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: getGroupColorHex(ws.color) }}
+                style={{ backgroundColor: getGroupColorVar(ws.color) }}
               />
               <span>{getLocalizedWorkspaceName(ws, t)}</span>
             </button>

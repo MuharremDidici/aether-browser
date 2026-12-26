@@ -4,7 +4,7 @@ import type { Workspace } from '@shared/types';
 import { useApi } from '../../../store/useBrowserStore';
 import { fireAndForgetIpc } from '../../../utils/ipcHelpers';
 import { useI18n } from '../../../i18n';
-import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
+import { getGroupColorVar, normalizeHexColor } from '../../../utils/theme';
 import { getLocalizedWorkspaceName } from '../../TabItem';
 import { renderWorkspaceIcon } from '../ToolbarPrimitives';
 
@@ -55,7 +55,7 @@ export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React
         {workspaces.map((ws) => {
           const isSelectedWs = ws.id === activeWorkspaceId;
           const isHoveredWs = !isSelectedWs && hoveredWsId === ws.id;
-          const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+          const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorVar(ws.color);
           const wsLabel = getLocalizedWorkspaceName(ws, t);
           const tabCount = !ws.lockedByBiometric ? tabCountByWorkspace?.get(ws.id) : undefined;
           const wsTooltip = tabCount !== undefined ? `${wsLabel} · ${tabCount}` : wsLabel;

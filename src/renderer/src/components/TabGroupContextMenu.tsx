@@ -7,7 +7,7 @@ import { ungroupIslandDomain } from '../store/tabIslands';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalInert } from '../hooks/useModalInert';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorVar } from '../utils/theme';
 import { GROUP_COLOR_I18N_KEYS } from '../utils/workspace';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 
@@ -219,7 +219,7 @@ export const TabGroupContextMenu: React.FC<{
 
         <div className="flex items-center gap-0.5 flex-wrap">
           {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
-            const hex = getGroupColorHex(c);
+            const hex = getGroupColorVar(c);
             const label = t(GROUP_COLOR_I18N_KEYS[c]) || TAB_GROUP_COLORS[c]?.label || c;
             return (
               <button

@@ -9,7 +9,7 @@ import {
 } from '../../../store/tabIslands';
 import { getTabDragTransformStyle, type ActiveTabDragState } from '../../../hooks/useTabDrag';
 import { getSplitPaneTabIds } from '../../../utils/splitView';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { TabItem } from '../../TabItem';
 import type { GroupContextMenuState } from '../../TabGroupContextMenu';
 import type { IslandContextMenuState } from '../TabIslandContextMenu';
@@ -139,7 +139,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
         continue;
       }
       seenGroups.add(grp.id);
-      const hex = getGroupColorHex(grp.color);
+      const hex = getGroupColorVar(grp.color);
       const groupTabs = groupMembersMap.get(grp.id) ?? [tab];
       const totalGroupCount = groupTabs.length;
       if (grp.collapsed) {

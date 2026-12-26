@@ -4,7 +4,7 @@ import type { ClosedTabEntry, Tab, TabGroupColor } from '@shared/types';
 import { useApi, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
 import { getDisplayTabTitle, isSafeNavigationUrl } from '../../../utils/format';
-import { getGroupColorHex } from '../../../utils/theme';
+import { getGroupColorVar } from '../../../utils/theme';
 import { GROUP_COLOR_I18N_KEYS } from '../../../utils/workspace';
 import { SiteFavicon } from '../SiteFavicon';
 
@@ -220,7 +220,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                           ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-tonal-surface)] ring-[var(--aether-text)] scale-110'
                           : 'hover:scale-110'
                       }`}
-                      style={{ backgroundColor: getGroupColorHex(color) }}
+                      style={{ backgroundColor: getGroupColorVar(color) }}
                     />
                   );
                 })}

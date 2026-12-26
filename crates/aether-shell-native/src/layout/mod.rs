@@ -30,7 +30,7 @@ pub const ISLAND_CAPTION_HEIGHT: f32 = 44.0;
 /// Compact `Island` top bar height in logical DIPs (matches `UnifiedIslandBar.tsx`).
 pub const ISLAND_COMPACT_CAPTION_HEIGHT: f32 = 38.0;
 /// `Spatial` (`AuraCaptionBar`) height in logical DIPs (matches `AuraCaptionBar.tsx`).
-pub const SPATIAL_CAPTION_HEIGHT: f32 = 36.0;
+pub const SPATIAL_CAPTION_HEIGHT: f32 = 38.0;
 /// `Classic` titlebar tab strip height in logical DIPs (matches `Titlebar.tsx`).
 pub const CLASSIC_TITLEBAR_HEIGHT: f32 = 40.0;
 /// `Classic` compact titlebar tab strip height in logical DIPs (`34 + 38 = 72`, matches `design-tokens.json`).

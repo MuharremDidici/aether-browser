@@ -15,7 +15,7 @@ import { useLatestRef } from '../hooks/useLatestRef';
 import { useModalInert } from '../hooks/useModalInert';
 import { fuzzyMatch, getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
 import { fireAndForgetIpc } from '../utils/ipcHelpers';
-import { DEFAULT_FALLBACK_COLOR, SHARED_DIAL_COLORS, getGroupColorHex } from '../utils/theme';
+import { DEFAULT_FALLBACK_COLOR, SHARED_DIAL_COLORS, getGroupColorVar } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { VisualTabBoardView } from './VisualTabBoardView';
 import { VisualTabGridCard } from './VisualTabGridCard';
@@ -118,7 +118,7 @@ export const VisualTabSwitcher: React.FC = () => {
       cols.push({
         id: `grp-${grp.id}`,
         title: grp.name,
-        colorHex: getGroupColorHex(grp.color),
+        colorHex: getGroupColorVar(grp.color),
         tabs: list,
       });
     }
@@ -137,7 +137,7 @@ export const VisualTabSwitcher: React.FC = () => {
           cols.push({
             id: `ws-${wsId}`,
             title: ws ? getLocalizedWorkspaceName(ws, t) : t('tabsBoard.ungrouped'),
-            colorHex: ws ? getGroupColorHex(ws.color) : DEFAULT_FALLBACK_COLOR,
+            colorHex: ws ? getGroupColorVar(ws.color) : DEFAULT_FALLBACK_COLOR,
             tabs: list,
           });
         }

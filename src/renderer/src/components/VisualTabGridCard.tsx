@@ -3,7 +3,7 @@ import { Columns2, Moon, Shield, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorVar } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 
 const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
@@ -77,7 +77,7 @@ export const VisualTabGridCard: React.FC<VisualTabGridCardProps> = ({
   onOpenSplit,
   onClose,
 }) => {
-  const wsColor = ws ? getGroupColorHex(ws.color) : 'var(--aether-tonal-indigo)';
+  const wsColor = ws ? getGroupColorVar(ws.color) : 'var(--aether-tonal-indigo)';
   const displayTitle = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url);
   const hasMemory = tab.isHibernated || tab.memoryKB > 0;
