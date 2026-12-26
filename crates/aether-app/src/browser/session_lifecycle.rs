@@ -7,9 +7,282 @@ use super::{
 use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, BrowserSnapshot, ClosedTabEntry, Tab, INTERNAL_PROTOCOL};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Instant;
-use tao::window::Window;
+use tao::window::{Window, WindowId};
+
+#[derive(Debug, Clone)]
+struct LastEmittedTabsState {
+    tabs: Vec<Tab>,
+    active_tab_id: Option<String>,
+    active_workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TabBroadcastAction {
+    /// Tab list, active tab, and active workspace are identical to the previous broadcast.
+    Noop,
+    /// Single-tab metadata-only update (same membership, order, active tab, workspace, and
+    /// structural fields): emit lightweight `event:tab-patch`.
+    Patch {
+        tab_id: String,
+        patch: Map<String, Value>,
+    },
+    /// Structural change (first emit, create/close/reorder, workspace/active switch, navigation,
+    /// group/island/pin/folder edit, or multi-tab change): emit full `event:tabs-updated`.
+    Full,
+}
+
+enum SingleTabDiff {
+    Unchanged,
+    Patch(Map<String, Value>),
+    RequiresFull,
+}
+
+#[inline]
+fn same_f32(a: f32, b: f32) -> bool {
+    (a == 0.0 && b == 0.0) || a.to_bits() == b.to_bits()
+}
+
+#[inline]
+fn same_f64(a: f64, b: f64) -> bool {
+    (a == 0.0 && b == 0.0) || a.to_bits() == b.to_bits()
+}
+
+/// Compile-time-exhaustive field diff between two versions of the same tab (`prev.id == next.id`).
+fn diff_single_tab_metadata(prev: &Tab, next: &Tab) -> SingleTabDiff {
+    let Tab {
+        id: _,
+        url: prev_url,
+        title: prev_title,
+        favicon: prev_favicon,
+        is_loading: prev_is_loading,
+        can_go_back: prev_can_go_back,
+        can_go_forward: prev_can_go_forward,
+        is_pinned: prev_is_pinned,
+        is_muted: prev_is_muted,
+        is_audible: prev_is_audible,
+        is_hibernated: prev_is_hibernated,
+        group_id: prev_group_id,
+        workspace_id: prev_workspace_id,
+        memory_kb: prev_memory_kb,
+        cpu_percent: prev_cpu_percent,
+        last_active_at: prev_last_active_at,
+        is_private: prev_is_private,
+        zoom_factor: prev_zoom_factor,
+        scroll_y: prev_scroll_y,
+        blocked_count: prev_blocked_count,
+        parent_tab_id: prev_parent_tab_id,
+        island_id: prev_island_id,
+        is_suspended: prev_is_suspended,
+        media_paused: prev_media_paused,
+        is_pip: prev_is_pip,
+        thumbnail_url: prev_thumbnail_url,
+        pin_tier: prev_pin_tier,
+        essential_container_id: prev_essential_container_id,
+        folder_id: prev_folder_id,
+        last_touched_at: prev_last_touched_at,
+    } = prev;
+    let Tab {
+        id: _,
+        url: next_url,
+        title: next_title,
+        favicon: next_favicon,
+        is_loading: next_is_loading,
+        can_go_back: next_can_go_back,
+        can_go_forward: next_can_go_forward,
+        is_pinned: next_is_pinned,
+        is_muted: next_is_muted,
+        is_audible: next_is_audible,
+        is_hibernated: next_is_hibernated,
+        group_id: next_group_id,
+        workspace_id: next_workspace_id,
+        memory_kb: next_memory_kb,
+        cpu_percent: next_cpu_percent,
+        last_active_at: next_last_active_at,
+        is_private: next_is_private,
+        zoom_factor: next_zoom_factor,
+        scroll_y: next_scroll_y,
+        blocked_count: next_blocked_count,
+        parent_tab_id: next_parent_tab_id,
+        island_id: next_island_id,
+        is_suspended: next_is_suspended,
+        media_paused: next_media_paused,
+        is_pip: next_is_pip,
+        thumbnail_url: next_thumbnail_url,
+        pin_tier: next_pin_tier,
+        essential_container_id: next_essential_container_id,
+        folder_id: next_folder_id,
+        last_touched_at: next_last_touched_at,
+    } = next;
+
+    // Structural fields affect workspace/island/group/pin/translate-state partitioning -> full sync.
+    if prev_url != next_url
+        || prev_workspace_id != next_workspace_id
+        || prev_group_id != next_group_id
+        || prev_island_id != next_island_id
+        || prev_is_pinned != next_is_pinned
+        || prev_is_private != next_is_private
+        || prev_parent_tab_id != next_parent_tab_id
+        || prev_pin_tier != next_pin_tier
+        || prev_essential_container_id != next_essential_container_id
+        || prev_folder_id != next_folder_id
+    {
+        return SingleTabDiff::RequiresFull;
+    }
+
+    let mut patch = Map::new();
+    if prev_title != next_title {
+        patch.insert("title".into(), json!(next_title));
+    }
+    if prev_favicon != next_favicon {
+        patch.insert("favicon".into(), json!(next_favicon));
+    }
+    if prev_is_loading != next_is_loading {
+        patch.insert("isLoading".into(), json!(next_is_loading));
+    }
+    if prev_can_go_back != next_can_go_back {
+        patch.insert("canGoBack".into(), json!(next_can_go_back));
+    }
+    if prev_can_go_forward != next_can_go_forward {
+        patch.insert("canGoForward".into(), json!(next_can_go_forward));
+    }
+    if prev_is_muted != next_is_muted {
+        patch.insert("isMuted".into(), json!(next_is_muted));
+    }
+    if prev_is_audible != next_is_audible {
+        patch.insert("isAudible".into(), json!(next_is_audible));
+    }
+    if prev_is_hibernated != next_is_hibernated {
+        patch.insert("isHibernated".into(), json!(next_is_hibernated));
+    }
+    if prev_memory_kb != next_memory_kb {
+        patch.insert("memoryKB".into(), json!(next_memory_kb));
+    }
+    if !same_f32(*prev_cpu_percent, *next_cpu_percent) {
+        patch.insert("cpuPercent".into(), json!(next_cpu_percent));
+    }
+    if prev_last_active_at != next_last_active_at {
+        patch.insert("lastActiveAt".into(), json!(next_last_active_at));
+    }
+    if !same_f64(*prev_zoom_factor, *next_zoom_factor) {
+        patch.insert("zoomFactor".into(), json!(next_zoom_factor));
+    }
+    if prev_scroll_y != next_scroll_y {
+        match next_scroll_y {
+            Some(v) => {
+                patch.insert("scrollY".into(), json!(v));
+            }
+            None => return SingleTabDiff::RequiresFull,
+        }
+    }
+    if prev_blocked_count != next_blocked_count {
+        match next_blocked_count {
+            Some(v) => {
+                patch.insert("blockedCount".into(), json!(v));
+            }
+            None => return SingleTabDiff::RequiresFull,
+        }
+    }
+    if prev_is_suspended != next_is_suspended {
+        patch.insert("isSuspended".into(), json!(next_is_suspended));
+    }
+    if prev_media_paused != next_media_paused {
+        patch.insert("mediaPaused".into(), json!(next_media_paused));
+    }
+    if prev_is_pip != next_is_pip {
+        patch.insert("isPip".into(), json!(next_is_pip));
+    }
+    if prev_thumbnail_url != next_thumbnail_url {
+        match next_thumbnail_url {
+            Some(v) => {
+                patch.insert("thumbnailUrl".into(), json!(v));
+            }
+            None => return SingleTabDiff::RequiresFull,
+        }
+    }
+    if prev_last_touched_at != next_last_touched_at {
+        patch.insert("lastTouchedAt".into(), json!(next_last_touched_at));
+    }
+
+    if patch.is_empty() {
+        SingleTabDiff::Unchanged
+    } else {
+        SingleTabDiff::Patch(patch)
+    }
+}
+
+pub(crate) fn diff_tabs_broadcast(
+    prev: Option<&[Tab]>,
+    prev_active_tab_id: Option<&str>,
+    prev_active_workspace_id: Option<&str>,
+    next_tabs: &[Tab],
+    next_active_tab_id: Option<&str>,
+    next_active_workspace_id: &str,
+) -> TabBroadcastAction {
+    let Some(prev_tabs) = prev else {
+        return TabBroadcastAction::Full;
+    };
+    if prev_active_tab_id != next_active_tab_id
+        || prev_active_workspace_id != Some(next_active_workspace_id)
+        || prev_tabs.len() != next_tabs.len()
+    {
+        return TabBroadcastAction::Full;
+    }
+
+    let mut single_change: Option<(String, Map<String, Value>)> = None;
+    for (p, n) in prev_tabs.iter().zip(next_tabs.iter()) {
+        if p.id != n.id {
+            return TabBroadcastAction::Full;
+        }
+        match diff_single_tab_metadata(p, n) {
+            SingleTabDiff::Unchanged => {}
+            SingleTabDiff::RequiresFull => return TabBroadcastAction::Full,
+            SingleTabDiff::Patch(patch) => {
+                if single_change.is_some() {
+                    return TabBroadcastAction::Full;
+                }
+                single_change = Some((n.id.clone(), patch));
+            }
+        }
+    }
+
+    match single_change {
+        None => TabBroadcastAction::Noop,
+        Some((tab_id, patch)) => TabBroadcastAction::Patch { tab_id, patch },
+    }
+}
+
+thread_local! {
+    static LAST_EMITTED_TABS: RefCell<HashMap<Option<WindowId>, LastEmittedTabsState>> =
+        RefCell::new(HashMap::new());
+}
+
+fn record_last_emitted_tabs(
+    window_id: Option<WindowId>,
+    tabs: Vec<Tab>,
+    active_tab_id: Option<String>,
+    active_workspace_id: String,
+) {
+    LAST_EMITTED_TABS.with(|map| {
+        map.borrow_mut().insert(
+            window_id,
+            LastEmittedTabsState {
+                tabs,
+                active_tab_id,
+                active_workspace_id,
+            },
+        );
+    });
+}
+
+fn clear_last_emitted_tabs(window_id: Option<WindowId>) {
+    LAST_EMITTED_TABS.with(|map| {
+        map.borrow_mut().remove(&window_id);
+    });
+}
 
 impl BrowserEngine {
     pub fn merge_closed_tabs_from(&mut self, other_tabs: &[Tab]) {
@@ -88,6 +361,7 @@ impl BrowserEngine {
         self.runtime
             .unmount_partitions(self.security.mounted_partitions.drain());
         self.chrome.chrome_webview = None;
+        clear_last_emitted_tabs(self.window_id);
 
         if !keep_private_profile_dir {
             self.cleanup_private_profile_with_mode(false);
@@ -136,6 +410,7 @@ impl BrowserEngine {
         self.runtime
             .unmount_partitions(self.security.mounted_partitions.drain());
         self.chrome.chrome_webview = None;
+        clear_last_emitted_tabs(self.window_id);
 
         // Release and wait for shared tab WebView2 environments to flush SQLite cookies/storage
         // and exit cleanly BEFORE shutting down the local tunnel or exiting the host process.
@@ -190,8 +465,16 @@ impl BrowserEngine {
             safe
         };
 
+        let safe_tabs = self.redacted_tabs_for_ipc();
+        record_last_emitted_tabs(
+            self.window_id,
+            safe_tabs.clone(),
+            self.tab_state.active_tab_id.clone(),
+            self.tab_state.active_workspace_id.clone(),
+        );
+
         BrowserSnapshot {
-            tabs: self.redacted_tabs_for_ipc(),
+            tabs: safe_tabs,
             active_tab_id: self.tab_state.active_tab_id.clone(),
             tab_groups: self.tab_state.tab_groups.clone(),
             tab_folders: self
@@ -210,18 +493,60 @@ impl BrowserEngine {
         }
     }
 
+    pub fn reset_tabs_broadcast_cache(&self) {
+        clear_last_emitted_tabs(self.window_id);
+    }
+
     pub(super) fn emit_tabs_now(&mut self) {
         self.session.coalesce.tabs_dirty = false;
         self.session.coalesce.last_tabs_emit = Instant::now();
         let safe_tabs = self.redacted_tabs_for_ipc();
-        self.emit(
-            "event:tabs-updated",
-            json!({
-                "tabs": safe_tabs,
-                "activeTabId": self.tab_state.active_tab_id,
-                "activeWorkspaceId": self.tab_state.active_workspace_id,
-            }),
-        );
+        let action = LAST_EMITTED_TABS.with(|map| {
+            let guard = map.borrow();
+            let prev = guard.get(&self.window_id);
+            diff_tabs_broadcast(
+                prev.map(|s| s.tabs.as_slice()),
+                prev.and_then(|s| s.active_tab_id.as_deref()),
+                prev.map(|s| s.active_workspace_id.as_str()),
+                &safe_tabs,
+                self.tab_state.active_tab_id.as_deref(),
+                &self.tab_state.active_workspace_id,
+            )
+        });
+        match action {
+            TabBroadcastAction::Noop => {}
+            TabBroadcastAction::Patch { tab_id, patch } => {
+                record_last_emitted_tabs(
+                    self.window_id,
+                    safe_tabs,
+                    self.tab_state.active_tab_id.clone(),
+                    self.tab_state.active_workspace_id.clone(),
+                );
+                self.emit(
+                    "event:tab-patch",
+                    json!({
+                        "tabId": tab_id,
+                        "patch": Value::Object(patch),
+                    }),
+                );
+            }
+            TabBroadcastAction::Full => {
+                record_last_emitted_tabs(
+                    self.window_id,
+                    safe_tabs.clone(),
+                    self.tab_state.active_tab_id.clone(),
+                    self.tab_state.active_workspace_id.clone(),
+                );
+                self.emit(
+                    "event:tabs-updated",
+                    json!({
+                        "tabs": safe_tabs,
+                        "activeTabId": self.tab_state.active_tab_id,
+                        "activeWorkspaceId": self.tab_state.active_workspace_id,
+                    }),
+                );
+            }
+        }
     }
 
     pub(super) fn emit_tabs_throttled(&mut self) {
@@ -531,5 +856,178 @@ mod tests {
         assert!(!saved.unclean_shutdown);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_tabs_broadcast_emits_delta_patch_for_metadata_and_full_for_structural_changes() {
+        use super::{diff_tabs_broadcast, TabBroadcastAction};
+        use serde_json::json;
+
+        let t1 = mk_tab("t1", "https://example.com", false);
+        let t2 = mk_tab("t2", "https://rust-lang.org", false);
+        let base = vec![t1.clone(), t2.clone()];
+
+        // First emit (no cached state) -> Full
+        assert_eq!(
+            diff_tabs_broadcast(None, None, None, &base, Some("t1"), "ws-default"),
+            TabBroadcastAction::Full
+        );
+
+        // Identical state -> Noop (zero wasted IPC serialization)
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &base,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Noop
+        );
+
+        // Single-tab rapid load metadata update -> compact Patch containing ONLY changed fields
+        let mut meta_next = base.clone();
+        meta_next[0].title = "Example — Loaded".into();
+        meta_next[0].is_loading = true;
+        meta_next[0].favicon = "https://example.com/favicon.ico".into();
+        meta_next[0].is_audible = true;
+        meta_next[0].can_go_back = true;
+        meta_next[0].blocked_count = Some(7);
+        match diff_tabs_broadcast(
+            Some(&base),
+            Some("t1"),
+            Some("ws-default"),
+            &meta_next,
+            Some("t1"),
+            "ws-default",
+        ) {
+            TabBroadcastAction::Patch { tab_id, patch } => {
+                assert_eq!(tab_id, "t1");
+                assert_eq!(patch.len(), 6);
+                assert_eq!(patch.get("title"), Some(&json!("Example — Loaded")));
+                assert_eq!(patch.get("isLoading"), Some(&json!(true)));
+                assert_eq!(
+                    patch.get("favicon"),
+                    Some(&json!("https://example.com/favicon.ico"))
+                );
+                assert_eq!(patch.get("isAudible"), Some(&json!(true)));
+                assert_eq!(patch.get("canGoBack"), Some(&json!(true)));
+                assert_eq!(patch.get("blockedCount"), Some(&json!(7)));
+            }
+            other => panic!("expected Patch, got {other:?}"),
+        }
+
+        // Clearing an Option metadata field (Some -> None) falls back to Full to avoid null drift
+        let mut cleared_opt = meta_next.clone();
+        cleared_opt[0].blocked_count = None;
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&meta_next),
+                Some("t1"),
+                Some("ws-default"),
+                &cleared_opt,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+
+        // Active tab switch -> Full
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &base,
+                Some("t2"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+
+        // Workspace switch -> Full
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &base,
+                Some("t1"),
+                "ws-work",
+            ),
+            TabBroadcastAction::Full
+        );
+
+        // Tab creation / removal / reorder -> Full
+        let mut created = base.clone();
+        created.push(mk_tab("t3", "https://github.com", false));
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &created,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+        let reordered = vec![t2.clone(), t1.clone()];
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &reordered,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+
+        // Group / pin / URL structural change -> Full
+        let mut grouped = base.clone();
+        grouped[0].group_id = Some("grp-1".into());
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &grouped,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+        let mut navigated = base.clone();
+        navigated[0].url = "https://docs.rs".into();
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &navigated,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
+
+        // Multiple tabs updated simultaneously -> Full
+        let mut two_changed = base.clone();
+        two_changed[0].title = "A".into();
+        two_changed[1].title = "B".into();
+        assert_eq!(
+            diff_tabs_broadcast(
+                Some(&base),
+                Some("t1"),
+                Some("ws-default"),
+                &two_changed,
+                Some("t1"),
+                "ws-default",
+            ),
+            TabBroadcastAction::Full
+        );
     }
 }

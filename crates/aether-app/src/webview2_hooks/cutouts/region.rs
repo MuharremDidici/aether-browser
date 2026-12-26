@@ -196,6 +196,7 @@ pub(crate) enum ZeroCutoutDecision {
 pub(crate) struct RegionCacheEntry {
     pub sig: RegionSignature,
     pub has_region: bool,
+    pub last_outer_radius: i32,
     pub last_carved: Vec<CarvedCutoutRect>,
 }
 
@@ -216,16 +217,22 @@ impl RegionSignatureCache {
         self.entries.get(&hwnd_key).is_some_and(|e| e.has_region)
     }
 
+    pub(crate) fn outer_radius(&self, hwnd_key: isize) -> Option<i32> {
+        self.entries.get(&hwnd_key).map(|e| e.last_outer_radius)
+    }
+
     pub(crate) fn decide_region_action(
         &self,
         hwnd_key: isize,
         sig: &RegionSignature,
         has_active_cutouts: bool,
+        outer_radius: i32,
     ) -> ZeroCutoutDecision {
         if self.matches(hwnd_key, sig) {
             return ZeroCutoutDecision::CachedNoop;
         }
-        if !has_active_cutouts {
+        let needs_region = has_active_cutouts || outer_radius > 0;
+        if !needs_region {
             if self.has_region(hwnd_key) {
                 ZeroCutoutDecision::ResetRegionOnce
             } else {
@@ -237,7 +244,7 @@ impl RegionSignatureCache {
     }
 
     pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature, has_region: bool) {
-        self.record_with_carved(hwnd_key, sig, has_region, Vec::new());
+        self.record_with_carved(hwnd_key, sig, has_region, 0, Vec::new());
     }
 
     pub(crate) fn record_with_carved(
@@ -245,11 +252,13 @@ impl RegionSignatureCache {
         hwnd_key: isize,
         sig: RegionSignature,
         has_region: bool,
+        last_outer_radius: i32,
         last_carved: Vec<CarvedCutoutRect>,
     ) {
         let entry = RegionCacheEntry {
             sig,
             has_region,
+            last_outer_radius,
             last_carved,
         };
         if self.entries.contains_key(&hwnd_key) {
@@ -269,10 +278,21 @@ impl RegionSignatureCache {
         self.entries.insert(hwnd_key, entry);
     }
 
-    pub(crate) fn carved_matches(&self, hwnd_key: isize, carved: &[CarvedCutoutRect]) -> bool {
-        self.entries
-            .get(&hwnd_key)
-            .is_some_and(|e| e.has_region && e.last_carved == carved)
+    pub(crate) fn carved_matches(
+        &self,
+        hwnd_key: isize,
+        phys_w: i32,
+        phys_h: i32,
+        outer_radius: i32,
+        carved: &[CarvedCutoutRect],
+    ) -> bool {
+        self.entries.get(&hwnd_key).is_some_and(|e| {
+            e.has_region
+                && e.sig.phys_w == phys_w
+                && e.sig.phys_h == phys_h
+                && e.last_outer_radius == outer_radius
+                && e.last_carved == carved
+        })
     }
 
     pub(crate) fn bounds_matches(&self, hwnd_key: isize, bounds: (i32, i32, i32, i32)) -> bool {
@@ -330,16 +350,25 @@ pub(crate) fn region_cache_has_region(hwnd_key: isize) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn region_cache_outer_radius(hwnd_key: isize) -> Option<i32> {
+    REGION_CACHE
+        .lock()
+        .ok()
+        .and_then(|c| c.outer_radius(hwnd_key))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn region_cache_decide(
     hwnd_key: isize,
     sig: &RegionSignature,
     has_active_cutouts: bool,
+    outer_radius: i32,
 ) -> ZeroCutoutDecision {
     REGION_CACHE
         .lock()
-        .map(|c| c.decide_region_action(hwnd_key, sig, has_active_cutouts))
+        .map(|c| c.decide_region_action(hwnd_key, sig, has_active_cutouts, outer_radius))
         .unwrap_or({
-            if has_active_cutouts {
+            if has_active_cutouts || outer_radius > 0 {
                 ZeroCutoutDecision::ApplyCarvedRegion
             } else {
                 ZeroCutoutDecision::ResetRegionOnce
@@ -359,18 +388,25 @@ pub(crate) fn region_cache_record_with_carved(
     hwnd_key: isize,
     sig: RegionSignature,
     has_region: bool,
+    outer_radius: i32,
     carved: Vec<CarvedCutoutRect>,
 ) {
     if let Ok(mut c) = REGION_CACHE.lock() {
-        c.record_with_carved(hwnd_key, sig, has_region, carved);
+        c.record_with_carved(hwnd_key, sig, has_region, outer_radius, carved);
     }
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn region_cache_carved_matches(hwnd_key: isize, carved: &[CarvedCutoutRect]) -> bool {
+pub(crate) fn region_cache_carved_matches(
+    hwnd_key: isize,
+    phys_w: i32,
+    phys_h: i32,
+    outer_radius: i32,
+    carved: &[CarvedCutoutRect],
+) -> bool {
     REGION_CACHE
         .lock()
-        .map(|c| c.carved_matches(hwnd_key, carved))
+        .map(|c| c.carved_matches(hwnd_key, phys_w, phys_h, outer_radius, carved))
         .unwrap_or(false)
 }
 
@@ -396,10 +432,94 @@ pub(crate) fn invalidate_hwnd_region_cache(hwnd_key: isize) {
     }
 }
 
-/// Returns the effective outer viewport GDI region corner radius when carving transient cutouts.
-/// Always `0` so opening a transient popover/dropdown never snaps the rectangular MPO viewport
-/// corners to jagged 1-bit GDI rounded corners (keeping outer corners identical between the
-/// zero-cutout MPO fast path and active-cutout states, while carved cutout holes keep smooth radii).
-pub(crate) fn effective_outer_region_radius(_corner_radius: i32) -> i32 {
-    0
+/// Returns the DPI-scaled effective outer viewport GDI region corner radius (in physical pixels).
+/// - Maximized / fullscreen / unframed (`corner_radius <= 0`): returns `0` so zero-cutout windows
+///   remain on the `SkipMpoFastPath` (zero `SetWindowRgn`, full Win11 Hardware MPO / Independent Flip).
+/// - Unmaximized framed mode (`corner_radius > 0`): scales logical `corner_radius` by `scale_factor`
+///   and clamps against half the minimum viewport dimension so `CreateRoundRectRgn` clips the live
+///   WebView2 HWND cleanly to the `.aether-stage-frame` border radius.
+pub(crate) fn effective_outer_region_radius(
+    corner_radius: i32,
+    scale_factor: f64,
+    phys_w: i32,
+    phys_h: i32,
+) -> i32 {
+    if corner_radius <= 0 {
+        return 0;
+    }
+    clamp_cutout_radius(corner_radius as f64, scale_factor, phys_w, phys_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        effective_outer_region_radius, OverlayCutoutRect, RegionSignature, RegionSignatureCache,
+        ZeroCutoutDecision,
+    };
+
+    #[test]
+    fn maximized_radius_zero_preserves_mpo_fast_path_and_unmaximized_framed_applies_round_rgn() {
+        let mut cache = RegionSignatureCache::default();
+        let hwnd: isize = 0xAA00_0012;
+        let empty: Vec<OverlayCutoutRect> = Vec::new();
+
+        // 1. Maximized (corner_radius = 0) + 0 cutouts -> effective radius 0 -> SkipMpoFastPath
+        let max_radius = effective_outer_region_radius(0, 1.25, 1920, 1080);
+        assert_eq!(max_radius, 0);
+        let sig_max = RegionSignature::new(0, 38, 1920, 1042, 0, 1.25, &empty).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_max, false, max_radius),
+            ZeroCutoutDecision::SkipMpoFastPath
+        );
+        cache.record_with_carved(hwnd, sig_max, false, max_radius, Vec::new());
+        assert!(!cache.has_region(hwnd));
+
+        // 2. Unmaximized framed mode (corner_radius = 12 @ 125% DPI -> 15px) -> ApplyCarvedRegion
+        let framed_radius = effective_outer_region_radius(12, 1.25, 1280, 760);
+        assert_eq!(framed_radius, 15);
+        let sig_framed = RegionSignature::new(244, 38, 1280, 760, 12, 1.25, &empty).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_framed, false, framed_radius),
+            ZeroCutoutDecision::ApplyCarvedRegion
+        );
+        cache.record_with_carved(hwnd, sig_framed, true, framed_radius, Vec::new());
+        assert!(cache.has_region(hwnd));
+        assert_eq!(cache.outer_radius(hwnd), Some(15));
+
+        // Identical framed geometry -> CachedNoop
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_framed, false, framed_radius),
+            ZeroCutoutDecision::CachedNoop
+        );
+
+        // Resizing unmaximized framed viewport invalidates carved_matches so rounded region updates!
+        assert!(!cache.carved_matches(hwnd, 1400, 760, framed_radius, &[]));
+        assert!(cache.carved_matches(hwnd, 1280, 760, framed_radius, &[]));
+
+        // 3. Transition back to maximized (corner_radius = 0) + 0 cutouts -> ResetRegionOnce (restores MPO!)
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_max, false, max_radius),
+            ZeroCutoutDecision::ResetRegionOnce
+        );
+        cache.record_with_carved(hwnd, sig_max, false, max_radius, Vec::new());
+        assert!(!cache.has_region(hwnd));
+
+        // Subsequent maximized resize stays on SkipMpoFastPath (zero SetWindowRgn)
+        let sig_max_resized = RegionSignature::new(0, 38, 2560, 1402, 0, 1.25, &empty).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_max_resized, false, 0),
+            ZeroCutoutDecision::SkipMpoFastPath
+        );
+    }
+
+    #[test]
+    fn effective_outer_region_radius_scales_with_dpi_and_clamps_small_viewports() {
+        assert_eq!(effective_outer_region_radius(-4, 1.0, 1280, 800), 0);
+        assert_eq!(effective_outer_region_radius(0, 1.5, 1280, 800), 0);
+        assert_eq!(effective_outer_region_radius(12, 1.0, 1280, 800), 12);
+        assert_eq!(effective_outer_region_radius(12, 1.25, 1280, 800), 15);
+        assert_eq!(effective_outer_region_radius(12, 1.5, 1280, 800), 18);
+        assert_eq!(effective_outer_region_radius(12, 2.0, 1280, 800), 24);
+        assert_eq!(effective_outer_region_radius(12, 2.0, 20, 20), 10);
+    }
 }

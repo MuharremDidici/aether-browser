@@ -122,12 +122,14 @@ mod imp {
             scale_factor,
             cutouts,
         );
-        match region::region_cache_decide(hwnd_key, &sig, !carved.is_empty()) {
+        let outer_radius =
+            region::effective_outer_region_radius(corner_radius, scale_factor, phys_w, phys_h);
+        match region::region_cache_decide(hwnd_key, &sig, !carved.is_empty(), outer_radius) {
             ZeroCutoutDecision::CachedNoop => return,
             ZeroCutoutDecision::SkipMpoFastPath => {
-                // Zero active cutouts and no prior region on this HWND: skip SetWindowRgn
-                // completely (even when corner_radius > 0) so Win11 hardware MPO zero-copy
-                // video scanout stays active.
+                // Maximized / unframed (`outer_radius == 0`) with zero active cutouts and no prior
+                // region: skip SetWindowRgn completely so Win11 hardware MPO / Independent Flip
+                // zero-copy scanout stays active.
                 region::region_cache_record(hwnd_key, sig, false);
                 return;
             }
@@ -137,18 +139,34 @@ mod imp {
                 return;
             }
             ZeroCutoutDecision::ApplyCarvedRegion => {
-                if region::region_cache_carved_matches(hwnd_key, &carved) {
-                    region::region_cache_record_with_carved(hwnd_key, sig, true, carved);
+                if region::region_cache_carved_matches(
+                    hwnd_key,
+                    phys_w,
+                    phys_h,
+                    outer_radius,
+                    &carved,
+                ) {
+                    region::region_cache_record_with_carved(
+                        hwnd_key,
+                        sig,
+                        true,
+                        outer_radius,
+                        carved,
+                    );
                     return;
                 }
             }
         }
 
-        // Always start from a crisp rectangular base region matching the 0-cutout MPO fast-path
-        // outer boundary so opening/closing transient popovers never snaps outer corners into
-        // jagged 1-bit GDI rounded corners.
-        debug_assert_eq!(region::effective_outer_region_radius(corner_radius), 0);
-        let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
+        // Unmaximized framed mode (`outer_radius > 0`) clips the WebView2 container HWND to the
+        // DPI-scaled `.aether-stage-frame` border radius via `CreateRoundRectRgn`; maximized and
+        // unframed modes (`outer_radius == 0`) use a crisp rectangular base region.
+        let full_rgn = if outer_radius > 0 {
+            let diameter = outer_radius.saturating_mul(2);
+            CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, diameter, diameter)
+        } else {
+            CreateRectRgn(0, 0, phys_w, phys_h)
+        };
         if full_rgn.is_invalid() {
             region::invalidate_hwnd_region_cache(hwnd_key);
             return;
@@ -177,7 +195,7 @@ mod imp {
             }
         }
 
-        if !carved_any {
+        if !carved_any && outer_radius == 0 {
             let had_region = region::region_cache_has_region(hwnd_key);
             let _ = DeleteObject(full_rgn.into());
             if had_region {
@@ -185,12 +203,13 @@ mod imp {
             }
             region::region_cache_record(hwnd_key, sig, false);
         } else {
-            let res = SetWindowRgn(hwnd, Some(full_rgn), redraw);
+            let radius_changed = region::region_cache_outer_radius(hwnd_key) != Some(outer_radius);
+            let res = SetWindowRgn(hwnd, Some(full_rgn), redraw || radius_changed);
             if res == 0 {
                 let _ = DeleteObject(full_rgn.into());
                 region::invalidate_hwnd_region_cache(hwnd_key);
             } else {
-                region::region_cache_record_with_carved(hwnd_key, sig, true, carved);
+                region::region_cache_record_with_carved(hwnd_key, sig, true, outer_radius, carved);
             }
         }
     }

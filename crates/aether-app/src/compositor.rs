@@ -190,32 +190,59 @@ pub fn system_prefers_dark_theme() -> bool {
 }
 
 #[cfg(target_os = "windows")]
+pub use aether_platform_win::backdrop::is_windows_11_22h2_or_newer;
+#[cfg(all(target_os = "windows", test))]
 pub use aether_platform_win::backdrop::is_windows_11_build_or_newer;
 
-/// Returns `true` when running on Windows 11 (build >= 22000) via `RtlGetVersion`.
-pub fn is_windows_11_or_newer() -> bool {
-    static WIN11_OR_NEWER: OnceLock<bool> = OnceLock::new();
-    *WIN11_OR_NEWER.get_or_init(|| {
+fn cached_windows_major_build() -> (u32, u32) {
+    static WIN_VER: OnceLock<(u32, u32)> = OnceLock::new();
+    *WIN_VER.get_or_init(|| {
         #[cfg(target_os = "windows")]
         {
             let (major, _minor, build) = aether_platform_win::backdrop::query_windows_version();
-            is_windows_11_build_or_newer(major, build)
+            (major, build)
         }
         #[cfg(not(target_os = "windows"))]
         {
-            false
+            (0, 0)
         }
     })
 }
 
-/// Returns `true` when hardware Mica should be enabled (`requested && is_windows_11_or_newer()`).
+/// Pure OS-version helper verifying whether Mica backdrop may activate for `(major, build, modifiers)`.
+/// Prevents the silent `E_INVALIDARG` transparent-backdrop hazard on Windows 11 21H2 (build 22000)
+/// while enabling Mica safely on Windows 11 22H2+ (build >= 22621) unless Eco or High-Contrast is active.
 #[inline]
-pub fn should_enable_mica_backdrop(requested: bool) -> bool {
-    requested && is_windows_11_or_newer()
+pub const fn should_enable_mica_for_os_version(
+    requested: bool,
+    major_version: u32,
+    build_number: u32,
+    modifiers: ThemeModifiers,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        requested
+            && is_windows_11_22h2_or_newer(major_version, build_number)
+            && !modifiers.high_contrast
+            && !modifiers.eco_reduced_motion
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (requested, major_version, build_number, modifiers);
+        false
+    }
 }
 
-/// Returns `true` when hardware Mica is permitted for both OS capability and active [`ThemeModifiers`].
-/// High-Contrast and Ultra-Eco (`eco_reduced_motion`) always force opaque solid surfaces.
+/// Returns `true` when hardware Mica should be enabled (`requested && Win11 22H2 build >= 22621`).
+#[inline]
+pub fn should_enable_mica_backdrop(requested: bool) -> bool {
+    let (major, build) = cached_windows_major_build();
+    should_enable_mica_for_os_version(requested, major, build, ThemeModifiers::default())
+}
+
+/// Returns `true` when hardware Mica is permitted for both OS capability (Win11 22H2 build >= 22621)
+/// and active [`ThemeModifiers`]. High-Contrast and Ultra-Eco (`eco_reduced_motion`) always force
+/// opaque solid surfaces.
 #[inline]
 pub fn should_enable_mica_backdrop_for_modifiers(
     requested: bool,
@@ -781,12 +808,48 @@ mod tests {
     }
 
     #[test]
-    fn windows_11_build_check_and_mica_gate_work() {
-        assert!(!super::is_windows_11_build_or_newer(10, 19045));
-        assert!(!super::is_windows_11_build_or_newer(10, 21999));
-        assert!(super::is_windows_11_build_or_newer(10, 22000));
-        assert!(super::is_windows_11_build_or_newer(10, 26100));
-        assert!(super::is_windows_11_build_or_newer(11, 0));
+    fn windows_11_22h2_build_check_and_mica_gate_work() {
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!super::is_windows_11_build_or_newer(10, 19045));
+            assert!(!super::is_windows_11_build_or_newer(10, 21999));
+            assert!(super::is_windows_11_build_or_newer(10, 22000));
+            assert!(super::is_windows_11_build_or_newer(10, 26100));
+            assert!(super::is_windows_11_build_or_newer(11, 0));
+
+            // DWMWA_SYSTEMBACKDROP_TYPE Mica gate requires Win11 22H2 (build >= 22621), NOT 21H2 (22000).
+            assert!(!super::is_windows_11_22h2_or_newer(10, 19045));
+            assert!(!super::is_windows_11_22h2_or_newer(10, 22000));
+            assert!(!super::is_windows_11_22h2_or_newer(10, 22620));
+            assert!(super::is_windows_11_22h2_or_newer(10, 22621));
+            assert!(super::is_windows_11_22h2_or_newer(10, 26100));
+            assert!(super::is_windows_11_22h2_or_newer(11, 0));
+
+            let normal = ThemeModifiers::default();
+            let hc = ThemeModifiers::new(PrivateOverride::Disabled, true, false);
+            let eco = ThemeModifiers::new(PrivateOverride::Disabled, false, true);
+            assert!(!super::should_enable_mica_for_os_version(
+                true, 10, 19045, normal
+            ));
+            assert!(!super::should_enable_mica_for_os_version(
+                true, 10, 22000, normal
+            ));
+            assert!(super::should_enable_mica_for_os_version(
+                true, 10, 22621, normal
+            ));
+            assert!(super::should_enable_mica_for_os_version(
+                true, 10, 26100, normal
+            ));
+            assert!(!super::should_enable_mica_for_os_version(
+                false, 10, 22621, normal
+            ));
+            assert!(!super::should_enable_mica_for_os_version(
+                true, 10, 22621, hc
+            ));
+            assert!(!super::should_enable_mica_for_os_version(
+                true, 10, 22621, eco
+            ));
+        }
         assert!(!should_enable_mica_backdrop(false));
         assert!(!should_enable_mica_backdrop_for_modifiers(
             false,

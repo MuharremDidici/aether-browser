@@ -282,16 +282,33 @@ pub(super) fn build_chrome_webview_for_window(
     Ok(chrome_webview)
 }
 
+/// Maximum time an initial or secondary window stays hidden waiting for `chrome:ready`
+/// before the safety fallback timer reveals it automatically.
+pub(super) const WINDOW_REVEAL_FALLBACK_DELAY: Duration = Duration::from_millis(150);
+
 pub(super) fn schedule_window_reveal_fallback(
     proxy: EventLoopProxy<UserEvent>,
     window_id: WindowId,
 ) {
+    let fallback_proxy = proxy.clone();
     if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
-        Duration::from_millis(50),
+        WINDOW_REVEAL_FALLBACK_DELAY,
         move || {
             let _ = proxy.send_event(UserEvent::ShowWindowFallback(window_id));
         },
     ) {
         eprintln!("[aether-window] failed to schedule window reveal fallback: {err}");
+        let _ = fallback_proxy.send_event(UserEvent::ShowWindowFallback(window_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WINDOW_REVEAL_FALLBACK_DELAY;
+    use std::time::Duration;
+
+    #[test]
+    fn window_reveal_fallback_delay_is_bounded_around_150ms() {
+        assert_eq!(WINDOW_REVEAL_FALLBACK_DELAY, Duration::from_millis(150));
     }
 }
