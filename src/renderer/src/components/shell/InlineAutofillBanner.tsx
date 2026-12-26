@@ -524,14 +524,14 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
         data-inline-flipped={placement.flippedAbove ? 'true' : 'false'}
         onKeyDown={handleKeyDown}
         style={placement.style}
-        className={`aether-pop-in surface-popover z-popover rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] p-3 space-y-2.5 text-caption text-chrome ${
+        className={`aether-pop-in surface-popover z-popover rounded-ae-2xl bg-tonal-surface-low border border-chrome p-3 space-y-2.5 text-caption text-chrome ${
           placement.anchored
             ? ''
             : 'fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(340px,calc(100vw-24px))]'
         }`}
       >
         <div className="flex items-start gap-2.5">
-          <span className="w-7 h-7 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+          <span className="w-7 h-7 rounded-ae-lg bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
             {isEffectivelyLocked ? (
               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
             ) : (
@@ -552,7 +552,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
               aria-label={t('vault.inlineManageVault')}
               title={t('vault.inlineManageVault')}
               onClick={handleManageVault}
-              className="btn-ghost w-6 h-6 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="btn-ghost w-6 h-6 rounded-ae-md hover:bg-tonal-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -561,7 +561,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
               aria-label={t('common.close')}
               title={t('common.close')}
               onClick={dismissInlineAutofillPrompt}
-              className="btn-ghost w-6 h-6 rounded-ae-md hover:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="btn-ghost w-6 h-6 rounded-ae-md hover:bg-tonal-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>

@@ -143,15 +143,15 @@ export const TunnelStatusButton: React.FC<{
             : t('tunnel.tooltipOff');
 
   const pillClasses = isError
-    ? 'border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] px-2.5'
+    ? 'border-status-danger-border bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] px-2.5'
     : isTor
-      ? 'border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)] px-2.5'
+      ? 'border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)] px-2.5'
       : isProxy
-        ? 'border-[var(--aether-warning-border)] bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] px-2.5'
+        ? 'border-status-warning-border bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] px-2.5'
         : isFastDpi
-          ? 'border-[var(--aether-success-border)] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] px-2.5'
+          ? 'border-status-success-border bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] px-2.5'
           : isDoh
-            ? 'border-[var(--aether-info-border)] bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
+            ? 'border-status-info-border bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
             : isOpen
               ? 'border-transparent bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest px-2.5'
               : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-ae-rest hover:text-chrome hover:bg-tonal-surface-high px-2.5';

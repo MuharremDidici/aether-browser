@@ -45,12 +45,12 @@ export const Titlebar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleTitlebarMouseDown}
-      className="aether-titlebar relative isolate app-drag flex items-center min-w-0 h-[40px] ps-2 pe-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible"
+      className="aether-titlebar relative isolate app-drag flex items-center min-w-0 h-[40px] ps-2 pe-0 bg-tonal-surface-low select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible"
     >
       {/* Bottom 1px hairline behind the tab strip so active tab fuses seamlessly into Toolbar */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-[var(--aether-tonal-surface-high)] z-0"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-tonal-surface-high z-0"
       />
 
       {/* Workspace / Container Switcher Pill */}
@@ -63,8 +63,8 @@ export const Titlebar: React.FC = React.memo(() => {
         }
         className={`app-no-drag relative flex items-center gap-1.5 h-[28px] px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color] ${
           activePopover === 'workspace'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
-            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-tonal-surface-high'
         }`}
       >
         <span
@@ -96,9 +96,9 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
         }
-        className={`app-no-drag relative btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`app-no-drag relative btn-ghost w-7 h-7 rounded-ae-lg shrink-0 hover:bg-tonal-surface-high ${
           activePopover === 'tab-search'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+            ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'
         }`}
       >

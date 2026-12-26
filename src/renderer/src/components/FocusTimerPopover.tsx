@@ -119,7 +119,7 @@ export const FocusTimerPopover: React.FC = () => {
       size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Timer className="w-3.5 h-3.5" />
         </div>
       }
@@ -141,7 +141,7 @@ export const FocusTimerPopover: React.FC = () => {
           <button
             type="button"
             onClick={toggleFocusTimer}
-            className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
+            className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
           >
             {focusTimer.running ? (
               <>
@@ -201,7 +201,7 @@ export const FocusTimerPopover: React.FC = () => {
             </div>
           </div>
 
-          <div className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums px-2.5 py-1">
+          <div className="aether-badge bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums px-2.5 py-1">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>{t('timer.completedSessions', { count: completedCount })}</span>
           </div>
@@ -220,8 +220,8 @@ export const FocusTimerPopover: React.FC = () => {
               }}
               className={`min-w-0 truncate py-2 px-1.5 rounded-ae-lg text-micro font-semibold shadow-ae-rest transition-colors ${
                 focusTimer.presetMinutes === p.min
-                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                  ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-tonal-tile text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
               }`}
             >
               {p.label}
@@ -243,7 +243,7 @@ export const FocusTimerPopover: React.FC = () => {
               className="aether-input flex-1 min-w-0 h-8 px-2.5 text-caption font-mono tabular-nums"
             />
             <span className="text-micro text-chrome-muted shrink-0">{t('common.min')}</span>
-            <button type="submit" className="aether-btn-secondary h-8 px-3 text-micro rounded-ae-md shrink-0">
+            <button type="submit" className="aether-btn-secondary h-8 px-3 text-caption rounded-ae-md shrink-0">
               {t('common.go')}
             </button>
           </div>

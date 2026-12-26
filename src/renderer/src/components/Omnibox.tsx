@@ -425,7 +425,7 @@ export const Omnibox: React.FC<{
           }}
         />
         {isEditing && activeCustomEngine && (
-          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
+          <span className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold shrink-0">
             {activeCustomEngine.name}
           </span>
         )}

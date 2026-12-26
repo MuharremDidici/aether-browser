@@ -98,7 +98,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
           onClick={() => setGlassDrawerOpen?.(false)}
           aria-label={t('common.close')}
           title={t('common.close')}
-          className="w-6 h-6 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+          className="w-6 h-6 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -106,7 +106,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
 
       <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-4">
         <section>
-          <div className="px-1 mb-1.5 text-micro font-semibold text-chrome-secondary">
+          <div className="px-1 mb-1.5 text-caption font-semibold text-chrome-secondary">
             {t('shell.workspaceDock')}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -127,7 +127,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   className={`flex items-center gap-1.5 px-2 py-1.5 rounded-ae-xl text-start transition-[background-color,color,box-shadow] ${
                     isActive
                       ? 'bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_25%,transparent)] text-chrome'
-                      : 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_70%,transparent)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+                      : 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_70%,transparent)] text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
                   }`}
                 >
                   <span
@@ -150,7 +150,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
 
         <section>
           <div className="flex items-center justify-between px-1 mb-1.5">
-            <span className="text-micro font-semibold text-chrome-secondary">
+            <span className="text-caption font-semibold text-chrome-secondary">
               {t('glassDrawer.openTabs')} (<span className="tabular-nums">{workspaceTabs.length}</span>)
             </span>
             <button
@@ -165,7 +165,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
               }}
               aria-label={t('tabs.newTab')}
               title={t('tabs.newTab')}
-              className="w-6 h-6 min-w-6 min-h-6 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+              className="w-6 h-6 min-w-6 min-h-6 rounded-ae-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -186,7 +186,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   className={`group flex items-center gap-2 px-2 py-1.5 rounded-ae-xl transition-colors ${
                     isActive
                       ? 'bg-tonal-tile shadow-ae-rest text-chrome'
-                      : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome'
+                      : 'hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome'
                   }`}
                 >
                   <button
@@ -227,7 +227,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                         });
                       }}
                       aria-label={t('tabs.closeTab')}
-                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-6 h-6 min-w-6 min-h-6 rounded-ae-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-opacity shrink-0"
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-6 h-6 min-w-6 min-h-6 rounded-ae-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-opacity shrink-0"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -240,7 +240,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
 
         <section>
           <div className="flex items-center justify-between gap-2 px-1 mb-1.5">
-            <div className="flex items-center gap-1.5 text-micro font-semibold text-chrome-secondary">
+            <div className="flex items-center gap-1.5 text-caption font-semibold text-chrome-secondary">
               <BookOpen className="w-3 h-3" />
               <span>{t('glassDrawer.readingList')}</span>
             </div>
@@ -258,7 +258,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
             )}
           </div>
           {readingItems.length === 0 ? (
-            <div className="px-2.5 py-2 rounded-ae-xl bg-[var(--aether-tonal-surface)] text-micro text-chrome-muted">
+            <div className="px-2.5 py-2 rounded-ae-xl bg-tonal-surface text-caption text-chrome-muted">
               {t('glassDrawer.emptyReadingList')}
             </div>
           ) : (
@@ -278,13 +278,13 @@ export const GlassDrawer: React.FC = React.memo(() => {
                       { label: 'GlassDrawer.openReadingItem' }
                     );
                   }}
-                  className="w-full flex items-start gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+                  className="w-full flex items-start gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
                 >
                   <span className="mt-0.5 text-micro text-[var(--aether-tonal-teal)] shrink-0">
                     {item.isRead ? '✓' : '•'}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-micro font-medium text-chrome truncate">
+                    <span className="block text-caption font-medium text-chrome truncate">
                       {item.title || getHostname(item.url)}
                     </span>
                     <span className="block font-mono text-micro text-chrome-muted truncate">

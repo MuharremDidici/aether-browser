@@ -441,7 +441,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   return (
     <div className="px-2 pt-1 shrink-0">
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 min-h-8 py-1 px-2.5 rounded-full bg-[var(--aether-tonal-surface)] border border-chrome text-micro surface-specular overflow-hidden">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 min-h-8 py-1 px-2.5 rounded-full bg-tonal-surface border border-chrome text-micro surface-specular overflow-hidden">
         <div className="flex items-center gap-1.5 flex-1 min-w-0">
           <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-accent-soft text-accent shrink-0">
             <Columns2 className="w-3 h-3" />
@@ -498,7 +498,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                 <div
                   className={`min-w-0 flex-1 max-w-[230px] rounded-full border transition-colors inline-flex items-center overflow-hidden ${
                     isPaneActive
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-accent text-chrome shadow-ae-rest'
+                      ? 'bg-tonal-surface-lowest border-accent text-chrome shadow-ae-rest'
                       : 'bg-transparent border-chrome text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`}
                 >

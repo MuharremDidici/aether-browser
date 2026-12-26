@@ -37,8 +37,8 @@ export const BoostZapperSection: React.FC<{
         onClick={onToggleZapper}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-md text-caption font-semibold transition-colors ${
           zapperActive
-            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-            : 'bg-[var(--aether-tonal-surface)] text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-tonal-indigo text-[var(--aether-tonal-on-indigo)]'
+            : 'bg-tonal-surface text-chrome hover:bg-tonal-surface-high'
         }`}
       >
         <Crosshair className="w-3.5 h-3.5 shrink-0" />
@@ -83,12 +83,12 @@ export const BoostZapperSection: React.FC<{
     )}
 
     {hiddenSelectors.length > 0 && (
-      <div className="space-y-1 pt-1 border-t border-[var(--aether-border)]">
+      <div className="space-y-1 pt-1 border-t border-chrome">
         <div className="max-h-24 overflow-y-auto space-y-1">
           {hiddenSelectors.map((sel) => (
             <div
               key={sel}
-              className="flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-caption"
+              className="flex items-center justify-between gap-2 px-2 py-1 rounded-ae-md bg-tonal-surface text-caption"
             >
               <code className="font-mono text-chrome-secondary truncate flex-1 min-w-0">
                 {sel}
@@ -97,7 +97,7 @@ export const BoostZapperSection: React.FC<{
                 type="button"
                 aria-label={`${t('common.undo')}: ${sel}`}
                 onClick={() => onRemoveHiddenSelector(sel)}
-                className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-micro text-chrome font-medium shrink-0"
+                className="inline-flex items-center gap-1 min-w-6 min-h-6 px-1.5 py-0.5 rounded-ae-sm bg-tonal-surface-lowest hover:bg-tonal-surface-high text-micro text-chrome font-medium shrink-0"
               >
                 <Undo2 className="w-3 h-3 rtl:rotate-180" />
                 <span>{t('common.undo')}</span>
@@ -209,7 +209,7 @@ export const BoostAiAndCssSections: React.FC<{
             title={t('boost.exportAria')}
             aria-label={t('boost.exportAria')}
             onClick={onExportBoost}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-micro font-mono text-chrome-secondary"
           >
             <Download className="w-3 h-3" />
             <span>.aetherboost</span>
@@ -220,7 +220,7 @@ export const BoostAiAndCssSections: React.FC<{
             title={t('boost.importAria')}
             aria-label={t('boost.importAria')}
             onClick={() => importInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-micro font-mono text-chrome-secondary"
           >
             <Upload className="w-3 h-3" />
             <span>{t('importer.importBtn')}</span>

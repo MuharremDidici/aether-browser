@@ -168,7 +168,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
             <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
               {grp.name}
             </span>
-            <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile/85 text-chrome-muted font-mono text-micro tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-ae-md bg-tonal-tile text-chrome-muted font-mono text-micro tabular-nums">
               {totalGroupCount}
             </span>
           </button>

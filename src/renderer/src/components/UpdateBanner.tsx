@@ -150,7 +150,7 @@ export const UpdateBanner: React.FC = () => {
       style={stackedTopPx !== null ? { top: `${stackedTopPx}px` } : undefined}
       className={`aether-pop-in surface-popover fixed ${
         stackedTopPx === null ? 'top-[calc(var(--aether-chrome-top)+8px)]' : ''
-      } end-[calc(var(--aether-sidebar-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5 text-chrome ${
+      } end-[calc(var(--aether-sidebar-offset,0px)+16px)] z-popover w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-ae-2xl bg-tonal-surface-low p-4 space-y-2.5 text-chrome ${
         isError ? 'ring-1 ring-[var(--aether-danger-border)]' : ''
       }`}
     >
@@ -162,7 +162,7 @@ export const UpdateBanner: React.FC = () => {
           className={`w-8 h-8 rounded-ae-xl flex items-center justify-center shrink-0 ${
             isError
               ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
-              : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+              : 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
           }`}
         >
           {isError ? (
@@ -200,7 +200,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             aria-label={t('common.close')}
             onClick={dismissBanner}
-            className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
+            className="btn-ghost min-w-6 min-h-6 w-6 h-6 inline-flex items-center justify-center rounded-ae-lg hover:bg-tonal-surface-high shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -214,10 +214,10 @@ export const UpdateBanner: React.FC = () => {
           aria-valuemax={100}
           aria-valuenow={percent}
           aria-label={t('updater.downloadingTitle', { version: ver })}
-          className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
+          className="w-full h-1.5 rounded-full bg-tonal-surface-high overflow-hidden"
         >
           <div
-            className="h-full w-full origin-left rtl:origin-right bg-[var(--aether-tonal-indigo)] transition-transform duration-ae-state ease-ae-out"
+            className="h-full w-full origin-left rtl:origin-right bg-tonal-indigo transition-transform duration-ae-state ease-ae-out"
             style={{ transform: `scaleX(${percent / 100})` }}
           />
         </div>
@@ -229,7 +229,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-tonal-surface-high text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -251,7 +251,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-tonal-surface-high text-caption font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -269,7 +269,7 @@ export const UpdateBanner: React.FC = () => {
 
       {isError && (
         <div className="space-y-2">
-          <p className="text-micro text-chrome-muted leading-snug">
+          <p className="text-caption text-chrome-muted leading-snug">
             {tl(
               t,
               'updater.errorRecoveryHint',
@@ -280,7 +280,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenReleases}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)] text-caption font-medium text-chrome transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-tonal-tile shadow-ae-rest hover:bg-tonal-surface-high text-caption font-medium text-chrome transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {tl(t, 'updater.openReleasesFallback', 'Open GitHub Releases')}

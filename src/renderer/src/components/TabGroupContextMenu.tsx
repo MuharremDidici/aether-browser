@@ -130,7 +130,7 @@ export const TabGroupContextMenu: React.FC<{
         data-cutout-interactive="true"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
-        className="surface-popover fixed w-56 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-3 text-caption text-chrome space-y-2.5"
+        className="surface-popover fixed w-56 rounded-ae-2xl bg-tonal-surface-low p-3 text-caption text-chrome space-y-2.5"
       >
         <form onSubmit={(e) => void handleRename(e)} className="space-y-1.5">
           <div className="text-micro font-semibold text-chrome-secondary">
@@ -191,7 +191,7 @@ export const TabGroupContextMenu: React.FC<{
           <button
             type="button"
             onClick={() => void handleUngroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
           >
             <Ungroup className="w-3.5 h-3.5 text-chrome-muted" />
             <span>{t('islands.ungroup')}</span>

@@ -83,7 +83,7 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                 />
                 <h3 className="text-body font-semibold text-chrome truncate">{col.title}</h3>
               </div>
-              <span className="font-mono text-micro tabular-nums px-2 py-0.5 rounded-ae-xs bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
+              <span className="font-mono text-micro tabular-nums px-2 py-0.5 rounded-ae-xs bg-tonal-surface-lowest text-chrome-muted shrink-0">
                 {t('tabsBoard.tabCount', { count: String(col.tabs.length) })}
               </span>
             </header>
@@ -132,8 +132,8 @@ export const VisualTabBoardView: React.FC<VisualTabBoardViewProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded-ae-xs text-micro font-semibold shrink-0 ${
                       featuredTab.id === activeTabId
-                        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                        : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                        ? 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
+                        : 'bg-tonal-surface text-chrome-muted'
                     }`}
                   >
                     {featuredTab.isHibernated
