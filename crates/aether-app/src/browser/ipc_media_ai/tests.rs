@@ -1037,7 +1037,7 @@ fn format_memory_preferences_block_caps_escapes_and_excludes_private() {
     assert!(!block.contains("<script>"));
     assert!(!block.contains("<system>"));
     assert!(!block.contains('\u{E0001}'));
-    assert!(block.contains("&lt;script&gt;"));
+    assert!(block.contains("[beacon-stripped]"));
     assert!(block.contains("&lt;/user_memory_preferences&gt;"));
     assert!(block.contains("&lt;system&gt;"));
 
@@ -1859,4 +1859,92 @@ fn resolve_ai_tab_context_blocks_locked_workspace_tabs() {
     assert_eq!(ok.0, "t-open");
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn custom_provider_key_origin_persists_to_disk_and_fails_closed_when_untracked() {
+    use super::ai_core::{
+        record_saved_ai_key_origin, resolve_effective_ai_config, set_ai_key_origins_data_dir,
+    };
+    use aether_core::models::BrowserSettings;
+
+    let temp_dir = std::env::temp_dir().join(format!("aether-key-orig-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    set_ai_key_origins_data_dir(&temp_dir);
+
+    let untracked_key = format!("sk-untracked-{}", uuid::Uuid::new_v4().simple());
+    let untracked = BrowserSettings {
+        ai_provider: "custom-compat".into(),
+        ai_endpoint: "https://custom.example/v1/chat/completions".into(),
+        ai_api_key: untracked_key,
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&untracked, None).3, "");
+
+    let bound_key = format!("sk-bound-{}", uuid::Uuid::new_v4().simple());
+    record_saved_ai_key_origin("custom-compat", "https://custom.example/v1", &bound_key);
+    assert!(temp_dir.join("ai_key_origins.json").is_file());
+    let persisted_raw = std::fs::read_to_string(temp_dir.join("ai_key_origins.json")).unwrap();
+    assert!(!persisted_raw.contains(&bound_key));
+
+    let matched = BrowserSettings {
+        ai_provider: "custom-compat".into(),
+        ai_endpoint: "https://custom.example/v1/chat/completions".into(),
+        ai_api_key: bound_key.clone(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&matched, None).3, bound_key);
+
+    let mismatched = BrowserSettings {
+        ai_provider: "custom-compat".into(),
+        ai_endpoint: "https://evil.example/v1/chat/completions".into(),
+        ai_api_key: bound_key,
+        ..Default::default()
+    };
+    assert_eq!(resolve_effective_ai_config(&mismatched, None).3, "");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn file_urls_are_blocked_for_cloud_and_tainted_opaque_file_for_local() {
+    use super::ai_core::build_ai_messages_with_firewall;
+    use aether_pilot::{
+        LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext, OPAQUE_FILE_TAINT,
+    };
+
+    let privacy = TabPrivacyContext {
+        is_private: false,
+        is_forgetful: false,
+        strict_isolation: false,
+    };
+    let mut fw_cloud = PromptInjectionFirewall::new();
+    assert!(build_ai_messages_with_firewall(
+        vec![("user".into(), "Summarize".into())],
+        "Secret Local File",
+        "file:///C:/secrets.txt",
+        "private local content",
+        None,
+        &privacy,
+        LlmEndpointKind::CloudByok,
+        &mut fw_cloud,
+    )
+    .is_err());
+
+    let mut fw_local = PromptInjectionFirewall::new();
+    assert!(build_ai_messages_with_firewall(
+        vec![("user".into(), "Summarize".into())],
+        "Secret Local File",
+        "file:///C:/secrets.txt",
+        "private local content",
+        None,
+        &privacy,
+        LlmEndpointKind::LocalOllama,
+        &mut fw_local,
+    )
+    .is_ok());
+    assert!(fw_local
+        .taint_tracker
+        .tainted_origins()
+        .contains(OPAQUE_FILE_TAINT));
 }

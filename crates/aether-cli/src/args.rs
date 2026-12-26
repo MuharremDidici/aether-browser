@@ -103,19 +103,17 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-/// Resolves a sibling GUI browser executable (`aether-browser`, falling back to `aether-gpui`)
-/// located in the same directory as `current_exe`.
+/// Resolves a sibling GUI browser executable (`aether-browser`) located in the same
+/// directory as `current_exe`.
 pub fn resolve_sibling_browser_exe(current_exe: &Path) -> Option<PathBuf> {
     let dir = current_exe.parent()?;
-    let candidates: &[&str] = if cfg!(windows) {
-        &["aether-browser.exe", "aether-gpui.exe"]
+    let candidate = if cfg!(windows) {
+        "aether-browser.exe"
     } else {
-        &["aether-browser", "aether-gpui"]
+        "aether-browser"
     };
-    candidates
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())
+    let path = dir.join(candidate);
+    path.is_file().then_some(path)
 }
 
 /// Parses CLI arguments (excluding `argv[0]`).

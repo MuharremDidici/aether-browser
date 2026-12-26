@@ -164,22 +164,41 @@ impl BrowserEngine {
                 None,
             )),
             DeferredMcpCommand::TidyTabs { ws_filter } => {
-                if let Some(ref ws_id) = ws_filter {
-                    let ws_blocked = self
+                let target_ws: Vec<String> = if let Some(ref ws_id) = ws_filter {
+                    vec![ws_id.clone()]
+                } else {
+                    self.tabs
+                        .iter()
+                        .filter(|t| {
+                            !t.is_private
+                                && t.workspace_id != "ws-private"
+                                && !locked.contains(t.workspace_id.as_str())
+                                && !crate::browser::forgetful::is_url_forgetful(
+                                    &t.url,
+                                    &forgetful_domains,
+                                )
+                        })
+                        .map(|t| t.workspace_id.clone())
+                        .collect()
+                };
+                for ws_id in target_ws {
+                    let ws_forbidden = self
                         .tab_state
                         .workspaces
                         .iter()
-                        .find(|w| &w.id == ws_id)
+                        .find(|w| w.id == ws_id)
                         .is_none_or(|w| {
                             w.is_private
                                 || w.strict_isolation
-                                || parse_mcp_external_policy(&w.external_agent_policy)
-                                    == ExternalAgentPolicy::Blocked
+                                || matches!(
+                                    parse_mcp_external_policy(&w.external_agent_policy),
+                                    ExternalAgentPolicy::Blocked | ExternalAgentPolicy::ReadOnly
+                                )
                         });
-                    if ws_id == "ws-private" || locked.contains(ws_id.as_str()) || ws_blocked {
+                    if ws_id == "ws-private" || locked.contains(ws_id.as_str()) || ws_forbidden {
                         return Err((
                             ERR_POLICY_DENIED,
-                            format!("workspace '{ws_id}' no longer allows external agent actions"),
+                            format!("workspace '{ws_id}' no longer allows mutating tidy_tabs"),
                             Some(json!({ "decision": "denied" })),
                         ));
                     }

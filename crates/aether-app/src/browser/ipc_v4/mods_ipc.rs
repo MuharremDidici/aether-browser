@@ -131,6 +131,9 @@ impl BrowserEngine {
             .iter()
             .position(|m| m.id == mod_manifest.id)
         {
+            // Preserve server-owned safe-mode / crash-tracking state across manifest updates.
+            mod_manifest.safe_mode_disabled = settings.aether_mods[pos].safe_mode_disabled;
+            mod_manifest.crash_count = settings.aether_mods[pos].crash_count;
             settings.aether_mods[pos] = mod_manifest;
         } else {
             if settings.aether_mods.len() >= MAX_AETHER_MODS {
@@ -138,6 +141,8 @@ impl BrowserEngine {
                     "Maximum number of Aether Mods reached ({MAX_AETHER_MODS})"
                 ));
             }
+            mod_manifest.safe_mode_disabled = false;
+            mod_manifest.crash_count = 0;
             settings.aether_mods.push(mod_manifest);
         }
         let saved = self.save_and_emit_settings(settings);
@@ -155,10 +160,23 @@ impl BrowserEngine {
             .and_then(|o| o.get("enabled").and_then(|v| v.as_bool()))
             .or_else(|| args.get(1).and_then(|v| v.as_bool()))
             .ok_or_else(|| "Expected { id, enabled } for mods:toggle".to_string())?;
+        let reset_safe_mode = obj
+            .and_then(|o| o.get("resetSafeMode").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
         let mut settings = self.storage_lock().settings();
         let Some(entry) = settings.aether_mods.iter_mut().find(|m| m.id == id) else {
             return Err(format!("Mod not found: {id}"));
         };
+        if enabled && entry.safe_mode_disabled && !reset_safe_mode {
+            return Err(format!(
+                "Mod '{id}' is disabled by safe mode after {} crash(es); pass resetSafeMode=true to re-enable",
+                entry.crash_count
+            ));
+        }
+        if reset_safe_mode {
+            entry.safe_mode_disabled = false;
+            entry.crash_count = 0;
+        }
         entry.enabled = enabled;
         let saved = self.save_and_emit_settings(settings);
         self.emit("event:mods-updated", json!(&saved.aether_mods));

@@ -5,19 +5,16 @@ use super::super::forgetful;
 use super::super::ipc_media_ai::resolve_effective_ai_config;
 use super::super::ipc_v4::parse_mcp_external_policy;
 use super::super::BrowserEngine;
-use super::{
-    emit_run_state, truncate_chars, update_run_state, ERR_NOT_FOUND, ERR_POLICY_DENIED,
-    MAX_TOOL_OUTPUT_CHARS,
-};
 use aether_pilot::agent_loop::{
     canonical_pilot_tools, PilotRunStatus, PilotToolSpec, DEFAULT_PILOT_MAX_STEPS,
     HARD_PILOT_MAX_STEPS,
 };
 #[cfg(test)]
-use aether_pilot::{canonical_origin, TaintTracker};
+use aether_pilot::TaintTracker;
 use aether_pilot::{
-    classify_action, is_http_or_https_url, ActionKind, AgentActor, ExternalAgentPolicy,
-    LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree, TabPrivacyContext,
+    canonical_origin, classify_action, is_file_url, is_http_or_https_url, ActionKind, AgentActor,
+    ExternalAgentPolicy, LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree,
+    TabPrivacyContext,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -178,26 +175,74 @@ pub(super) fn summarize_tool_output_for_llm(tool_name: &str, output: &Value) -> 
     truncate_chars(&output.to_string(), MAX_TOOL_OUTPUT_CHARS)
 }
 
-pub(super) fn build_pilot_actor(
-    allowed_tools: Option<&HashSet<String>>,
-    min_tier_override: Option<RiskTier>,
-) -> AgentActor {
-    if let Some(allowed) = allowed_tools {
+use super::{
+    emit_run_state, truncate_chars, update_run_state, PilotRunConstraints, ERR_NOT_FOUND,
+    ERR_POLICY_DENIED, MAX_TOOL_OUTPUT_CHARS,
+};
+
+pub(super) fn is_internal_pilot_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed.starts_with("aether://")
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("chrome:")
+        || trimmed.starts_with("edge:")
+}
+
+pub(super) fn enforce_allowed_origins(
+    allowed_origins: Option<&[String]>,
+    target_url: &str,
+) -> Result<(), (i64, String, Option<Value>)> {
+    let Some(allowed) = allowed_origins else {
+        return Ok(());
+    };
+    if allowed.is_empty() {
+        return Err((
+            ERR_POLICY_DENIED,
+            "Action blocked: allowedOrigins scope is empty".to_string(),
+            Some(json!({ "decision": "denied" })),
+        ));
+    }
+    let Ok(origin) = canonical_origin(target_url.trim()) else {
+        return Err((
+            ERR_POLICY_DENIED,
+            format!("Action blocked: URL '{target_url}' is outside allowedOrigins scope"),
+            Some(json!({ "decision": "denied" })),
+        ));
+    };
+    if !allowed.iter().any(|a| a == &origin) {
+        return Err((
+            ERR_POLICY_DENIED,
+            format!("Action blocked: origin '{origin}' is not in allowedOrigins"),
+            Some(json!({ "decision": "denied" })),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn build_pilot_actor(constraints: &PilotRunConstraints) -> AgentActor {
+    if let Some(ref task_id) = constraints.scheduled_task_id {
+        return AgentActor::ScheduledTask {
+            task_id: task_id.clone(),
+            allowed_origins: constraints.allowed_origins.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(ref allowed) = constraints.allowed_tools {
         let mut tools: Vec<String> = allowed.iter().cloned().collect();
         tools.sort_unstable();
         AgentActor::Skill {
             skill_id: "active-skill".to_string(),
             allowed_tools: tools,
-            min_tier_override,
+            min_tier_override: constraints.min_tier_override,
         }
-    } else if min_tier_override.is_some() {
+    } else if constraints.min_tier_override.is_some() {
         AgentActor::Skill {
             skill_id: "active-skill".to_string(),
             allowed_tools: canonical_pilot_tools()
                 .into_iter()
                 .map(|t| t.name.to_string())
                 .collect(),
-            min_tier_override,
+            min_tier_override: constraints.min_tier_override,
         }
     } else {
         AgentActor::InternalPilot
@@ -218,7 +263,7 @@ pub(super) fn extract_origin_from_tool_result(
         _ => None,
     }?;
     let trimmed = candidate.trim();
-    if is_http_or_https_url(trimmed) {
+    if is_http_or_https_url(trimmed) || is_file_url(trimmed) {
         Some(trimmed.to_string())
     } else {
         None
@@ -259,6 +304,7 @@ impl BrowserEngine {
     pub(super) fn active_llm_endpoint_kind(
         &self,
     ) -> (String, String, String, String, LlmEndpointKind) {
+        super::super::ipc_media_ai::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let settings = self.storage_lock().settings();
         let (provider, endpoint, model, api_key) = resolve_effective_ai_config(&settings, None);
         let endpoint_kind = Self::ai_llm_endpoint_kind(&provider, &endpoint);

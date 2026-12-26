@@ -28,6 +28,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use zeroize::Zeroizing;
 
 impl BrowserEngine {
     pub(super) fn collect_memory_block(&self, obj: &Value, any_private: bool) -> Option<String> {
@@ -162,7 +163,7 @@ impl BrowserEngine {
                 ),
                 strict_isolation: ws_strict,
             });
-            if is_http_or_https_url(&tab.url) {
+            if is_http_or_https_url(&tab.url) || aether_pilot::is_file_url(&tab.url) {
                 taint_urls.push(tab.url.clone());
             }
         }
@@ -201,9 +202,11 @@ impl BrowserEngine {
             });
             return;
         }
+        super::ai_core::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let settings = self.storage_lock().settings();
-        let (provider, endpoint, model, api_key) =
+        let (provider, endpoint, model, raw_api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
+        let api_key = Zeroizing::new(raw_api_key);
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
         let (_, _, active_url, active_private, active_strict) =
             match self.resolve_ai_tab_context(&json!({})) {
@@ -453,9 +456,11 @@ impl BrowserEngine {
             });
             return;
         }
+        super::ai_core::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let settings = self.storage_lock().settings();
-        let (provider, endpoint, model, api_key) =
+        let (provider, endpoint, model, raw_api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
+        let api_key = Zeroizing::new(raw_api_key);
         let is_forgetful = super::super::forgetful::is_url_forgetful(
             &page_url,
             &settings.shield.forgetful_domains,

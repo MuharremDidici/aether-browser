@@ -17,8 +17,10 @@ pub mod skills;
 pub mod tidy_boost;
 
 pub use agent_loop::{
-    canonical_pilot_tools, classify_pilot_tool_action, validate_tool_call_arguments, PilotRunState,
-    PilotRunStatus, PilotStepRecord, PilotToolCall, PilotToolResult, PilotToolSpec,
+    canonical_pilot_tools, classify_click_action_from_meta, classify_multilingual_click_label,
+    classify_pilot_tool_action, classify_sensitive_url_target, monotonic_action_kind,
+    normalize_multilingual_text, parse_action_kind_hint, validate_tool_call_arguments,
+    PilotRunState, PilotRunStatus, PilotStepRecord, PilotToolCall, PilotToolResult, PilotToolSpec,
     DEFAULT_PILOT_MAX_STEPS, HARD_PILOT_MAX_STEPS,
 };
 pub use checkpoints::{
@@ -29,16 +31,16 @@ pub use expeditions::{
     ExpeditionStatus, ExpeditionStep, SourceCitation, WorkCanvas, WorkCanvasBuilder,
 };
 pub use firewall::{
-    canonical_origin, enforce_llm_policy, sanitize_hidden_unicode_and_beacons,
+    canonical_origin, enforce_llm_policy, is_file_url, sanitize_hidden_unicode_and_beacons,
     spotlight_untrusted_web_data, FirewallViolation, LlmEndpointKind, PromptInjectionFirewall,
-    SpotlightedWebData, TabPrivacyContext, TaintTracker,
+    SpotlightedWebData, TabPrivacyContext, TaintTracker, OPAQUE_FILE_TAINT,
 };
 pub use mcp::{
     compute_action_target_hash, is_loopback_http_url, parse_external_agent_policy,
     AetherCliCommand, ExternalAgentPolicy, McpBridgeConfig, McpBridgeError, McpBridgeResponse,
     McpCommandRouter, McpDecision, WorkspacePolicyContext, MCP_BRIDGE_FILE_NAME,
 };
-pub use memory::{MemoryError, MemoryFact, MemoryStore};
+pub use memory::{MemoryError, MemoryFact, MemoryStore, MAX_MEMORY_BYTES, MAX_MEMORY_ENTRIES};
 pub use perception::{
     compute_dom_node_hash, AxRect, ColorRgb, EphemeralHandle, NodeBinding, RawAxNode,
     SanitizeConfig, SanitizedAxNode, SanitizedAxTree,

@@ -20,9 +20,11 @@ pub(crate) use folders_archive::load_tab_folders;
 pub(crate) use mcp_classify::clear_ax_snapshot;
 pub(super) use mcp_classify::{
     cache_ax_snapshot, derive_mcp_click_action_kind, get_cached_ax_snapshot,
-    is_password_ax_binding, parse_mcp_external_policy, resolve_binding_tree_path,
+    is_password_ax_binding, parse_mcp_ax_action_result, parse_mcp_external_policy,
+    resolve_binding_tree_path,
 };
 pub(crate) use pilot_core::ai_posture_to_pilot;
+pub(in crate::browser) use pilot_core::read_bounded_regular_file;
 pub(crate) use pwa_ipc::load_installed_pwas;
 
 use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};

@@ -44,8 +44,8 @@ impl BrowserEngine {
             return;
         }
 
-        let (allowed_tools, min_tier_override) = run_constraints(&req.run_id);
-        if !is_tool_allowed(allowed_tools.as_ref(), &req.tool_name) {
+        let constraints = run_constraints(&req.run_id);
+        if !is_tool_allowed(constraints.allowed_tools.as_ref(), &req.tool_name) {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
                 format!(
@@ -83,32 +83,19 @@ impl BrowserEngine {
             .map(String::from)
             .unwrap_or_else(|| req.default_tab_id.clone());
 
+        let exec_ctx = super::tools_act::PilotToolExecCtx {
+            target_tab_id: &target_tab_id,
+            forgetful_domains: &forgetful_domains,
+            endpoint_kind,
+            constraints: &constraints,
+        };
+
         match req.tool_name.as_str() {
             "list_tabs" => self.pilot_tool_list_tabs(req, &forgetful_domains, endpoint_kind),
-            "read_ax_tree" => {
-                self.pilot_tool_read_ax_tree(req, &target_tab_id, &forgetful_domains, endpoint_kind)
-            }
-            "screenshot" => {
-                self.pilot_tool_screenshot(req, &target_tab_id, &forgetful_domains, endpoint_kind)
-            }
-            "navigate" => self.pilot_tool_navigate(
-                req,
-                &call,
-                &target_tab_id,
-                &forgetful_domains,
-                endpoint_kind,
-                allowed_tools.as_ref(),
-                min_tier_override,
-                window,
-            ),
-            "click" | "type_text" => self.pilot_tool_click_or_type(
-                req,
-                &target_tab_id,
-                &forgetful_domains,
-                endpoint_kind,
-                allowed_tools.as_ref(),
-                min_tier_override,
-            ),
+            "read_ax_tree" => self.pilot_tool_read_ax_tree(req, &exec_ctx),
+            "screenshot" => self.pilot_tool_screenshot(req, &exec_ctx),
+            "navigate" => self.pilot_tool_navigate(req, &call, &exec_ctx, window),
+            "click" | "type_text" => self.pilot_tool_click_or_type(req, &exec_ctx),
             other => {
                 let _ = req.responder.send(Err((
                     ERR_METHOD_NOT_FOUND,

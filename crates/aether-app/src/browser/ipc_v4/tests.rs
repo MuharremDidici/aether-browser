@@ -1340,3 +1340,222 @@ fn glance_open_rejects_locked_workspace_and_promote_preserves_privacy() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn mcp_tidy_tabs_apply_enforces_delete_resource_and_rejects_readonly_multi_workspace() {
+    let _fw_guard = SESSION_FW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+    let ws_id = engine.tab_state.active_workspace_id.clone();
+    let mut ro_ws = aether_core::models::default_workspaces()[0].clone();
+    ro_ws.id = "ws-readonly-test".to_string();
+    ro_ws.name = "ReadOnly".to_string();
+    ro_ws.partition = "persist:ro".to_string();
+    ro_ws.is_private = false;
+    ro_ws.strict_isolation = false;
+    ro_ws.external_agent_policy = "read-only".to_string();
+    engine.tab_state.workspaces.push(ro_ws);
+    engine.tabs.push(make_test_tab("t-int", &ws_id, 1));
+    engine
+        .tabs
+        .push(make_test_tab("t-ro", "ws-readonly-test", 2));
+
+    // Omitting workspace_id must pre-check ALL distinct affected workspaces and reject ReadOnly.
+    let (tx_all, rx_all) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "tidy_tabs",
+        &json!({ "apply": true, "no_wait_checkpoint": true }),
+        tx_all,
+        &window,
+    );
+    let err_all = rx_all
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .expect_err(
+            "tidy_tabs(None, apply=true) must fail when any affected workspace is ReadOnly",
+        );
+    assert_eq!(err_all.0, crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED);
+    assert!(engine.pending_checkpoints.is_empty());
+
+    // Calling tidy_tabs on interactive ws_id with a ClickSafe downgrade hint must still emit Tier-3 DeleteResource.
+    let (tx_one, rx_one) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "tidy_tabs",
+        &json!({
+            "workspace_id": ws_id,
+            "apply": true,
+            "action_kind": "ClickSafe",
+            "no_wait_checkpoint": true
+        }),
+        tx_one,
+        &window,
+    );
+    let err_one = rx_one
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .expect_err("tidy_tabs(apply=true) must require Tier-3 checkpoint");
+    assert_eq!(err_one.0, ERR_CHECKPOINT_REQUIRED);
+    let data = err_one.2.expect("checkpoint metadata");
+    assert_eq!(data["tier"], json!("Tier3HardStop"));
+    assert_eq!(data["challenge"]["actionKind"], json!("DeleteResource"));
+    assert_eq!(data["challenge"]["riskTier"], json!(3));
+
+    // Also verify internal URL rejection on read_ax_tree and screenshot.
+    let mut internal_tab = make_test_tab("t-internal", &ws_id, 3);
+    internal_tab.url = "aether://settings".to_string();
+    engine.tabs.push(internal_tab);
+    for method in ["read_ax_tree", "screenshot"] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        engine.handle_mcp_bridge_command(method, &json!({ "tab_id": "t-internal" }), tx, &window);
+        let err = rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .expect_err("internal URL must be denied");
+        assert_eq!(err.0, crate::mcp_bridge::BRIDGE_ERR_POLICY_DENIED);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn mods_save_preserves_safe_mode_and_toggle_enforces_safe_mode() {
+    let (temp_dir, _event_loop, _window, mut engine) = make_interactive_mcp_test_engine();
+    let saved = engine
+        .handle_mods_save(&[json!({
+            "id": "mod-test",
+            "name": "Test Mod",
+            "version": "1.0.0",
+            "enabled": true,
+            "safeModeDisabled": true,
+            "crashCount": 5,
+            "tokens": { "--accent": "#ff0055" }
+        })])
+        .expect("new mod saved");
+    assert_eq!(saved[0]["safeModeDisabled"], json!(false));
+    assert_eq!(saved[0]["crashCount"], json!(0));
+
+    {
+        let mut settings = engine.storage_lock().settings();
+        settings.aether_mods[0].enabled = false;
+        settings.aether_mods[0].safe_mode_disabled = true;
+        settings.aether_mods[0].crash_count = 3;
+        engine.storage_lock().update_settings(settings);
+    }
+    let updated = engine
+        .handle_mods_save(&[json!({
+            "id": "mod-test",
+            "name": "Test Mod Renamed",
+            "version": "1.0.1",
+            "enabled": true,
+            "safeModeDisabled": false,
+            "crashCount": 0,
+            "tokens": { "--accent": "#00aa88" }
+        })])
+        .expect("mod update succeeds");
+    assert_eq!(updated[0]["safeModeDisabled"], json!(true));
+    assert_eq!(updated[0]["crashCount"], json!(3));
+
+    assert!(engine
+        .handle_mods_toggle(&[json!({ "id": "mod-test", "enabled": true })])
+        .is_err());
+    let reenabled = engine
+        .handle_mods_toggle(&[json!({
+            "id": "mod-test",
+            "enabled": true,
+            "resetSafeMode": true
+        })])
+        .expect("resetSafeMode re-enables mod");
+    assert_eq!(reenabled[0]["safeModeDisabled"], json!(false));
+    assert_eq!(reenabled[0]["crashCount"], json!(0));
+    assert_eq!(reenabled[0]["enabled"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn mcp_open_url_skips_space_router_when_workspace_id_explicit_and_honors_action_kind() {
+    let _fw_guard = SESSION_FW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+    let ws_id = engine.tab_state.active_workspace_id.clone();
+
+    let mut auto_ws = aether_core::models::default_workspaces()[0].clone();
+    auto_ws.id = "ws-auto-local".to_string();
+    auto_ws.name = "Auto Local".to_string();
+    auto_ws.partition = "persist:auto-local".to_string();
+    auto_ws.is_private = false;
+    auto_ws.strict_isolation = false;
+    auto_ws.external_agent_policy = "autonomous-localhost".to_string();
+    engine.tab_state.workspaces.push(auto_ws);
+
+    // Add a routing rule redirecting localhost to the interactive workspace.
+    if let Some(ws) = engine
+        .tab_state
+        .workspaces
+        .iter_mut()
+        .find(|w| w.id == ws_id)
+    {
+        ws.routing_rules
+            .push(aether_core::models::SpaceRoutingRule {
+                id: "r-local".to_string(),
+                target_workspace_id: ws_id.clone(),
+                match_type: aether_core::models::SpaceRouteMatchType::Domain,
+                pattern: "127.0.0.1".to_string(),
+                behavior: aether_core::models::SpaceRouteBehavior::SwitchAndOpen,
+                enabled: true,
+                priority: 10,
+                label: None,
+            });
+    }
+
+    // Explicit workspace_id="ws-auto-local" must skip Space Router override AND still honor Tier-3 action_kind hint!
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "open_url",
+        &json!({
+            "url": "http://127.0.0.1:4173/checkout",
+            "workspace_id": "ws-auto-local",
+            "action_kind": "PaymentCheckout",
+            "no_wait_checkpoint": true
+        }),
+        tx,
+        &window,
+    );
+    let err = rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .expect_err("explicit Tier-3 action_kind must escalate localhost open_url");
+    assert_eq!(err.0, ERR_CHECKPOINT_REQUIRED);
+    assert_eq!(
+        err.2.unwrap()["challenge"]["actionKind"],
+        json!("PaymentCheckout")
+    );
+
+    // Also verify invalid action_kind returns ERR_INVALID_PARAMS.
+    let (tx_bad, rx_bad) = std::sync::mpsc::channel();
+    engine.handle_mcp_bridge_command(
+        "open_url",
+        &json!({
+            "url": "http://127.0.0.1:4173/",
+            "workspace_id": "ws-auto-local",
+            "action_kind": "not_a_real_action"
+        }),
+        tx_bad,
+        &window,
+    );
+    let bad_err = rx_bad
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(bad_err.0, crate::mcp_bridge::BRIDGE_ERR_INVALID_PARAMS);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

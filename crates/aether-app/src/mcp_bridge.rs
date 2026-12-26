@@ -134,7 +134,7 @@ pub fn bridge_pipe_path_for_data_dir(data_dir: &Path) -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let uid_tag = current_unix_uid_string();
+        let uid_tag = current_unix_uid_string().unwrap_or_else(|| "unresolvable".to_string());
         let base_dir = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
         let sock_dir = base_dir.join(format!("aether-mcp-{uid_tag}"));
         sock_dir
@@ -145,21 +145,26 @@ pub fn bridge_pipe_path_for_data_dir(data_dir: &Path) -> String {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn current_unix_uid_string() -> String {
+fn current_unix_uid_string() -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if let Ok(meta) = std::fs::metadata("/proc/self") {
-            return meta.uid().to_string();
+            return Some(meta.uid().to_string());
+        }
+        // Fallback to `/usr/bin/id -u` (never spoofable `$UID` / `$USER` env vars).
+        if let Ok(out) = std::process::Command::new("/usr/bin/id").arg("-u").output() {
+            if out.status.success() {
+                if let Ok(raw) = std::str::from_utf8(&out.stdout) {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
         }
     }
-    std::env::var("UID")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "user".to_string())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .take(24)
-        .collect()
+    None
 }
 
 fn write_bridge_config(path: &Path, config: &McpBridgeConfig) -> Result<(), String> {
@@ -255,6 +260,10 @@ where
     #[cfg(target_os = "windows")]
     if current_user_sid_string().is_none() {
         return Err("Refusing to start MCP bridge without resolvable current user SID".to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    if current_unix_uid_string().is_none() {
+        return Err("Refusing to start MCP bridge without resolvable current Unix UID".to_string());
     }
     let _ = std::fs::create_dir_all(data_dir);
     let config_path = data_dir.join(MCP_BRIDGE_FILE_NAME);

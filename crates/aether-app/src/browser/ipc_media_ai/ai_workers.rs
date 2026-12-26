@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub(super) struct AiWorkerContext {
     pub(super) proxy: tao::event_loop::EventLoopProxy<UserEvent>,
@@ -15,7 +16,7 @@ pub(super) struct AiWorkerContext {
     pub(super) provider: String,
     pub(super) endpoint: String,
     pub(super) model: String,
-    pub(super) api_key: String,
+    pub(super) api_key: Zeroizing<String>,
     pub(super) messages: Vec<(String, String)>,
     pub(super) attachments: Vec<AiImageAttachment>,
     pub(super) concurrency_guard: AiConcurrencyGuard<'static>,

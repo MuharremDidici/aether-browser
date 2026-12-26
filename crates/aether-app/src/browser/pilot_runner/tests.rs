@@ -1,12 +1,13 @@
 use super::policy::{
-    build_pilot_system_prompt, clamp_pilot_max_steps, ensure_pilot_posture_allows_runner,
-    escalate_action_kind_for_tier, evaluate_navigate_taint, extract_origin_from_tool_result,
-    filter_allowed_pilot_tools, find_handle_tree_path, is_tool_allowed, normalize_allowed_tools,
+    build_pilot_actor, build_pilot_system_prompt, clamp_pilot_max_steps, enforce_allowed_origins,
+    ensure_pilot_posture_allows_runner, escalate_action_kind_for_tier, evaluate_navigate_taint,
+    extract_origin_from_tool_result, filter_allowed_pilot_tools, find_handle_tree_path,
+    is_internal_pilot_url, is_tool_allowed, normalize_allowed_tools,
 };
 use super::{
     cancel_all_pilot_runs, insert_active_run, is_run_cancelled, record_verified_toctou,
     set_last_dispatch_risk_tier, snapshot_run_state, take_last_dispatch_risk_tier,
-    take_verified_toctou, ACTIVE_PILOT_RUNS,
+    take_verified_toctou, PilotRunConstraints, ACTIVE_PILOT_RUNS,
 };
 use aether_pilot::agent_loop::{
     classify_pilot_tool_action, validate_tool_call_arguments, PilotRunState, PilotRunStatus,
@@ -67,8 +68,7 @@ fn cancel_all_pilot_runs_marks_active_entries_cancelled() {
     insert_active_run(
         PilotRunState::new(run_id.clone(), "tab-1", "goal", 4),
         Arc::clone(&flag),
-        None,
-        None,
+        PilotRunConstraints::default(),
     );
     cancel_all_pilot_runs();
     assert!(flag.load(Ordering::Acquire));
@@ -211,8 +211,7 @@ fn system_prompt_embeds_sanitized_payload_verbatim_and_tracks_cancel_and_dispatc
     insert_active_run(
         PilotRunState::new(run_id.clone(), "tab-1", "goal", 4),
         Arc::clone(&flag),
-        None,
-        None,
+        PilotRunConstraints::default(),
     );
     assert!(!is_run_cancelled(&run_id));
     set_last_dispatch_risk_tier(&run_id, RiskTier::Tier3HardStop);
@@ -320,7 +319,7 @@ fn cancel_all_pilot_runs_sets_cancel_flag_and_terminal_status() {
     let flag = Arc::new(AtomicBool::new(false));
     let mut state = PilotRunState::new(run_id.clone(), "tab-1", "Test", 4);
     state.status = PilotRunStatus::Running;
-    insert_active_run(state, Arc::clone(&flag), None, None);
+    insert_active_run(state, Arc::clone(&flag), PilotRunConstraints::default());
 
     cancel_all_pilot_runs();
 
@@ -334,4 +333,42 @@ fn cancel_all_pilot_runs_sets_cancel_flag_and_terminal_status() {
     if let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() {
         map.remove(&run_id);
     }
+}
+
+#[test]
+fn allowed_origins_scheduled_actor_and_internal_url_guards_fail_closed() {
+    let allowed = vec!["https://allowed.example".to_string()];
+    assert!(enforce_allowed_origins(None, "https://any.example").is_ok());
+    assert!(enforce_allowed_origins(Some(&allowed), "https://allowed.example/page").is_ok());
+    assert!(enforce_allowed_origins(Some(&allowed), "https://other.example/page").is_err());
+    assert!(enforce_allowed_origins(Some(&allowed), "file:///etc/passwd").is_err());
+    assert!(enforce_allowed_origins(Some(&[]), "https://allowed.example").is_err());
+
+    let sched_constraints = PilotRunConstraints {
+        allowed_tools: None,
+        min_tier_override: None,
+        allowed_origins: Some(allowed.clone()),
+        scheduled_task_id: Some("task-daily".to_string()),
+    };
+    match build_pilot_actor(&sched_constraints) {
+        aether_pilot::AgentActor::ScheduledTask {
+            task_id,
+            allowed_origins,
+        } => {
+            assert_eq!(task_id, "task-daily");
+            assert_eq!(allowed_origins, allowed);
+        }
+        other => panic!("expected ScheduledTask actor, got {other:?}"),
+    }
+
+    for internal in [
+        "aether://settings",
+        "about:blank",
+        "chrome://version",
+        "edge://settings",
+        "",
+    ] {
+        assert!(is_internal_pilot_url(internal), "must block {internal}");
+    }
+    assert!(!is_internal_pilot_url("https://example.com"));
 }

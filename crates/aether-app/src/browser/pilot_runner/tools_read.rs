@@ -3,10 +3,12 @@
 use super::super::forgetful;
 use super::super::ipc_v4::{cache_ax_snapshot, parse_mcp_external_policy};
 use super::super::BrowserEngine;
+use super::policy::{enforce_allowed_origins, is_internal_pilot_url};
+use super::tools_act::PilotToolExecCtx;
 use super::{PilotToolDispatchRequest, ERR_INTERNAL, ERR_NOT_FOUND, ERR_POLICY_DENIED};
 use crate::webview2_hooks::cdp::ax_tree::{extract_ax_tree_async_with_key, rotate_tab_ax_nonce};
 use aether_pilot::{
-    enforce_llm_policy, is_http_or_https_url, ExternalAgentPolicy, LlmEndpointKind,
+    enforce_llm_policy, is_file_url, is_http_or_https_url, ExternalAgentPolicy, LlmEndpointKind,
     TabPrivacyContext,
 };
 use serde_json::{json, Value};
@@ -90,19 +92,40 @@ impl BrowserEngine {
     pub(super) fn pilot_tool_read_ax_tree(
         &self,
         req: PilotToolDispatchRequest,
-        target_tab_id: &str,
-        forgetful_domains: &[String],
-        endpoint_kind: LlmEndpointKind,
+        exec_ctx: &PilotToolExecCtx<'_>,
     ) {
-        let (tab, tab_privacy) =
-            match self.tab_privacy_and_blocked(target_tab_id, forgetful_domains) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = req.responder.send(Err(err));
-                    return;
-                }
-            };
-        if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+        let (tab, tab_privacy) = match self
+            .tab_privacy_and_blocked(exec_ctx.target_tab_id, exec_ctx.forgetful_domains)
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = req.responder.send(Err(err));
+                return;
+            }
+        };
+        if is_internal_pilot_url(&tab.url) {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Reading AX tree of internal browser pages is blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if let Err(err) =
+            enforce_allowed_origins(exec_ctx.constraints.allowed_origins.as_deref(), &tab.url)
+        {
+            let _ = req.responder.send(Err(err));
+            return;
+        }
+        if is_file_url(&tab.url) && !exec_ctx.endpoint_kind.is_local_only() {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Local file:// page extraction is blocked for cloud LLM endpoints".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if enforce_llm_policy(&tab_privacy, exec_ctx.endpoint_kind).is_err() {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
                 "Strict-isolation or forgetful tab blocked for cloud LLM".to_string(),
@@ -124,7 +147,7 @@ impl BrowserEngine {
         let nonce_key = rotate_tab_ax_nonce(&tid);
         extract_ax_tree_async_with_key(wv, 500, &nonce_key, move |res| match res {
             Ok(tree) => {
-                if is_http_or_https_url(&tab_url) {
+                if is_http_or_https_url(&tab_url) || is_file_url(&tab_url) {
                     let url_for_taint = tab_url.clone();
                     BrowserEngine::ai_with_session_firewall(|fw| {
                         let _ = fw.taint_tracker.mark_tainted(&url_for_taint);
@@ -152,19 +175,40 @@ impl BrowserEngine {
     pub(super) fn pilot_tool_screenshot(
         &self,
         req: PilotToolDispatchRequest,
-        target_tab_id: &str,
-        forgetful_domains: &[String],
-        endpoint_kind: LlmEndpointKind,
+        exec_ctx: &PilotToolExecCtx<'_>,
     ) {
-        let (tab, tab_privacy) =
-            match self.tab_privacy_and_blocked(target_tab_id, forgetful_domains) {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = req.responder.send(Err(err));
-                    return;
-                }
-            };
-        if enforce_llm_policy(&tab_privacy, endpoint_kind).is_err() {
+        let (tab, tab_privacy) = match self
+            .tab_privacy_and_blocked(exec_ctx.target_tab_id, exec_ctx.forgetful_domains)
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = req.responder.send(Err(err));
+                return;
+            }
+        };
+        if is_internal_pilot_url(&tab.url) {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Capturing screenshots of internal browser pages is blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if let Err(err) =
+            enforce_allowed_origins(exec_ctx.constraints.allowed_origins.as_deref(), &tab.url)
+        {
+            let _ = req.responder.send(Err(err));
+            return;
+        }
+        if is_file_url(&tab.url) && !exec_ctx.endpoint_kind.is_local_only() {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Local file:// page screenshots are blocked for cloud LLM endpoints".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+        if enforce_llm_policy(&tab_privacy, exec_ctx.endpoint_kind).is_err() {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
                 "Strict-isolation or forgetful tab blocked for cloud LLM".to_string(),
@@ -184,29 +228,24 @@ impl BrowserEngine {
         let tid = tab.id.clone();
         let tab_url = tab.url.clone();
         crate::webview2_hooks::cdp::capture_fullpage_screenshot_raw_cdp(wv, move |raw_opt| {
-            let Some(raw) = raw_opt else {
-                let _ = tx.send(Err((
-                    ERR_INTERNAL,
-                    "CDP Page.captureScreenshot returned no payload".to_string(),
-                    None,
-                )));
-                return;
-            };
-            let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let b64 = parsed
-                .get("data")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if b64.is_empty() {
-                let _ = tx.send(Err((
-                    ERR_INTERNAL,
-                    "CDP Page.captureScreenshot returned empty image data".to_string(),
-                    None,
-                )));
+            let validated =
+                crate::browser::ipc_media_ai::parse_captured_viewport_png(raw_opt, &tid, false);
+            if validated.get("ok").and_then(Value::as_bool) != Some(true) {
+                let err_msg = validated
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Failed to validate captured PNG screenshot")
+                    .to_string();
+                let _ = tx.send(Err((ERR_INTERNAL, err_msg, None)));
                 return;
             }
-            if is_http_or_https_url(&tab_url) {
+            let b64 = validated
+                .get("attachment")
+                .and_then(|a| a.get("base64Data"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if is_http_or_https_url(&tab_url) || is_file_url(&tab_url) {
                 let url_for_taint = tab_url.clone();
                 BrowserEngine::ai_with_session_firewall(|fw| {
                     let _ = fw.taint_tracker.mark_tainted(&url_for_taint);

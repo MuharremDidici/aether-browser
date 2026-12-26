@@ -13,12 +13,52 @@ use crate::mcp_bridge::{
     BRIDGE_ERR_NOT_FOUND as ERR_NOT_FOUND, BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED,
 };
 use aether_pilot::{
-    is_http_or_https_url, sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data,
-    ActionKind, AetherCliCommand, CheckpointGrant, ExternalAgentPolicy, SanitizedAxNode,
+    classify_action, is_file_url, is_http_or_https_url, monotonic_action_kind,
+    parse_action_kind_hint, sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data,
+    ActionKind, AetherCliCommand, CheckpointGrant, ExternalAgentPolicy, RiskTier, SanitizedAxNode,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use tao::window::Window;
+
+fn parse_optional_action_kind_param(params: &Value) -> Result<Option<ActionKind>, McpRpcError> {
+    let Some(raw_val) = params
+        .get("action_kind")
+        .or_else(|| params.get("actionKind"))
+    else {
+        return Ok(None);
+    };
+    if raw_val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw_str) = raw_val.as_str() else {
+        return Err((
+            ERR_INVALID_PARAMS,
+            "Invalid 'action_kind' parameter; expected string".to_string(),
+            None,
+        ));
+    };
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    parse_action_kind_hint(trimmed).map(Some).ok_or_else(|| {
+        (
+            ERR_INVALID_PARAMS,
+            format!("Unknown 'action_kind' value: '{trimmed}'"),
+            None,
+        )
+    })
+}
+
+fn is_internal_mcp_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed.starts_with("aether://")
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("chrome:")
+        || trimmed.starts_with("edge:")
+}
 
 impl BrowserEngine {
     pub(super) fn mcp_handle_tabs_list(
@@ -119,26 +159,43 @@ impl BrowserEngine {
             .get("little")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let requested_ws_id = params
+        let explicit_ws_id = params
             .get("workspace_id")
             .or_else(|| params.get("workspaceId"))
             .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
-        let ws_id = match self.evaluate_space_route_for_url(&clean_url, &requested_ws_id, None) {
-            aether_core::space_router::SpaceRouteDecision::Route {
-                target_workspace_id,
-                ..
-            } => target_workspace_id,
-            _ => requested_ws_id,
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let ws_id = if let Some(explicit) = explicit_ws_id {
+            explicit
+        } else {
+            let active_ws = self.tab_state.active_workspace_id.clone();
+            match self.evaluate_space_route_for_url(&clean_url, &active_ws, None) {
+                aether_core::space_router::SpaceRouteDecision::Route {
+                    target_workspace_id,
+                    ..
+                } => target_workspace_id,
+                _ => active_ws,
+            }
         };
+        let action_kind_hint = parse_optional_action_kind_param(params)?;
+        let effective_action =
+            monotonic_action_kind(ActionKind::NavigateCrossOrigin, action_kind_hint);
         let grant = params
             .get("checkpoint_grant")
             .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
         let scope_id = format!("open:{ws_id}");
-        let cmd = AetherCliCommand::Navigate {
-            tab_id: scope_id.clone(),
-            url: clean_url.clone(),
+        let cmd = match classify_action(effective_action) {
+            RiskTier::Tier3HardStop => AetherCliCommand::Click {
+                tab_id: scope_id.clone(),
+                handle: "open".to_string(),
+                page_url: clean_url.clone(),
+                action_kind: effective_action,
+            },
+            _ => AetherCliCommand::Navigate {
+                tab_id: scope_id.clone(),
+                url: clean_url.clone(),
+            },
         };
         let deferred = DeferredMcpAction {
             command: DeferredMcpCommand::OpenUrl {
@@ -154,7 +211,7 @@ impl BrowserEngine {
                 cmd: &cmd,
                 grant: grant.as_ref(),
                 scope_tab_id: &scope_id,
-                action_kind: ActionKind::NavigateCrossOrigin,
+                action_kind: effective_action,
                 target_hash: compute_mcp_target_hash(&clean_url),
                 origin: &clean_url,
                 summary: &format!("Open URL {clean_url}"),
@@ -209,18 +266,103 @@ impl BrowserEngine {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if apply {
-            let ws_scope = ws_filter
+            let locked: HashSet<String> = self
+                .locked_workspace_ids()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let forgetful_domains = self
+                .storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone();
+            let action_kind_hint = parse_optional_action_kind_param(params)?;
+            let effective_action =
+                monotonic_action_kind(ActionKind::DeleteResource, action_kind_hint);
+            let mut target_workspaces = BTreeSet::new();
+            if let Some(ref ws_id) = ws_filter {
+                target_workspaces.insert(ws_id.clone());
+            } else {
+                for tab in &self.tabs {
+                    if tab.is_private
+                        || tab.workspace_id == "ws-private"
+                        || locked.contains(tab.workspace_id.as_str())
+                        || crate::browser::forgetful::is_url_forgetful(&tab.url, &forgetful_domains)
+                    {
+                        continue;
+                    }
+                    let ws_blocked = self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == tab.workspace_id)
+                        .is_none_or(|w| {
+                            w.is_private
+                                || w.strict_isolation
+                                || parse_mcp_external_policy(&w.external_agent_policy)
+                                    == ExternalAgentPolicy::Blocked
+                        });
+                    if !ws_blocked {
+                        target_workspaces.insert(tab.workspace_id.clone());
+                    }
+                }
+                if target_workspaces.is_empty() {
+                    target_workspaces.insert(self.tab_state.active_workspace_id.clone());
+                }
+            }
+
+            // Pre-check EVERY distinct affected workspace before issuing/consuming a grant
+            // or mutating any tab groups (matching offline aether-cli parity).
+            for ws_scope in &target_workspaces {
+                if ws_scope == "ws-private" || locked.contains(ws_scope.as_str()) {
+                    return Err((
+                        ERR_POLICY_DENIED,
+                        format!("external agents are hard-blocked in '{ws_scope}'"),
+                        Some(json!({ "decision": "denied" })),
+                    ));
+                }
+                let Some(ws) = self.tab_state.workspaces.iter().find(|w| &w.id == ws_scope) else {
+                    return Err((
+                        ERR_NOT_FOUND,
+                        format!("workspace '{ws_scope}' not found"),
+                        None,
+                    ));
+                };
+                let policy = parse_mcp_external_policy(&ws.external_agent_policy);
+                if ws.is_private
+                    || ws.strict_isolation
+                    || matches!(
+                        policy,
+                        ExternalAgentPolicy::Blocked | ExternalAgentPolicy::ReadOnly
+                    )
+                {
+                    return Err((
+                        ERR_POLICY_DENIED,
+                        format!(
+                            "workspace '{ws_scope}' policy {policy:?} forbids mutating tidy_tabs(apply=true)"
+                        ),
+                        Some(json!({ "decision": "denied" })),
+                    ));
+                }
+            }
+
+            let scope_id = match ws_filter.as_deref() {
+                Some(ws_id) => format!("tidy:{ws_id}"),
+                None => "tidy:all".to_string(),
+            };
+            let auth_ws = ws_filter
                 .clone()
+                .or_else(|| target_workspaces.iter().next().cloned())
                 .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
             let grant = params
                 .get("checkpoint_grant")
                 .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
-            let scope_id = format!("tidy:{ws_scope}");
             let cmd = AetherCliCommand::Click {
                 tab_id: scope_id.clone(),
                 handle: "tidy".to_string(),
                 page_url: "https://aether.local/tidy".to_string(),
-                action_kind: ActionKind::ClickSafe,
+                action_kind: effective_action,
             };
             let deferred = DeferredMcpAction {
                 command: DeferredMcpCommand::TidyTabs {
@@ -230,13 +372,13 @@ impl BrowserEngine {
             };
             if matches!(
                 self.authorize_mcp_request(McpAuthorizeInput {
-                    ws_id: &ws_scope,
+                    ws_id: &auth_ws,
                     cmd: &cmd,
                     grant: grant.as_ref(),
                     scope_tab_id: &scope_id,
-                    action_kind: ActionKind::ClickSafe,
+                    action_kind: effective_action,
                     target_hash: compute_mcp_target_hash(&scope_id),
-                    origin: "aether://tabs",
+                    origin: "https://aether.local/tidy",
                     summary: "Apply tab tidy grouping",
                     target_label: Some("Tidy Tabs".to_string()),
                     deferred_mcp: Some(deferred),
@@ -352,6 +494,13 @@ impl BrowserEngine {
         no_wait: bool,
     ) -> Result<Option<Value>, McpRpcError> {
         let tab = self.require_mcp_tab(params, locked)?;
+        if is_internal_mcp_url(&tab.url) {
+            return Err((
+                ERR_POLICY_DENIED,
+                "Reading AX tree of internal browser pages is blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            ));
+        }
         let cmd = AetherCliCommand::AxTree {
             tab_id: tab.id.clone(),
         };
@@ -384,7 +533,7 @@ impl BrowserEngine {
             &nonce_key,
             move |res| match res {
                 Ok(tree) => {
-                    if is_http_or_https_url(&tab_url) {
+                    if is_http_or_https_url(&tab_url) || is_file_url(&tab_url) {
                         let taint_url = tab_url.clone();
                         BrowserEngine::ai_with_session_firewall(|fw| {
                             let _ = fw.taint_tracker.mark_tainted(&taint_url);
@@ -451,6 +600,13 @@ impl BrowserEngine {
         no_wait: bool,
     ) -> Result<Option<Value>, McpRpcError> {
         let tab = self.require_mcp_tab(params, locked)?;
+        if is_internal_mcp_url(&tab.url) {
+            return Err((
+                ERR_POLICY_DENIED,
+                "Capturing screenshots of internal browser pages is blocked".to_string(),
+                Some(json!({ "decision": "denied" })),
+            ));
+        }
         let cmd = AetherCliCommand::Screenshot {
             tab_id: tab.id.clone(),
         };
@@ -477,29 +633,24 @@ impl BrowserEngine {
         let tid = tab.id.clone();
         let tab_url = tab.url.clone();
         crate::webview2_hooks::cdp::capture_fullpage_screenshot_raw_cdp(wv, move |raw_opt| {
-            let Some(raw) = raw_opt else {
-                let _ = responder.send(Err((
-                    ERR_INTERNAL,
-                    "CDP Page.captureScreenshot returned no payload".to_string(),
-                    None,
-                )));
-                return;
-            };
-            let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-            let b64 = parsed
-                .get("data")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if b64.is_empty() {
-                let _ = responder.send(Err((
-                    ERR_INTERNAL,
-                    "CDP Page.captureScreenshot returned empty image data".to_string(),
-                    None,
-                )));
+            let validated =
+                crate::browser::ipc_media_ai::parse_captured_viewport_png(raw_opt, &tid, false);
+            if validated.get("ok").and_then(Value::as_bool) != Some(true) {
+                let err_msg = validated
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Failed to validate captured PNG screenshot")
+                    .to_string();
+                let _ = responder.send(Err((ERR_INTERNAL, err_msg, None)));
                 return;
             }
-            if is_http_or_https_url(&tab_url) {
+            let b64 = validated
+                .get("attachment")
+                .and_then(|a| a.get("base64Data"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if is_http_or_https_url(&tab_url) || is_file_url(&tab_url) {
                 let taint_url = tab_url.clone();
                 BrowserEngine::ai_with_session_firewall(|fw| {
                     let _ = fw.taint_tracker.mark_tainted(&taint_url);
@@ -541,7 +692,11 @@ impl BrowserEngine {
                     None,
                 )
             })?;
-        let action_kind = derive_mcp_navigate_action_kind(&tab.url, &clean_url);
+        let action_kind_hint = parse_optional_action_kind_param(params)?;
+        let action_kind = monotonic_action_kind(
+            derive_mcp_navigate_action_kind(&tab.url, &clean_url),
+            action_kind_hint,
+        );
         let grant = params
             .get("checkpoint_grant")
             .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
@@ -635,10 +790,11 @@ impl BrowserEngine {
                 None,
             ));
         };
-        if !is_click && is_password_ax_binding(&binding) {
+        if is_password_ax_binding(&binding) {
+            let verb = if is_click { "Clicking" } else { "Typing into" };
             return Err((
                 ERR_POLICY_DENIED,
-                "Typing into password fields is hard-blocked".to_string(),
+                format!("{verb} password fields is hard-blocked"),
                 Some(json!({ "decision": "denied" })),
             ));
         }
@@ -661,7 +817,8 @@ impl BrowserEngine {
                 .unwrap_or_else(|| tab.url.clone())
         };
         let action_kind = if is_click {
-            derive_mcp_click_action_kind(&binding)
+            let hint = parse_optional_action_kind_param(params)?;
+            monotonic_action_kind(derive_mcp_click_action_kind(&binding), hint)
         } else {
             ActionKind::FormInput
         };

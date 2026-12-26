@@ -24,9 +24,9 @@ pub(crate) use ai_core::clear_ai_attachments;
 pub(crate) use ai_core::validate_ollama_list_models_endpoint;
 pub(in crate::browser) use ai_core::{
     ai_concurrency_limit_error, ai_concurrency_saturated, effective_ai_origin,
-    format_memory_preferences_block, record_saved_ai_key_origin, resolve_effective_ai_config,
-    take_streaming_ipc_id, take_strict_isolation_ipc_id, try_acquire_ai_request_slot,
-    AiConcurrencyGuard,
+    format_memory_preferences_block, parse_captured_viewport_png, record_saved_ai_key_origin,
+    resolve_effective_ai_config, set_ai_key_origins_data_dir, take_streaming_ipc_id,
+    take_strict_isolation_ipc_id, try_acquire_ai_request_slot, AiConcurrencyGuard,
 };
 pub(in crate::browser) use ai_workers::cancel_active_ai_requests;
 pub use ai_workers::AiPageContextRequest;

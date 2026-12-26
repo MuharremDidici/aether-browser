@@ -12,19 +12,20 @@ use super::policy::{
 };
 use super::{
     emit_run_state, extract_run_id_arg, insert_active_run, snapshot_run_state,
-    take_last_dispatch_risk_tier, truncate_chars, update_run_state, PilotRunState,
-    PilotToolDispatchRequest, PilotToolReply, ACTIVE_PILOT_RUNS, MAX_GOAL_CHARS,
-    PILOT_CANCEL_POLL_INTERVAL, PILOT_RUN_DEADLINE, PILOT_TOOL_DISPATCH_TIMEOUT,
+    take_last_dispatch_risk_tier, truncate_chars, update_run_state, PilotRunBounds,
+    PilotRunConstraints, PilotRunState, PilotToolDispatchRequest, PilotToolReply,
+    ACTIVE_PILOT_RUNS, MAX_GOAL_CHARS, PILOT_CANCEL_POLL_INTERVAL, PILOT_RUN_DEADLINE,
+    PILOT_TOOL_DISPATCH_TIMEOUT,
 };
 use crate::events::UserEvent;
 use crate::translator::{self, ai_chat_with_tools_cancellable, LlmTurnMessage, LlmTurnOutcome};
 use aether_core::models::now_millis;
 use aether_pilot::agent_loop::{
-    classify_pilot_tool_action, validate_tool_call_arguments, PilotRunStatus, PilotToolResult,
-    DEFAULT_PILOT_MAX_STEPS,
+    classify_pilot_tool_action, validate_tool_call_arguments, PilotRunStatus, PilotToolCall,
+    PilotToolResult, DEFAULT_PILOT_MAX_STEPS,
 };
 use aether_pilot::{
-    canonical_origin, classify_action, effective_skill_risk_tier, enforce_llm_policy,
+    canonical_origin, classify_action, effective_skill_risk_tier, enforce_llm_policy, is_file_url,
     is_http_or_https_url, LlmEndpointKind, RiskTier, TabPrivacyContext,
 };
 use serde_json::{json, Value};
@@ -34,6 +35,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 fn wait_for_tool_response(
     rx: &mpsc::Receiver<PilotToolReply>,
@@ -74,456 +76,427 @@ struct PilotLoopWorkerConfig {
     provider: String,
     endpoint: String,
     model: String,
-    api_key: String,
+    api_key: Zeroizing<String>,
     memory_block: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     min_tier_override: Option<RiskTier>,
+    allowed_origins: Option<Vec<String>>,
     max_duration_secs: Option<u64>,
     cancel_flag: Arc<AtomicBool>,
     concurrency_guard: AiConcurrencyGuard<'static>,
 }
 
-fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("aether-pilot-run".to_string())
-        .spawn(move || {
-            let _concurrency_guard = cfg.concurrency_guard;
-            let max_dur = cfg
-                .max_duration_secs
-                .map(|s| std::time::Duration::from_secs(s.max(1)).min(PILOT_RUN_DEADLINE))
-                .unwrap_or(PILOT_RUN_DEADLINE);
-            let deadline = Instant::now() + max_dur;
-            let max_secs = max_dur.as_secs();
-            let tools = filter_allowed_pilot_tools(cfg.allowed_tools.as_ref());
+fn finish_pilot_run_terminal(
+    cfg: &PilotLoopWorkerConfig,
+    status: PilotRunStatus,
+    err: Option<String>,
+) {
+    if let Some(st) = update_run_state(&cfg.run_id, |s| {
+        if !s.status.is_terminal() {
+            s.status = status;
+            s.error = err;
+        }
+    }) {
+        emit_run_state(&cfg.proxy, cfg.window_id, &st);
+    }
+}
 
-            let (system_prompt, initial_spot_ok) = {
-                let raw_meta = format!("Title: {}\nURL: {}", cfg.tab_title, cfg.tab_url);
-                let mark_tainted = is_http_or_https_url(&cfg.tab_url);
-                match BrowserEngine::ai_with_session_firewall(|fw| {
-                    fw.inspect_and_spotlight(
-                        &cfg.tab_privacy,
-                        cfg.endpoint_kind,
-                        &cfg.tab_url,
-                        &raw_meta,
-                        mark_tainted,
-                    )
-                }) {
-                    Ok(spot) => {
-                        let mut prompt = build_pilot_system_prompt(
-                            &cfg.tab_id,
-                            &spot.wrapped_payload,
-                            cfg.memory_block.as_deref(),
-                            &spot.nonce,
-                        );
-                        if let Some(ref allowed) = cfg.allowed_tools {
-                            let mut names: Vec<&str> =
-                                allowed.iter().map(String::as_str).collect();
-                            names.sort_unstable();
-                            prompt.push_str(&format!(
-                                "\nAllowed tools restriction for this run: {}. Do NOT call any other tool.",
-                                names.join(", ")
-                            ));
-                        }
-                        if let Some(floor) = cfg.min_tier_override {
-                            prompt.push_str(&format!(
-                                "\nMinimum confirmation tier floor for mutating actions: Tier {}.",
-                                floor as u8
-                            ));
-                        }
-                        (prompt, Ok(()))
-                    }
-                    Err(violation) => (String::new(), Err(violation.to_string())),
-                }
-            };
+fn build_initial_pilot_prompt(cfg: &PilotLoopWorkerConfig) -> Result<String, String> {
+    let raw_meta = format!("Title: {}\nURL: {}", cfg.tab_title, cfg.tab_url);
+    let mark_tainted = is_http_or_https_url(&cfg.tab_url) || is_file_url(&cfg.tab_url);
+    let spot = BrowserEngine::ai_with_session_firewall(|fw| {
+        fw.inspect_and_spotlight(
+            &cfg.tab_privacy,
+            cfg.endpoint_kind,
+            &cfg.tab_url,
+            &raw_meta,
+            mark_tainted,
+        )
+    })
+    .map_err(|v| v.to_string())?;
+    let mut prompt = build_pilot_system_prompt(
+        &cfg.tab_id,
+        &spot.wrapped_payload,
+        cfg.memory_block.as_deref(),
+        &spot.nonce,
+    );
+    if let Some(ref allowed) = cfg.allowed_tools {
+        let mut names: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        prompt.push_str(&format!(
+            "\nAllowed tools restriction for this run: {}. Do NOT call any other tool.",
+            names.join(", ")
+        ));
+    }
+    if let Some(ref origins) = cfg.allowed_origins {
+        prompt.push_str(&format!(
+            "\nAllowed origins restriction for this run: {}.",
+            origins.join(", ")
+        ));
+    }
+    if let Some(floor) = cfg.min_tier_override {
+        prompt.push_str(&format!(
+            "\nMinimum confirmation tier floor for mutating actions: Tier {}.",
+            floor as u8
+        ));
+    }
+    Ok(prompt)
+}
 
-            if let Err(err) = initial_spot_ok {
-                if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                    s.status = PilotRunStatus::Failed;
-                    s.error = Some(err);
-                }) {
-                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                }
-                return;
-            }
+fn push_rejected_tool_result(
+    cfg: &PilotLoopWorkerConfig,
+    messages: &mut Vec<LlmTurnMessage>,
+    call: &PilotToolCall,
+    tier: RiskTier,
+    error: String,
+    summary: String,
+    status_label: &str,
+) {
+    let tool_res = PilotToolResult {
+        call_id: call.id.clone(),
+        name: call.name.clone(),
+        ok: false,
+        output: json!({}),
+        tainted_origin: None,
+        error: Some(error),
+    };
+    messages.push(LlmTurnMessage::ToolResult {
+        call_id: call.id.clone(),
+        name: call.name.clone(),
+        content: json!(tool_res).to_string(),
+    });
+    if let Some(st) = update_run_state(&cfg.run_id, |s| {
+        s.record_step(
+            Some(call.name.clone()),
+            tier,
+            summary,
+            status_label,
+            now_millis(),
+        );
+    }) {
+        emit_run_state(&cfg.proxy, cfg.window_id, &st);
+    }
+}
 
-            let mut messages = vec![
-                LlmTurnMessage::System(system_prompt),
-                LlmTurnMessage::User(cfg.goal.clone()),
-            ];
-
-            let mut step_counter = 0u32;
-            while step_counter < cfg.max_steps {
-                if cfg.cancel_flag.load(Ordering::Acquire) {
-                    if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                        s.status = PilotRunStatus::Cancelled;
-                        s.error = Some("Cancelled by user".to_string());
-                    }) {
-                        emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                    }
-                    return;
-                }
-                if Instant::now() >= deadline {
-                    cfg.cancel_flag.store(true, Ordering::Release);
-                    let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
-                        window_id: cfg.window_id,
-                        run_id: Some(cfg.run_id.clone()),
-                    });
-                    if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                        if !s.status.is_terminal() {
-                            s.status = PilotRunStatus::Failed;
-                            s.error = Some(format!(
-                                "Pilot run exceeded {max_secs}s wall-clock deadline"
-                            ));
-                        }
-                    }) {
-                        emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                    }
-                    return;
-                }
-
-                let outcome = match ai_chat_with_tools_cancellable(
-                    &cfg.provider,
-                    &cfg.endpoint,
-                    &cfg.model,
-                    &cfg.api_key,
-                    &messages,
-                    &tools,
-                    Some(&cfg.cancel_flag),
-                ) {
-                    Ok(out) => out,
-                    Err(err) => {
-                        let status = if cfg.cancel_flag.load(Ordering::Acquire) {
-                            PilotRunStatus::Cancelled
-                        } else {
-                            PilotRunStatus::Failed
-                        };
-                        if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                            s.status = status;
-                            s.error = Some(err);
-                        }) {
-                            emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                        }
-                        return;
-                    }
-                };
-
-                match outcome {
-                    LlmTurnOutcome::FinalText(answer) => {
-                        if cfg.cancel_flag.load(Ordering::Acquire) {
-                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                if !s.status.is_terminal() {
-                                    s.status = PilotRunStatus::Cancelled;
-                                    s.error = Some("Cancelled by user".to_string());
-                                }
-                            }) {
-                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                            }
-                            return;
-                        }
-                        if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                            if s.status.is_terminal() {
-                                return;
-                            }
-                            s.record_step(
-                                None,
-                                RiskTier::Tier0ReadOnly,
-                                "Completed with final answer",
-                                "completed",
-                                now_millis(),
-                            );
-                            s.status = PilotRunStatus::Completed;
-                            s.final_answer = Some(answer);
-                            s.error = None;
-                        }) {
-                            emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                        }
-                        return;
-                    }
-                    LlmTurnOutcome::ToolCalls { text, calls } => {
-                        if calls.is_empty() {
-                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                s.status = PilotRunStatus::Failed;
-                                s.error =
-                                    Some("Model returned empty tool_calls payload".to_string());
-                            }) {
-                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                            }
-                            return;
-                        }
-                        messages.push(LlmTurnMessage::Assistant {
-                            text,
-                            tool_calls: calls.clone(),
-                        });
-
-                        for call in calls {
-                            if step_counter >= cfg.max_steps {
-                                break;
-                            }
-                            if cfg.cancel_flag.load(Ordering::Acquire) {
-                                if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                    s.status = PilotRunStatus::Cancelled;
-                                    s.error = Some("Cancelled by user".to_string());
-                                }) {
-                                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                }
-                                return;
-                            }
-                            step_counter = step_counter.saturating_add(1);
-
-                            if !is_tool_allowed(cfg.allowed_tools.as_ref(), &call.name) {
-                                let err = format!(
-                                    "Tool '{}' is not permitted by the active skill manifest",
-                                    call.name
-                                );
-                                let tool_res = PilotToolResult {
-                                    call_id: call.id.clone(),
-                                    name: call.name.clone(),
-                                    ok: false,
-                                    output: json!({}),
-                                    tainted_origin: None,
-                                    error: Some(err.clone()),
-                                };
-                                messages.push(LlmTurnMessage::ToolResult {
-                                    call_id: call.id.clone(),
-                                    name: call.name.clone(),
-                                    content: json!(tool_res).to_string(),
-                                });
-                                if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                    s.record_step(
-                                        Some(call.name.clone()),
-                                        effective_skill_risk_tier(
-                                            RiskTier::Tier2MediumConfirm,
-                                            cfg.min_tier_override,
-                                        ),
-                                        err,
-                                        "denied",
-                                        now_millis(),
-                                    );
-                                }) {
-                                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                }
-                                continue;
-                            }
-
-                            if let Err(err) = validate_tool_call_arguments(&call) {
-                                let tool_res = PilotToolResult {
-                                    call_id: call.id.clone(),
-                                    name: call.name.clone(),
-                                    ok: false,
-                                    output: json!({}),
-                                    tainted_origin: None,
-                                    error: Some(err.clone()),
-                                };
-                                messages.push(LlmTurnMessage::ToolResult {
-                                    call_id: call.id.clone(),
-                                    name: call.name.clone(),
-                                    content: json!(tool_res).to_string(),
-                                });
-                                if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                    s.record_step(
-                                        Some(call.name.clone()),
-                                        RiskTier::Tier0ReadOnly,
-                                        format!("Rejected invalid args: {err}"),
-                                        "error",
-                                        now_millis(),
-                                    );
-                                }) {
-                                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                }
-                                continue;
-                            }
-
-                            let (tx, rx) = mpsc::channel();
-                            let sent = cfg
-                                .proxy
-                                .send_event(UserEvent::PilotToolRequest(PilotToolDispatchRequest {
-                                    window_id: cfg.window_id,
-                                    run_id: cfg.run_id.clone(),
-                                    tool_name: call.name.clone(),
-                                    arguments: call.arguments.clone(),
-                                    default_tab_id: cfg.tab_id.clone(),
-                                    responder: tx,
-                                }));
-                            if sent.is_err() {
-                                if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                    s.status = PilotRunStatus::Failed;
-                                    s.error = Some(
-                                        "Browser event loop closed during tool dispatch"
-                                            .to_string(),
-                                    );
-                                }) {
-                                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                }
-                                return;
-                            }
-
-                            let reply = match wait_for_tool_response(&rx, &cfg.cancel_flag, deadline)
-                            {
-                                Ok(r) => r,
-                                Err(exit_status) => {
-                                    cfg.cancel_flag.store(true, Ordering::Release);
-                                    let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
-                                        window_id: cfg.window_id,
-                                        run_id: Some(cfg.run_id.clone()),
-                                    });
-                                    let err_msg = match exit_status {
-                                        PilotRunStatus::Cancelled => {
-                                            "Cancelled while awaiting tool response"
-                                        }
-                                        _ => "Timed out waiting for tool dispatch / checkpoint approval",
-                                    };
-                                    if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                        if !s.status.is_terminal() {
-                                            s.status = exit_status;
-                                            s.error = Some(err_msg.to_string());
-                                        }
-                                    }) {
-                                        emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                    }
-                                    return;
-                                }
-                            };
-
-                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                if s.status == PilotRunStatus::PausedCheckpoint
-                                    && !cfg.cancel_flag.load(Ordering::Acquire)
-                                {
-                                    s.status = PilotRunStatus::Running;
-                                }
-                            }) {
-                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                            }
-
-                            let current_origin = canonical_origin(&cfg.tab_url).ok();
-                            let base_fallback_tier = classify_action(classify_pilot_tool_action(
-                                &call,
-                                current_origin.as_deref(),
-                                None,
-                            ));
-                            let fallback_tier = effective_skill_risk_tier(
-                                base_fallback_tier,
-                                cfg.min_tier_override,
-                            );
-                            let risk_tier = take_last_dispatch_risk_tier(&cfg.run_id)
-                                .map(|dispatched| fallback_tier.max(dispatched))
-                                .unwrap_or(fallback_tier);
-
-                            match reply {
-                                Ok(output) => {
-                                    let raw_summary =
-                                        summarize_tool_output_for_llm(&call.name, &output);
-                                    let tainted_origin = extract_origin_from_tool_result(
-                                        &call.name,
-                                        &call.arguments,
-                                        &output,
-                                    );
-                                    let source_url = tainted_origin
-                                        .as_deref()
-                                        .unwrap_or(cfg.tab_url.as_str());
-                                    let mark_tainted = tainted_origin.is_some();
-                                    let firewalled =
-                                        BrowserEngine::ai_with_session_firewall(|fw| {
-                                            fw.inspect_and_spotlight(
-                                                &cfg.tab_privacy,
-                                                cfg.endpoint_kind,
-                                                source_url,
-                                                &raw_summary,
-                                                mark_tainted,
-                                            )
-                                        });
-                                    match firewalled {
-                                        Ok(spot) => {
-                                            messages.push(LlmTurnMessage::ToolResult {
-                                                call_id: call.id.clone(),
-                                                name: call.name.clone(),
-                                                content: spot.wrapped_payload,
-                                            });
-                                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                                s.record_step(
-                                                    Some(call.name.clone()),
-                                                    risk_tier,
-                                                    format!("Executed {}", call.name),
-                                                    "ok",
-                                                    now_millis(),
-                                                );
-                                            }) {
-                                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                            }
-                                        }
-                                        Err(violation) => {
-                                            let err_str = violation.to_string();
-                                            messages.push(LlmTurnMessage::ToolResult {
-                                                call_id: call.id.clone(),
-                                                name: call.name.clone(),
-                                                content: json!({
-                                                    "ok": false,
-                                                    "error": err_str,
-                                                })
-                                                .to_string(),
-                                            });
-                                            if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                                s.record_step(
-                                                    Some(call.name.clone()),
-                                                    RiskTier::Tier3HardStop,
-                                                    format!("Firewall blocked {} output", call.name),
-                                                    "blocked",
-                                                    now_millis(),
-                                                );
-                                            }) {
-                                                emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                            }
-                                        }
-                                    }
-                                }
-                                Err((_code, err_msg, _data)) => {
-                                    let tool_res = PilotToolResult {
-                                        call_id: call.id.clone(),
-                                        name: call.name.clone(),
-                                        ok: false,
-                                        output: json!({}),
-                                        tainted_origin: None,
-                                        error: Some(err_msg.clone()),
-                                    };
-                                    messages.push(LlmTurnMessage::ToolResult {
-                                        call_id: call.id.clone(),
-                                        name: call.name.clone(),
-                                        content: json!(tool_res).to_string(),
-                                    });
-                                    if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                        s.record_step(
-                                            Some(call.name.clone()),
-                                            risk_tier,
-                                            truncate_chars(&err_msg, 180),
-                                            "error",
-                                            now_millis(),
-                                        );
-                                    }) {
-                                        emit_run_state(&cfg.proxy, cfg.window_id, &st);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
+fn apply_successful_tool_output(
+    cfg: &PilotLoopWorkerConfig,
+    messages: &mut Vec<LlmTurnMessage>,
+    call: &PilotToolCall,
+    risk_tier: RiskTier,
+    output: &Value,
+) {
+    let raw_summary = summarize_tool_output_for_llm(&call.name, output);
+    let tainted_origin = extract_origin_from_tool_result(&call.name, &call.arguments, output);
+    let source_url = tainted_origin.as_deref().unwrap_or(cfg.tab_url.as_str());
+    let mark_tainted = tainted_origin.is_some();
+    let firewalled = BrowserEngine::ai_with_session_firewall(|fw| {
+        fw.inspect_and_spotlight(
+            &cfg.tab_privacy,
+            cfg.endpoint_kind,
+            source_url,
+            &raw_summary,
+            mark_tainted,
+        )
+    });
+    match firewalled {
+        Ok(spot) => {
+            messages.push(LlmTurnMessage::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                content: spot.wrapped_payload,
+            });
             if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                if !s.status.is_terminal() {
-                    s.status = PilotRunStatus::BudgetExhausted;
-                    s.error = Some(format!(
-                        "Step budget exhausted ({}/{})",
-                        s.steps_used, s.max_steps
-                    ));
-                } else if s.status == PilotRunStatus::BudgetExhausted && s.error.is_none() {
-                    s.error = Some(format!(
-                        "Step budget exhausted ({}/{})",
-                        s.steps_used, s.max_steps
-                    ));
-                }
+                s.record_step(
+                    Some(call.name.clone()),
+                    risk_tier,
+                    format!("Executed {}", call.name),
+                    "ok",
+                    now_millis(),
+                );
             }) {
                 emit_run_state(&cfg.proxy, cfg.window_id, &st);
             }
-        })
+        }
+        Err(violation) => {
+            messages.push(LlmTurnMessage::ToolResult {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                content: json!({
+                    "ok": false,
+                    "error": violation.to_string(),
+                })
+                .to_string(),
+            });
+            if let Some(st) = update_run_state(&cfg.run_id, |s| {
+                s.record_step(
+                    Some(call.name.clone()),
+                    RiskTier::Tier3HardStop,
+                    format!("Firewall blocked {} output", call.name),
+                    "blocked",
+                    now_millis(),
+                );
+            }) {
+                emit_run_state(&cfg.proxy, cfg.window_id, &st);
+            }
+        }
+    }
+}
+
+fn dispatch_single_pilot_tool_call(
+    cfg: &PilotLoopWorkerConfig,
+    messages: &mut Vec<LlmTurnMessage>,
+    call: &PilotToolCall,
+    deadline: Instant,
+) -> bool {
+    if !is_tool_allowed(cfg.allowed_tools.as_ref(), &call.name) {
+        let err = format!(
+            "Tool '{}' is not permitted by the active skill manifest",
+            call.name
+        );
+        let tier = effective_skill_risk_tier(RiskTier::Tier2MediumConfirm, cfg.min_tier_override);
+        push_rejected_tool_result(cfg, messages, call, tier, err.clone(), err, "denied");
+        return false;
+    }
+
+    if let Err(err) = validate_tool_call_arguments(call) {
+        push_rejected_tool_result(
+            cfg,
+            messages,
+            call,
+            RiskTier::Tier0ReadOnly,
+            err.clone(),
+            format!("Rejected invalid args: {err}"),
+            "error",
+        );
+        return false;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let sent = cfg
+        .proxy
+        .send_event(UserEvent::PilotToolRequest(PilotToolDispatchRequest {
+            window_id: cfg.window_id,
+            run_id: cfg.run_id.clone(),
+            tool_name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            default_tab_id: cfg.tab_id.clone(),
+            responder: tx,
+        }));
+    if sent.is_err() {
+        finish_pilot_run_terminal(
+            cfg,
+            PilotRunStatus::Failed,
+            Some("Browser event loop closed during tool dispatch".to_string()),
+        );
+        return true;
+    }
+
+    let reply = match wait_for_tool_response(&rx, &cfg.cancel_flag, deadline) {
+        Ok(r) => r,
+        Err(exit_status) => {
+            cfg.cancel_flag.store(true, Ordering::Release);
+            let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
+                window_id: cfg.window_id,
+                run_id: Some(cfg.run_id.clone()),
+            });
+            let err_msg = match exit_status {
+                PilotRunStatus::Cancelled => "Cancelled while awaiting tool response",
+                _ => "Timed out waiting for tool dispatch / checkpoint approval",
+            };
+            finish_pilot_run_terminal(cfg, exit_status, Some(err_msg.to_string()));
+            return true;
+        }
+    };
+
+    if let Some(st) = update_run_state(&cfg.run_id, |s| {
+        if s.status == PilotRunStatus::PausedCheckpoint && !cfg.cancel_flag.load(Ordering::Acquire)
+        {
+            s.status = PilotRunStatus::Running;
+        }
+    }) {
+        emit_run_state(&cfg.proxy, cfg.window_id, &st);
+    }
+
+    let current_origin = canonical_origin(&cfg.tab_url).ok();
+    let base_fallback_tier = classify_action(classify_pilot_tool_action(
+        call,
+        current_origin.as_deref(),
+        None,
+    ));
+    let fallback_tier = effective_skill_risk_tier(base_fallback_tier, cfg.min_tier_override);
+    let risk_tier = take_last_dispatch_risk_tier(&cfg.run_id)
+        .map(|dispatched| fallback_tier.max(dispatched))
+        .unwrap_or(fallback_tier);
+
+    match reply {
+        Ok(output) => apply_successful_tool_output(cfg, messages, call, risk_tier, &output),
+        Err((_code, err_msg, _data)) => {
+            let summary = truncate_chars(&err_msg, 180);
+            push_rejected_tool_result(cfg, messages, call, risk_tier, err_msg, summary, "error");
+        }
+    }
+    false
+}
+
+fn complete_pilot_run(cfg: &PilotLoopWorkerConfig, answer: String) {
+    if cfg.cancel_flag.load(Ordering::Acquire) {
+        finish_pilot_run_terminal(
+            cfg,
+            PilotRunStatus::Cancelled,
+            Some("Cancelled by user".to_string()),
+        );
+        return;
+    }
+    if let Some(st) = update_run_state(&cfg.run_id, |s| {
+        if s.status.is_terminal() {
+            return;
+        }
+        s.record_step(
+            None,
+            RiskTier::Tier0ReadOnly,
+            "Completed with final answer",
+            "completed",
+            now_millis(),
+        );
+        s.status = PilotRunStatus::Completed;
+        s.final_answer = Some(answer);
+        s.error = None;
+    }) {
+        emit_run_state(&cfg.proxy, cfg.window_id, &st);
+    }
+}
+
+fn run_pilot_loop(cfg: PilotLoopWorkerConfig) {
+    let _concurrency_guard = &cfg.concurrency_guard;
+    let max_dur = cfg
+        .max_duration_secs
+        .map(|s| std::time::Duration::from_secs(s.max(1)).min(PILOT_RUN_DEADLINE))
+        .unwrap_or(PILOT_RUN_DEADLINE);
+    let deadline = Instant::now() + max_dur;
+    let max_secs = max_dur.as_secs();
+    let tools = filter_allowed_pilot_tools(cfg.allowed_tools.as_ref());
+
+    let system_prompt = match build_initial_pilot_prompt(&cfg) {
+        Ok(prompt) => prompt,
+        Err(err) => {
+            finish_pilot_run_terminal(&cfg, PilotRunStatus::Failed, Some(err));
+            return;
+        }
+    };
+
+    let mut messages = vec![
+        LlmTurnMessage::System(system_prompt),
+        LlmTurnMessage::User(cfg.goal.clone()),
+    ];
+
+    let mut step_counter = 0u32;
+    while step_counter < cfg.max_steps {
+        if cfg.cancel_flag.load(Ordering::Acquire) {
+            finish_pilot_run_terminal(
+                &cfg,
+                PilotRunStatus::Cancelled,
+                Some("Cancelled by user".to_string()),
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            cfg.cancel_flag.store(true, Ordering::Release);
+            let _ = cfg.proxy.send_event(UserEvent::PilotRejectRunCheckpoints {
+                window_id: cfg.window_id,
+                run_id: Some(cfg.run_id.clone()),
+            });
+            finish_pilot_run_terminal(
+                &cfg,
+                PilotRunStatus::Failed,
+                Some(format!(
+                    "Pilot run exceeded {max_secs}s wall-clock deadline"
+                )),
+            );
+            return;
+        }
+
+        let outcome = match ai_chat_with_tools_cancellable(
+            &cfg.provider,
+            &cfg.endpoint,
+            &cfg.model,
+            &cfg.api_key,
+            &messages,
+            &tools,
+            Some(&cfg.cancel_flag),
+        ) {
+            Ok(out) => out,
+            Err(err) => {
+                let status = if cfg.cancel_flag.load(Ordering::Acquire) {
+                    PilotRunStatus::Cancelled
+                } else {
+                    PilotRunStatus::Failed
+                };
+                finish_pilot_run_terminal(&cfg, status, Some(err));
+                return;
+            }
+        };
+
+        match outcome {
+            LlmTurnOutcome::FinalText(answer) => {
+                complete_pilot_run(&cfg, answer);
+                return;
+            }
+            LlmTurnOutcome::ToolCalls { text, calls } => {
+                if calls.is_empty() {
+                    finish_pilot_run_terminal(
+                        &cfg,
+                        PilotRunStatus::Failed,
+                        Some("Model returned empty tool_calls payload".to_string()),
+                    );
+                    return;
+                }
+                messages.push(LlmTurnMessage::Assistant {
+                    text,
+                    tool_calls: calls.clone(),
+                });
+                for call in calls {
+                    if step_counter >= cfg.max_steps {
+                        break;
+                    }
+                    if cfg.cancel_flag.load(Ordering::Acquire) {
+                        finish_pilot_run_terminal(
+                            &cfg,
+                            PilotRunStatus::Cancelled,
+                            Some("Cancelled by user".to_string()),
+                        );
+                        return;
+                    }
+                    step_counter = step_counter.saturating_add(1);
+                    if dispatch_single_pilot_tool_call(&cfg, &mut messages, &call, deadline) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(st) = update_run_state(&cfg.run_id, |s| {
+        if !s.status.is_terminal() {
+            s.status = PilotRunStatus::BudgetExhausted;
+            s.error = Some(format!(
+                "Step budget exhausted ({}/{})",
+                s.steps_used, s.max_steps
+            ));
+        } else if s.status == PilotRunStatus::BudgetExhausted && s.error.is_none() {
+            s.error = Some(format!(
+                "Step budget exhausted ({}/{})",
+                s.steps_used, s.max_steps
+            ));
+        }
+    }) {
+        emit_run_state(&cfg.proxy, cfg.window_id, &st);
+    }
+}
+
+fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("aether-pilot-run".to_string())
+        .spawn(move || run_pilot_loop(cfg))
         .map(|_| ())
         .map_err(|e| format!("Failed to spawn aether-pilot-run thread: {e}"))
 }
@@ -576,26 +549,28 @@ impl BrowserEngine {
         allowed_tools: Option<Vec<String>>,
         min_tier_override: Option<RiskTier>,
     ) -> Result<Value, String> {
-        self.start_pilot_run_with_bounds(
+        self.start_pilot_run_with_struct(
             raw_goal,
             requested_tab_id,
             requested_steps,
-            allowed_tools,
-            min_tier_override,
-            None,
+            PilotRunBounds {
+                allowed_tools,
+                min_tier_override,
+                allowed_origins: None,
+                scheduled_task_id: None,
+                max_duration_secs: None,
+            },
         )
     }
 
-    /// Starts a bounded Pilot run with explicit `allowed_tools`, `min_tier_override`, and
-    /// optional `max_duration_secs` wall-clock cap (clamped to `PILOT_RUN_DEADLINE`).
-    pub(crate) fn start_pilot_run_with_bounds(
+    /// Starts a bounded Pilot run using structured [`PilotRunBounds`] carrying tool allowlists,
+    /// risk floors, origin restrictions, scheduled task identity, and wall-clock caps.
+    pub(crate) fn start_pilot_run_with_struct(
         &mut self,
         raw_goal: &str,
         requested_tab_id: Option<&str>,
         requested_steps: u32,
-        allowed_tools: Option<Vec<String>>,
-        min_tier_override: Option<RiskTier>,
-        max_duration_secs: Option<u64>,
+        bounds: PilotRunBounds,
     ) -> Result<Value, String> {
         let (is_dormant, posture) = self.pilot_dormant_and_posture();
         ensure_pilot_posture_allows_runner(is_dormant, posture)?;
@@ -606,7 +581,7 @@ impl BrowserEngine {
         }
         let goal = truncate_chars(trimmed_goal, MAX_GOAL_CHARS);
         let max_steps = clamp_pilot_max_steps(requested_steps);
-        let normalized_tools = normalize_allowed_tools(allowed_tools)?;
+        let normalized_tools = normalize_allowed_tools(bounds.allowed_tools)?;
 
         let tab_id = requested_tab_id
             .map(str::trim)
@@ -621,16 +596,35 @@ impl BrowserEngine {
             );
         }
 
+        super::super::ipc_media_ai::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let (forgetful_domains, provider, endpoint, model, api_key, endpoint_kind) = {
             let settings = self.storage_lock().settings();
             let (p, ep, m, k) = resolve_effective_ai_config(&settings, None);
             let ek = Self::ai_llm_endpoint_kind(&p, &ep);
-            (settings.shield.forgetful_domains, p, ep, m, k, ek)
+            (
+                settings.shield.forgetful_domains,
+                p,
+                ep,
+                m,
+                Zeroizing::new(k),
+                ek,
+            )
         };
 
         let (tab, tab_privacy) = self
             .tab_privacy_and_blocked(&tab_id, &forgetful_domains)
             .map_err(|(_, msg, _)| msg)?;
+
+        if let Some(ref origins) = bounds.allowed_origins {
+            super::policy::enforce_allowed_origins(Some(origins), &tab.url)
+                .map_err(|(_, msg, _)| msg)?;
+        }
+        if is_file_url(&tab.url) && !endpoint_kind.is_local_only() {
+            return Err(
+                "Local file:// tabs cannot run Pilot with external cloud LLMs; switch to a local endpoint."
+                    .to_string(),
+            );
+        }
 
         enforce_llm_policy(&tab_privacy, endpoint_kind).map_err(|_| {
             "Strict-isolation or forgetful tabs cannot run Pilot with external cloud LLMs; switch to a local endpoint."
@@ -668,12 +662,13 @@ impl BrowserEngine {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let initial_state =
             PilotRunState::new(run_id.clone(), tab.id.clone(), goal.clone(), max_steps);
-        insert_active_run(
-            initial_state.clone(),
-            Arc::clone(&cancel_flag),
-            normalized_tools.clone(),
-            min_tier_override,
-        );
+        let constraints = PilotRunConstraints {
+            allowed_tools: normalized_tools.clone(),
+            min_tier_override: bounds.min_tier_override,
+            allowed_origins: bounds.allowed_origins.clone(),
+            scheduled_task_id: bounds.scheduled_task_id,
+        };
+        insert_active_run(initial_state.clone(), Arc::clone(&cancel_flag), constraints);
         emit_run_state(&self.proxy, self.window_id, &initial_state);
 
         if let Err(err) = spawn_pilot_loop_worker(PilotLoopWorkerConfig {
@@ -693,8 +688,9 @@ impl BrowserEngine {
             api_key,
             memory_block,
             allowed_tools: normalized_tools,
-            min_tier_override,
-            max_duration_secs,
+            min_tier_override: bounds.min_tier_override,
+            allowed_origins: bounds.allowed_origins,
+            max_duration_secs: bounds.max_duration_secs,
             cancel_flag,
             concurrency_guard,
         }) {

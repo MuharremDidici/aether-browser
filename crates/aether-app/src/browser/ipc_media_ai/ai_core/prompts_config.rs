@@ -6,12 +6,14 @@ use crate::browser::forgetful;
 use crate::translator;
 use aether_core::models::BrowserSettings;
 use aether_pilot::{
-    enforce_llm_policy, sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data,
-    FirewallViolation, LlmEndpointKind, MemoryFact, PromptInjectionFirewall, SpotlightedWebData,
-    TabPrivacyContext,
+    enforce_llm_policy, is_file_url, sanitize_hidden_unicode_and_beacons,
+    spotlight_untrusted_web_data, FirewallViolation, LlmEndpointKind, MemoryFact,
+    PromptInjectionFirewall, SpotlightedWebData, TabPrivacyContext,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 pub(crate) const MAX_CONTEXT_TABS: usize = 4;
@@ -145,7 +147,12 @@ pub(crate) fn build_ai_messages_with_firewall(
     }
 
     let raw_context = format!("Title: {page_title}\nURL: {page_url}\n\n{excerpt}");
-    let mark_tainted = is_http_or_https_url(page_url);
+    if is_file_url(page_url) && !endpoint_kind.is_local_only() {
+        return Err(FirewallViolation::PrivateTabRemoteLlmBlocked {
+            reason: "local file:// page context is blocked for cloud LLM endpoints".to_string(),
+        });
+    }
+    let mark_tainted = is_http_or_https_url(page_url) || is_file_url(page_url);
     let spotlight = firewall.inspect_and_spotlight(
         tab_privacy,
         endpoint_kind,
@@ -197,6 +204,11 @@ pub(crate) fn build_ai_messages_with_multi_tab_firewall(
     // Fail closed on Layer-2 policy across EVERY tab before tainting or building blocks.
     for tab in capped_tabs {
         enforce_llm_policy(&tab.privacy, endpoint_kind)?;
+        if is_file_url(&tab.page_url) && !endpoint_kind.is_local_only() {
+            return Err(FirewallViolation::PrivateTabRemoteLlmBlocked {
+                reason: "local file:// page context is blocked for cloud LLM endpoints".to_string(),
+            });
+        }
     }
 
     let is_multi = capped_tabs.len() > 1;
@@ -240,7 +252,7 @@ pub(crate) fn build_ai_messages_with_multi_tab_firewall(
             "Title: {}\nURL: {}\n\n{excerpt}",
             tab.page_title, tab.page_url
         );
-        let mark_tainted = is_http_or_https_url(&tab.page_url);
+        let mark_tainted = is_http_or_https_url(&tab.page_url) || is_file_url(&tab.page_url);
         let spotlight = firewall.inspect_and_spotlight(
             &tab.privacy,
             endpoint_kind,
@@ -354,7 +366,13 @@ pub(crate) fn build_rewrite_messages_with_firewall(
     }
     let instruction = rewrite_mode_instruction(mode, custom_prompt)?;
     let excerpt: String = trimmed.chars().take(MAX_REWRITE_TEXT_CHARS).collect();
-    let mark_tainted = is_http_or_https_url(page_url);
+    if is_file_url(page_url) && !endpoint_kind.is_local_only() {
+        return Err(
+            "Local file:// page context cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead."
+                .to_string(),
+        );
+    }
+    let mark_tainted = is_http_or_https_url(page_url) || is_file_url(page_url);
     let spotlight = firewall
         .inspect_and_spotlight(tab_privacy, endpoint_kind, page_url, &excerpt, mark_tainted)
         .map_err(|_| {
@@ -522,8 +540,118 @@ pub(crate) fn parse_draft_ai_config(obj: &Value) -> Option<DraftAiConfig> {
     })
 }
 
-static SAVED_AI_KEY_ORIGINS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+const AI_KEY_ORIGINS_FILE_NAME: &str = "ai_key_origins.json";
+const MAX_SAVED_AI_KEY_ORIGINS: usize = 128;
+const MAX_AI_KEY_ORIGINS_FILE_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedAiKeyOrigins {
+    version: u32,
+    entries: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct SavedAiKeyOriginsState {
+    data_dir: Option<PathBuf>,
+    loaded_from: Option<PathBuf>,
+    map: HashMap<String, String>,
+    order: Vec<String>,
+}
+
+impl SavedAiKeyOriginsState {
+    fn upsert(&mut self, fp: String, origin: String) {
+        if self.map.contains_key(&fp) {
+            self.order.retain(|k| k != &fp);
+        } else {
+            while self.map.len() >= MAX_SAVED_AI_KEY_ORIGINS {
+                if self.order.is_empty() {
+                    break;
+                }
+                let oldest = self.order.remove(0);
+                self.map.remove(&oldest);
+            }
+        }
+        self.order.push(fp.clone());
+        self.map.insert(fp, origin);
+    }
+
+    fn hydrate_from_disk_if_needed(&mut self) {
+        let Some(ref dir) = self.data_dir else {
+            return;
+        };
+        let path = dir.join(AI_KEY_ORIGINS_FILE_NAME);
+        if self.loaded_from.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        self.loaded_from = Some(path.clone());
+        let raw = match crate::browser::ipc_v4::read_bounded_regular_file(
+            &path,
+            MAX_AI_KEY_ORIGINS_FILE_BYTES,
+            "AI key origin bindings",
+        ) {
+            Ok(Some(content)) => content,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("[aether-ai] warning: {err}");
+                return;
+            }
+        };
+        if raw.trim().is_empty() {
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<PersistedAiKeyOrigins>(&raw) else {
+            eprintln!("[aether-ai] warning: ignoring malformed ai_key_origins.json");
+            return;
+        };
+        for (fp, origin) in parsed.entries {
+            if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) && !origin.is_empty() {
+                self.upsert(fp, origin);
+            }
+        }
+    }
+
+    fn persist_to_disk(&self) -> Result<(), String> {
+        let Some(ref dir) = self.data_dir else {
+            return Ok(());
+        };
+        let path = dir.join(AI_KEY_ORIGINS_FILE_NAME);
+        let entries: Vec<(String, String)> = self
+            .order
+            .iter()
+            .filter_map(|fp| self.map.get(fp).map(|orig| (fp.clone(), orig.clone())))
+            .collect();
+        let persisted = PersistedAiKeyOrigins {
+            version: 1,
+            entries,
+        };
+        let json = serde_json::to_vec_pretty(&persisted)
+            .map_err(|e| format!("Failed to serialize AI key origins: {e}"))?;
+        aether_core::storage::write_bytes_atomic(&path, &json)
+            .map_err(|e| format!("Failed to save AI key origins: {e}"))?;
+        aether_core::storage::harden_sensitive_file(&path).map_err(|err| {
+            let _ = std::fs::remove_file(&path);
+            format!(
+                "Refusing to persist AI key origins without hardened ACL on {}: {err}",
+                path.display()
+            )
+        })?;
+        Ok(())
+    }
+}
+
+static SAVED_AI_KEY_ORIGINS: LazyLock<Mutex<SavedAiKeyOriginsState>> =
+    LazyLock::new(|| Mutex::new(SavedAiKeyOriginsState::default()));
+
+/// Configures the profile `data_dir` used to persist hashed AI API key origin bindings.
+pub(crate) fn set_ai_key_origins_data_dir(data_dir: &Path) {
+    if let Ok(mut state) = SAVED_AI_KEY_ORIGINS.lock() {
+        if state.data_dir.as_deref() != Some(data_dir) {
+            state.data_dir = Some(data_dir.to_path_buf());
+            state.loaded_from = None;
+        }
+        state.hydrate_from_disk_if_needed();
+    }
+}
 
 fn ai_key_fingerprint(api_key: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -545,11 +673,12 @@ pub(crate) fn record_saved_ai_key_origin(provider: &str, endpoint: &str, api_key
         return;
     };
     let fp = ai_key_fingerprint(trimmed_key);
-    if let Ok(mut map) = SAVED_AI_KEY_ORIGINS.lock() {
-        if map.len() >= 32 && !map.contains_key(&fp) {
-            map.clear();
+    if let Ok(mut state) = SAVED_AI_KEY_ORIGINS.lock() {
+        state.hydrate_from_disk_if_needed();
+        state.upsert(fp, origin);
+        if let Err(err) = state.persist_to_disk() {
+            eprintln!("[aether-ai] error persisting AI key origin binding: {err}");
         }
-        map.insert(fp, origin);
     }
 }
 
@@ -624,10 +753,10 @@ pub(crate) fn resolve_effective_ai_config(
             None => api_key.clear(),
             Some(origin) => {
                 let fp = ai_key_fingerprint(api_key.trim());
-                let tracked_origin = SAVED_AI_KEY_ORIGINS
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&fp).cloned());
+                let tracked_origin = SAVED_AI_KEY_ORIGINS.lock().ok().and_then(|mut s| {
+                    s.hydrate_from_disk_if_needed();
+                    s.map.get(&fp).cloned()
+                });
                 if let Some(expected_origin) = tracked_origin {
                     if expected_origin != origin {
                         api_key.clear();
@@ -640,6 +769,9 @@ pub(crate) fn resolve_effective_ai_config(
                     if origin != default_origin {
                         api_key.clear();
                     }
+                } else if is_external_ai_provider(&settings.ai_provider, &settings.ai_endpoint) {
+                    // Fail closed for custom external providers without a persisted key-bound origin.
+                    api_key.clear();
                 }
             }
         }
@@ -699,13 +831,20 @@ pub(crate) fn check_ai_page_context_allowed_strict(
     endpoint: &str,
     forgetful_domains: &[String],
 ) -> Result<(), String> {
+    let endpoint_kind = llm_endpoint_kind(provider, endpoint);
+    if is_file_url(page_url) && !endpoint_kind.is_local_only() {
+        return Err(
+            "Local file:// page context cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead."
+                .to_string(),
+        );
+    }
     let is_forgetful = forgetful::is_url_forgetful(page_url, forgetful_domains);
     let ctx = TabPrivacyContext {
         is_private: tab_is_private,
         is_forgetful,
         strict_isolation,
     };
-    enforce_llm_policy(&ctx, llm_endpoint_kind(provider, endpoint)).map_err(|_| {
+    enforce_llm_policy(&ctx, endpoint_kind).map_err(|_| {
         "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead."
             .to_string()
     })

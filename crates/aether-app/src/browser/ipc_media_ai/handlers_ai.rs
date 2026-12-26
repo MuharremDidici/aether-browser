@@ -30,6 +30,7 @@ use aether_pilot::{
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub(super) const AI_DISABLED_PURE_ERROR: &str = "AI Assistant is disabled in Pure mode";
 
@@ -292,7 +293,8 @@ impl BrowserEngine {
 
         let settings = self.storage_lock().settings();
         let using_explicit_multi = !raw_ctx_tab_ids.is_empty();
-        let (provider, endpoint, effective_model, api_key) =
+        let (provider, endpoint, effective_model, raw_api_key) = {
+            super::ai_core::set_ai_key_origins_data_dir(&self.runtime.data_dir);
             match validate_ai_stream_preflight(AiStreamPreflightRequest {
                 settings: &settings,
                 draft: draft_config.as_ref(),
@@ -310,7 +312,9 @@ impl BrowserEngine {
                         ai_error_payload(true, &request_id, &err, false),
                     );
                 }
-            };
+            }
+        };
+        let api_key = Zeroizing::new(raw_api_key);
 
         let context_tabs = if using_explicit_multi {
             self.resolve_context_tabs(&raw_ctx_tab_ids)
@@ -623,9 +627,11 @@ impl BrowserEngine {
                     );
                 }
             };
+        super::ai_core::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let settings = self.storage_lock().settings();
-        let (provider, endpoint, model, api_key) =
+        let (provider, endpoint, model, raw_api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
+        let api_key = Zeroizing::new(raw_api_key);
         let is_forgetful = super::super::forgetful::is_url_forgetful(
             &page_url,
             &settings.shield.forgetful_domains,
@@ -776,6 +782,16 @@ impl BrowserEngine {
             strict_isolation: ws_strict,
         };
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        if aether_pilot::is_file_url(&tab_url) && !endpoint_kind.is_local_only() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({
+                    "ok": false,
+                    "error": "Local file:// page screenshots are blocked for cloud AI providers. Switch to a local vision model (Ollama).",
+                }),
+            );
+        }
         if enforce_llm_policy(&privacy, endpoint_kind).is_err() {
             return IpcReply::Immediate(
                 msg.id.clone(),
@@ -803,15 +819,35 @@ impl BrowserEngine {
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         let source_tab_id = tab_id;
+        let taint_url = tab_url;
         webview2_hooks::cdp::capture_viewport_screenshot_raw_cdp(wv, move |raw_opt| {
-            std::thread::spawn(move || {
+            let proxy_err = proxy.clone();
+            let ipc_err = ipc_id.clone();
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                 let payload = parse_captured_viewport_png(raw_opt, &source_tab_id, is_private);
+                if payload.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                    && (aether_pilot::is_http_or_https_url(&taint_url)
+                        || aether_pilot::is_file_url(&taint_url))
+                {
+                    BrowserEngine::ai_with_session_firewall(|fw| {
+                        let _ = fw.taint_tracker.mark_tainted(&taint_url);
+                    });
+                }
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: true,
                     payload,
                 });
-            });
+            }) {
+                let _ = proxy_err.send_event(UserEvent::ResolveIpc {
+                    id: ipc_err,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "error": format!("Screenshot processing queue saturated: {err}"),
+                    }),
+                });
+            }
         });
         IpcReply::Deferred
     }
@@ -848,7 +884,9 @@ impl BrowserEngine {
         };
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        let proxy_err = proxy.clone();
+        let ipc_err = ipc_id.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let payload = match translator::list_ollama_models_sync(&endpoint) {
                 Ok(models) => json!({ "ok": true, "models": models }),
                 Err(err) => json!({ "ok": false, "models": [], "error": err }),
@@ -858,7 +896,17 @@ impl BrowserEngine {
                 ok: true,
                 payload,
             });
-        });
+        }) {
+            let _ = proxy_err.send_event(UserEvent::ResolveIpc {
+                id: ipc_err,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "models": [],
+                    "error": format!("Background pool unavailable: {err}"),
+                }),
+            });
+        }
         IpcReply::Deferred
     }
 

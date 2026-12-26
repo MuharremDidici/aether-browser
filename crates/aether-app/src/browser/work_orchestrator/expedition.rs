@@ -24,30 +24,14 @@ use aether_pilot::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
-struct WakeTimerEntry {
-    deadline: Instant,
-    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
-    window_id: Option<tao::window::WindowId>,
-    tab_id: String,
-    token: String,
-}
+const MAX_EXPEDITION_DURATION_SECS: u64 = 180;
 
-#[derive(Default)]
-struct WakeTimerQueue {
-    entries: Vec<WakeTimerEntry>,
-    worker_running: bool,
-}
-
-const MAX_PENDING_WAKE_TIMERS: usize = 64;
-
-static WORK_WAKE_TIMER: LazyLock<(Mutex<WakeTimerQueue>, Condvar)> =
-    LazyLock::new(|| (Mutex::new(WakeTimerQueue::default()), Condvar::new()));
-
-/// Schedules a delayed `WorkTabExtractTrigger` on a single shared coalesced timer thread
-/// instead of spawning one sleeping OS thread per woken tab (`RUST-04`, `RUST-12`).
+/// Schedules a delayed `WorkTabExtractTrigger` on the shared bounded timer scheduler
+/// instead of spawning a dedicated sleeping OS thread.
 pub(super) fn schedule_work_wake_timer(
     proxy: tao::event_loop::EventLoopProxy<UserEvent>,
     window_id: Option<tao::window::WindowId>,
@@ -55,97 +39,53 @@ pub(super) fn schedule_work_wake_timer(
     token: String,
     delay: Duration,
 ) {
-    let deadline = Instant::now() + delay;
-    let should_spawn = {
-        let (lock, cvar) = &*WORK_WAKE_TIMER;
-        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.entries.len() >= MAX_PENDING_WAKE_TIMERS {
-            eprintln!(
-                "[aether-work] wake timer queue full ({MAX_PENDING_WAKE_TIMERS}); dispatching immediately for tab '{tab_id}'"
-            );
+    let fallback_proxy = proxy.clone();
+    let fallback_tab = tab_id.clone();
+    let fallback_tok = token.clone();
+    if let Err(err) =
+        crate::browser::bg_pool::shared_timer_scheduler().schedule_after(delay, move || {
             let _ = proxy.send_event(UserEvent::WorkTabExtractTrigger {
                 window_id,
                 tab_id,
                 token,
             });
-            return;
-        }
-        queue.entries.push(WakeTimerEntry {
-            deadline,
-            proxy: proxy.clone(),
-            window_id,
-            tab_id: tab_id.clone(),
-            token: token.clone(),
-        });
-        cvar.notify_one();
-        if queue.worker_running {
-            false
-        } else {
-            queue.worker_running = true;
-            true
-        }
-    };
-    if !should_spawn {
-        return;
-    }
-    if let Err(err) = std::thread::Builder::new()
-        .name("aether-work-wake-timer".to_string())
-        .spawn(run_shared_work_wake_timer)
+        })
     {
-        eprintln!("[aether-work] failed to spawn shared wake timer thread: {err}");
-        let (lock, _) = &*WORK_WAKE_TIMER;
-        let drained = {
-            let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-            queue.worker_running = false;
-            std::mem::take(&mut queue.entries)
-        };
-        for entry in drained {
-            let _ = entry.proxy.send_event(UserEvent::WorkTabExtractTrigger {
-                window_id: entry.window_id,
-                tab_id: entry.tab_id,
-                token: entry.token,
-            });
-        }
+        eprintln!(
+            "[aether-work] timer scheduler unavailable ({err}); dispatching immediately for tab '{fallback_tab}'"
+        );
+        let _ = fallback_proxy.send_event(UserEvent::WorkTabExtractTrigger {
+            window_id,
+            tab_id: fallback_tab,
+            token: fallback_tok,
+        });
     }
 }
 
-fn run_shared_work_wake_timer() {
-    let (lock, cvar) = &*WORK_WAKE_TIMER;
-    loop {
-        let due_entries = {
-            let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(next_deadline) = queue.entries.iter().map(|e| e.deadline).min() else {
-                queue.worker_running = false;
-                return;
-            };
-            let now = Instant::now();
-            if next_deadline > now {
-                let wait = next_deadline.saturating_duration_since(now);
-                let _ = cvar.wait_timeout(queue, wait);
-                continue;
+fn schedule_expedition_deadline_timer(
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<tao::window::WindowId>,
+    expedition_id: String,
+    cancel_flag: Arc<AtomicBool>,
+    max_duration_secs: u64,
+) {
+    let _ = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+        Duration::from_secs(max_duration_secs),
+        move || {
+            if !cancel_flag.swap(true, Ordering::AcqRel) {
+                let _ = proxy.send_event(UserEvent::WorkExpeditionFinished {
+                    window_id,
+                    expedition_id,
+                    ok: false,
+                    canvas: None,
+                    summary: String::new(),
+                    error: Some(format!(
+                        "Expedition exceeded {max_duration_secs}s maxDurationSecs deadline"
+                    )),
+                });
             }
-            let mut due = Vec::new();
-            let mut remaining = Vec::with_capacity(queue.entries.len());
-            for entry in queue.entries.drain(..) {
-                if entry.deadline <= now {
-                    due.push(entry);
-                } else {
-                    remaining.push(entry);
-                }
-            }
-            queue.entries = remaining;
-            due
-        };
-        for entry in due_entries {
-            if let Err(err) = entry.proxy.send_event(UserEvent::WorkTabExtractTrigger {
-                window_id: entry.window_id,
-                tab_id: entry.tab_id,
-                token: entry.token,
-            }) {
-                eprintln!("[aether-work] failed to dispatch wake timer trigger: {err}");
-            }
-        }
-    }
+        },
+    );
 }
 
 impl BrowserEngine {
@@ -310,28 +250,82 @@ impl BrowserEngine {
                     .collect()
             });
 
+        let max_duration_secs = obj
+            .get("maxDurationSecs")
+            .or_else(|| obj.get("max_duration_secs"))
+            .and_then(|v| v.as_u64())
+            .filter(|&s| s > 0)
+            .map(|s| s.min(MAX_EXPEDITION_DURATION_SECS))
+            .unwrap_or(MAX_EXPEDITION_DURATION_SECS);
+        let has_allowed_origins_filter = obj
+            .get("allowedOrigins")
+            .or_else(|| obj.get("allowed_origins"))
+            .is_some();
+        let allowed_origins: Vec<String> = obj
+            .get("allowedOrigins")
+            .or_else(|| obj.get("allowed_origins"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| aether_pilot::canonical_origin(s).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if has_allowed_origins_filter && allowed_origins.is_empty() {
+            return json!({
+                "ok": false,
+                "error": "Expedition blocked: allowedOrigins contains no valid HTTP(S) origins"
+            });
+        }
+
         let workspace_filter = obj
             .get("workspaceId")
             .or_else(|| obj.get("workspace_id"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let candidate_tabs = match self
+        let mut candidate_tabs = match self
             .resolve_work_candidate_tabs(requested_tab_ids.as_deref(), workspace_filter)
         {
             Ok(tabs) => tabs,
             Err(err) => return json!({ "ok": false, "error": err }),
         };
+        if !allowed_origins.is_empty() {
+            candidate_tabs.retain(|tab| {
+                aether_pilot::canonical_origin(&tab.url)
+                    .ok()
+                    .is_some_and(|o| allowed_origins.contains(&o))
+            });
+        }
         if candidate_tabs.is_empty() {
             return json!({ "ok": false, "error": "No eligible web tabs available for expedition" });
         }
 
+        crate::browser::ipc_media_ai::set_ai_key_origins_data_dir(&self.runtime.data_dir);
         let (forgetful_domains, provider, endpoint, model, api_key, endpoint_kind) = {
             let settings = self.storage_lock().settings();
             let (p, ep, m, k) = resolve_effective_ai_config(&settings, None);
             let ek = Self::ai_llm_endpoint_kind(&p, &ep);
-            (settings.shield.forgetful_domains, p, ep, m, k, ek)
+            (
+                settings.shield.forgetful_domains,
+                p,
+                ep,
+                m,
+                Zeroizing::new(k),
+                ek,
+            )
         };
+        if allowed_origins
+            .iter()
+            .any(|orig| forgetful::is_url_forgetful(orig, &forgetful_domains))
+        {
+            return json!({
+                "ok": false,
+                "error": "Expedition blocked: allowedOrigins includes a forgetful domain"
+            });
+        }
 
         if self.is_private_window_context() && !endpoint_kind.is_local_only() {
             return json!({
@@ -411,10 +405,11 @@ impl BrowserEngine {
             }
         }
 
+        let deadline = Instant::now() + Duration::from_secs(max_duration_secs);
         let collector = PendingWorkCollector {
             expedition_id: exp.id.clone(),
             goal,
-            cancel_flag,
+            cancel_flag: Arc::clone(&cancel_flag),
             provider,
             endpoint,
             model: effective_model,
@@ -422,7 +417,16 @@ impl BrowserEngine {
             endpoint_kind,
             slots,
             received_count,
+            deadline,
+            max_duration_secs,
         };
+        schedule_expedition_deadline_timer(
+            self.proxy.clone(),
+            self.window_id,
+            exp.id.clone(),
+            cancel_flag,
+            max_duration_secs,
+        );
 
         if collector.received_count >= collector.slots.len() {
             spawn_work_worker(self.proxy.clone(), self.window_id, collector);
@@ -440,6 +444,9 @@ impl BrowserEngine {
             }
             if let Some(win) = window {
                 if !wake_dispatches.is_empty() {
+                    let wake_delay = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(7));
                     for (tab_id, url, token) in wake_dispatches {
                         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.is_hibernated = false;
@@ -460,7 +467,7 @@ impl BrowserEngine {
                                 self.window_id,
                                 tab_id.clone(),
                                 token.clone(),
-                                std::time::Duration::from_secs(7),
+                                wake_delay,
                             );
                         }
                     }
@@ -580,7 +587,9 @@ impl BrowserEngine {
             let Some(collector) = self.work_state.pending_collectors.get_mut(&exp_id) else {
                 return;
             };
-            if collector.cancel_flag.load(Ordering::Acquire) {
+            if collector.cancel_flag.load(Ordering::Acquire) || Instant::now() >= collector.deadline
+            {
+                collector.cancel_flag.store(true, Ordering::Release);
                 self.work_state.pending_collectors.remove(&exp_id);
                 return;
             }

@@ -51,12 +51,28 @@ pub struct PilotToolDispatchRequest {
     pub responder: mpsc::Sender<PilotToolReply>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PilotRunBounds {
+    pub allowed_tools: Option<Vec<String>>,
+    pub min_tier_override: Option<RiskTier>,
+    pub allowed_origins: Option<Vec<String>>,
+    pub scheduled_task_id: Option<String>,
+    pub max_duration_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PilotRunConstraints {
+    pub allowed_tools: Option<HashSet<String>>,
+    pub min_tier_override: Option<RiskTier>,
+    pub allowed_origins: Option<Vec<String>>,
+    pub scheduled_task_id: Option<String>,
+}
+
 pub(crate) struct ActivePilotRunEntry {
     pub state: PilotRunState,
     pub cancel_flag: Arc<AtomicBool>,
     pub last_dispatch_risk_tier: Option<RiskTier>,
-    pub allowed_tools: Option<HashSet<String>>,
-    pub min_tier_override: Option<RiskTier>,
+    pub constraints: PilotRunConstraints,
 }
 
 /// Process-wide registry of active and recent bounded Pilot runs.
@@ -157,8 +173,7 @@ pub(super) fn take_last_dispatch_risk_tier(run_id: &str) -> Option<RiskTier> {
 pub(super) fn insert_active_run(
     state: PilotRunState,
     cancel_flag: Arc<AtomicBool>,
-    allowed_tools: Option<HashSet<String>>,
-    min_tier_override: Option<RiskTier>,
+    constraints: PilotRunConstraints,
 ) {
     let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() else {
         return;
@@ -183,19 +198,18 @@ pub(super) fn insert_active_run(
             state,
             cancel_flag,
             last_dispatch_risk_tier: None,
-            allowed_tools,
-            min_tier_override,
+            constraints,
         },
     );
 }
 
-pub(super) fn run_constraints(run_id: &str) -> (Option<HashSet<String>>, Option<RiskTier>) {
+pub(super) fn run_constraints(run_id: &str) -> PilotRunConstraints {
     let Ok(map) = ACTIVE_PILOT_RUNS.lock() else {
-        return (None, None);
+        return PilotRunConstraints::default();
     };
     map.get(run_id)
-        .map(|entry| (entry.allowed_tools.clone(), entry.min_tier_override))
-        .unwrap_or((None, None))
+        .map(|entry| entry.constraints.clone())
+        .unwrap_or_default()
 }
 
 pub(super) fn update_run_state(
@@ -270,11 +284,19 @@ mod cancel_return_tests {
 
         let mut active_state = PilotRunState::new(active_id.clone(), "tab-1", "active", 4);
         active_state.status = PilotRunStatus::Running;
-        insert_active_run(active_state, Arc::clone(&active_flag), None, None);
+        insert_active_run(
+            active_state,
+            Arc::clone(&active_flag),
+            PilotRunConstraints::default(),
+        );
 
         let mut terminal_state = PilotRunState::new(terminal_id.clone(), "tab-2", "done", 4);
         terminal_state.status = PilotRunStatus::Completed;
-        insert_active_run(terminal_state, Arc::clone(&terminal_flag), None, None);
+        insert_active_run(
+            terminal_state,
+            Arc::clone(&terminal_flag),
+            PilotRunConstraints::default(),
+        );
 
         let cancelled = cancel_all_pilot_runs();
         assert!(cancelled.contains(&active_id));

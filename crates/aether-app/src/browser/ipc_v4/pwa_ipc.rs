@@ -72,18 +72,16 @@ impl BrowserEngine {
 
         let ipc_id = msg.id.clone();
         let proxy = self.proxy.clone();
-        let spawned = std::thread::Builder::new()
-            .name("aether-pwa-inspect".into())
-            .spawn(move || {
-                let result = inspect_remote_pwa_manifest(&raw_url, &workspace_id)
-                    .and_then(|app| serde_json::to_value(app).ok())
-                    .unwrap_or(Value::Null);
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: result,
-                });
+        let spawned = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+            let result = inspect_remote_pwa_manifest(&raw_url, &workspace_id)
+                .and_then(|app| serde_json::to_value(app).ok())
+                .unwrap_or(Value::Null);
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: result,
             });
+        });
         if spawned.is_ok() {
             IpcReply::Deferred
         } else {

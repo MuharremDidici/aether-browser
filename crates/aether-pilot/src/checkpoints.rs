@@ -221,15 +221,15 @@ impl CheckpointAuthority {
         let grant_id = Uuid::new_v4().to_string();
         let canonical = Self::canonicalize_origin(origin);
         let expires_at_unix = now_unix.saturating_add(ttl_secs);
-        let signature = self.compute_mac(
-            &grant_id,
+        let signature = self.compute_mac(CheckpointMacInput {
+            grant_id: &grant_id,
             tab_id,
-            &canonical,
+            origin: &canonical,
             action_kind,
-            &expected_dom_node_hash,
-            now_unix,
+            dom_node_hash: &expected_dom_node_hash,
+            issued_at_unix: now_unix,
             expires_at_unix,
-        );
+        });
         CheckpointGrant {
             grant_id,
             tab_id: tab_id.to_string(),
@@ -295,15 +295,15 @@ impl CheckpointAuthority {
             return Err(CheckpointError::ActionMismatch);
         }
 
-        let expected_mac = self.compute_mac(
-            &grant.grant_id,
-            &grant.tab_id,
-            &grant.origin,
-            grant.action_kind,
-            &grant.expected_dom_node_hash,
-            grant.issued_at_unix,
-            grant.expires_at_unix,
-        );
+        let expected_mac = self.compute_mac(CheckpointMacInput {
+            grant_id: &grant.grant_id,
+            tab_id: &grant.tab_id,
+            origin: &grant.origin,
+            action_kind: grant.action_kind,
+            dom_node_hash: &grant.expected_dom_node_hash,
+            issued_at_unix: grant.issued_at_unix,
+            expires_at_unix: grant.expires_at_unix,
+        });
         if !bool::from(grant.signature.ct_eq(&expected_mac)) {
             return Err(CheckpointError::InvalidSignature);
         }
@@ -339,36 +339,36 @@ impl CheckpointAuthority {
         OsRng.fill_bytes(&mut *self.signing_key);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn compute_mac(
-        &self,
-        grant_id: &str,
-        tab_id: &str,
-        origin: &str,
-        action_kind: ActionKind,
-        dom_node_hash: &[u8; 32],
-        issued_at_unix: u64,
-        expires_at_unix: u64,
-    ) -> [u8; 32] {
+    fn compute_mac(&self, input: CheckpointMacInput<'_>) -> [u8; 32] {
         let Ok(mut mac) = HmacSha256::new_from_slice(&*self.signing_key) else {
             return [0u8; 32];
         };
         mac.update(b"aether-pilot:checkpoint-grant:v2:");
-        mac.update(grant_id.as_bytes());
+        mac.update(input.grant_id.as_bytes());
         mac.update(&[0]);
-        mac.update(tab_id.as_bytes());
+        mac.update(input.tab_id.as_bytes());
         mac.update(&[0]);
-        mac.update(origin.as_bytes());
+        mac.update(input.origin.as_bytes());
         mac.update(&[0]);
-        mac.update(&[classify_action(action_kind) as u8]);
-        let action_tag = serde_json::to_vec(&action_kind).unwrap_or_default();
+        mac.update(&[classify_action(input.action_kind) as u8]);
+        let action_tag = serde_json::to_vec(&input.action_kind).unwrap_or_default();
         mac.update(&action_tag);
         mac.update(&[0]);
-        mac.update(dom_node_hash);
-        mac.update(&issued_at_unix.to_le_bytes());
-        mac.update(&expires_at_unix.to_le_bytes());
+        mac.update(input.dom_node_hash);
+        mac.update(&input.issued_at_unix.to_le_bytes());
+        mac.update(&input.expires_at_unix.to_le_bytes());
         mac.finalize().into_bytes().into()
     }
+}
+
+struct CheckpointMacInput<'a> {
+    grant_id: &'a str,
+    tab_id: &'a str,
+    origin: &'a str,
+    action_kind: ActionKind,
+    dom_node_hash: &'a [u8; 32],
+    issued_at_unix: u64,
+    expires_at_unix: u64,
 }
 
 #[cfg(test)]
