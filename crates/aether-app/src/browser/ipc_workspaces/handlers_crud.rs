@@ -388,6 +388,7 @@ impl BrowserEngine {
         super::handlers_lock_routing::clear_biometric_unlock_time(ws_id);
         if let Some(ref tunnel) = self.tunnel {
             let removed = tunnel.remove_workspace_lane(ws_id);
+            tunnel.remove_workspace_proxy_password(ws_id);
             if !removed && route_mode != "direct" {
                 eprintln!(
                     "[aether-workspaces] warning: no tunnel lane found to remove for deleted workspace {ws_id} (route_mode={route_mode})"

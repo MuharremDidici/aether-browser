@@ -434,9 +434,8 @@ fn minimized_window_still_sweeps_delayed_suspends_without_polling_metrics() {
         should_collect_metrics_for_window, should_run_delayed_suspend_on_tick,
     };
 
-    assert!(should_run_delayed_suspend_on_tick(false, true));
-    assert!(should_run_delayed_suspend_on_tick(false, false));
-    assert!(!should_run_delayed_suspend_on_tick(true, false));
+    assert!(should_run_delayed_suspend_on_tick(false));
+    assert!(!should_run_delayed_suspend_on_tick(true));
 
     assert!(!should_collect_metrics_for_window(false, true));
     assert!(should_collect_metrics_for_window(false, false));

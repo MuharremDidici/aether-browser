@@ -191,7 +191,11 @@ impl BrowserEngine {
             runtime.block_heavy_media.clone(),
             runtime.shortcut_map.clone(),
             runtime.locale_strings.clone(),
-            runtime.proxy_auth_credentials(),
+            if use_tunneled_env {
+                runtime.proxy_auth_credentials_for_workspace(workspace_id)
+            } else {
+                None
+            },
             active_port,
             self.proxy.clone(),
         );

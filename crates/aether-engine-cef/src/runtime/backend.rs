@@ -6,7 +6,7 @@ use super::{
 };
 use crate::cws::{
     chromium_id_from_manifest_key, is_valid_chromium_id, parse_manifest_json,
-    validate_extension_surface_path, AetherExtensionBridge, BridgeTabSnapshot,
+    validate_extension_surface_path, AetherExtensionBridge, BridgeTabSnapshot, CwsError,
     ExtensionActionPopupHost, Mv2Policy, SidePanelRouter,
 };
 use aether_engine_api::{
@@ -311,6 +311,13 @@ impl ExtensionHostBackend for CefChromeBackend {
                 .map_err(|e| EngineError::BackendFailure(e.to_string()))?;
             policy
                 .validate(parsed.manifest_version, &chromium_id)
+                .map_err(|msg| {
+                    if parsed.manifest_version == 2 {
+                        CwsError::Mv2Disabled(msg)
+                    } else {
+                        CwsError::InvalidManifest(msg)
+                    }
+                })
                 .map_err(EngineError::from)?;
         }
 

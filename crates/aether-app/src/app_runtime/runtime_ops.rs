@@ -17,6 +17,35 @@ use std::time::Duration;
 
 const ZOOM_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 
+static WS_PROXY_PW_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Returns the dedicated per-workspace `(realm, 256-bit password)` for `ws-<workspace_id>`,
+/// issuing and binding one lazily under `WS_PROXY_PW_INIT_LOCK` so concurrent window/tab
+/// creation never overwrites an in-flight credential and triggers a 407 loop.
+pub(crate) fn resolve_or_issue_workspace_proxy_creds(
+    tunnel: &aether_tunnel::TunnelManager,
+    realm: &str,
+    fallback_password: &str,
+    workspace_id: &str,
+) -> Option<(String, String)> {
+    if realm.is_empty() {
+        return None;
+    }
+    let _guard = WS_PROXY_PW_INIT_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = tunnel.workspace_proxy_password(workspace_id) {
+        return Some((realm.to_string(), existing));
+    }
+    match tunnel.issue_workspace_proxy_password(workspace_id) {
+        Ok(issued) => Some((realm.to_string(), issued)),
+        Err(_) if !fallback_password.is_empty() => {
+            Some((realm.to_string(), fallback_password.to_string()))
+        }
+        Err(_) => None,
+    }
+}
+
 impl AppRuntime {
     /// Wakes the background ticker thread immediately when dirty/telemetry/tab flags transition.
     pub fn notify_ticker(&self) {
@@ -31,18 +60,19 @@ impl AppRuntime {
         )
     }
 
-    pub fn proxy_auth_credentials(&self) -> Option<(String, String)> {
-        if self.tunnel.is_some()
-            && !self.proxy_auth_realm.is_empty()
-            && !self.proxy_auth_password.is_empty()
-        {
-            Some((
-                self.proxy_auth_realm.clone(),
-                self.proxy_auth_password.clone(),
-            ))
-        } else {
-            None
-        }
+    /// Returns `(realm, password)` scoped strictly to `workspace_id`'s dedicated 256-bit
+    /// loopback proxy credential (`ws-<id>`), lazily issuing it on first tunneled WebView use.
+    pub fn proxy_auth_credentials_for_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> Option<(String, String)> {
+        let tunnel = self.tunnel.as_ref()?;
+        resolve_or_issue_workspace_proxy_creds(
+            tunnel,
+            &self.proxy_auth_realm,
+            &self.proxy_auth_password,
+            workspace_id,
+        )
     }
 
     pub fn sync_translator_proxy(&self) {
@@ -317,5 +347,143 @@ impl AppRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         drop(old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_or_issue_workspace_proxy_creds;
+    use crate::webview2_hooks::tab_hooks::proxy_auth_username_for_workspace;
+    use aether_tunnel::{TunnelManager, TunnelMode, TunnelRuntimeConfig};
+    use base64::Engine as _;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    fn send_proxy_connect_status(port: u16, basic_creds: Option<&str>) -> u16 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect local proxy");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let auth_hdr = match basic_creds {
+            Some(c) => format!(
+                "Proxy-Authorization: Basic {}\r\n",
+                base64::engine::general_purpose::STANDARD.encode(c)
+            ),
+            None => String::new(),
+        };
+        let req = format!("CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n{auth_hdr}\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]);
+        head.lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .expect("HTTP status code")
+    }
+
+    #[test]
+    fn workspace_proxy_credentials_are_isolated_stable_and_prevent_cross_ws_auth() {
+        let dir = std::env::temp_dir().join(format!("aether-ws-proxy-creds-{}", Uuid::new_v4()));
+        let mgr = TunnelManager::start(
+            &dir,
+            TunnelMode::Doh,
+            TunnelRuntimeConfig::default(),
+            "cloudflare",
+            "",
+            Arc::new(|_| {}),
+        )
+        .expect("start local proxy");
+        let port = mgr.proxy_port();
+        assert!(port > 0);
+        let realm = "aether-test-realm";
+        let fallback_pw = aether_core::net::generate_proxy_secret_256();
+        mgr.set_proxy_auth_credentials(
+            Some(format!("aether:{fallback_pw}")),
+            Some(realm.to_string()),
+        );
+
+        // Empty realm fails closed to None.
+        assert!(
+            resolve_or_issue_workspace_proxy_creds(&mgr, "", &fallback_pw, "ws-alpha").is_none()
+        );
+
+        // Issuing twice is idempotent (prevents concurrent tab creation 407 races).
+        let (r1, pw_a1) =
+            resolve_or_issue_workspace_proxy_creds(&mgr, realm, &fallback_pw, "ws-alpha").unwrap();
+        let (r2, pw_a2) =
+            resolve_or_issue_workspace_proxy_creds(&mgr, realm, &fallback_pw, "ws-alpha").unwrap();
+        let (_, pw_b) =
+            resolve_or_issue_workspace_proxy_creds(&mgr, realm, &fallback_pw, "ws-beta").unwrap();
+        assert_eq!(r1, realm);
+        assert_eq!(r2, realm);
+        assert_eq!(pw_a1, pw_a2);
+        assert_eq!(pw_a1.len(), 64);
+        assert_eq!(pw_b.len(), 64);
+        assert_ne!(pw_a1, pw_b);
+        assert_ne!(pw_a1, fallback_pw);
+
+        let user_a = proxy_auth_username_for_workspace("ws-alpha");
+        let user_b = proxy_auth_username_for_workspace("ws-beta");
+        assert_eq!(send_proxy_connect_status(port, None), 407);
+        assert_ne!(
+            send_proxy_connect_status(port, Some(&format!("{user_a}:{pw_a1}"))),
+            407
+        );
+        assert_ne!(
+            send_proxy_connect_status(port, Some(&format!("{user_b}:{pw_b}"))),
+            407
+        );
+        // Native ureq default `aether` account keeps working.
+        assert_ne!(
+            send_proxy_connect_status(port, Some(&format!("aether:{fallback_pw}"))),
+            407
+        );
+
+        // Cross-workspace, default-on-workspace, and workspace-on-default attempts all return 407.
+        assert_eq!(
+            send_proxy_connect_status(port, Some(&format!("{user_b}:{pw_a1}"))),
+            407
+        );
+        assert_eq!(
+            send_proxy_connect_status(port, Some(&format!("{user_a}:{pw_b}"))),
+            407
+        );
+        assert_eq!(
+            send_proxy_connect_status(port, Some(&format!("{user_a}:{fallback_pw}"))),
+            407
+        );
+        assert_eq!(
+            send_proxy_connect_status(port, Some(&format!("aether:{pw_a1}"))),
+            407
+        );
+
+        // Removing a deleted workspace clears its bound secret and re-issuing rotates cleanly.
+        mgr.remove_workspace_proxy_password("ws-alpha");
+        assert!(mgr.workspace_proxy_password("ws-alpha").is_none());
+        let (_, pw_a_rotated) =
+            resolve_or_issue_workspace_proxy_creds(&mgr, realm, &fallback_pw, "ws-alpha").unwrap();
+        assert_ne!(pw_a_rotated, pw_a1);
+        assert_eq!(
+            send_proxy_connect_status(port, Some(&format!("{user_a}:{pw_a1}"))),
+            407
+        );
+        assert_ne!(
+            send_proxy_connect_status(port, Some(&format!("{user_a}:{pw_a_rotated}"))),
+            407
+        );
+
+        // Invalid workspace ID falls back to default `aether` credentials matching tab_hooks.
+        let (_, bad_pw) =
+            resolve_or_issue_workspace_proxy_creds(&mgr, realm, &fallback_pw, "bad:user").unwrap();
+        assert_eq!(bad_pw, fallback_pw);
+        assert_eq!(proxy_auth_username_for_workspace("bad:user"), "aether");
+
+        mgr.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

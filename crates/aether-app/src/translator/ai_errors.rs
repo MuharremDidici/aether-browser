@@ -150,14 +150,8 @@ fn looks_like_html_body(trimmed: &str) -> bool {
 fn redact_sensitive_error_text(raw: &str) -> String {
     let mut out = raw.to_string();
 
-    // Redact Bearer tokens and explicit Authorization / Proxy-Authorization / x-api-key headers
-    // case-insensitively.
-    for prefix in [
-        "bearer ",
-        "authorization:",
-        "proxy-authorization:",
-        "x-api-key:",
-    ] {
+    // Redact explicit Authorization / Proxy-Authorization / x-api-key headers case-insensitively.
+    for prefix in ["authorization:", "proxy-authorization:", "x-api-key:"] {
         let mut search_from = 0usize;
         while let Some(rel) = find_ascii_case_insensitive(&out[search_from..], prefix) {
             let start = search_from + rel + prefix.len();
@@ -169,6 +163,48 @@ fn redact_sensitive_error_text(raw: &str) -> String {
                 .map(|i| val_start + i)
                 .unwrap_or(out.len());
             out.replace_range(val_start..val_end, "[REDACTED]");
+            search_from = val_start + "[REDACTED]".len();
+        }
+    }
+
+    // Redact `Bearer\s+\S+` tokens case-insensitively (spaces, tabs, newlines).
+    {
+        const BEARER: &str = "bearer";
+        let mut search_from = 0usize;
+        while let Some(rel) = find_ascii_case_insensitive(&out[search_from..], BEARER) {
+            let abs = search_from + rel;
+            let prev_ok = abs == 0
+                || out[..abs]
+                    .chars()
+                    .last()
+                    .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let after_kw = abs + BEARER.len();
+            let rest = &out[after_kw..];
+            let ws_len = rest.len() - rest.trim_start().len();
+            if !prev_ok || ws_len == 0 {
+                search_from = after_kw;
+                continue;
+            }
+            let val_start = after_kw + ws_len;
+            if val_start >= out.len() {
+                break;
+            }
+            let tail = &out[val_start..];
+            if tail.starts_with("[REDACTED]") {
+                search_from = val_start + "[REDACTED]".len();
+                continue;
+            }
+            let mut tok_len = tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
+                .unwrap_or(tail.len());
+            if tok_len == 0 {
+                tok_len = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            }
+            if tok_len == 0 {
+                search_from = val_start;
+                continue;
+            }
+            out.replace_range(val_start..val_start + tok_len, "[REDACTED]");
             search_from = val_start + "[REDACTED]".len();
         }
     }
@@ -204,19 +240,21 @@ fn redact_sensitive_error_text(raw: &str) -> String {
         }
     }
 
-    // Redact sk-... / sk-ant-... API keys
-    let mut search_from = 0usize;
-    while let Some(rel) = out[search_from..].find("sk-") {
-        let start = search_from + rel;
-        let tail = &out[start + 3..];
-        let token_len = tail
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            .unwrap_or(tail.len());
-        if token_len >= 12 {
-            out.replace_range(start..start + 3 + token_len, "[REDACTED_KEY]");
-            search_from = start + "[REDACTED_KEY]".len();
-        } else {
-            search_from = start + 3;
+    // Redact provider API keys (sk-..., AIza..., gsk_..., xai-...).
+    for (prefix, min_len) in [("sk-", 12usize), ("AIza", 10), ("gsk_", 10), ("xai-", 10)] {
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].find(prefix) {
+            let start = search_from + rel;
+            let tail = &out[start + prefix.len()..];
+            let token_len = tail
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .unwrap_or(tail.len());
+            if token_len >= min_len {
+                out.replace_range(start..start + prefix.len() + token_len, "[REDACTED_KEY]");
+                search_from = start + "[REDACTED_KEY]".len();
+            } else {
+                search_from = start + prefix.len();
+            }
         }
     }
 
@@ -324,5 +362,54 @@ mod tests {
         assert!(!redacted.contains("tok-xyz"));
         assert!(!redacted.contains("Basic p"));
         assert_eq!(redacted.matches("[REDACTED]").count(), 4);
+    }
+
+    #[test]
+    fn redact_sensitive_error_text_redacts_provider_keys_and_bearer_variants() {
+        let gemini = "AIzaSyD1234567890_abc-def";
+        let groq = "gsk_1234567890abcdef";
+        let xai = "xai-1234567890abcdef";
+        let openai = "sk-proj-1234567890abcdef";
+        let input = format!(
+            "bad key {gemini}, groq={groq}, xai={xai}, oa={openai}, \
+             \"bEaReR\tjwt.part1.part2\", bearer\nmultiline-tok trailing, \
+             bearer   spaced-tok"
+        );
+        let redacted = redact_sensitive_error_text(&input);
+        for secret in [
+            gemini,
+            groq,
+            xai,
+            openai,
+            "jwt.part1.part2",
+            "multiline-tok",
+            "spaced-tok",
+        ] {
+            assert!(
+                !redacted.contains(secret),
+                "secret '{secret}' leaked in: {redacted}"
+            );
+        }
+        assert!(redacted.contains("trailing"));
+        assert_eq!(redacted.matches("[REDACTED_KEY]").count(), 4);
+        assert_eq!(redacted.matches("[REDACTED]").count(), 3);
+
+        // Short non-key prefixes below minimum length remain intact.
+        let short = "AIza123456789 gsk_123456789 xai-123456789 sk-12345678901";
+        assert_eq!(redact_sensitive_error_text(short), short);
+
+        // Already-redacted bearer value and identifier suffixes are left intact.
+        assert_eq!(
+            redact_sensitive_error_text("Bearer [REDACTED]"),
+            "Bearer [REDACTED]"
+        );
+        assert_eq!(
+            redact_sensitive_error_text("forebearer secret"),
+            "forebearer secret"
+        );
+        // Quoted bearer secret does not leak past opening quote.
+        let quoted = redact_sensitive_error_text("Bearer \"quoted-tok\" next");
+        assert!(!quoted.contains("quoted-tok"));
+        assert!(quoted.contains("next"));
     }
 }
