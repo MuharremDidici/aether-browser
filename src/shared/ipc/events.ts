@@ -46,10 +46,12 @@ import type {
 
 export const IPC_EVENTS = {
   TABS_UPDATED: 'event:tabs-updated',
+  TAB_PATCH: 'event:tab-patch',
   GROUPS_UPDATED: 'event:groups-updated',
   WORKSPACES_UPDATED: 'event:workspaces-updated',
   SPLIT_VIEW_UPDATED: 'event:split-view-updated',
   WINDOW_STATE_UPDATED: 'event:window-state-updated',
+  MAX_BUTTON_HOVER: 'event:max-button-hover',
   SETTINGS_UPDATED: 'event:settings-updated',
   METRICS_UPDATED: 'event:metrics-updated',
   TAB_METRICS_UPDATED: 'event:tab-metrics-updated',
@@ -99,16 +101,30 @@ export const IPC_EVENTS = {
 
 export type IpcEventChannel = (typeof IPC_EVENTS)[keyof typeof IPC_EVENTS];
 
+export interface TabPatchEventPayload {
+  tabId: string;
+  patch: Partial<Omit<Tab, 'id'>>;
+  activeTabId?: string | null;
+  activeWorkspaceId?: string;
+}
+
+export interface MaxButtonHoverPayload {
+  hovered: boolean;
+  pressed: boolean;
+}
+
 export interface AetherEventsAPI {
   tabsUpdated(
     cb: (payload: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void
   ): () => void;
+  tabPatch?(cb: (payload: TabPatchEventPayload) => void): () => void;
   groupsUpdated(cb: (groups: TabGroup[]) => void): () => void;
   workspacesUpdated(
     cb: (payload: { workspaces: Workspace[]; activeWorkspaceId: string }) => void
   ): () => void;
   splitViewUpdated(cb: (state: SplitViewState) => void): () => void;
   windowStateUpdated(cb: (state: WindowState) => void): () => void;
+  maxButtonHover?(cb: (payload: MaxButtonHoverPayload) => void): () => void;
   settingsUpdated(cb: (settings: BrowserSettings) => void): () => void;
   metricsUpdated(cb: (metrics: SystemMetrics) => void): () => void;
   tabMetricsUpdated(cb: (metrics: TabMetricsDeltaMap) => void): () => void;

@@ -475,8 +475,11 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(shellBody).toContain('useGlanceState()');
     expect(shellBody).toContain('useModalOverlayState()');
     expect(shellBody).toContain('useOverlayActions()');
-    expect(shellBody).toContain('useTabsList()');
-    expect(shellBody).toContain('useActiveTab()');
+    expect(shellBody).toContain('useWorkspacesSelector()');
+    expect(shellBody).toContain('useSplitViewSelector()');
+    expect(shellBody).toContain('useTabSelector(');
+    expect(shellBody).not.toContain('useTabsList()');
+    expect(shellBody).not.toContain('useActiveTab()');
     expect(shellBody).not.toContain('useOverlayCore()');
     expect(shellBody).not.toContain('useTabsCore()');
     expect(shellBody).not.toContain('useTunnel()');

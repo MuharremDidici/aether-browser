@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FolderPlus, Trash2, Ungroup } from 'lucide-react';
 import type { Tab, TabGroupColor } from '@shared/types';
 import { useApi, useOverlayActions, useTabsList, useToast } from '../../store/useBrowserStore';
-import { tl, useI18n } from '../../i18n';
+import { useI18n } from '../../i18n';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useModalInert } from '../../hooks/useModalInert';
 import { FloatingLayerPortal } from '../FloatingLayerPortal';
@@ -79,7 +79,7 @@ export const TabIslandContextMenu: React.FC<{
   if (!state) return null;
 
   const closableIds = state.tabs.filter((tab) => !tab.isPinned).map((tab) => tab.id);
-  const ungroupLabel = tl(t, 'islands.ungroupAction', t('islands.ungroup'));
+  const ungroupLabel = t('islands.ungroupAction');
 
   const handleSaveAsGroup = async () => {
     try {
@@ -174,7 +174,7 @@ export const TabIslandContextMenu: React.FC<{
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
             >
               <FolderPlus className="w-3.5 h-3.5 text-chrome-muted" strokeWidth={1.75} />
-              <span>{t('tabs.newGroup')}</span>
+              <span>{t('islands.convertToGroup')}</span>
             </button>
 
             <button

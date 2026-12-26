@@ -858,8 +858,13 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
 
       fireEvent.pointerDown(el, { button: 0, clientX: 300, pointerId: 1 });
       fireEvent.pointerMove(window, { clientX: 250, pointerId: 1 });
-      expect(Number(el.getAttribute('data-width'))).toBe(startW + 50);
+      // 60fps drag mutates --aether-rail-width directly without per-frame React state re-renders
+      expect(document.documentElement.style.getPropertyValue('--aether-rail-width')).toBe(
+        `${startW + 50}px`
+      );
+      expect(Number(el.getAttribute('data-width'))).toBe(startW);
       fireEvent.pointerUp(window, { clientX: 250, pointerId: 1 });
+      expect(Number(el.getAttribute('data-width'))).toBe(startW + 50);
 
       // Verify LTR direction goes opposite way
       document.documentElement.dir = 'ltr';
@@ -867,8 +872,11 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
       const afterRtlW = Number(el.getAttribute('data-width'));
       fireEvent.pointerDown(el, { button: 0, clientX: 300, pointerId: 2 });
       fireEvent.pointerMove(window, { clientX: 250, pointerId: 2 });
-      expect(Number(el.getAttribute('data-width'))).toBe(afterRtlW - 50);
+      expect(document.documentElement.style.getPropertyValue('--aether-rail-width')).toBe(
+        `${afterRtlW - 50}px`
+      );
       fireEvent.pointerUp(window, { clientX: 250, pointerId: 2 });
+      expect(Number(el.getAttribute('data-width'))).toBe(afterRtlW - 50);
     } finally {
       window.requestAnimationFrame = origRaf;
       window.cancelAnimationFrame = origCancelRaf;
@@ -1068,15 +1076,16 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
       el.textContent?.includes(translateCached('en', 'controlCenter.title'))
     );
     expect(controlCenterLabel?.className).toContain('hidden 2xl:inline');
-    expect(controlCenterBtn.parentElement?.className).toContain('gap-1.5');
+    expect(controlCenterBtn.parentElement?.className).toContain('gap-1');
 
     const tunnelBtn = screen.getByRole('button', {
       name: new RegExp(translateCached('en', 'tunnel.title')),
     });
     const tunnelLabel = Array.from(tunnelBtn.querySelectorAll('span')).find((el) =>
-      el.className.includes('font-mono')
+      el.className.includes('2xl:inline')
     );
     expect(tunnelLabel?.className).toContain('hidden 2xl:inline');
+    expect(tunnelLabel?.className).toContain('font-sans');
   });
 
   it('19. buildVerticalUnpinnedEntries coalesces fragmented tab groups at first occurrence', () => {

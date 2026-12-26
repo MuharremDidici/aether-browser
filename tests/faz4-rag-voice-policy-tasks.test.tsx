@@ -428,7 +428,8 @@ describe('Faz 4: Local Hybrid RAG, Local Voice, Unified Policy & Bounded Schedul
     });
 
     const banner = await screen.findByTestId('tasks-checkpoint-banner');
-    expect(banner.textContent).toContain('PausedForCheckpoint');
+    expect(banner.textContent).not.toContain('PausedForCheckpoint');
+    expect(banner.textContent).toContain('Awaiting Approval');
     expect(banner.textContent).toContain('Tier-2 FormInput requires human approval');
 
     // Delete task (two-step inline confirmation)

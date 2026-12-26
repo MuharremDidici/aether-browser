@@ -9,6 +9,10 @@ pub const DEFAULT_LIGHT_ACCENT: Rgb8 = Rgb8::new(0x25, 0x63, 0xEB);
 pub const DEFAULT_DARK_ACCENT: Rgb8 = Rgb8::new(0x5B, 0x8D, 0xEF);
 /// Nord theme accent (`#7aa2f7`, matching `design-tokens.json` `themes.nord.accent`).
 pub const NORD_DARK_ACCENT: Rgb8 = Rgb8::new(0x7A, 0xA2, 0xF7);
+/// Rosé Pine theme iris accent (`#c4a7e7`, matching `design-tokens.json` `themes.rose-pine.accent`).
+pub const ROSE_PINE_ACCENT: Rgb8 = Rgb8::new(0xC4, 0xA7, 0xE7);
+/// Forest theme mint accent (`#6ee7b7`, matching `design-tokens.json` `themes.forest.accent`).
+pub const FOREST_ACCENT: Rgb8 = Rgb8::new(0x6E, 0xE7, 0xB7);
 /// Private mode Graphite-Plum accent (`#a78bfa`, matching `html.aether-private-mode --aether-accent`).
 pub const PRIVATE_ACCENT: Rgb8 = Rgb8::new(0xA7, 0x8B, 0xFA);
 /// Private high-contrast accent (`#c4b5fd`, matching `html.aether-private-mode.high-contrast`).
@@ -95,7 +99,7 @@ impl ThemePalette {
             ThemePreset::Light => Self::new(
                 false,
                 Rgb8::new(0xF2, 0xF3, 0xF7),
-                Rgb8::new(0xFF, 0xFF, 0xFF),
+                Rgb8::new(0xF8, 0xF9, 0xFC),
                 Rgb8::new(0x19, 0x1C, 0x1F),
                 DEFAULT_LIGHT_ACCENT,
             ),
@@ -103,7 +107,7 @@ impl ThemePalette {
             ThemePreset::Paper => Self::new(
                 false,
                 Rgb8::new(0xF3, 0xED, 0xE0),
-                Rgb8::new(0xFD, 0xFA, 0xF3),
+                Rgb8::new(0xF8, 0xF3, 0xE8),
                 Rgb8::new(0x1F, 0x1C, 0x18),
                 DEFAULT_LIGHT_ACCENT,
             ),
@@ -137,7 +141,7 @@ impl ThemePalette {
                 Rgb8::new(0x17, 0x15, 0x22),
                 Rgb8::new(0x1F, 0x1D, 0x2E),
                 Rgb8::new(0xE0, 0xDE, 0xF4),
-                DEFAULT_DARK_ACCENT,
+                ROSE_PINE_ACCENT,
             ),
             // `.theme-forest` in src/renderer/src/index.css
             ThemePreset::Forest => Self::new(
@@ -145,7 +149,7 @@ impl ThemePalette {
                 Rgb8::new(0x0C, 0x15, 0x11),
                 Rgb8::new(0x12, 0x20, 0x19),
                 Rgb8::new(0xEC, 0xFD, 0xF5),
-                DEFAULT_DARK_ACCENT,
+                FOREST_ACCENT,
             ),
         }
     }

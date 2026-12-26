@@ -12,7 +12,9 @@ import {
   applyAetherModsToDocument,
   applySettingsTheme,
   computeStudioPaletteTokens,
+  getEffectiveElevatedHex,
   getEffectiveSurfaceHex,
+  getEffectiveTonalSurfaceHighestHex,
   getGroupColorHex,
   getSavedCustomAccentHex,
   isDarkTheme,
@@ -368,10 +370,14 @@ export function useThemeAppearanceController(
   };
   const studioDarkPolarity = resolveThemePolarity(displayedTheme) === 'dark';
   const studioSurfaceHex = getEffectiveSurfaceHex(displayedTheme, highContrast);
+  const studioElevatedHex = getEffectiveElevatedHex(displayedTheme, highContrast);
+  const studioSurfaceHighestHex = getEffectiveTonalSurfaceHighestHex(displayedTheme, highContrast);
   const studioTokens = computeStudioPaletteTokens(
     studioPalette,
     studioDarkPolarity,
-    studioSurfaceHex
+    studioSurfaceHex,
+    studioElevatedHex,
+    studioSurfaceHighestHex
   );
 
   const updateStudioPalette = (patch: Partial<StudioPaletteConfig>, immediate = false) => {

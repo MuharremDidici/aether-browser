@@ -2,7 +2,6 @@ import React from 'react';
 import { ChevronDown, ChevronRight, Ungroup } from 'lucide-react';
 import type { SplitViewState, Tab, TabGroup } from '@shared/types';
 import type { AetherAPI } from '@shared/ipc';
-import { tl } from '../../../i18n';
 import {
   deriveIslandDisplayLabel,
   getIslandColor,
@@ -294,7 +293,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
         const islandId = `island-${islandKey}-${i}`;
         const colorHex = getIslandColor(islandKey);
         const displayLabel = deriveIslandDisplayLabel(islandKey, islandTabs);
-        const ungroupLabel = tl(t, 'islands.ungroupAction', t('islands.ungroup'));
+        const ungroupLabel = t('islands.ungroupAction');
         const hasActive = islandTabs.some((x) => x.id === activeTabId);
         const isCollapsed = Boolean(collapsedIslands[islandKey]) && !hasActive;
         const firstIslandTabId = !isCollapsed ? islandTabs[0]?.id : undefined;

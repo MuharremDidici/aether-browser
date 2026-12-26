@@ -1,8 +1,7 @@
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SplitPaneSlot } from '@shared/types';
 import {
   BrowserProvider,
-  useActiveTab,
   useApi,
   useFindBarState,
   useGlanceState,
@@ -13,8 +12,11 @@ import {
   useSettingsCore,
   useSidebarApp,
   useSidebarState,
-  useTabsList,
+  useSplitViewSelector,
+  useTabSelector,
   useWindowState,
+  useWorkspacesSelector,
+  type TabSelectorState,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -51,6 +53,59 @@ export { ShellShortcutController };
 
 const EMPTY_SPLIT_PANE_SLOTS: Array<{ tabId: string | null; paneIndex: number; tab: null }> = [];
 
+interface SplitTabsSlice {
+  slots: Array<{ tabId: string | null; paneIndex: number; tab: import('@shared/types').Tab | null }>;
+  leftTab: import('@shared/types').Tab | null;
+  rightTab: import('@shared/types').Tab | null;
+}
+
+const EMPTY_SPLIT_TABS_SLICE: SplitTabsSlice = {
+  slots: EMPTY_SPLIT_PANE_SLOTS,
+  leftTab: null,
+  rightTab: null,
+};
+
+function selectActiveTab(state: TabSelectorState) {
+  return state.activeTab;
+}
+
+function selectSplitTabsSlice(state: TabSelectorState): SplitTabsSlice {
+  const sv = state.splitView;
+  if (!sv.enabled) return EMPTY_SPLIT_TABS_SLICE;
+  const rawPanes: SplitPaneSlot[] =
+    sv.panes && sv.panes.length >= 2
+      ? sv.panes
+      : [
+          { tabId: sv.leftTabId ?? null },
+          { tabId: sv.rightTabId ?? null },
+        ];
+  const slots = rawPanes.map((slot, paneIndex) => ({
+    ...slot,
+    tabId: slot.tabId ?? null,
+    paneIndex,
+    tab: slot.tabId ? state.tabs.find((tab) => tab.id === slot.tabId) ?? null : null,
+  }));
+  const leftTab = sv.leftTabId
+    ? state.tabs.find((tab) => tab.id === sv.leftTabId) ?? null
+    : null;
+  const rightTab = sv.rightTabId
+    ? state.tabs.find((tab) => tab.id === sv.rightTabId) ?? null
+    : null;
+  return { slots, leftTab, rightTab };
+}
+
+function areSplitTabsSlicesEqual(a: SplitTabsSlice, b: SplitTabsSlice): boolean {
+  if (a === b) return true;
+  if (a.leftTab !== b.leftTab || a.rightTab !== b.rightTab) return false;
+  if (a.slots.length !== b.slots.length) return false;
+  for (let i = 0; i < a.slots.length; i += 1) {
+    if (a.slots[i]?.tabId !== b.slots[i]?.tabId || a.slots[i]?.tab !== b.slots[i]?.tab) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const BrowserShell: React.FC = () => {
   const api = useApi();
   const { t } = useI18n();
@@ -58,13 +113,13 @@ const BrowserShell: React.FC = () => {
   const { windowState } = useWindowState();
   const { sidebarAppState } = useSidebarApp();
   const {
-    tabs,
     activeWorkspace,
     activeWorkspaceId,
     lockedWorkspaceIds = [],
-    splitView,
-  } = useTabsList();
-  const { activeTab } = useActiveTab();
+  } = useWorkspacesSelector();
+  const splitView = useSplitViewSelector();
+  const activeTab = useTabSelector(selectActiveTab);
+  const splitTabsSlice = useTabSelector(selectSplitTabsSlice, areSplitTabsSlicesEqual);
   const omniboxDispatch = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
@@ -209,36 +264,9 @@ const BrowserShell: React.FC = () => {
     setOmniboxDropdownOpen: omniboxDispatch.setOmniboxDropdownOpen,
   });
 
-  const splitPaneSlots = useMemo(() => {
-    if (!isSplitActive) return EMPTY_SPLIT_PANE_SLOTS;
-    const rawPanes: SplitPaneSlot[] =
-      splitView.panes && splitView.panes.length >= 2
-        ? splitView.panes
-        : [
-            { tabId: splitView.leftTabId ?? null },
-            { tabId: splitView.rightTabId ?? null },
-          ];
-    return rawPanes.map((slot, paneIndex) => ({
-      ...slot,
-      paneIndex,
-      tab: slot.tabId ? tabs.find((t) => t.id === slot.tabId) ?? null : null,
-    }));
-  }, [isSplitActive, splitView.panes, splitView.leftTabId, splitView.rightTabId, tabs]);
-
-  const leftSplitTab = useMemo(
-    () =>
-      isSplitActive && splitView.leftTabId
-        ? tabs.find((tab) => tab.id === splitView.leftTabId) ?? null
-        : null,
-    [isSplitActive, splitView.leftTabId, tabs]
-  );
-  const rightSplitTab = useMemo(
-    () =>
-      isSplitActive && splitView.rightTabId
-        ? tabs.find((tab) => tab.id === splitView.rightTabId) ?? null
-        : null,
-    [isSplitActive, splitView.rightTabId, tabs]
-  );
+  const splitPaneSlots = isSplitActive ? splitTabsSlice.slots : EMPTY_SPLIT_PANE_SLOTS;
+  const leftSplitTab = isSplitActive ? splitTabsSlice.leftTab : null;
+  const rightSplitTab = isSplitActive ? splitTabsSlice.rightTab : null;
 
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
   const hasVisibleWebTab = isActiveWorkspaceLocked
@@ -332,9 +360,7 @@ const BrowserShell: React.FC = () => {
           {useVerticalAura ? (
             <div ref={toolbarRegionRef} className="contents">
               <ChromeErrorBoundary scope="aura-caption-bar">
-                <Suspense fallback={null}>
-                  <AuraCaptionBar />
-                </Suspense>
+                <AuraCaptionBar />
               </ChromeErrorBoundary>
             </div>
           ) : useIslandHeader ? (
@@ -344,23 +370,17 @@ const BrowserShell: React.FC = () => {
           ) : (
             <div ref={toolbarRegionRef} className="contents">
               <ChromeErrorBoundary scope="titlebar">
-                <Suspense fallback={null}>
-                  <Titlebar />
-                </Suspense>
+                <Titlebar />
               </ChromeErrorBoundary>
               <ChromeErrorBoundary scope="toolbar">
-                <Suspense fallback={null}>
-                  <Toolbar />
-                </Suspense>
+                <Toolbar />
               </ChromeErrorBoundary>
             </div>
           )}
           {settings.showBookmarksBar && (
             <div ref={bookmarksRegionRef} className="contents">
               <ChromeErrorBoundary scope="bookmarks-bar">
-                <Suspense fallback={null}>
-                  <BookmarksBar />
-                </Suspense>
+                <BookmarksBar />
               </ChromeErrorBoundary>
             </div>
           )}
@@ -447,17 +467,13 @@ const BrowserShell: React.FC = () => {
                   }`}
                 >
                   <ChromeErrorBoundary scope="vertical-tab-bar">
-                    <Suspense fallback={null}>
-                      <VerticalTabBar />
-                    </Suspense>
+                    <VerticalTabBar />
                   </ChromeErrorBoundary>
                 </div>
               </>
             ) : (
               <ChromeErrorBoundary scope="vertical-tab-bar">
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
+                <VerticalTabBar />
               </ChromeErrorBoundary>
             )}
           </div>
@@ -472,9 +488,7 @@ const BrowserShell: React.FC = () => {
         {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
           <div ref={verticalRegionRef} className="contents">
             <ChromeErrorBoundary scope="vertical-tab-bar">
-              <Suspense fallback={null}>
-                <VerticalTabBar />
-              </Suspense>
+              <VerticalTabBar />
             </ChromeErrorBoundary>
           </div>
         )}

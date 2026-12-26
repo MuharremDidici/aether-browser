@@ -14,7 +14,7 @@ import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { isSplitViewShowingForTab } from '../../utils/splitView';
 import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
-  useActiveTab,
+  useActiveTabMetaSelector,
   useApi,
   useAutofillOverlay,
   useMetrics,
@@ -23,11 +23,12 @@ import {
   usePopoverState,
   useSettingsCore,
   useShieldStats,
-  useSplitView,
+  useSplitViewSelector,
   useTabsActions,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
+import { Button, ChromeIcon } from '../ui';
 import { useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isInternalUrl } from '../../utils/format';
@@ -56,8 +57,8 @@ export const ControlCenterPopover: React.FC = () => {
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const { tunnelStatus, quickToggleTunnel } = useTunnel();
-  const { activeTab } = useActiveTab();
-  const splitView = useSplitView();
+  const activeTab = useActiveTabMetaSelector();
+  const splitView = useSplitViewSelector();
   const { toggleReaderMode, openInternalPage } = useTabsActions();
   const { activePopover, setActivePopover } = usePopoverState();
   const { readerContent, zenMode } = useModalOverlayState();
@@ -294,7 +295,7 @@ export const ControlCenterPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
-          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <ChromeIcon icon={SlidersHorizontal} className="w-3.5 h-3.5" />
         </div>
       }
       footer={
@@ -349,8 +350,11 @@ export const ControlCenterPopover: React.FC = () => {
           t={t}
         />
 
-        <button
-          type="button"
+        <Button
+          variant="tonal"
+          size="md"
+          fullWidth
+          active={splitViewShowing}
           aria-pressed={splitViewShowing}
           onClick={() => {
             setActivePopover('none');
@@ -363,14 +367,15 @@ export const ControlCenterPopover: React.FC = () => {
               errorMessage: t('common.actionFailed'),
             });
           }}
-          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors ${
+          className={`h-auto justify-between gap-2.5 px-3 py-2.5 shadow-ae-rest text-start ${
             splitViewShowing
-              ? 'bg-tonal-indigo text-tonal-on-indigo'
+              ? 'bg-tonal-indigo text-tonal-on-indigo border-transparent hover:bg-tonal-indigo'
               : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
           }`}
         >
           <span className="flex items-center gap-2 min-w-0 text-caption font-semibold">
-            <Columns2
+            <ChromeIcon
+              icon={Columns2}
               className={`w-4 h-4 shrink-0 ${
                 splitViewShowing ? 'text-tonal-on-indigo' : 'text-tonal-teal'
               }`}
@@ -391,7 +396,7 @@ export const ControlCenterPopover: React.FC = () => {
               <kbd className="aether-kbd shrink-0">{shortcuts['view.splitView']}</kbd>
             )}
           </span>
-        </button>
+        </Button>
 
         {primaryMedia && (
           <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
@@ -412,8 +417,9 @@ export const ControlCenterPopover: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
                 aria-label={primaryMedia.isPaused ? t('media.play') : t('media.pause')}
                 title={primaryMedia.isPaused ? t('media.play') : t('media.pause')}
                 onClick={() =>
@@ -422,16 +428,13 @@ export const ControlCenterPopover: React.FC = () => {
                     primaryMedia.isPaused ? 'play' : 'pause'
                   )
                 }
-                className="btn-ghost w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft"
+                className="btn-ghost bg-tonal-teal-soft text-tonal-on-teal-soft hover:bg-tonal-teal-soft"
               >
-                {primaryMedia.isPaused ? (
-                  <Play className="w-3.5 h-3.5" />
-                ) : (
-                  <Pause className="w-3.5 h-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
+                <ChromeIcon icon={primaryMedia.isPaused ? Play : Pause} className="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
                 aria-label={primaryMedia.isMuted ? t('media.unmute') : t('media.mute')}
                 title={primaryMedia.isMuted ? t('media.unmute') : t('media.mute')}
                 onClick={() =>
@@ -440,30 +443,35 @@ export const ControlCenterPopover: React.FC = () => {
                     primaryMedia.isMuted ? 'unmute' : 'mute'
                   )
                 }
-                className="btn-ghost w-7 h-7 rounded-ae-md"
+                className="btn-ghost"
               >
-                {primaryMedia.isMuted ? (
-                  <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 text-tonal-teal" />
-                )}
-              </button>
-              <button
-                type="button"
+                <ChromeIcon
+                  icon={primaryMedia.isMuted ? VolumeX : Volume2}
+                  className={
+                    primaryMedia.isMuted
+                      ? 'w-3.5 h-3.5 text-[var(--aether-danger-fg)]'
+                      : 'w-3.5 h-3.5 text-tonal-teal'
+                  }
+                />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                active={Boolean(primaryMedia.isPip)}
                 aria-label={primaryMedia.isPip ? t('media.pipExit') : t('media.pipEnter')}
                 aria-pressed={Boolean(primaryMedia.isPip)}
                 title={primaryMedia.isPip ? t('media.pipExit') : t('media.pipEnter')}
                 onClick={() =>
                   void handleMediaControl(primaryMedia.tabId, 'pip', Boolean(primaryMedia.isPip))
                 }
-                className={`w-7 h-7 rounded-ae-md inline-flex items-center justify-center transition-colors ${
+                className={
                   primaryMedia.isPip
-                    ? 'bg-accent text-[var(--aether-accent-fg)] shadow-ae-rest'
+                    ? 'bg-accent text-[var(--aether-accent-fg)] shadow-ae-rest hover:bg-accent'
                     : 'btn-ghost'
-                }`}
+                }
               >
-                <PictureInPicture2 className="w-3.5 h-3.5" />
-              </button>
+                <ChromeIcon icon={PictureInPicture2} className="w-3.5 h-3.5" />
+              </Button>
               {sessions.length > 1 && (
                 <button
                   type="button"
@@ -478,8 +486,10 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
         )}
 
-        <button
-          type="button"
+        <Button
+          variant="tonal"
+          size="md"
+          fullWidth
           onClick={() => {
             if (hasVaultAutofill) {
               setActivePopover('password');
@@ -488,18 +498,18 @@ export const ControlCenterPopover: React.FC = () => {
               void openInternalPage('vault');
             }
           }}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-start transition-colors"
+          className="h-auto justify-between gap-2.5 px-3 py-2.5 bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-start"
         >
           <span className="flex items-center gap-2 min-w-0 text-caption font-medium text-chrome">
-            <KeyRound className="w-4 h-4 text-tonal-teal shrink-0" />
+            <ChromeIcon icon={KeyRound} className="w-4 h-4 text-tonal-teal shrink-0" />
             <span className="truncate">
               {vaultCount > 0
                 ? t('controlCenter.vaultReady', { count: vaultCount })
                 : t('controlCenter.vaultOpen')}
             </span>
           </span>
-          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
-        </button>
+          <ChromeIcon icon={ChevronRight} className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
+        </Button>
       </div>
     </AnchoredPopover>
   );

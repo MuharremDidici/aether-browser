@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Settings2, Shield, ShieldOff, Star } from 'lucide-react';
+import type { Tab } from '@shared/types';
 import {
-  useActiveTab,
+  useActiveTabIdSelector,
   useApi,
   useBookmarks,
   useBoosts,
@@ -10,9 +11,11 @@ import {
   useSettingsCore,
   useSiteSecurity,
   useTabsActions,
-  useTabsList,
+  useTabSelector,
   useToast,
   useTranslateStates,
+  useWorkspacesSelector,
+  type TabSelectorState,
 } from '../store/useBrowserStore';
 import { isBoostActive } from '../services/aetherClient';
 import { useI18n } from '../i18n';
@@ -32,6 +35,9 @@ import { useOmniboxSubmit } from './omnibox/useOmniboxSubmit';
 import { useOmniboxSuggestions } from './omnibox/useOmniboxSuggestions';
 import { elideHostPreservingRegistrableDomain, expandCtrlEnterHost, splitUrlForDisplay } from './omnibox/omniboxUtils';
 
+const EMPTY_OMNIBOX_TABS: Tab[] = [];
+const selectOmniboxActiveTab = (state: TabSelectorState) => state.activeTab;
+
 function isUrlLikeDraft(raw: string): boolean {
   const v = raw.trim();
   if (!v) return true;
@@ -49,8 +55,9 @@ export const Omnibox: React.FC<{
   const api = useApi();
   const { settings } = useSettingsCore();
   const { boosts } = useBoosts();
-  const { tabs, workspaces, activeWorkspaceId, activeWorkspace } = useTabsList();
-  const { activeTab, activeTabId } = useActiveTab();
+  const { workspaces, activeWorkspaceId, activeWorkspace } = useWorkspacesSelector();
+  const activeTab = useTabSelector(selectOmniboxActiveTab);
+  const activeTabId = useActiveTabIdSelector();
   const { toggleReaderMode } = useTabsActions();
   const { activeSiteSecurity } = useSiteSecurity();
   const { bookmarks, refreshBookmarks } = useBookmarks();
@@ -74,6 +81,13 @@ export const Omnibox: React.FC<{
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
   const [pageActionsOpen, setPageActionsOpen] = useState(false);
+  const tabs = useTabSelector(
+    useCallback(
+      (state: TabSelectorState) =>
+        isEditing || omniboxDropdownOpen ? state.tabs : EMPTY_OMNIBOX_TABS,
+      [isEditing, omniboxDropdownOpen]
+    )
+  );
 
   const isWebPage = Boolean(activeTab && !activeTab.url.startsWith('aether://'));
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);

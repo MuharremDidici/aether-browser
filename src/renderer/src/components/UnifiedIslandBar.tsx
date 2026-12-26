@@ -14,16 +14,19 @@ import {
 } from 'lucide-react';
 import {
   ProfilesContext,
-  useActiveTab,
+  useActiveTabMetaSelector,
   useApi,
   useCapabilities,
   useOverlayActions,
   usePopoverState,
   useSettingsCore,
   useSidebarState,
-  useTabsList,
+  useSplitViewSelector,
+  useTabSelector,
   useTunnel,
+  useWorkspacesSelector,
   type ExtendedSidebarPanel,
+  type TabSelectorState,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
@@ -56,7 +59,6 @@ import {
   ToolbarLoadingBar,
   ToolbarOverflowButton,
   ToolbarProfileAvatarButton,
-  useMediaTabCount,
   useResponsiveOverflowDismiss,
 } from './chrome/ToolbarShared';
 import { WindowControls } from './chrome/WindowControls';
@@ -67,12 +69,23 @@ const LazyProfileSwitcherPopover = lazy(() =>
   }))
 );
 
+const selectIslandMediaTabCount = (state: TabSelectorState): number => {
+  let count = 0;
+  for (let i = 0; i < state.tabs.length; i += 1) {
+    const tab = state.tabs[i]!;
+    if (tab.isAudible || tab.isMuted || tab.mediaPaused) count += 1;
+  }
+  return count;
+};
+
 export const UnifiedIslandBar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const capabilities = useCapabilities();
-  const { tabs, workspaces, activeWorkspace, activeWorkspaceId, splitView } = useTabsList();
-  const { activeTab } = useActiveTab();
+  const { workspaces, activeWorkspace, activeWorkspaceId } = useWorkspacesSelector();
+  const splitView = useSplitViewSelector();
+  const activeTab = useActiveTabMetaSelector();
+  const mediaTabCount = useTabSelector(selectIslandMediaTabCount);
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
   const { activePopover, setActivePopover } = usePopoverState();
   const { registerDismissHandler } = useOverlayActions();
@@ -97,8 +110,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       lastNonAiPanelRef.current = sidebarPanel;
     }
   }, [sidebarPanel]);
-
-  const mediaTabCount = useMediaTabCount(tabs);
 
   useResponsiveOverflowDismiss(overflowMenuOpen, 1080, setOverflowMenuOpen);
 

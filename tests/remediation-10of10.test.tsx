@@ -488,21 +488,34 @@ describe('10/10 Remediation Behavioral Regression Suite', () => {
     expect(bg.hasAttribute('inert')).toBe(false);
     expect(bg.getAttribute(INERT_DEPTH_ATTR)).toBeNull();
 
-    // Verify all 9 custom overlays call useModalInert
-    const nineCustomOverlays = [
+    // Verify all 9 overlays call useModalInert directly or delegate to ModalShell (which invokes useModalInert)
+    const modalShellSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/ModalShell.tsx'),
+      'utf8'
+    );
+    expect(modalShellSrc).toMatch(/markBackgroundInert\(/);
+
+    const directCustomOverlays = [
       'src/renderer/src/components/BookmarksBar.tsx',
       'src/renderer/src/components/CommandPalette.tsx',
-      'src/renderer/src/components/LockedSpaceGate.tsx',
       'src/renderer/src/components/ReaderOverlay.tsx',
       'src/renderer/src/components/RegionCaptureOverlay.tsx',
       'src/renderer/src/components/TabContextMenu.tsx',
       'src/renderer/src/components/TabGroupContextMenu.tsx',
       'src/renderer/src/components/VisualTabSwitcher.tsx',
-      'src/renderer/src/components/pages/newtab/NtpCustomizer.tsx',
     ];
-    for (const rel of nineCustomOverlays) {
+    for (const rel of directCustomOverlays) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       expect(src, `${rel} must call useModalInert`).toMatch(/useModalInert\(/);
+    }
+
+    const modalShellOverlays = [
+      'src/renderer/src/components/LockedSpaceGate.tsx',
+      'src/renderer/src/components/pages/newtab/NtpCustomizer.tsx',
+    ];
+    for (const rel of modalShellOverlays) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(src, `${rel} must delegate inert/focus-trap to ModalShell`).toContain('<ModalShell');
     }
   });
 

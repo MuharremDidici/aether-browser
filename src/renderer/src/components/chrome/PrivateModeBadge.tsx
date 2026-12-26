@@ -1,8 +1,47 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, VenetianMask, X } from 'lucide-react';
-import { useActiveTab, useApi, useOverlayActions, useTabsList, useToast } from '../../store/useBrowserStore';
+import {
+  useActiveTabMetaSelector,
+  useApi,
+  useOverlayActions,
+  useTabSelector,
+  useToast,
+  useWorkspacesSelector,
+  type TabSelectorState,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
+
+interface PrivateTabsSummary {
+  privateTabIds: string[];
+  allTabsPrivate: boolean;
+}
+
+function selectPrivateTabsSummary(state: TabSelectorState): PrivateTabsSummary {
+  const privateWorkspaceIds = new Set<string>();
+  for (const ws of state.workspaces) {
+    if (ws.isPrivate) privateWorkspaceIds.add(ws.id);
+  }
+  const privateTabIds: string[] = [];
+  for (const tab of state.tabs) {
+    if (tab.isPrivate || privateWorkspaceIds.has(tab.workspaceId)) {
+      privateTabIds.push(tab.id);
+    }
+  }
+  const allTabsPrivate =
+    state.tabs.length === 0 || (privateTabIds.length > 0 && privateTabIds.length >= state.tabs.length);
+  return { privateTabIds, allTabsPrivate };
+}
+
+function arePrivateTabsSummariesEqual(a: PrivateTabsSummary, b: PrivateTabsSummary): boolean {
+  if (a === b) return true;
+  if (a.allTabsPrivate !== b.allTabsPrivate) return false;
+  if (a.privateTabIds.length !== b.privateTabIds.length) return false;
+  for (let i = 0; i < a.privateTabIds.length; i += 1) {
+    if (a.privateTabIds[i] !== b.privateTabIds[i]) return false;
+  }
+  return true;
+}
 
 export interface PrivateModeBadgeProps {
   variant?: 'default' | 'compact' | 'mini';
@@ -14,8 +53,12 @@ export interface PrivateModeBadgeProps {
 export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
   ({ variant = 'default', align = 'start', side = 'bottom', className = '' }) => {
     const api = useApi();
-    const { tabs, activeWorkspace, workspaces } = useTabsList();
-    const { activeTab } = useActiveTab();
+    const { activeWorkspace } = useWorkspacesSelector();
+    const activeTab = useActiveTabMetaSelector();
+    const { privateTabIds, allTabsPrivate } = useTabSelector(
+      selectPrivateTabsSummary,
+      arePrivateTabsSummariesEqual
+    );
     const { focusOmnibox, registerDismissHandler } = useOverlayActions();
     const { showToast } = useToast();
     const { t } = useI18n();
@@ -25,18 +68,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
 
     const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
-    const privateWorkspaceIds = useMemo(
-      () => new Set(workspaces.filter((ws) => ws.isPrivate).map((ws) => ws.id)),
-      [workspaces]
-    );
-
-    const privateTabs = useMemo(
-      () => tabs.filter((tab) => Boolean(tab.isPrivate || privateWorkspaceIds.has(tab.workspaceId))),
-      [tabs, privateWorkspaceIds]
-    );
-
-    const privateTabIds = useMemo(() => privateTabs.map((tab) => tab.id), [privateTabs]);
-    const privateTabCount = privateTabs.length;
+    const privateTabCount = privateTabIds.length;
     const displayTabCount = privateTabCount > 0 ? privateTabCount : isPrivateMode ? 1 : 0;
 
     useEffect(() => {
@@ -69,8 +101,6 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
     const handleClosePrivateSession = async () => {
       setOpen(false);
       try {
-        const allTabsPrivate =
-          tabs.length === 0 || (privateTabIds.length > 0 && privateTabIds.length >= tabs.length);
         if (allTabsPrivate) {
           await api.window.close();
         } else if (privateTabIds.length > 0) {

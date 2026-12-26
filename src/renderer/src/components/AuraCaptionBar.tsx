@@ -9,7 +9,7 @@ import {
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
-  useActiveTab,
+  useActiveTabMetaSelector,
   useApi,
   useCapabilities,
   useModalOverlayState,
@@ -17,9 +17,10 @@ import {
   usePopoverState,
   useSidebarState,
   useTunnel,
-  useWorkspaceSummary,
+  useWorkspacesSelector,
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
+import { Button, ChromeIcon } from './ui';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { Omnibox } from './Omnibox';
 import { ControlCenterPill } from './chrome/ControlCenterPill';
@@ -42,8 +43,9 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
   const { tunnelStatus } = useTunnel();
-  const { activeTab, activeTabId } = useActiveTab();
-  const { activeWorkspace } = useWorkspaceSummary();
+  const activeTab = useActiveTabMetaSelector();
+  const activeTabId = activeTab?.id ?? null;
+  const { activeWorkspace } = useWorkspacesSelector();
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const { activePopover, setActivePopover } = usePopoverState();
   const {
@@ -90,8 +92,9 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
     >
       {/* Column 1: Sidebar Toggle + Full Navigation Cluster + Collapsed Workspace Indicator */}
       <div className="flex items-center gap-1 min-w-0 justify-self-start">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           data-vertical-rail-toggle="true"
           title={verticalTabsCollapsed ? t('tabs.expandVertical') : t('tabs.collapseVertical')}
           aria-label={
@@ -99,27 +102,28 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           }
           aria-expanded={!verticalTabsCollapsed}
           onClick={() => setVerticalTabsCollapsed(!verticalTabsCollapsed)}
-          className="app-no-drag btn-ghost inline-flex items-center justify-center w-7 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.95]"
+          className="app-no-drag btn-ghost text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high active:scale-[0.95]"
         >
-          {verticalTabsCollapsed ? (
-            <PanelLeftOpen className="w-4 h-4 rtl:scale-x-[-1]" strokeWidth={1.75} />
-          ) : (
-            <PanelLeftClose className="w-4 h-4 rtl:scale-x-[-1]" strokeWidth={1.75} />
-          )}
-        </button>
+          <ChromeIcon
+            icon={verticalTabsCollapsed ? PanelLeftOpen : PanelLeftClose}
+            className="w-4 h-4 rtl:scale-x-[-1]"
+          />
+        </Button>
 
         <NavigationCluster size="sm" />
 
         {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed */}
         {verticalTabsCollapsed && activeWorkspace && (
-          <button
-            type="button"
+          <Button
+            variant="pill"
+            size="sm"
+            active={isWorkspaceOpen}
             aria-label={t('workspace.title')}
             title={t('workspace.title')}
             aria-expanded={isWorkspaceOpen}
             data-popover-trigger="workspace"
             onClick={() => setActivePopover(isWorkspaceOpen ? 'none' : 'workspace')}
-            className={`app-no-drag surface-specular inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-caption font-medium shrink-0 leading-none transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.97] ${
+            className={`app-no-drag surface-specular rounded-full shrink-0 leading-none ${
               isWorkspaceOpen
                 ? 'bg-accent-soft border-accent text-accent'
                 : 'bg-chrome-surface/75 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
@@ -132,7 +136,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             <span className="truncate max-w-[56px] sm:max-w-[116px]">
               {getLocalizedWorkspaceName(activeWorkspace, t)}
             </span>
-          </button>
+          </Button>
         )}
         {verticalTabsCollapsed && isPrivateMode && <PrivateModeBadge className="h-7" />}
       </div>
@@ -155,54 +159,60 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             <TunnelStatusButton size="sm" compactLabelBreakpoint="2xl" />
           )}
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
+            active={visualSwitcherOpen}
             data-tab-overview-trigger="true"
             aria-label={t('shell.tabOverview')}
             title={t('shell.tabOverview')}
             aria-pressed={visualSwitcherOpen}
             onClick={() => setVisualSwitcherOpen(!visualSwitcherOpen)}
-            className={`app-no-drag btn-ghost inline-flex items-center justify-center w-7 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
+            className={`app-no-drag btn-ghost active:scale-[0.96] ${
               visualSwitcherOpen
-                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest hover:bg-tonal-teal-soft'
                 : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
             }`}
           >
-            <LayoutGrid className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-          </button>
+            <ChromeIcon icon={LayoutGrid} className="w-4 h-4 shrink-0" />
+          </Button>
 
           <ControlCenterPill anchorSource="caption" size="sm" labelBreakpoint="2xl" />
 
-          <button
-            type="button"
-            aria-label={t('toolbar.sidebar')}
-            title={t('toolbar.sidebar')}
+          <Button
+            variant="ghost"
+            size="icon"
+            active={sidebarPanel !== 'none'}
+            aria-label={t('nav.toggleSidebar')}
+            title={t('nav.toggleSidebar')}
             aria-expanded={sidebarPanel !== 'none'}
             onClick={handleToggleSidebar}
-            className={`app-no-drag btn-ghost inline-flex items-center justify-center w-7 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
+            className={`app-no-drag btn-ghost active:scale-[0.96] ${
               sidebarPanel !== 'none'
-                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:bg-tonal-teal-soft'
                 : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
             }`}
           >
-            <PanelRight className="w-4 h-4 shrink-0 rtl:rotate-180" strokeWidth={1.75} />
-          </button>
+            <ChromeIcon icon={PanelRight} className="w-4 h-4 shrink-0 rtl:rotate-180" />
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
+            active={activePopover === 'menu'}
             data-popover-trigger="menu"
-            aria-label={t('toolbar.menu')}
-            title={t('toolbar.menu')}
+            aria-label={t('nav.openMenu')}
+            title={t('nav.openMenu')}
             aria-expanded={activePopover === 'menu'}
             onClick={() => setActivePopover(activePopover === 'menu' ? 'none' : 'menu')}
-            className={`app-no-drag btn-ghost inline-flex items-center justify-center w-7 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] ${
+            className={`app-no-drag btn-ghost active:scale-[0.96] ${
               activePopover === 'menu'
-                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:bg-tonal-teal-soft'
                 : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
             }`}
           >
-            <MoreHorizontal className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-          </button>
+            <ChromeIcon icon={MoreHorizontal} className="w-4 h-4 shrink-0" />
+          </Button>
         </div>
 
         <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] mx-1 shrink-0" />

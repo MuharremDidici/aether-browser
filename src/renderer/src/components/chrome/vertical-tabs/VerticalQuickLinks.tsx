@@ -16,7 +16,7 @@ import {
   useApi,
   useToast,
 } from '../../../store/useBrowserStore';
-import { tl, useI18n } from '../../../i18n';
+import { useI18n } from '../../../i18n';
 import {
   getHostname,
   isInternalUrl,
@@ -391,9 +391,9 @@ export const VerticalQuickLinks: React.FC<VerticalQuickLinksProps> = React.memo(
 
     const visibleDials = dials.slice(0, MAX_VISIBLE_QUICK_LINKS);
     const editingIndex = editingDialId ? dials.findIndex((d) => d.id === editingDialId) : -1;
-    const editLabel = tl(t, 'quickLinks.edit', 'Edit shortcut');
-    const moveLeftLabel = tl(t, 'quickLinks.moveLeft', 'Move left');
-    const moveRightLabel = tl(t, 'quickLinks.moveRight', 'Move right');
+    const editLabel = t('quickLinks.edit');
+    const moveLeftLabel = t('quickLinks.moveLeft');
+    const moveRightLabel = t('quickLinks.moveRight');
 
     return (
       <section

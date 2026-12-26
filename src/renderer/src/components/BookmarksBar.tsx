@@ -9,7 +9,7 @@ import {
 import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
 import type { Bookmark } from '@shared/types';
 import {
-  useActiveTab,
+  useActiveTabIdSelector,
   useApi,
   useBookmarks,
   useOverlayActions,
@@ -24,6 +24,7 @@ import { normalizeHttpUrl } from '../utils/urlValidation';
 import { AnchoredPopover } from './AnchoredPopover';
 import { BookmarksBarContextMenu, BookmarksBarEditModal } from './BookmarksBarOverlays';
 import { SiteFavicon } from './chrome/SiteFavicon';
+import { Button, ChromeIcon } from './ui';
 
 export function validateBookmarkUrl(raw: string): string | null {
   return normalizeHttpUrl(raw, { allowAether: true });
@@ -46,13 +47,13 @@ const BookmarkFavicon: React.FC<{
     title={title}
     size="sm"
     className={`${className} object-contain`}
-    fallback={<BookmarkIcon className="w-3 h-3 text-accent shrink-0" strokeWidth={1.75} />}
+    fallback={<ChromeIcon icon={BookmarkIcon} className="w-3 h-3 text-accent shrink-0" />}
   />
 );
 
 export const BookmarksBar: React.FC = React.memo(() => {
   const api = useApi();
-  const { activeTabId } = useActiveTab();
+  const activeTabId = useActiveTabIdSelector();
   const { openInternalPage } = useTabsActions();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { registerDismissHandler } = useOverlayActions();
@@ -416,35 +417,38 @@ export const BookmarksBar: React.FC = React.memo(() => {
       )}
 
       {totalOverflowCount > 0 && (
-        <button
+        <Button
           ref={overflowBtnRef}
-          type="button"
+          variant="ghost"
+          size="xs"
+          active={overflowOpen}
           aria-label={`${t('bookmarks.more')} (${totalOverflowCount})`}
           title={`${t('bookmarks.more')} (${totalOverflowCount})`}
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((v) => !v)}
-          className={`flex items-center gap-0.5 h-6 px-1.5 rounded-ae-lg text-caption shrink-0 transition-colors ${
+          className={`gap-0.5 px-1.5 rounded-ae-lg text-caption shrink-0 ${
             overflowOpen
-              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:bg-tonal-teal-soft'
               : 'text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high'
           }`}
         >
-          <ChevronsRight className="w-3.5 h-3.5 rtl:rotate-180" strokeWidth={1.75} />
+          <ChromeIcon icon={ChevronsRight} className="w-3.5 h-3.5 rtl:rotate-180" />
           <span className="font-mono tabular-nums font-medium">{totalOverflowCount}</span>
-        </button>
+        </Button>
       )}
 
       <div ref={allBookmarksRef} className="ms-auto shrink-0">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           aria-label={t('bookmarks.allBookmarks')}
           title={t('bookmarks.allBookmarks')}
           onClick={() => openInternalPage('bookmarks')}
-          className="flex items-center gap-1 h-6 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
+          className="gap-1 px-2 rounded-ae-lg text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high"
         >
-          <FolderOpen className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+          <ChromeIcon icon={FolderOpen} className="w-3 h-3 shrink-0" />
           <span className="hidden sm:inline">{t('bookmarks.allBookmarks')}</span>
-        </button>
+        </Button>
       </div>
 
       <AnchoredPopover

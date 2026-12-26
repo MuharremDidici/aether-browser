@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Ungroup } from 'lucide-react';
 import type { Tab, TabGroup } from '@shared/types';
-import { tl, useI18n } from '../../../i18n';
+import { useI18n } from '../../../i18n';
 import { deriveIslandDisplayLabel } from '../../../store/tabIslands';
 import { getDisplayTabTitle } from '../../../utils/format';
 import { SiteFavicon } from '../SiteFavicon';
@@ -221,7 +221,7 @@ export const VerticalIslandHeader: React.FC<VerticalIslandHeaderProps> = React.m
     const { t } = useI18n();
     const resolvedLabel =
       displayLabel?.trim() || deriveIslandDisplayLabel(islandKey, memberTabs ?? []);
-    const ungroupLabel = tl(t, 'islands.ungroupAction', t('islands.ungroup'));
+    const ungroupLabel = t('islands.ungroupAction');
     const previewTabs = isCollapsed && memberTabs ? memberTabs.slice(0, 3) : [];
 
     if (verticalTabsCollapsed) {

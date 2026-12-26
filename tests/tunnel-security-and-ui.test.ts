@@ -587,7 +587,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       state: 'connected',
       proxyPort: 49152,
     });
-    expect(fastToolbar).toContain('Hızlı DPI');
+    expect(fastToolbar).toContain('Hızlı Tünel');
     expect(fastToolbar).toMatch(/border-status-success-border|border-\[var\(--aether-success-border\)\]/);
 
     const proxyToolbar = renderToolbar({

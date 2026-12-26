@@ -2,6 +2,7 @@ import React from 'react';
 import { Download, History, Maximize2, Moon, Puzzle, Settings, Sun } from 'lucide-react';
 import type { ChromeStyleMode } from '@shared/types';
 import { tl } from '../../../i18n';
+import { Button, ChromeIcon } from '../../ui';
 
 interface ControlCenterFooterProps {
   activeChromeStyle: ChromeStyleMode;
@@ -85,7 +86,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
                 : 'text-chrome-secondary hover:text-chrome'
             }`}
           >
-            <Moon className="w-3 h-3" />
+            <ChromeIcon icon={Moon} className="w-3 h-3" />
             <span>{t('controlCenter.themeDark')}</span>
           </button>
           <button
@@ -98,7 +99,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
                 : 'text-chrome-secondary hover:text-chrome'
             }`}
           >
-            <Sun className="w-3 h-3" />
+            <ChromeIcon icon={Sun} className="w-3 h-3" />
             <span>{t('controlCenter.themeLight')}</span>
           </button>
           <button
@@ -114,21 +115,23 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
             {t('settings.themeSystem')}
           </button>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="tonal"
+          size="sm"
+          active={zenMode}
           aria-pressed={zenMode}
           title={zenShortcut ? `${t('controlCenter.quickZen')} (${zenShortcut})` : t('controlCenter.quickZen')}
           onClick={onToggleZen}
-          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
+          className={`h-auto gap-1 px-2.5 py-1.5 font-semibold shrink-0 shadow-ae-rest ${
             zenMode
-              ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
-              : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-ae-rest'
+              ? 'bg-tonal-indigo text-tonal-on-indigo border-transparent hover:bg-tonal-indigo'
+              : 'bg-tonal-tile text-chrome-secondary hover:text-chrome'
           }`}
         >
-          <Maximize2 className="w-3 h-3" />
+          <ChromeIcon icon={Maximize2} className="w-3 h-3" />
           <span>{t('controlCenter.quickZen')}</span>
           {zenShortcut && <kbd className="aether-kbd shrink-0">{zenShortcut}</kbd>}
-        </button>
+        </Button>
       </div>
     </div>
 
@@ -140,40 +143,41 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
               page: 'history',
               label: t('menu.history'),
               shortcut: historyShortcut,
-              icon: <History className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+              icon: History,
             },
             {
               page: 'downloads',
               label: t('menu.downloads'),
               shortcut: downloadsShortcut,
-              icon: <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+              icon: Download,
             },
             {
               page: 'extensions',
               label: t('extensions.title'),
               shortcut: undefined,
-              icon: <Puzzle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+              icon: Puzzle,
             },
             {
               page: 'settings',
               label: t('menu.settings'),
               shortcut: settingsShortcut,
-              icon: <Settings className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />,
+              icon: Settings,
             },
           ] as const
         ).map((item) => (
-          <button
+          <Button
             key={item.page}
-            type="button"
+            variant="tonal"
+            size="sm"
             title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
             onClick={() => onOpenPage(item.page)}
-            className="inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary hover:text-chrome shadow-ae-rest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="h-auto flex-col gap-0.5 px-1.5 py-1.5 bg-tonal-tile hover:bg-tonal-surface text-chrome-secondary hover:text-chrome shadow-ae-rest"
           >
-            {item.icon}
+            <ChromeIcon icon={item.icon} className="w-3.5 h-3.5 shrink-0" />
             <span className="w-full text-center text-micro font-medium truncate">
               {item.label}
             </span>
-          </button>
+          </Button>
         ))}
       </div>
     )}

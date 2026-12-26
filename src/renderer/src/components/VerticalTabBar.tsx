@@ -37,7 +37,6 @@ import {
   DEFAULT_VERTICAL_WIDTH,
   MAX_VERTICAL_WIDTH,
   MIN_VERTICAL_WIDTH,
-  persistVerticalWidth,
   type VerticalTabRowSharedProps,
 } from './chrome/vertical-tabs/types';
 import { useVerticalTabHover } from './chrome/vertical-tabs/useVerticalTabHover';
@@ -85,6 +84,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const { showToast } = useToast();
   const { t } = useI18n();
 
+  const railRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const activeTabIdRef = useLatestRef(activeTabId);
@@ -105,9 +105,16 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     invalidateCutouts?.();
   }, [invalidateCutouts]);
 
-  const { widthPx, setWidthPx, isResizing, handleResizePointerDown } = useVerticalTabResize({
+  const {
+    widthPx,
+    isResizing,
+    commitWidth,
+    handleResizePointerDown,
+    handleResizeKeyDown,
+  } = useVerticalTabResize({
     verticalTabsCollapsed,
     onResizeCommitted: syncInsetsAndCutouts,
+    containerRef: railRef,
   });
 
   useEffect(() => {
@@ -366,12 +373,6 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [settings.shortcutOverrides]
   );
 
-  const commitWidth = (nextWidth: number) => {
-    setWidthPx(nextWidth);
-    persistVerticalWidth(nextWidth);
-    syncInsetsAndCutouts();
-  };
-
   const handleToggleFilter = () => {
     if (filterOpen || filter.trim()) {
       setFilter('');
@@ -384,6 +385,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   return (
     <aside
+      ref={railRef}
       style={{
         width: `${verticalTabsCollapsed ? LAYOUT_TOKENS.verticalRailCollapsedWidth : widthPx}px`,
       }}
@@ -653,20 +655,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           aria-valuenow={widthPx}
           aria-valuemin={MIN_VERTICAL_WIDTH}
           aria-valuemax={MAX_VERTICAL_WIDTH}
-          onKeyDown={(e) => {
-            const isRtl = typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
-            const delta = isRtl ? -12 : 12;
-            let nextWidth: number | null = null;
-            if (e.key === 'ArrowLeft') {
-              nextWidth = Math.max(MIN_VERTICAL_WIDTH, Math.min(MAX_VERTICAL_WIDTH, widthPx - delta));
-            } else if (e.key === 'ArrowRight') {
-              nextWidth = Math.max(MIN_VERTICAL_WIDTH, Math.min(MAX_VERTICAL_WIDTH, widthPx + delta));
-            } else if (e.key === 'Home') nextWidth = MIN_VERTICAL_WIDTH;
-            else if (e.key === 'End') nextWidth = MAX_VERTICAL_WIDTH;
-            if (nextWidth === null) return;
-            e.preventDefault();
-            commitWidth(nextWidth);
-          }}
+          onKeyDown={handleResizeKeyDown}
           onDoubleClick={() => commitWidth(DEFAULT_VERTICAL_WIDTH)}
           onPointerDown={handleResizePointerDown}
           className="group/resize absolute top-2 bottom-2 -end-[5px] w-2.5 flex items-center justify-center cursor-col-resize z-chromeOverlay focus-visible:outline-none"

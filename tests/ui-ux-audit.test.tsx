@@ -398,11 +398,15 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       'src/renderer/src/components/ReaderOverlay.tsx',
       'src/renderer/src/components/TabContextMenu.tsx',
       'src/renderer/src/components/TabGroupContextMenu.tsx',
-      'src/renderer/src/components/pages/newtab/NtpCustomizer.tsx',
+      'src/renderer/src/components/ModalShell.tsx',
     ]) {
       const src = readSourceOrDir(path.join(ROOT, rel));
       expect(src, `${rel} container should have tabIndex={-1}`).toContain('tabIndex={-1}');
     }
+    const ntpCustomizerSrc = readSourceOrDir(
+      path.join(ROOT, 'src/renderer/src/components/pages/newtab/NtpCustomizer.tsx')
+    );
+    expect(ntpCustomizerSrc).toContain('<ModalShell');
 
     const omniboxActionsSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/omnibox/OmniboxActions.tsx'),
@@ -750,7 +754,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     expect(shieldOffHtml).not.toContain('bg-emerald-500');
     expect(shieldOffHtml).toContain('data-popover-trigger="workspace"');
-    expect(shieldOffHtml).toContain('bg-[var(--aether-warning-fg)]');
+    expect(shieldOffHtml).toContain('bg-[var(--aether-warning-dot,#d97706)]');
 
     const tunnelErrorHtml = renderToStaticMarkup(
       <BrowserProvider>
@@ -1164,7 +1168,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(classicVerticalHtml).not.toContain(`aria-label="${TRANSLATIONS.tr['toolbar.back']}"`);
     expect(classicVerticalHtml).not.toContain(`aria-label="${TRANSLATIONS.tr['toolbar.forward']}"`);
 
-    const spatialVerticalHtml = renderToStaticMarkup(
+    const spatialCaptionHtml = renderToStaticMarkup(
       <BrowserProvider>
         <SettingsContext.Provider
           value={{
@@ -1178,12 +1182,14 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
           }}
         >
           <I18nProvider>
+            <AuraCaptionBar />
             <VerticalTabBar />
           </I18nProvider>
         </SettingsContext.Provider>
       </BrowserProvider>
     );
-    expect(spatialVerticalHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.back']}"`);
-    expect(spatialVerticalHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.forward']}"`);
+    // Unified Spatial Aura top bar hosts NavigationCluster (back/forward) once, avoiding duplicate rail nav buttons
+    expect(spatialCaptionHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.back']}"`);
+    expect(spatialCaptionHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.forward']}"`);
   });
 });

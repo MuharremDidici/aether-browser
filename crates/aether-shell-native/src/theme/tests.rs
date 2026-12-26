@@ -103,14 +103,14 @@ fn palette_matches_renderer_index_css_hex_and_colorref_exactly() {
             true,
             Rgb8::new(0x17, 0x15, 0x22),
             0x0022_1517,
-            DEFAULT_DARK_ACCENT,
+            Rgb8::new(0xC4, 0xA7, 0xE7),
         ),
         (
             ThemePreset::Forest,
             true,
             Rgb8::new(0x0C, 0x15, 0x11),
             0x0011_150C,
-            DEFAULT_DARK_ACCENT,
+            Rgb8::new(0x6E, 0xE7, 0xB7),
         ),
     ];
 

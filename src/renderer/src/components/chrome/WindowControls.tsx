@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApi, useWindowState } from '../../store/useBrowserStore';
 import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { useI18n } from '../../i18n';
@@ -22,6 +22,21 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
     const api = useApi();
     const { windowState } = useWindowState();
     const { t } = useI18n();
+    const [maxButtonState, setMaxButtonState] = useState<{ hovered: boolean; pressed: boolean }>({
+      hovered: false,
+      pressed: false,
+    });
+
+    useEffect(() => {
+      if (typeof api.on?.maxButtonHover !== 'function') return;
+      return api.on.maxButtonHover((payload) => {
+        const hovered = Boolean(payload?.hovered);
+        const pressed = Boolean(payload?.pressed);
+        setMaxButtonState((prev) =>
+          prev.hovered === hovered && prev.pressed === pressed ? prev : { hovered, pressed }
+        );
+      });
+    }, [api]);
 
     return (
       <div className={`app-no-drag relative flex items-center shrink-0 ${className}`}>
@@ -48,6 +63,8 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
         <button
           type="button"
           data-aether-max-button="true"
+          data-native-hovered={maxButtonState.hovered ? 'true' : undefined}
+          data-native-pressed={maxButtonState.pressed ? 'true' : undefined}
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() =>
@@ -55,7 +72,13 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
               label: 'WindowControls.toggleMaximize',
             })
           }
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-tonal-surface-highest transition-colors duration-ae-instant ease-ae-out`}
+          className={`flex items-center justify-center ${buttonClassName} ${
+            maxButtonState.pressed
+              ? 'text-chrome bg-tonal-surface-highest'
+              : maxButtonState.hovered
+                ? 'text-chrome bg-chrome-hover'
+                : iconColorClassName
+          } hover:text-chrome hover:bg-chrome-hover active:bg-tonal-surface-highest transition-colors duration-ae-instant ease-ae-out`}
         >
           {windowState.isMaximized ? (
             <svg

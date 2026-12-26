@@ -1,4 +1,9 @@
-import { IPC_EVENTS, type AetherAPI } from '@shared/ipc';
+import {
+  IPC_EVENTS,
+  type AetherAPI,
+  type MaxButtonHoverPayload,
+  type TabPatchEventPayload,
+} from '@shared/ipc';
 import {
   asOptionalString,
   isRecord,
@@ -58,6 +63,7 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
         IPC_EVENTS.TABS_UPDATED,
         cb
       ),
+    tabPatch: (cb) => subscribe<TabPatchEventPayload>(IPC_EVENTS.TAB_PATCH, cb),
     groupsUpdated: (cb) => subscribe<TabGroup[]>(IPC_EVENTS.GROUPS_UPDATED, cb),
     workspacesUpdated: (cb) =>
       subscribe<{ workspaces: Workspace[]; activeWorkspaceId: string }>(
@@ -66,6 +72,8 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
       ),
     splitViewUpdated: (cb) => subscribe<SplitViewState>(IPC_EVENTS.SPLIT_VIEW_UPDATED, cb),
     windowStateUpdated: (cb) => subscribe<WindowState>(IPC_EVENTS.WINDOW_STATE_UPDATED, cb),
+    maxButtonHover: (cb) =>
+      subscribe<MaxButtonHoverPayload>(IPC_EVENTS.MAX_BUTTON_HOVER, cb),
     settingsUpdated: (cb) => subscribe<BrowserSettings>(IPC_EVENTS.SETTINGS_UPDATED, cb),
     metricsUpdated: (cb) => subscribe<SystemMetrics>(IPC_EVENTS.METRICS_UPDATED, cb),
     tabMetricsUpdated: (cb) =>

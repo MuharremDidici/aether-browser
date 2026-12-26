@@ -534,6 +534,7 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.tabs.add(cb);
         return () => state.listeners.tabs.delete(cb);
       },
+      tabPatch: noopUnsub,
       groupsUpdated(cb) {
         state.listeners.groups.add(cb);
         return () => state.listeners.groups.delete(cb);
@@ -550,6 +551,7 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.window.add(cb);
         return () => state.listeners.window.delete(cb);
       },
+      maxButtonHover: noopUnsub,
       settingsUpdated(cb) {
         state.listeners.settings.add(cb);
         return () => state.listeners.settings.delete(cb);

@@ -6,7 +6,8 @@ import {
   useShieldStats,
   useToast,
 } from '../../../store/useBrowserStore';
-import { tl, useI18n } from '../../../i18n';
+import { useI18n } from '../../../i18n';
+import { Button, ChromeIcon } from '../../ui';
 
 interface VerticalRailFooterProps {
   verticalTabsCollapsed: boolean;
@@ -30,24 +31,14 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
     const { settings } = useSettingsCore();
     const { shieldStats } = useShieldStats();
     const { showToast } = useToast();
-    const { t, lang } = useI18n();
+    const { t } = useI18n();
 
     const shieldEnabled = settings.shield?.enabled ?? true;
     const totalBlocked = shieldStats?.totalBlocked ?? 0;
     const shieldOpen = activePopover === 'shield';
-    // Shared contract i18n keys from fix-ux-i18n (tl falls back cleanly standalone)
-    const shieldOffShort = tl(t, 'shield.offShort', lang === 'tr' ? 'Kapalı' : 'Off');
-    const noIdleToast = tl(
-      t,
-      'tabs.noIdleTabsToSleep',
-      lang === 'tr' ? 'Uyutulacak boşta sekme yok' : 'No idle tabs to sleep'
-    );
-    const sleepingBadgeTitle = tl(
-      t,
-      'tabs.sleepingCount',
-      lang === 'tr' ? `${hibernatedCount} uykuda` : `${hibernatedCount} sleeping`,
-      { count: hibernatedCount }
-    );
+    const shieldOffShort = t('shield.offShort');
+    const noIdleToast = t('tabs.noIdleTabsToSleep');
+    const sleepingBadgeTitle = t('tabs.sleepingCount', { count: hibernatedCount });
 
     const shieldTooltip = `${t('shield.title')} · ${
       shieldEnabled ? t('shell.shieldActive') : t('shield.paused')
@@ -77,53 +68,53 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
     if (verticalTabsCollapsed) {
       return (
         <div className="border-t border-chrome px-1.5 py-1.5 flex flex-col items-center gap-1 shrink-0">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
+            active={shieldOpen}
             data-popover-trigger="shield"
             aria-label={shieldTooltip}
             aria-expanded={shieldOpen}
             title={shieldTooltip}
             onClick={onToggleShield}
-            className={`relative btn-ghost w-9 h-7 rounded-ae-md shrink-0 transition-[background-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.94] ${
+            className={`relative btn-ghost w-9 h-7 active:scale-[0.94] ${
               shieldOpen
-                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:bg-tonal-teal-soft'
                 : shieldEnabled
                   ? 'text-tonal-teal hover:bg-tonal-teal-soft'
                   : 'text-status-danger-fg hover:bg-status-danger-bg'
             }`}
           >
-            {shieldEnabled ? (
-              <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />
-            ) : (
-              <ShieldOff className="w-3.5 h-3.5" strokeWidth={1.75} />
-            )}
-          </button>
+            <ChromeIcon icon={shieldEnabled ? ShieldCheck : ShieldOff} className="w-3.5 h-3.5" />
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() => void handleSleepIdle()}
             aria-label={sleepLabel}
             title={sleepTitle}
-            className="relative btn-ghost w-9 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
+            className="relative btn-ghost w-9 h-7 text-chrome-secondary hover:text-chrome active:scale-[0.94]"
           >
-            <Moon className="w-3.5 h-3.5 text-status-warning-fg" strokeWidth={1.75} />
+            <ChromeIcon icon={Moon} className="w-3.5 h-3.5 text-status-warning-fg" />
             {hibernatedCount > 0 && (
               <span
                 aria-hidden="true"
                 className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-dot,#d97706)]"
               />
             )}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             aria-label={t('menu.settings')}
             title={t('menu.settings')}
             onClick={onOpenSettings}
-            className="btn-ghost w-9 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
+            className="btn-ghost w-9 h-7 text-chrome-secondary hover:text-chrome active:scale-[0.94]"
           >
-            <Settings className="w-3.5 h-3.5" strokeWidth={1.75} />
-          </button>
+            <ChromeIcon icon={Settings} className="w-3.5 h-3.5" />
+          </Button>
         </div>
       );
     }
@@ -135,26 +126,27 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
         }`}
       >
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            active={shieldOpen}
             data-popover-trigger="shield"
             aria-label={shieldTooltip}
             aria-expanded={shieldOpen}
             title={shieldTooltip}
             onClick={onToggleShield}
-            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 shrink-0 px-2 text-caption font-medium tabular-nums whitespace-nowrap transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            className={`aether-sidebar-pill gap-1 shrink-0 px-2 tabular-nums active:scale-[0.96] focus-visible:outline-offset-[-2px] focus-visible:ring-inset ${
               shieldOpen
-                ? 'bg-tonal-teal-soft border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-on-teal-soft'
+                ? 'bg-tonal-teal-soft border-[color-mix(in_srgb,var(--aether-tonal-teal)_50%,transparent)] text-tonal-on-teal-soft hover:bg-tonal-teal-soft'
                 : shieldEnabled
                   ? 'text-tonal-teal'
                   : 'text-status-danger-fg bg-[color-mix(in_srgb,var(--aether-danger-bg)_75%,transparent)]'
             }`}
           >
-            {shieldEnabled ? (
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-            ) : (
-              <ShieldOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-            )}
+            <ChromeIcon
+              icon={shieldEnabled ? ShieldCheck : ShieldOff}
+              className="w-3.5 h-3.5 shrink-0"
+            />
             {!shieldEnabled ? (
               <span className="font-sans font-medium">{shieldOffShort}</span>
             ) : totalBlocked > 0 ? (
@@ -169,28 +161,26 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             ) : (
               <span className="font-mono tabular-nums opacity-75">0</span>
             )}
-          </button>
+          </Button>
 
           <div className="inline-flex items-center gap-1 min-w-0 overflow-hidden">
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => void handleSleepIdle()}
               aria-label={sleepLabel}
               title={sleepTitle}
-              className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-2 text-caption font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+              className={`aether-sidebar-pill gap-1 min-w-0 px-2 text-chrome-secondary hover:text-chrome overflow-hidden active:scale-[0.96] focus-visible:outline-offset-[-2px] focus-visible:ring-inset ${
                 isNarrowWidth ? 'shrink-0' : 'max-w-fit'
               }`}
             >
-              <Moon
-                className="w-3.5 h-3.5 text-status-warning-fg shrink-0"
-                strokeWidth={1.75}
-              />
+              <ChromeIcon icon={Moon} className="w-3.5 h-3.5 text-status-warning-fg shrink-0" />
               {isNarrowWidth ? (
                 <span className="sr-only">{t('tabs.sleepIdle')}</span>
               ) : (
                 <span className="truncate min-w-0">{t('tabs.sleepShort')}</span>
               )}
-            </button>
+            </Button>
             {hibernatedCount > 0 && (
               <span
                 title={sleepingBadgeTitle}
@@ -203,15 +193,16 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
           </div>
         </div>
 
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           aria-label={t('menu.settings')}
           title={t('menu.settings')}
           onClick={onOpenSettings}
-          className="btn-ghost w-7 h-7 rounded-ae-md shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] duration-ae-micro ease-ae-out"
+          className="btn-ghost text-chrome-secondary hover:text-chrome active:scale-[0.94]"
         >
-          <Settings className="w-3.5 h-3.5" strokeWidth={1.75} />
-        </button>
+          <ChromeIcon icon={Settings} className="w-3.5 h-3.5" />
+        </Button>
       </div>
     );
   }

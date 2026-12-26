@@ -5,6 +5,7 @@ import {
   TabsCoreContext,
   TabsListContext,
 } from '../../src/renderer/src/store/contexts';
+import { TabSelectorStoreContext } from '../../src/renderer/src/store/tabSelectorStore';
 import type {
   ActiveTabContextValue,
   TabsActionsContextValue,
@@ -48,12 +49,14 @@ export const TabsCoreTestProvider: React.FC<{
   };
 
   return (
-    <TabsActionsContext.Provider value={tabsActionsValue}>
-      <TabsListContext.Provider value={tabsListValue}>
-        <ActiveTabContext.Provider value={activeTabValue}>
-          <TabsCoreContext.Provider value={value}>{children}</TabsCoreContext.Provider>
-        </ActiveTabContext.Provider>
-      </TabsListContext.Provider>
-    </TabsActionsContext.Provider>
+    <TabSelectorStoreContext.Provider value={false}>
+      <TabsActionsContext.Provider value={tabsActionsValue}>
+        <TabsListContext.Provider value={tabsListValue}>
+          <ActiveTabContext.Provider value={activeTabValue}>
+            <TabsCoreContext.Provider value={value}>{children}</TabsCoreContext.Provider>
+          </ActiveTabContext.Provider>
+        </TabsListContext.Provider>
+      </TabsActionsContext.Provider>
+    </TabSelectorStoreContext.Provider>
   );
 };

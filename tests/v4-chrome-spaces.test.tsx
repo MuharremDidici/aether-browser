@@ -1022,7 +1022,8 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     });
     cleanups.push(hLock.unmount);
 
-    const unlockBtn = Array.from(hLock.container.querySelectorAll('button')).find(
+    const lockFloating = document.getElementById('aether-floating-layer') ?? document.body;
+    const unlockBtn = Array.from(lockFloating.querySelectorAll('button')).find(
       (b) => b.textContent?.includes(tr('spaces.biometricUnlock'))
     );
     expect(unlockBtn).toBeDefined();
@@ -1031,7 +1032,7 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     });
     expect(unlockSpy).toHaveBeenCalledWith('ws-lock');
 
-    const switchBtn = Array.from(hLock.container.querySelectorAll('button')).find(
+    const switchBtn = Array.from(lockFloating.querySelectorAll('button')).find(
       (b) => b.textContent?.includes('General')
     );
     expect(switchBtn).toBeDefined();
