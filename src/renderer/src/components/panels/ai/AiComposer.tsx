@@ -201,7 +201,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     return (
       <form
         onSubmit={onSubmit}
-        className="px-3 pt-2.5 pb-1.5 border-t border-[var(--aether-border)] bg-tonal-surface-low space-y-2 shrink-0"
+        className="px-3 pt-2.5 pb-1.5 border-t border-chrome bg-tonal-surface-low space-y-2 shrink-0"
       >
         {(canUsePageContext || canAttachTabs || onCaptureTab || onAddImageFiles) && (
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -211,7 +211,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                   checked={includeContext}
                   onChange={onChangeIncludeContext}
                   label={
-                    <span className="inline-flex items-center gap-1.5 text-micro text-chrome-secondary">
+                    <span className="inline-flex items-center gap-1.5 text-caption text-chrome-secondary">
                       <FileText className="w-3 h-3 text-tonal-teal shrink-0" />
                       <span className="truncate">{t('ai.includeContext')}</span>
                     </span>
@@ -291,7 +291,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 aria-label={label('pilot.maxStepsLabel', 'Max Pilot steps')}
                 value={pilotMaxSteps}
                 onChange={(e) => onChangePilotMaxSteps(Number(e.target.value))}
-                className="min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-tile border border-[var(--aether-border)] text-micro font-mono tabular-nums text-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                className="min-h-6 px-2 py-0.5 rounded-ae-md bg-tonal-tile border border-chrome text-micro font-mono tabular-nums text-chrome shadow-ae-rest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               >
                 {[4, 8, 12].map((steps) => (
                   <option key={steps} value={steps}>
@@ -312,7 +312,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 <span
                   key={tab.id}
                   title={`${chipLabel} (${host})`}
-                  className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-ae-sm bg-accent-soft border border-[var(--aether-border)] text-micro text-accent"
+                  className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-ae-sm bg-accent-soft border border-chrome text-micro text-accent"
                 >
                   <span className="truncate font-medium">{chipLabel}</span>
                   {onRemoveContextTab && (
@@ -346,9 +346,9 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               id={listboxId}
               role="listbox"
               aria-label={label('ai.selectContextTabs', 'Select tabs for context')}
-              className="absolute bottom-full inset-x-0 mb-1.5 z-popover rounded-ae-lg bg-tonal-surface-lowest border border-[var(--aether-border)] shadow-ae-flyout overflow-hidden"
+              className="absolute bottom-full inset-x-0 mb-1.5 z-popover rounded-ae-lg bg-tonal-surface-lowest border border-chrome shadow-ae-flyout overflow-hidden"
             >
-              <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[var(--aether-border)] text-micro text-chrome-muted">
+              <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-chrome text-caption text-chrome-muted">
                 <span className="font-medium truncate">
                   {label('ai.selectContextTabs', 'Attach tab context')}
                 </span>
@@ -358,7 +358,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               </div>
               <div className="max-h-44 overflow-y-auto p-1 space-y-0.5">
                 {filteredTabs.length === 0 ? (
-                  <div className="px-2.5 py-3 text-center text-micro text-chrome-muted">
+                  <div className="px-2.5 py-3 text-center text-caption text-chrome-muted">
                     {label('ai.noMatchingTabs', 'No matching open tabs')}
                   </div>
                 ) : (
@@ -390,7 +390,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                         } disabled:opacity-45`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="text-micro font-medium truncate">{title}</div>
+                          <div className="text-caption font-medium truncate">{title}</div>
                           {host && (
                             <div className="text-micro text-chrome-muted font-mono truncate">
                               {host}

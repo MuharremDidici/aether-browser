@@ -28,6 +28,7 @@ export const AiProviderCard: React.FC<{
   const [aiKeyDirty, setAiKeyDirty] = useState(false);
   const aiKeyDirtyRef = useLatestRef(aiKeyDirty);
   const aiEndpointRef = useLatestRef(aiEndpoint);
+  const tRef = useLatestRef(t);
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiEndpointError, setAiEndpointError] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
@@ -59,12 +60,12 @@ export const AiProviderCard: React.FC<{
     if (aiKeyDirtyRef.current) return;
     setAiApiKey(settings.aiApiKey || '');
     setAiKeyDirty(false);
-  }, [settings.aiApiKey, settings.aiApiKeyConfigured]);
+  }, [aiKeyDirtyRef, settings.aiApiKey, settings.aiApiKeyConfigured]);
 
   const fetchOllamaModels = useCallback(
     async (endpointOverride?: string) => {
       const seq = ++modelsReqSeqRef.current;
-      const ep = (endpointOverride ?? aiEndpoint).trim();
+      const ep = (endpointOverride ?? aiEndpointRef.current).trim();
       setLoadingModels(true);
       setModelsError(null);
       try {
@@ -74,19 +75,19 @@ export const AiProviderCard: React.FC<{
           setOllamaModels(res.models ?? []);
         } else {
           setOllamaModels([]);
-          setModelsError(res.error || t('ai.connectionFailed'));
+          setModelsError(res.error || tRef.current('ai.connectionFailed'));
         }
       } catch (err) {
         if (modelsReqSeqRef.current !== seq) return;
         setOllamaModels([]);
-        setModelsError(err instanceof Error ? err.message : t('ai.connectionFailed'));
+        setModelsError(err instanceof Error ? err.message : tRef.current('ai.connectionFailed'));
       } finally {
         if (modelsReqSeqRef.current === seq) {
           setLoadingModels(false);
         }
       }
     },
-    [api, aiEndpoint, t]
+    [api, aiEndpointRef, tRef]
   );
 
   useEffect(() => {
@@ -98,9 +99,10 @@ export const AiProviderCard: React.FC<{
       setModelsError(null);
       setLoadingModels(false);
     }
-    // Only auto-refresh when switching to Ollama or syncing saved endpoint; manual edits use blur/refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiProvider, settings.aiEndpoint]);
+    return () => {
+      modelsReqSeqRef.current++;
+    };
+  }, [aiProvider, settings.aiEndpoint, aiEndpointRef, fetchOllamaModels]);
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
@@ -241,7 +243,7 @@ export const AiProviderCard: React.FC<{
               className={`px-3.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption font-medium text-start transition-colors ${
                 aiProvider === prov.id
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
-                  : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                  : 'hover:bg-tonal-surface text-chrome-secondary'
               }`}
             >
               {prov.label}
@@ -251,7 +253,7 @@ export const AiProviderCard: React.FC<{
 
         <div className="space-y-2.5 pt-1">
           <label className="block space-y-1">
-            <span className="text-micro text-chrome-muted">{t('ai.endpoint')}</span>
+            <span className="text-caption text-chrome-muted">{t('ai.endpoint')}</span>
             <input
               aria-label={t('ai.endpoint')}
               value={aiEndpoint}
@@ -270,14 +272,14 @@ export const AiProviderCard: React.FC<{
               }`}
             />
             {aiEndpointError && (
-              <span className="block text-micro text-[var(--aether-danger-fg)]">
+              <span className="block text-caption text-[var(--aether-danger-fg)]">
                 {aiEndpointError}
               </span>
             )}
           </label>
           <div className="space-y-1">
             <label htmlFor="aether-ai-model-input" className="block space-y-1">
-              <span className="text-micro text-chrome-muted">{t('ai.model')}</span>
+              <span className="text-caption text-chrome-muted">{t('ai.model')}</span>
               <div className="flex gap-1.5">
                 <input
                   id="aether-ai-model-input"
@@ -293,7 +295,7 @@ export const AiProviderCard: React.FC<{
                     aria-label={t('ai.refreshModels')}
                     title={t('ai.refreshModels')}
                     onClick={() => void fetchOllamaModels()}
-                    className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
+                    className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                   </button>
@@ -304,7 +306,7 @@ export const AiProviderCard: React.FC<{
               <div className="pt-1 space-y-1">
                 {ollamaModels.length > 0 ? (
                   <>
-                    <span className="block text-micro text-chrome-muted">
+                    <span className="block text-caption text-chrome-muted">
                       {t('ai.localModels')}
                     </span>
                     <div className="flex flex-wrap gap-1.5">
@@ -317,8 +319,8 @@ export const AiProviderCard: React.FC<{
                             onClick={() => setAiModel(modelName)}
                             className={`px-2.5 py-0.5 rounded-ae-md text-micro font-mono transition-colors ${
                               isSelected
-                                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
-                                : 'bg-tonal-tile shadow-ae-rest text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                                ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-semibold'
+                                : 'bg-tonal-tile shadow-ae-rest text-chrome-muted hover:text-chrome hover:bg-tonal-surface'
                             }`}
                           >
                             {modelName}
@@ -328,11 +330,11 @@ export const AiProviderCard: React.FC<{
                     </div>
                   </>
                 ) : !loadingModels && modelsError ? (
-                  <span className="block text-micro text-[var(--aether-danger-fg)]">
+                  <span className="block text-caption text-[var(--aether-danger-fg)]">
                     {modelsError}
                   </span>
                 ) : !loadingModels ? (
-                  <span className="block text-micro text-chrome-muted">
+                  <span className="block text-caption text-chrome-muted">
                     {t('ai.noLocalModels')}
                   </span>
                 ) : null}
@@ -340,7 +342,7 @@ export const AiProviderCard: React.FC<{
             )}
           </div>
           <label className="block space-y-1">
-            <span className="text-micro text-chrome-muted">{t('ai.apiKey')}</span>
+            <span className="text-caption text-chrome-muted">{t('ai.apiKey')}</span>
             <div className="flex gap-1.5">
               <input
                 type={showApiKey ? 'text' : 'password'}
@@ -370,7 +372,7 @@ export const AiProviderCard: React.FC<{
                 aria-pressed={showApiKey && aiApiKey.length > 0}
                 title={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
                 onClick={() => setShowApiKey((v) => !v)}
-                className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-chrome-muted hover:text-chrome disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                className="p-2 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-chrome-muted hover:text-chrome disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               >
                 {showApiKey ? (
                   <EyeOff className="w-3.5 h-3.5" />
@@ -385,14 +387,14 @@ export const AiProviderCard: React.FC<{
                   onClick={() => void handleClearApiKey()}
                   aria-label={t('ai.clearKey')}
                   title={t('ai.clearKey')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-micro font-medium shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-medium shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>{t('ai.clearKey')}</span>
                 </button>
               )}
             </div>
-            <span className="block text-micro text-chrome-muted pt-0.5">
+            <span className="block text-caption text-chrome-muted pt-0.5">
               {t('ai.apiKeySecurityNote')}
             </span>
           </label>
@@ -404,7 +406,7 @@ export const AiProviderCard: React.FC<{
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-micro font-medium ${
                   connectionResult.ok
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                     : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                 }`}
               >
@@ -418,7 +420,7 @@ export const AiProviderCard: React.FC<{
               type="button"
               disabled={testingConnection}
               onClick={() => void handleTestConnection()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium disabled:opacity-50"
             >
               {testingConnection ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[var(--aether-tonal-indigo)]" />

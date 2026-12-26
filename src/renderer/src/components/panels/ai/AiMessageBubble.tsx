@@ -68,13 +68,13 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                 />
               </div>
             ) : (
-              <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--aether-border)]">
+              <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
                 <button
                   type="button"
                   aria-label={copyLabel}
                   title={copyLabel}
                   onClick={() => onCopy(index, message.content)}
-                  className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
+                  className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface transition-colors"
                 >
                   {isCopied ? (
                     <Check className="w-3 h-3 text-tonal-teal" />
@@ -90,7 +90,7 @@ export const AiMessageBubble: React.FC<AiMessageBubbleProps> = React.memo(
                     aria-label={regenerateLabel}
                     title={regenerateLabel}
                     onClick={() => onRegenerate(index)}
-                    className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-micro text-chrome-muted hover:text-chrome hover:bg-tonal-surface disabled:opacity-40 transition-colors"
+                    className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm text-caption text-chrome-muted hover:text-chrome hover:bg-tonal-surface disabled:opacity-40 transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>{regenerateLabel}</span>

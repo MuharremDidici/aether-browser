@@ -124,18 +124,18 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
             </button>
           </div>
           {forgetfulError && (
-            <p className="text-micro text-[var(--aether-danger-fg)]">{forgetfulError}</p>
+            <p className="text-caption text-[var(--aether-danger-fg)]">{forgetfulError}</p>
           )}
         </form>
         {forgetfulDomains.length === 0 ? (
-          <p className="text-micro text-chrome-muted pt-1">{t('privacy.forgetfulEmpty')}</p>
+          <p className="text-caption text-chrome-muted pt-1">{t('privacy.forgetfulEmpty')}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5 pt-2">
             {forgetfulDomains.map((domain) => (
@@ -181,18 +181,18 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
             </button>
           </div>
           {whitelistError && (
-            <p className="text-micro text-[var(--aether-danger-fg)]">{whitelistError}</p>
+            <p className="text-caption text-[var(--aether-danger-fg)]">{whitelistError}</p>
           )}
         </form>
         {customWhitelist.length === 0 ? (
-          <p className="text-micro text-chrome-muted pt-1">{t('settings.whitelistEmpty')}</p>
+          <p className="text-caption text-chrome-muted pt-1">{t('settings.whitelistEmpty')}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5 pt-2">
             {customWhitelist.map((site) => (
@@ -240,7 +240,7 @@ export const DomainRulesCards: React.FC<DomainRulesCardsProps> = ({
             </button>
           </div>
           {blockRuleError && (
-            <p className="text-micro text-[var(--aether-danger-fg)]">{blockRuleError}</p>
+            <p className="text-caption text-[var(--aether-danger-fg)]">{blockRuleError}</p>
           )}
         </form>
         {customBlocklist.length > 0 && (

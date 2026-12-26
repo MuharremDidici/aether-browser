@@ -326,7 +326,7 @@ export const ReadingListPanel: React.FC = () => {
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
       {/* Header */}
-      <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-tonal-surface-lowest/75 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest/75 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
             <BookMarked className="w-3.5 h-3.5" />
@@ -337,7 +337,7 @@ export const ReadingListPanel: React.FC = () => {
           type="button"
           disabled={!canSaveCurrent || saving}
           onClick={() => void handleSaveCurrent()}
-          className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-ae-lg bg-tonal-indigo text-tonal-on-indigo hover:opacity-95 text-micro font-semibold transition-opacity shrink-0 disabled:opacity-45"
+          className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-ae-lg bg-tonal-indigo text-tonal-on-indigo hover:opacity-95 text-caption font-semibold transition-opacity shrink-0 disabled:opacity-45"
         >
           <Plus className="w-3.5 h-3.5" />
           {t('readingList.saveCurrent')}
@@ -396,7 +396,7 @@ export const ReadingListPanel: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto space-y-2">
           {deletedUndo && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption">
               <span className="truncate text-chrome-secondary">{deletedUndo.title || deletedUndo.url}</span>
               <button
                 type="button"
@@ -432,7 +432,7 @@ export const ReadingListPanel: React.FC = () => {
                     setLoading(true);
                     void load();
                   }}
-                  className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-ae-md bg-tonal-tile shadow-ae-rest text-chrome text-micro font-medium"
+                  className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-ae-md bg-tonal-tile shadow-ae-rest text-chrome text-caption font-medium"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   {t('common.retry')}
@@ -451,7 +451,7 @@ export const ReadingListPanel: React.FC = () => {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveCurrent()}
-                    className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold"
+                    className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     {t('readingList.saveCurrent')}
@@ -506,7 +506,7 @@ export const ReadingListPanel: React.FC = () => {
                       >
                         {item.title}
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5 text-micro text-chrome-muted">
+                      <div className="flex items-center justify-between gap-2 mt-0.5 text-caption text-chrome-muted">
                         <span className="truncate min-w-0 font-mono text-tonal-teal">
                           {getHostname(item.url) || item.url}
                         </span>
@@ -571,7 +571,7 @@ export const ReadingListPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setVisibleCount((c) => c + READING_LIST_PAGE_SIZE)}
-                    className="py-1.5 px-3 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-chrome text-micro font-medium"
+                    className="py-1.5 px-3 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-chrome text-caption font-medium"
                   >
                     {t('common.loadMore')} ({filteredItems.length - visibleItems.length})
                   </button>

@@ -388,7 +388,7 @@ const AiAssistantPanelInner: React.FC = () => {
 
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
-      <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-tonal-surface-lowest/75 space-y-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest/75 space-y-2 shrink-0">
         <AiPanelIdentityRow
           api={api}
           switcherRef={controls.switcherRef}
@@ -512,7 +512,7 @@ const AiAssistantPanelInner: React.FC = () => {
       />
 
       {displayedPilotRun && (
-        <div className="px-3 py-2 shrink-0 border-t border-[var(--aether-border)] bg-tonal-surface-low">
+        <div className="px-3 py-2 shrink-0 border-t border-chrome bg-tonal-surface-low">
           <PilotRunTimeline
             run={displayedPilotRun}
             onCancel={cb.handleCancelPilotRun}
@@ -554,7 +554,7 @@ const AiAssistantPanelInner: React.FC = () => {
         tl={tl}
       />
 
-      <div className="px-3 pb-2 pt-0.5 flex items-center justify-between gap-2 text-micro text-chrome-muted bg-tonal-surface-low shrink-0">
+      <div className="px-3 pb-2 pt-0.5 flex items-center justify-between gap-2 text-caption text-chrome-muted bg-tonal-surface-low shrink-0">
         <span
           data-testid="ai-persistence-indicator"
           className={`inline-flex items-center gap-1 min-w-0 truncate ${isPrivateMode ? 'text-status-warning-fg font-medium' : 'text-chrome-muted'}`}

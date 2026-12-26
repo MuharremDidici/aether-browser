@@ -50,7 +50,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
 
   return (
     <SettingCard title={t('doh.title')} description={t('doh.desc')}>
-      <p className="text-micro text-chrome-muted bg-tonal-tile shadow-ae-rest rounded-ae-lg px-3.5 py-2.5 leading-snug">
+      <p className="text-caption text-chrome-muted bg-tonal-tile shadow-ae-rest rounded-ae-lg px-3.5 py-2.5 leading-snug">
         {t('tunnel.dohScopeNote')}
       </p>
       <SettingRow label={t('doh.title')}>
@@ -61,7 +61,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
         />
       </SettingRow>
       {shield.dohEnabled && (
-        <div className="space-y-2.5 pt-2 border-t border-[var(--aether-border)]">
+        <div className="space-y-2.5 pt-2 border-t border-chrome">
           <SettingRow label={t('doh.provider')}>
             <select
               aria-label={t('doh.provider')}
@@ -86,7 +86,7 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
               }}
               className="space-y-1.5"
             >
-              <label className="block text-micro text-chrome-muted">
+              <label className="block text-caption text-chrome-muted">
                 {t('tunnel.customDohLabel')}
               </label>
               <div className="flex gap-2">
@@ -102,13 +102,13 @@ export const DohSettingsCard: React.FC<DohSettingsCardProps> = ({
                 />
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 shrink-0"
+                  className="px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 shrink-0"
                 >
                   {t('common.save')}
                 </button>
               </div>
               {dohError && (
-                <p className="text-micro text-[var(--aether-danger-fg)]">{dohError}</p>
+                <p className="text-caption text-[var(--aether-danger-fg)]">{dohError}</p>
               )}
             </form>
           )}

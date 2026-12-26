@@ -8,11 +8,29 @@ import {
   type ShortcutActionId,
 } from '@shared/shortcuts';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
-import { useI18n } from '../../i18n';
+import { tl, useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
 import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { logIgnoredError } from '../../utils/logIgnoredError';
+import { ModalShell } from '../ModalShell';
 import { SectionTitle } from './SettingsPrimitives';
+
+/**
+ * Matches `is_web_editor_reserved_combo` in `crates/aether-app/src/webview2_hooks/accelerators.rs`.
+ * Unless overridden, these combos pass through to focused web editors/terminals.
+ */
+const WEB_EDITOR_RESERVED_COMBOS: ReadonlySet<string> = new Set([
+  'Ctrl+B',
+  'Ctrl+U',
+  'Ctrl+K',
+  'Ctrl+D',
+  'Ctrl+E',
+  'Ctrl+G',
+  'Ctrl+Shift+C',
+  'Alt+Z',
+  'Alt+Up',
+  'Alt+Down',
+]);
 
 interface ShortcutItemMeta {
   id: ShortcutActionId;
@@ -56,6 +74,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   const [query, setQuery] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [disallowedHintId, setDisallowedHintId] = useState<ShortcutActionId | null>(null);
+  const [confirmResetAllOpen, setConfirmResetAllOpen] = useState(false);
   const [conflictInfo, setConflictInfo] = useState<{
     actionId: ShortcutActionId;
     combo: string;
@@ -285,6 +304,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   };
 
   const handleResetAll = async () => {
+    setConfirmResetAllOpen(false);
     setRecordingId(null);
     setConflictInfo(null);
     setDisallowedHintId(null);
@@ -359,8 +379,8 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
         {hasAnyOverride && (
           <button
             type="button"
-            onClick={() => void handleResetAll()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-caption font-medium text-chrome shrink-0 transition-colors"
+            onClick={() => setConfirmResetAllOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-surface-low hover:bg-tonal-surface text-caption font-medium text-chrome shrink-0 transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             {t('settings.shortcutResetAll')}
@@ -369,7 +389,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       </div>
 
       {/* Shortcut Filter Input */}
-      <div className="flex items-center gap-2 h-10 px-3.5 rounded-ae-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-ae-rest">
+      <div className="flex items-center gap-2 h-10 px-3.5 rounded-ae-lg bg-tonal-surface-low border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-ae-rest">
         <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
         <input
           type="text"
@@ -385,7 +405,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
             aria-label={t('common.clear')}
             title={t('common.clear')}
             onClick={() => setQuery('')}
-            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -393,16 +413,16 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       </div>
 
       {filteredGroups.length === 0 ? (
-        <div className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] py-10 text-center text-caption text-chrome-muted">
+        <div className="rounded-ae-2xl bg-tonal-surface-low py-10 text-center text-caption text-chrome-muted">
           {t('settings.noResults')}
         </div>
       ) : (
         filteredGroups.map((group) => (
           <div
             key={group.category}
-            className="rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-3"
+            className="rounded-ae-2xl bg-tonal-surface-low p-5 space-y-3"
           >
-            <div className="text-micro font-semibold text-chrome-secondary">
+            <div className="text-caption font-semibold text-chrome-secondary">
               {group.category}
             </div>
             <div className="space-y-2">
@@ -414,6 +434,13 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 const currentCombo = isUnbound ? t('settings.scUnbound') : effectiveBindings[sc.id];
                 const isCustomized =
                   isUnbound || currentCombo !== DEFAULT_SHORTCUT_BINDINGS[sc.id];
+                const isWebReserved =
+                  !isUnbound && !isCustomized && WEB_EDITOR_RESERVED_COMBOS.has(currentCombo);
+                const webReservedLabel = tl(
+                  t,
+                  'shortcuts.webReservedHint',
+                  'May pass through to web editors'
+                );
                 const rowConflict = conflictInfo?.actionId === sc.id ? conflictInfo : null;
 
                 return (
@@ -422,12 +449,20 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     className="rounded-ae-lg bg-tonal-tile shadow-ae-rest px-3.5 py-2.5 text-caption space-y-1.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="truncate font-medium">{sc.label}</span>
+                        {isWebReserved && (
+                          <span
+                            title={webReservedLabel}
+                            className="px-2 py-0.5 rounded-full bg-tonal-surface text-chrome-muted text-micro font-medium max-w-[220px] truncate shrink-0"
+                          >
+                            {webReservedLabel}
+                          </span>
+                        )}
                         {isCustomized && (
                           <span
                             title={DEFAULT_SHORTCUT_BINDINGS[sc.id]}
-                            className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold shrink-0"
+                            className="px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-mono text-micro font-semibold shrink-0"
                           >
                             {t('settings.scModified')}
                           </span>
@@ -451,12 +486,12 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                           onKeyDown={(e) => handleKeyDown(sc.id, e)}
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-ae-md text-micro transition-[background-color,color,box-shadow] ${
                             isRecording
-                              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold ring-2 ring-[var(--aether-accent-soft)]'
+                              ? 'bg-tonal-indigo text-tonal-on-indigo font-semibold ring-2 ring-[var(--aether-accent-soft)]'
                               : isUnbound
-                                ? 'bg-[var(--aether-tonal-surface)] text-chrome-muted italic px-2.5'
+                                ? 'bg-tonal-surface text-chrome-muted italic px-2.5'
                                 : isCustomized
-                                  ? 'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_50%,transparent)] hover:bg-[var(--aether-tonal-teal-soft)]'
-                                  : 'bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)]'
+                                  ? 'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_50%,transparent)] hover:bg-tonal-teal-soft'
+                                  : 'bg-tonal-surface hover:bg-tonal-surface-high'
                           }`}
                         >
                           {isRecording ? (
@@ -493,7 +528,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             aria-label={`${t('settings.scUnbind')}: ${sc.label}`}
                             title={t('settings.scUnbind')}
                             onClick={() => void handleUnbindAction(sc.id)}
-                            className="p-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                            className="p-1.5 rounded-ae-md bg-tonal-surface text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -504,7 +539,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             aria-label={`${t('settings.shortcutReset')}: ${sc.label}`}
                             title={`${t('settings.shortcutReset')} (${DEFAULT_SHORTCUT_BINDINGS[sc.id]})`}
                             onClick={() => void handleResetAction(sc.id)}
-                            className="p-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]"
+                            className="p-1.5 rounded-ae-md bg-tonal-surface text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high"
                           >
                             <RotateCcw className="w-3 h-3" />
                           </button>
@@ -513,7 +548,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     </div>
 
                     {disallowedHintId === sc.id && isRecording && (
-                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-chrome-muted text-micro">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-tonal-surface text-chrome-muted text-caption">
                         <span>
                           {t('settings.shortcutPressKeys')} {t('settings.shortcutHintKeys')}
                         </span>
@@ -523,7 +558,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     {rowConflict && (
                       <div
                         role="alert"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-micro"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-ae-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-caption"
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>
@@ -541,6 +576,42 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
           </div>
         ))
       )}
+
+      <ModalShell
+        isOpen={confirmResetAllOpen}
+        onClose={() => setConfirmResetAllOpen(false)}
+        role="alertdialog"
+        ariaLabel={tl(t, 'shortcuts.resetAllConfirmTitle', 'Reset all shortcuts?')}
+        title={tl(t, 'shortcuts.resetAllConfirmTitle', 'Reset all shortcuts?')}
+        icon={<RotateCcw className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+        maxWidthClassName="max-w-sm"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmResetAllOpen(false)}
+              className="aether-btn-secondary px-3 py-1.5 text-caption"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResetAll()}
+              className="aether-btn-danger px-3 py-1.5 text-caption"
+            >
+              {t('settings.shortcutResetAll')}
+            </button>
+          </div>
+        }
+      >
+        <p className="px-5 py-4 text-caption text-chrome-secondary leading-relaxed">
+          {tl(
+            t,
+            'shortcuts.resetAllConfirmMessage',
+            'All customized keyboard shortcuts will be restored to their default bindings.'
+          )}
+        </p>
+      </ModalShell>
     </>
   );
 };

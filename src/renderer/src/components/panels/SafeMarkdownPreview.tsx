@@ -6,6 +6,10 @@ import { useLatestRef } from '../../hooks/useLatestRef';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { isSafeHttpUrl as normalizeSafeHttpUrl } from '../../utils/navigation';
 
+/**
+ * Boolean compatibility wrapper delegating directly to canonical `utils/navigation.ts`.
+ * Retained for `QuickNotesPanel` and existing `shortcuts-and-features.test.tsx` callers.
+ */
 export function isSafeHttpUrl(rawUrl: string): boolean {
   return normalizeSafeHttpUrl(rawUrl) !== null;
 }

@@ -343,7 +343,7 @@ export const QuickNotesPanel: React.FC = () => {
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
       {/* Header */}
-      <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-tonal-surface-lowest/75 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-chrome bg-tonal-surface-lowest/75 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
             <StickyNote className="w-3.5 h-3.5" />
@@ -395,7 +395,7 @@ export const QuickNotesPanel: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5">
         {loadError && !notesLoaded && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption shrink-0">
             <span>{t('common.actionFailed')}</span>
             <button
               type="button"
@@ -435,7 +435,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         {/* Undo Deleted Note Banner */}
         {deletedUndo && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption shrink-0">
             <span className="truncate text-chrome-secondary">
               {getDisplayNoteTitle(deletedUndo.note, t('notes.untitled'))}
             </span>
@@ -612,7 +612,7 @@ export const QuickNotesPanel: React.FC = () => {
         )}
 
         {/* Footer stats */}
-        <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted px-0.5 shrink-0">
+        <div className="flex items-center justify-between gap-2 text-caption text-chrome-muted px-0.5 shrink-0">
           <span className="font-mono tabular-nums font-medium">
             {wordCount} {t('reader.words')}
           </span>
@@ -620,7 +620,7 @@ export const QuickNotesPanel: React.FC = () => {
             <button
               type="button"
               onClick={handleInsertCurrentPageLink}
-              className="inline-flex items-center gap-1 text-micro font-medium text-tonal-teal hover:underline min-w-0"
+              className="inline-flex items-center gap-1 text-caption font-medium text-tonal-teal hover:underline min-w-0"
             >
               <Link2 className="w-3 h-3 shrink-0" />
               <span className="truncate max-w-[170px]">

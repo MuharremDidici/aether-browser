@@ -93,7 +93,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
             role="menu"
             aria-label={tl('ai.switchModel', 'Switch model')}
             onKeyDown={handleMenuKeyDown}
-            className="absolute start-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-[var(--aether-border)] shadow-ae-flyout p-2.5 space-y-2 text-micro"
+            className="absolute start-0 top-full mt-1.5 z-popover w-64 rounded-ae-xl bg-tonal-surface-low border border-chrome shadow-ae-flyout p-2.5 space-y-2 text-micro"
           >
             <div className="space-y-1">
               <div className="px-1.5 text-caption font-medium text-chrome-secondary">
@@ -134,7 +134,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
             </div>
 
             {provider === 'ollama' && (
-              <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
+              <div className="space-y-1 pt-1.5 border-t border-chrome">
                 <div className="flex items-center justify-between gap-2 px-1.5">
                   <span className="text-caption font-medium text-chrome-secondary">
                     {t('ai.localModels')}
@@ -177,7 +177,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
                     })}
                   </div>
                 ) : (
-                  <div className="px-2 py-1 text-micro text-chrome-muted">
+                  <div className="px-2 py-1 text-caption text-chrome-muted">
                     {loadingModels
                       ? `${t('ai.model')}...`
                       : modelsError || t('ai.noLocalModels')}
@@ -187,7 +187,7 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
             )}
 
             {QUICK_PROVIDER_MODELS[provider] && (
-              <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
+              <div className="space-y-1 pt-1.5 border-t border-chrome">
                 <div className="px-1.5 text-caption font-medium text-chrome-secondary">
                   {t('ai.model')}
                 </div>
@@ -217,12 +217,12 @@ export const AiModelSwitcher: React.FC<AiModelSwitcherProps> = React.memo(
               </div>
             )}
 
-            <div className="pt-1.5 border-t border-[var(--aether-border)]">
+            <div className="pt-1.5 border-t border-chrome">
               <button
                 type="button"
                 role="menuitem"
                 onClick={onOpenSettings}
-                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-md text-micro font-medium text-tonal-indigo hover:bg-tonal-surface transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-md text-caption font-medium text-tonal-indigo hover:bg-tonal-surface transition-colors"
               >
                 <span>{t('settings.title')}</span>
                 <Settings className="w-3 h-3 shrink-0" />

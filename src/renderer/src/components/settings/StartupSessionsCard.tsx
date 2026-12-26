@@ -91,7 +91,7 @@ export const StartupSessionsCard: React.FC = () => {
           </button>
         </div>
         {sessionError && (
-          <p className="text-micro text-[var(--aether-danger-fg)]">{sessionError}</p>
+          <p className="text-caption text-[var(--aether-danger-fg)]">{sessionError}</p>
         )}
       </form>
       {sessionsLoadError ? (
@@ -103,7 +103,7 @@ export const StartupSessionsCard: React.FC = () => {
           <button
             type="button"
             onClick={() => void loadSessions()}
-            className="aether-btn-secondary px-2.5 py-1 text-micro shrink-0"
+            className="aether-btn-secondary px-2.5 py-1 text-caption shrink-0"
           >
             <RefreshCw className="w-3 h-3" />
             {t('common.retry')}
@@ -122,7 +122,7 @@ export const StartupSessionsCard: React.FC = () => {
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-caption font-semibold truncate">{s.name}</div>
-                  <div className="text-micro text-chrome-muted">
+                  <div className="text-caption text-chrome-muted">
                     {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
                     {formatDate(s.createdAt, lang)}
                   </div>
@@ -138,7 +138,7 @@ export const StartupSessionsCard: React.FC = () => {
                         showToast(t('common.actionFailed'), 'error');
                       }
                     }}
-                    className="px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-semibold"
+                    className="px-2.5 py-1 rounded-ae-md bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-caption font-semibold"
                   >
                     {t('sessions.restore')}
                   </button>
@@ -155,14 +155,14 @@ export const StartupSessionsCard: React.FC = () => {
                             showToast(t('common.actionFailed'), 'error');
                           }
                         }}
-                        className="aether-btn-danger px-2 py-1 text-micro rounded-ae-md"
+                        className="aether-btn-danger px-2 py-1 text-caption rounded-ae-md"
                       >
                         {t('common.confirm')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteSessionId(null)}
-                        className="aether-btn-secondary px-2 py-1 text-micro rounded-ae-md"
+                        className="aether-btn-secondary px-2 py-1 text-caption rounded-ae-md"
                       >
                         {t('common.cancel')}
                       </button>

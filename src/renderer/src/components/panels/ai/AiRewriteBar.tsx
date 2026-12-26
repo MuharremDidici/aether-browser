@@ -41,7 +41,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
 }) => (
   <div
     data-testid="ai-rewrite-bar"
-    className="rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] shadow-ae-rest p-2.5 space-y-2 text-micro"
+    className="rounded-ae-lg bg-tonal-tile border border-chrome shadow-ae-rest p-2.5 space-y-2 text-caption"
   >
     <div className="flex items-center justify-between gap-2">
       <span className="inline-flex items-center gap-1.5 font-semibold text-chrome truncate">
@@ -67,7 +67,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
           type="button"
           disabled={state.loading || configIncomplete}
           onClick={() => onRunMode(item.id)}
-          className={`min-h-6 px-2 py-0.5 rounded-ae-sm text-micro font-medium transition-colors disabled:opacity-45 ${
+          className={`min-h-6 px-2 py-0.5 rounded-ae-sm text-caption font-medium transition-colors disabled:opacity-45 ${
             state.mode === item.id && (state.loading || state.result)
               ? 'bg-tonal-indigo text-tonal-on-indigo'
               : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome'
@@ -87,7 +87,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
       <p className="text-status-danger-fg break-words">{state.error}</p>
     )}
     {state.result && (
-      <div className="space-y-1.5 pt-1 border-t border-[var(--aether-border)]">
+      <div className="space-y-1.5 pt-1 border-t border-chrome">
         <p className="px-2 py-1.5 rounded-ae-sm bg-tonal-surface text-chrome whitespace-pre-wrap break-words max-h-28 overflow-y-auto select-text">
           {state.result}
         </p>
@@ -95,7 +95,7 @@ export const AiRewriteBar: React.FC<AiRewriteBarProps> = ({
           <button
             type="button"
             onClick={onCopy}
-            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-semibold hover:opacity-90"
+            className="inline-flex items-center gap-1 min-h-6 px-2 py-0.5 rounded-ae-sm bg-tonal-teal-soft text-tonal-on-teal-soft text-caption font-semibold hover:opacity-90"
           >
             {state.copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
             <span>{state.copied ? copiedLabel : copyLabel}</span>

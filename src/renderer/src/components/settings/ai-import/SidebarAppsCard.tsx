@@ -96,7 +96,7 @@ export const SidebarAppsCard: React.FC<{
                 <PanelLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0 rtl:rotate-180" />
                 {app.name}
               </div>
-              <div className="text-micro text-chrome-muted truncate">{app.url}</div>
+              <div className="text-caption text-chrome-muted truncate">{app.url}</div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {!defaultSidebarIds.has(app.id) && (
@@ -121,7 +121,7 @@ export const SidebarAppsCard: React.FC<{
 
       <form
         onSubmit={handleAddSidebarApp}
-        className="pt-2 border-t border-[var(--aether-border)] space-y-2"
+        className="pt-2 border-t border-chrome space-y-2"
       >
         <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
           <input
@@ -147,10 +147,10 @@ export const SidebarAppsCard: React.FC<{
             className="aether-input"
           />
         </div>
-        {appError && <p className="text-micro text-[var(--aether-danger-fg)]">{appError}</p>}
+        {appError && <p className="text-caption text-[var(--aether-danger-fg)]">{appError}</p>}
         <button
           type="submit"
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-ae-lg bg-tonal-indigo text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95"
         >
           <Plus className="w-3.5 h-3.5" />
           {t('sidebarApps.addCustom')}

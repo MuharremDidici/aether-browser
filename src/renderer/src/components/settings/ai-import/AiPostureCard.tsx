@@ -88,7 +88,7 @@ export const AiPostureCard: React.FC<{
               className={`flex flex-col gap-1.5 p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors disabled:opacity-60 ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
-                  : 'hover:bg-[var(--aether-tonal-surface)]'
+                  : 'hover:bg-tonal-surface'
               }`}
             >
               <div className="flex items-center justify-between gap-1.5">
@@ -106,7 +106,7 @@ export const AiPostureCard: React.FC<{
                   <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                 )}
               </div>
-              <p className="text-micro text-chrome-muted leading-snug">{opt.desc}</p>
+              <p className="text-caption text-chrome-muted leading-snug">{opt.desc}</p>
             </button>
           );
         })}

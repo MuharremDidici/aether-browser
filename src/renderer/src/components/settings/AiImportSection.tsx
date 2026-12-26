@@ -265,7 +265,7 @@ export const BrowserImporterSection: React.FC = () => {
             type="button"
             disabled={detectingBrowsers}
             onClick={() => void detectBrowsers()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-medium disabled:opacity-50 shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-medium disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             {t('importer.detectBtn')}
