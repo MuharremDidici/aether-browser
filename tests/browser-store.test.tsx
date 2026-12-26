@@ -488,9 +488,10 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(overlaysSrc).toContain('UpdateBannerRegion');
     expect(appSrc).toContain('scheduleSyncInsetsRef');
 
-    // WCU-04: store increments Pomodoro count, plays chime, and dispatches custom event
+    // WCU-04: store increments Pomodoro count, plays chime (with tracked timer cleanup), and dispatches custom event
     expect(telemetrySrc).toContain("localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount))");
-    expect(telemetrySrc).toContain('playFocusChime()');
+    expect(telemetrySrc).toContain('playFocusChime(');
+    expect(telemetrySrc).toContain('chimeCleanupsRef.current');
     expect(telemetrySrc).toContain("new CustomEvent('aether:focus-timer-completed'");
   });
 

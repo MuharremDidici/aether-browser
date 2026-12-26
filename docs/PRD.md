@@ -1,16 +1,16 @@
 # Aether Browser — Product Requirements Document (PRD)
 
-**Version:** 4.6.1  
-**Status:** Implemented & Verified (Wave 1–3 Hardened)  
+**Version:** 4.6.2  
+**Status:** Implemented & Verified (v4.6.2 Wave 1–3 Hardened)  
 **Primary Platform:** Windows 10 / 11 (`x64`, `stable-x86_64-pc-windows-msvc`)  
-**Experimental / Excluded Targets:** Linux (`aether-platform-linux`, `linux-ci.yml`, `installer/linux/` CLI AppImage/Flatpak) · CEF backend (`aether-engine-cef`, optional `cef` feature) · `aether-chrome-gpui` (edition 2024, excluded from workspace)  
+**Experimental / Excluded Targets:** Linux (`aether-platform-linux` skeleton, `linux-ci.yml`, `installer/linux/` CLI AppImage/Flatpak) · CEF backend (`aether-engine-cef` standalone stub crate, not wired into `aether-app`) · `aether-chrome-gpui` (edition 2024, excluded from workspace)  
 **Runtime Stack:** Native Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native` + `adblock-rust` + `arti-client 0.49` + `x25519-dalek` + `ed25519-dalek` + `p256` + `rsa` [optional `extensions-pkg`]) · Unified System WebView2 (`SharedTabEnvManager`) · React 19 + TypeScript + Pure Vite 6 + Tailwind
 
 ---
 
 ## 1. Executive Summary
 
-**Aether Browser (`v4.6.1`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
+**Aether Browser (`v4.6.2`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
 - **Zero Electron / Node.js Host:** Pure compiled Rust (`aether-browser.exe`) driving a unified WebView2 engine (`SharedTabEnvManager`) and lean Win32 DWM Mica/Acrylic/`WM_NCHITTEST`/multi-pane split-bounds crate (`aether-shell-native`).
 - **Privacy & Network Shielding:** Dual-engine `adblock-rust` (`content_engine` + `malware_engine`) with `tracker_rule_hashes` and `annoyance_rule_hashes`, live filter list updater (including AdGuard Turkish), **CNAME uncloaking**, and **Bounce-tracking defense**.
 - **Built-In Tunnel & Per-Workspace Routing:** `aether-tunnel` (DoH, Fast-DPI TLS SNI splitting, embedded Arti Tor via `arti-client 0.49` with bridges/exit country/circuit rotation/`.onion` gated to Tor mode, custom upstream proxy) and **`WorkspaceLaneRouter`**.
@@ -20,23 +20,23 @@
 
 ---
 
-## 2. Workspace & Verification Baseline (`v4.6.1`)
+## 2. Workspace & Verification Baseline (`v4.6.2`)
 
-| Metric | Verified Status (`master`, Wave 4.5 Closure) |
+| Metric | Verified Status (`v4.6.2` Wave 3 Sync — final pass count confirmed in Wave 4) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`, edition 2024) |
-| **Rust Workspace (`cargo test --offline --workspace`)** | **1,010 passed**, `0` failed, `3` ignored (`45` suites; `aether-app` bin: `542` passed, `3` ignored); `clippy -W clippy::all`: `0` warnings |
-| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **532 passed**, `2` skipped across **68** Vitest files · **`test:build`: `3/3` passed (`0` skipped)** |
-| **Sync-Relay Worker (`sync_relay.test.mjs`)** | **9 passed**, `0` failed |
-| **Static Checks** | `pnpm run tokens:check`, `pnpm run build:renderer`, `pnpm run typecheck` (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) — exit `0` |
+| **Rust Workspace (`cargo test --workspace`)** | Clean `check`, `clippy --all-targets -- -D warnings`, and `cargo test --workspace` (exact count confirmed by Wave 4 verifier) |
+| **Frontend Test Suite (`pnpm run test` / `test:build`)** | **72** Vitest files (incl. `tests/v462-10of10-closure.test.tsx`; pre-Wave-3 baseline: `562` passed, `2` skipped across `71` files) · **`test:build`: `3/3`** |
+| **Sync-Relay Worker (`sync_relay.test.mjs`)** | Pre-auth IP rate limits, compaction race & grace delete checks verified |
+| **Static Checks** | `pnpm run tokens:check` (both `layout/mod.rs` & `theme/tokens.rs`), AST-backed `pnpm run lint` (`0` baseline caps), `pnpm run build:renderer`, `pnpm run typecheck` (all 4 tsconfigs) |
 | **Fuzzing Targets (`fuzz/`)** | `8` `cargo-fuzz` / libFuzzer targets + `fuzz/Cargo.lock` (`543` packages; `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`, `fuzz_sync_http_proto`, `fuzz_webdav_hrefs`, `fuzz_sync_delta_checkpoint`, `fuzz_pilot_parsers`) |
-| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` (118 pruned dead keys absent) |
+| **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, **`2,211` keys** each) verified by `tests/i18n-parity.test.ts` |
 
 *(For historical Windows 11 single-engine profiling methodology and resource governance notes, see [PERFORMANCE.md](PERFORMANCE.md).)*
 
 ---
 
-## 3. Complete Feature Matrix (`v4.6.1`)
+## 3. Complete Feature Matrix (`v4.6.2`)
 
 ### 3.1 Core Shell, Tabs, Workspaces & PWA
 | Feature | Status | Implementation Detail |
@@ -79,7 +79,7 @@
 ## 4. Explicit Scope Boundaries & Platform Honesty
 
 1. **Primary Target — Windows 10 / 11 `x64`:** All native shell, WebView2, DPAPI/TPM-CNG, EcoQoS, Job Object, DXGI/PDH, `.lnk` PWA, and Named Pipe MCP features target Windows 10/11 `x64`.
-2. **Linux, CEF & GPUI — Experimental / Excluded:** `aether-platform-linux` (verified in `.github/workflows/linux-ci.yml` alongside 11 other Linux-portable crates), `installer/linux/` (CLI AppImage/Flatpak packaging), and `aether-engine-cef` (optional `cef` feature) are experimental/in-development. `aether-chrome-gpui` (`edition = "2024"`) is excluded from the default Cargo workspace.
+2. **Linux, CEF & GPUI — Experimental / Excluded:** `aether-platform-linux` (skeleton verified in `.github/workflows/linux-ci.yml` alongside 11 other Linux-portable crates), `installer/linux/` (CLI AppImage/Flatpak packaging), and `aether-engine-cef` (standalone experimental stub crate, **not** a dependency or Cargo feature of `aether-app`; `aether-app` defines only `default` and `require-release-signing`). `aether-chrome-gpui` (`edition = "2024"`) is excluded from the default Cargo workspace.
 3. **macOS / iOS / iPadOS / Android:** Not yet supported.
 4. **Extensions (WebView2 API Limits):** MV3 extensions support verified CRX2/CRX3/ZIP local install and WebView2 `AddBrowserExtension`, but WebView2 does **not** provide 1-click Chrome Web Store installs/updates, `chrome.action` popups, `chrome.sidePanel`, or MV2 opt-in policy.
 5. **Authenticode Code Signing:** Commercial Windows Authenticode signing (`WINDOWS_SIGN_PFX`) is an external release credential; unsigned builds report `authenticodeSigned: false` in `security:get-audit`. Elevated updater signer thumbprint pinning + `FILE_SHARE_READ` TOCTOU checks and Ed25519 manifest signature verification (`ed25519-dalek::verify_strict`) are built in.

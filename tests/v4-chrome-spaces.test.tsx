@@ -384,9 +384,12 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
       .replace(/\/\/.*$/gm, '');
     expect(regionsCodeOnly).not.toMatch(/\.getStatus\s*\(/);
     expect(shellSrc).toContain('<LockedSpaceGate />');
-    // Multi-pane split layout builders for 2/3/4 panes
-    expect(shellSrc).toContain('gutter-cols-3-a');
-    expect(shellSrc).toContain('gutter-grid-4-h');
+    // Multi-pane split layout uses real buildMultiPaneLayout boxes & interactive separator gutters
+    expect(shellSrc).toContain('buildMultiPaneLayout');
+    expect(shellSrc).toContain('multiPaneGeometry?.boxes.map');
+    expect(shellSrc).toContain('multiPaneGeometry?.gutters.map');
+    expect(shellSrc).toContain('data-split-gutter={gutter.id}');
+    expect(shellSrc).toContain('role="separator"');
   });
 
   it('2. VerticalTabBar removes the 3-space cap, supports wheel cycling, Essentials dock, Workspace Pinned, Nested & Live folders, Today drawer, Unified 3px rail, and Auto-Hide toggle', () => {
