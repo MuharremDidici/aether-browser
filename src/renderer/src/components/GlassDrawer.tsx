@@ -82,11 +82,11 @@ export const GlassDrawer: React.FC = React.memo(() => {
       }}
       className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass bg-chrome-surface'} w-[264px] shrink-0 h-full flex flex-col select-none z-chromeOverlay overflow-hidden ${
         framedCanvas
-          ? 'aether-rail-card rounded-ae-lg border border-[var(--aether-tonal-surface-high)]'
-          : 'border-e border-[var(--aether-tonal-surface-high)]'
+          ? 'aether-rail-card rounded-ae-lg border border-tonal-surface-high'
+          : 'border-e border-tonal-surface-high'
       }`}
     >
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--aether-tonal-surface-high)]">
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-tonal-surface-high">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
           <span className="font-display text-caption font-semibold text-chrome truncate">
@@ -298,7 +298,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
         </section>
       </div>
 
-      <div className="px-3 py-2.5 border-t border-[var(--aether-tonal-surface-high)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] flex items-center justify-between text-micro text-chrome-muted">
+      <div className="px-3 py-2.5 border-t border-tonal-surface-high bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] flex items-center justify-between text-micro text-chrome-muted">
         <span className="inline-flex items-center gap-1.5 font-medium text-chrome">
           {settings.shield.enabled ? (
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />

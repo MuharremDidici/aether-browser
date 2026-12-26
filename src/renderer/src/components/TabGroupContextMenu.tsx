@@ -187,7 +187,7 @@ export const TabGroupContextMenu: React.FC<{
           })}
         </div>
 
-        <div className="pt-1.5 border-t border-[var(--aether-tonal-surface-high)] space-y-0.5">
+        <div className="pt-1.5 border-t border-tonal-surface-high space-y-0.5">
           <button
             type="button"
             onClick={() => void handleUngroup()}

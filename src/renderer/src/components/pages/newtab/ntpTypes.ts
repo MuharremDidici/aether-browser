@@ -15,9 +15,6 @@ export function isDirectNtpUrl(raw: string): boolean {
   return isSharedDirectUrlOrBang(trimmed);
 }
 
-/** @deprecated Renamed to `isDirectNtpUrl`; kept temporarily for unowned `tests/utils-and-icons.test.tsx`. */
-export const isDirectUrlOrBang = isDirectNtpUrl;
-
 export interface QuickDial {
   id: string;
   title: string;

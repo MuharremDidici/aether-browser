@@ -189,7 +189,7 @@ export const TranslateLanguagePicker: React.FC<TranslateLanguagePickerProps> = (
       {open && (
         <div
           onKeyDown={handleKeyDown}
-          className="mt-1.5 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border-strong)] shadow-ae-raised overflow-hidden"
+          className="mt-1.5 rounded-ae-lg bg-tonal-tile border border-chrome-strong shadow-ae-raised overflow-hidden"
         >
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 border-b border-[color-mix(in_srgb,var(--aether-border)_70%,transparent)]">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />

@@ -300,7 +300,7 @@ export const TranslateStatusBanners: React.FC<{
     {isPrivateMode && (
       <div
         role="status"
-        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-caption leading-snug"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-private-bg)] border border-status-private-border text-[var(--aether-private-fg)] text-caption leading-snug"
       >
         <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
         <span>{t('translate.blockedPrivate')}</span>
@@ -310,7 +310,7 @@ export const TranslateStatusBanners: React.FC<{
     {!isPrivateMode && matchedForgetfulDomain && (
       <div
         role="status"
-        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-caption leading-snug"
+        className="flex items-start gap-2.5 px-3 py-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border text-[var(--aether-warning-fg)] text-caption leading-snug"
       >
         <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
@@ -365,7 +365,7 @@ export const TranslateStatusBanners: React.FC<{
         role="status"
         className={`px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-caption space-y-1 ${
           pageStatus === 'partial'
-            ? 'bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+            ? 'bg-[var(--aether-warning-bg)] border border-status-warning-border text-[var(--aether-warning-fg)]'
             : 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)]'
         }`}
       >
@@ -419,7 +419,7 @@ export const TranslateStatusBanners: React.FC<{
     {!isRemoteTranslating && displayedError && (
       <div
         role="alert"
-        className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] space-y-2"
+        className="p-3 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] space-y-2"
       >
         <div className="flex items-start gap-2 text-caption leading-snug">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -599,7 +599,7 @@ export const QuickTranslateBox: React.FC<QuickTranslateBoxProps> = ({
     {quickError && (
       <div
         role="alert"
-        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption"
+        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-md bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] text-caption"
       >
         <span className="flex items-start gap-1.5 min-w-0">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />

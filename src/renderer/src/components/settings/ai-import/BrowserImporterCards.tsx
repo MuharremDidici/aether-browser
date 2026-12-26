@@ -34,7 +34,7 @@ export const CsvPasswordsImportBox: React.FC<{
       <p className="text-caption text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
 
       {showVaultLockedHint && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-caption font-medium">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border text-[var(--aether-warning-fg)] text-caption font-medium">
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>{t('importer.vaultLockedHint')}</span>

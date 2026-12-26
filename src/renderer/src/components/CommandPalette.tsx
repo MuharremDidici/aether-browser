@@ -46,6 +46,8 @@ import {
   type PaletteFilterKind,
 } from './command-palette/types';
 
+const DEFAULT_PRIORITY_ACTION_IDS = ['cmd-extensions', 'cmd-glance-active', 'cmd-sync'] as const;
+
 const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
   src,
   fallback,
@@ -460,11 +462,19 @@ export const CommandPalette: React.FC = () => {
         : allActions.filter((item) => (item.kind ?? 'actions') === effectiveFilter);
     const includeBookmarksHistory = effectiveFilter === 'all' || effectiveFilter === 'actions';
     if (!trimmed) {
-      return [
+      const candidates = [
         ...filteredBase,
         ...(includeBookmarksHistory ? bookmarks.slice(0, 30).map(toBookmarkAction) : []),
         ...(includeBookmarksHistory ? historyItems.slice(0, 20).map(toHistoryAction) : []),
-      ].slice(0, 14);
+      ];
+      const prioritySet = new Set<string>(DEFAULT_PRIORITY_ACTION_IDS);
+      const priorityItems = DEFAULT_PRIORITY_ACTION_IDS.map((id) =>
+        candidates.find((item) => item.id === id)
+      ).filter((item): item is PaletteAction => Boolean(item));
+      const remaining = candidates.filter((item) => !prioritySet.has(item.id));
+      const limit = 14;
+      const headCount = Math.max(0, limit - priorityItems.length);
+      return [...remaining.slice(0, headCount), ...priorityItems];
     }
 
     const scoredBookmarks = includeBookmarksHistory

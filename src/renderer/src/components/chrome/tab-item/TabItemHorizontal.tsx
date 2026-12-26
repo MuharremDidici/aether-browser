@@ -169,27 +169,27 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
         ? isActive
           ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] rounded-ae-md text-chrome ${
               tab.isPrivate
-                ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]'
+                ? 'border border-status-private-border bg-[var(--aether-private-bg-active)]'
                 : 'bg-tonal-tile shadow-ae-rest'
             }`
           : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-ae-md ${
               isSelected
                 ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                 : tab.isPrivate
-                  ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+                  ? 'border border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
                   : 'text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome'
             }`
         : isActive
           ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-ae-lg text-chrome ${
               tab.isPrivate
-                ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]'
+                ? 'border border-status-private-border bg-[var(--aether-private-bg-active)]'
                 : 'bg-tonal-tile'
             }`
           : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-ae-md ${
               isSelected
                 ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                 : tab.isPrivate
-                  ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+                  ? 'border border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
                   : 'text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome'
             }`
     } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${

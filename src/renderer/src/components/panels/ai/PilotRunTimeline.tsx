@@ -59,9 +59,9 @@ function getRiskTierBadgeClass(tier: 0 | 1 | 2 | 3): string {
     case 1:
       return 'bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] border border-transparent';
     case 2:
-      return 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]';
+      return 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-status-warning-border';
     case 3:
-      return 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-[var(--aether-danger-border)]';
+      return 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-status-danger-border';
   }
 }
 
@@ -79,7 +79,7 @@ function getStatusPillMeta(
     case 'paused-checkpoint':
       return {
         label: tl('pilot.runStatusPausedCheckpoint', 'Paused'),
-        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-status-warning-border',
         barColor: 'var(--aether-warning-fg)',
       };
     case 'completed':
@@ -91,7 +91,7 @@ function getStatusPillMeta(
     case 'budget-exhausted':
       return {
         label: tl('pilot.runStatusBudgetExhausted', 'Budget reached'),
-        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
+        className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-status-warning-border',
         barColor: 'var(--aether-warning-fg)',
       };
     case 'cancelled':
@@ -103,7 +103,7 @@ function getStatusPillMeta(
     case 'failed':
       return {
         label: tl('pilot.runStatusFailed', 'Failed'),
-        className: 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-[var(--aether-danger-border)]',
+        className: 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border border-status-danger-border',
         barColor: 'var(--aether-danger-fg)',
       };
   }

@@ -271,7 +271,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 showToast(`${t('menu.zoom')} 100%`, 'info');
               }}
               title={`${t('menu.zoom')} 100%`}
-              className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high border-x border-[var(--aether-tonal-surface-high)] transition-colors"
+              className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high border-x border-tonal-surface-high transition-colors"
             >
               {Math.round(activeTab.zoomFactor * 100)}%
             </button>

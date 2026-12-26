@@ -466,7 +466,7 @@ export const DownloadsPopover: React.FC = () => {
                 </div>
 
                 {confirmDeleteId === dl.id && (
-                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-caption">
+                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border space-y-2 text-caption">
                     <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
                       {t('downloads.confirmRemove')}
                     </div>
@@ -493,7 +493,7 @@ export const DownloadsPopover: React.FC = () => {
                 )}
 
                 {isConfirmingDangerous && (
-                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-caption">
+                  <div className="p-2.5 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border space-y-2 text-caption">
                     <div className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                       {t('downloads.confirmDangerous', { name: dl.filename })}
                     </div>

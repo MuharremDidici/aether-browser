@@ -147,7 +147,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
           {hasFooterMeta && (
             <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-chrome text-micro text-chrome-muted">
               {tab.isPrivate && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
                   <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('tabs.privateBadge')}
                 </span>
@@ -269,7 +269,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-chrome text-micro text-chrome-muted">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {tab.isPrivate && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ae-md border border-status-private-border bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
                 <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('tabs.privateBadge')}
               </span>

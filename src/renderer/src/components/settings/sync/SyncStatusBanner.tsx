@@ -98,7 +98,7 @@ export const SyncStatusBanner: React.FC<{
       {status.lastError && (
         <div
           role="alert"
-          className="rounded-ae-lg px-3.5 py-2.5 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption border border-[var(--aether-danger-border)]"
+          className="rounded-ae-lg px-3.5 py-2.5 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption border border-status-danger-border"
         >
           {status.lastError}
         </div>

@@ -268,7 +268,7 @@ export const AiProviderCard: React.FC<{
               }}
               placeholder="http://127.0.0.1:11434"
               className={`w-full px-3 py-1.5 rounded-ae-lg bg-tonal-tile border text-caption font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-accent shadow-ae-rest ${
-                aiEndpointError ? 'border-[var(--aether-danger-border)]' : 'border-transparent'
+                aiEndpointError ? 'border-status-danger-border' : 'border-transparent'
               }`}
             />
             {aiEndpointError && (
@@ -387,7 +387,7 @@ export const AiProviderCard: React.FC<{
                   onClick={() => void handleClearApiKey()}
                   aria-label={t('ai.clearKey')}
                   title={t('ai.clearKey')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-medium shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-medium shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>{t('ai.clearKey')}</span>

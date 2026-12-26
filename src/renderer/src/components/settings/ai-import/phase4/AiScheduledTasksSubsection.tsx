@@ -251,7 +251,7 @@ export const AiScheduledTasksSubsection: React.FC<AiScheduledTasksSubsectionProp
         <div
           role="alert"
           data-testid="tasks-checkpoint-banner"
-          className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-caption text-[var(--aether-warning-fg)]"
+          className="flex items-start gap-2 px-3 py-2 rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border text-caption text-[var(--aether-warning-fg)]"
         >
           <AlertTriangle aria-hidden="true" className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1 space-y-0.5">

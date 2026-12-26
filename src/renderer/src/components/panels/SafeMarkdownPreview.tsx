@@ -496,7 +496,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
         out.push(
           <blockquote
             key={`bq-${key++}`}
-            className="border-s-2 border-[var(--aether-accent)] ps-2.5 text-chrome-secondary italic space-y-1"
+            className="border-s-2 border-accent ps-2.5 text-chrome-secondary italic space-y-1"
           >
             {quoteLines.map((ql, idx) =>
               ql ? (

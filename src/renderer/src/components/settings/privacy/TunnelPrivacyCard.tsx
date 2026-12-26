@@ -407,8 +407,8 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         <div
           className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-ae-xl border text-caption ${
             lastTestResult.ok
-              ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
-              : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+              ? 'bg-[var(--aether-success-bg)] border-status-success-border text-[var(--aether-success-fg)]'
+              : 'bg-[var(--aether-danger-bg)] border-status-danger-border text-[var(--aether-danger-fg)]'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -429,7 +429,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
       )}
 
       {tunnelStatus.lastError && (
-        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption">
+        <div className="flex items-center gap-2 px-3 py-2 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] text-caption">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span className="break-words">{tunnelStatus.lastError}</span>
         </div>
@@ -606,7 +606,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               </button>
             </form>
             {confirmProxySwitch && (
-              <div className="w-full rounded-ae-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-caption">
+              <div className="w-full rounded-ae-lg bg-[var(--aether-warning-bg)] border border-status-warning-border p-2.5 space-y-2 text-caption">
                 <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                   {t('tunnel.confirmSwitchToProxy')}
                 </p>

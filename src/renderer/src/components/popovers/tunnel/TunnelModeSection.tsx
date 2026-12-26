@@ -171,7 +171,7 @@ export const TunnelModeSection: React.FC<TunnelModeSectionProps> = ({
               <span
                 aria-hidden="true"
                 className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
-                  selected ? 'border-[var(--aether-tonal-indigo)]' : 'border-chrome-strong'
+                  selected ? 'border-tonal-indigo' : 'border-chrome-strong'
                 }`}
               >
                 {selected && <span className="w-1.5 h-1.5 rounded-full bg-tonal-indigo" />}

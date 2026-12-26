@@ -642,7 +642,7 @@ export const TabContextMenu: React.FC = () => {
           {pendingBulkClose && (
             <div
               role="alert"
-              className="mt-1.5 p-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2"
+              className="mt-1.5 p-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border space-y-2"
             >
               <p className="text-caption font-semibold text-[var(--aether-danger-fg)] text-center">
                 {t('tabGroup.closeGroupConfirm', { count: pendingBulkClose.count })}

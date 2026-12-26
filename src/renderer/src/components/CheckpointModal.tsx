@@ -133,8 +133,8 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
           <span
             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-micro font-semibold border ${
               isTier3
-                ? 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
-                : 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+                ? 'bg-[var(--aether-danger-bg)] border-status-danger-border text-[var(--aether-danger-fg)]'
+                : 'bg-[var(--aether-warning-bg)] border-status-warning-border text-[var(--aether-warning-fg)]'
             }`}
           >
             <AlertTriangle className="w-3 h-3" />

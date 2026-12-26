@@ -33,6 +33,9 @@ export default defineConfig({
           ) {
             return 'react-vendor';
           }
+          if (normalized.includes('node_modules/lucide-react/')) {
+            return 'icons-vendor';
+          }
           const localeMatch = normalized.match(/i18n\/locales\/(en|tr|de|fr|es|ar|he|fa)(?:\.ts)?$/);
           if (localeMatch) {
             return `i18n-${localeMatch[1]}`;

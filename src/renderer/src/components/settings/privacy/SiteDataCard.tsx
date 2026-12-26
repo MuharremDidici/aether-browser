@@ -36,7 +36,7 @@ export const SiteDataCard: React.FC<SiteDataCardProps> = ({ clearDataShortcut })
         <button
           type="button"
           onClick={() => setClearDataModalOpen(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-semibold"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-semibold"
         >
           <Trash2 className="w-3.5 h-3.5" />
           {t('settings.clearDataBtn')}
@@ -73,7 +73,7 @@ export const SiteDataCard: React.FC<SiteDataCardProps> = ({ clearDataShortcut })
           <button
             type="button"
             onClick={() => setPanicConfirm(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-semibold"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-ae-xl bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] hover:opacity-90 text-caption font-semibold"
           >
             <Flame className="w-3.5 h-3.5" />
             {t('panic.button')}

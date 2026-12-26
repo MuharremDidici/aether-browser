@@ -65,7 +65,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
     displayError ? (
       <div
         role="alert"
-        className="flex items-start gap-2 px-2.5 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-caption leading-snug"
+        className="flex items-start gap-2 px-2.5 py-2 rounded-ae-lg bg-[var(--aether-danger-bg)] border border-status-danger-border text-[var(--aether-danger-fg)] text-caption leading-snug"
       >
         <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
         <span>{displayError}</span>
@@ -181,7 +181,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   }}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -276,7 +276,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                   }}
                   placeholder={t('vault.recoveryKeyPlaceholder')}
                   aria-label={t('vault.recoveryKeyPlaceholder')}
-                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                  className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption font-mono [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
                 />
                 <button
                   type="submit"
@@ -383,7 +383,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
                 }}
                 placeholder={t('vault.masterPlaceholder')}
                 aria-label={t('vault.masterPlaceholder')}
-                className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+                className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
               />
               <button
                 type="button"
@@ -413,7 +413,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
               }}
               placeholder={t('vault.confirmPlaceholder')}
               aria-label={t('vault.confirmPlaceholder')}
-              className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+              className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
             />
             {renderErrorAlert()}
             <button
@@ -451,7 +451,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
           }}
           placeholder={t('vault.masterPlaceholder')}
           aria-label={t('vault.masterPlaceholder')}
-          className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+          className="w-full h-9 ps-3 pe-9 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
         />
         <button
           type="button"
@@ -484,7 +484,7 @@ export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
             }}
             placeholder={t('vault.confirmPlaceholder')}
             aria-label={t('vault.confirmPlaceholder')}
-            className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
+            className="w-full h-9 px-3 rounded-ae-lg bg-tonal-tile border border-transparent focus:border-tonal-indigo text-caption [unicode-bidi:isolate] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-ae-rest disabled:opacity-50"
           />
         </>
       )}
