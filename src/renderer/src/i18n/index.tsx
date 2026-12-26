@@ -32,12 +32,9 @@ import {
 } from '../store/useBrowserStore';
 
 export {
-  SUPPORTED_LANGUAGES,
-  TRANSLATE_TARGET_LANGUAGES,
   getCachedLocale,
   isRtlLocaleCode,
   loadLocale,
-  normalizeLang,
   resetLocaleCache,
   translateCached,
   type LanguageCode,
