@@ -321,8 +321,10 @@ mod tests {
 
     #[test]
     fn boot_script_emits_tab_layout_and_sets_data_tab_layout_pre_paint() {
-        let mut settings = BrowserSettings::default();
-        settings.tab_layout = "horizontal".into();
+        let mut settings = BrowserSettings {
+            tab_layout: "horizontal".into(),
+            ..BrowserSettings::default()
+        };
         let horiz = build_chrome_boot_script("paper", &settings, true, false);
         assert!(horiz.contains("\"tabLayout\":\"horizontal\""));
         assert!(horiz.contains("r.setAttribute('data-tab-layout',b.tabLayout)"));
