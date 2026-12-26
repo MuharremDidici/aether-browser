@@ -132,17 +132,35 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
         const targetTab = tabId
           ? state.tabs.find((x) => x.id === tabId)
           : state.tabs.find((x) => x.id === state.activeTabId);
+        if (!targetTab) {
+          return { ok: false, error: 'Tab not found' };
+        }
+        const ws = state.workspaces.find((w) => w.id === targetTab.workspaceId);
+        const isPrivate = Boolean(
+          targetTab.isPrivate ||
+            targetTab.workspaceId === 'ws-private' ||
+            ws?.isPrivate ||
+            ws?.strictIsolation ||
+            ws?.lockedByBiometric
+        );
+        if (isPrivate) {
+          return {
+            ok: false,
+            isPrivate: true,
+            error: 'Cannot capture screenshot of a private or protected tab',
+          };
+        }
         return {
           ok: true,
           attachment: {
             mimeType: 'image/png',
             base64Data:
               'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-            sourceTabId: targetTab?.id,
+            sourceTabId: targetTab.id,
             width: 1,
             height: 1,
           },
-          isPrivate: Boolean(targetTab?.isPrivate),
+          isPrivate: false,
         };
       },
       async cancel(requestId?: string) {
@@ -205,8 +223,34 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
         state.emitPilotStatus();
         return { ok: true };
       },
-      async tidyTabs(workspaceId = state.activeWorkspaceId): Promise<PilotTidyResult> {
-        const wsTabs = state.tabs.filter((t) => t.workspaceId === workspaceId && !t.isPrivate);
+      async tidyTabs(workspaceId = state.activeWorkspaceId, apply = false): Promise<PilotTidyResult> {
+        const targetWs = state.workspaces.find((w) => w.id === workspaceId);
+        if (apply) {
+          const forbidden =
+            workspaceId === 'ws-private' ||
+            !targetWs ||
+            targetWs.isPrivate ||
+            targetWs.strictIsolation ||
+            targetWs.lockedByBiometric ||
+            targetWs.externalAgentPolicy === 'blocked' ||
+            targetWs.externalAgentPolicy === 'read-only';
+          if (forbidden) {
+            return {
+              ok: false,
+              applied: false,
+              groups: [],
+              error: `Workspace '${workspaceId}' policy forbids mutating tidy_tabs(apply=true)`,
+            };
+          }
+        }
+        const wsTabs = state.tabs.filter((t) => {
+          if (t.workspaceId !== workspaceId || t.isPrivate) return false;
+          const ws = state.workspaces.find((w) => w.id === t.workspaceId);
+          if (!ws || ws.isPrivate || ws.strictIsolation || ws.lockedByBiometric) return false;
+          if (ws.externalAgentPolicy === 'blocked') return false;
+          if (apply && ws.externalAgentPolicy === 'read-only') return false;
+          return true;
+        });
         const byDomain = new Map<string, string[]>();
         for (const t of wsTabs) {
           const host = getHostname(t.url) || 'General';
@@ -223,7 +267,40 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
             color: colors[i++ % colors.length] ?? 'indigo',
             tabIds,
           }));
-        return { ok: true, groups };
+        if (apply && groups.length > 0) {
+          let groupsChanged = false;
+          let tabsChanged = false;
+          for (const g of groups) {
+            const existing = state.tabGroups.find(
+              (grp) => grp.workspaceId === workspaceId && grp.name.toLowerCase() === g.name.toLowerCase()
+            );
+            const groupId = existing ? existing.id : state.nextId('grp');
+            if (!existing) {
+              state.tabGroups = [
+                ...state.tabGroups,
+                {
+                  id: groupId,
+                  name: g.name,
+                  color: g.color,
+                  collapsed: false,
+                  workspaceId,
+                },
+              ];
+              groupsChanged = true;
+            }
+            const idSet = new Set(g.tabIds);
+            state.tabs = state.tabs.map((tab) => {
+              if (tab.workspaceId === workspaceId && idSet.has(tab.id) && tab.groupId !== groupId) {
+                tabsChanged = true;
+                return { ...tab, groupId };
+              }
+              return tab;
+            });
+          }
+          if (groupsChanged) state.emitGroups();
+          if (tabsChanged) state.emitTabs();
+        }
+        return { ok: true, applied: Boolean(apply), groups };
       },
       async generateBoost(origin: string, prompt: string): Promise<PilotBoostResult> {
         return {

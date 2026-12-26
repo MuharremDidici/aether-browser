@@ -411,7 +411,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         }
         if (!ctrl) return;
 
-        if (e.key === 'F4' && !hasOverride('tab.close')) {
+        if (e.key === 'F4' && !e.altKey && !e.shiftKey && !hasOverride('tab.close')) {
           e.preventDefault();
           dispatch('tab.close');
         } else if (key === 'p' && e.shiftKey && !hasOverride('view.commandPalette')) {
@@ -420,16 +420,16 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         } else if (key === 'i' && e.shiftKey && !hasOverride('tools.devTools')) {
           e.preventDefault();
           dispatch('tools.devTools');
-        } else if (e.key === 'PageUp' && !hasOverride('tab.prev')) {
+        } else if (e.key === 'PageUp' && !e.altKey && !e.shiftKey && !hasOverride('tab.prev')) {
           e.preventDefault();
           dispatch('tab.prev');
-        } else if (e.key === 'PageDown' && !hasOverride('tab.next')) {
+        } else if (e.key === 'PageDown' && !e.altKey && !e.shiftKey && !hasOverride('tab.next')) {
           e.preventDefault();
           dispatch('tab.next');
         } else if (e.key === '+' && !hasOverride('view.zoomIn')) {
           e.preventDefault();
           dispatch('view.zoomIn');
-        } else if (/^[1-9]$/.test(e.key)) {
+        } else if (/^[1-9]$/.test(e.key) && !e.altKey && !e.shiftKey) {
           const tabAction = `tab.select-${e.key}` as ShortcutActionId;
           if (!hasOverride(tabAction)) {
             e.preventDefault();
@@ -442,9 +442,10 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       return () => window.removeEventListener('keydown', onKeyDown);
     }, [omniboxDropdownOpenRef, tabsRef]);
 
-    // Global mouse side back/forward buttons inside chrome UI
+    // Global mouse side back/forward buttons inside chrome UI (ignored while a modal focus trap is active)
     useEffect(() => {
       const onMouseUpSide = (e: MouseEvent) => {
+        if (hasActiveFocusTrap()) return;
         if (e.button === 3) {
           e.preventDefault();
           void runShortcutRef.current('nav.back');

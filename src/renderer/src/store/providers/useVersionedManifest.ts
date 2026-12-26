@@ -101,16 +101,18 @@ export function useVersionedManifest<TManifest>({
   }, [fetchManifest, mountedRef, onApply, onLoadingChange, scope]);
 
   const beginMutation = useCallback(() => {
-    const reqMutSeq = ++mutSeqRef.current;
+    const startMutSeq = mutSeqRef.current;
     return {
-      isCurrent: () => mountedRef.current && mutSeqRef.current === reqMutSeq,
+      isCurrent: () => mountedRef.current && mutSeqRef.current === startMutSeq,
       commit: (manifest: TManifest) => {
-        if (mountedRef.current && mutSeqRef.current === reqMutSeq) {
+        if (mountedRef.current && mutSeqRef.current === startMutSeq) {
+          mutSeqRef.current += 1;
           listSeqRef.current += 1;
           onApply(manifest);
         }
       },
       refetchAndCommit: async () => {
+        if (mutSeqRef.current !== startMutSeq) return;
         const reqListSeq = ++listSeqRef.current;
         const manifest = await fetchManifest().catch((err) => {
           logIgnoredError(`${scope}.refetchAfterMutation`, err);
@@ -119,9 +121,10 @@ export function useVersionedManifest<TManifest>({
         if (
           manifest &&
           mountedRef.current &&
-          mutSeqRef.current === reqMutSeq &&
+          mutSeqRef.current === startMutSeq &&
           listSeqRef.current === reqListSeq
         ) {
+          mutSeqRef.current += 1;
           onApply(manifest);
         }
       },

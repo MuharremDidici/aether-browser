@@ -181,10 +181,10 @@ export function useChromeInsetsSync({
     };
   }, [syncInsets, viewportEl]);
 
+  const triggerSig = triggers.map((item) => String(item ?? '')).join('\u0001');
   useEffect(() => {
     scheduleSyncInsetsRef.current();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, triggers);
+  }, [triggerSig]);
 
   return { viewportLeft, scheduleSyncInsetsRef };
 }

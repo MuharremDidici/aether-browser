@@ -7,6 +7,7 @@ import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
 import { createTl, useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
 import { getLocalizedWorkspaceName } from '../utils/workspace';
+import { logIgnoredError } from '../utils/logIgnoredError';
 import { ToastContainer } from '../components/ToastContainer';
 import { CapabilityGate } from '../store/CapabilityGate';
 import { ChromeErrorBoundary } from './ChromeErrorBoundary';
@@ -117,17 +118,47 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
       setPrompt(null);
     }, [busy]);
 
+    const mountedRef = useRef(true);
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
+
     const handleSwitchSpace = useCallback(async () => {
       if (!prompt || busy) return;
+      const { tabId, targetWorkspaceId, sourceWorkspaceId } = prompt;
       setBusy(true);
+      let moved = false;
       try {
-        await api.tabs.moveToWorkspace(prompt.tabId, prompt.targetWorkspaceId);
-        await api.workspaces.switch(prompt.targetWorkspaceId, prompt.tabId);
-        setPrompt(null);
-      } catch {
-        showToast(t('common.actionFailed'), 'error');
+        await api.tabs.moveToWorkspace(tabId, targetWorkspaceId);
+        moved = true;
+        await api.workspaces.switch(targetWorkspaceId, tabId);
+        if (mountedRef.current) {
+          setPrompt(null);
+        }
+      } catch (err) {
+        logIgnoredError('SpaceRoutePromptRegion.switchSpace', err);
+        let rolledBack = false;
+        if (moved && sourceWorkspaceId && sourceWorkspaceId !== targetWorkspaceId) {
+          try {
+            await api.tabs.moveToWorkspace(tabId, sourceWorkspaceId);
+            rolledBack = true;
+          } catch (rollbackErr) {
+            logIgnoredError('SpaceRoutePromptRegion.rollbackMove', rollbackErr);
+          }
+        }
+        if (mountedRef.current) {
+          if (moved && !rolledBack) {
+            setPrompt(null);
+          }
+          showToast(t('common.actionFailed'), 'error');
+        }
       } finally {
-        setBusy(false);
+        if (mountedRef.current) {
+          setBusy(false);
+        }
       }
     }, [api, prompt, busy, showToast, t]);
 
@@ -148,17 +179,17 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
         data-aether-cutout="true"
         data-cutout-interactive="true"
         style={{ insetInlineEnd: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
-        className="aether-pop-in fixed bottom-24 z-chromeOverlay w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
+        className="aether-pop-in fixed bottom-24 z-chromeOverlay w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-tonal-surface-low border border-chrome shadow-ae-modal p-3.5 space-y-2.5"
       >
         <div className="flex items-start gap-2.5">
-          <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
+          <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0 mt-0.5">
             <Route className="w-3.5 h-3.5" />
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-caption font-semibold text-chrome leading-snug">
               {tl('spaces.routePromptTitle', `Open in ${targetName}?`, { name: targetName })}
             </p>
-            <p className="text-micro text-chrome-muted mt-0.5 font-mono truncate">
+            <p className="text-caption text-chrome-muted mt-0.5 font-mono truncate">
               {displayHost}
             </p>
           </div>
@@ -177,7 +208,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             type="button"
             disabled={busy}
             onClick={handleStayHere}
-            className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro font-medium"
+            className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption font-medium"
           >
             {tl('spaces.routePromptStay', 'Stay Here')}
           </button>
@@ -185,7 +216,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             type="button"
             disabled={busy}
             onClick={() => void handleSwitchSpace()}
-            className="inline-flex items-center justify-center px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center justify-center px-3 py-1 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {tl('spaces.routePromptSwitch', 'Switch Space')}
           </button>
@@ -337,20 +368,42 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
                   </CapabilityGate>
                 )}
                 {showOnboarding && <OnboardingModal />}
-                {!htmlFullscreen && <UpdateBannerRegion isFullScreen={false} />}
+                {!htmlFullscreen && <UpdateBannerRegion />}
               </>
             )}
           </Suspense>
         </ChromeErrorBoundary>
 
-        {/* Critical prompts and user modals stay mounted even in F11 Fullscreen (UX-01) */}
-        <ChromeErrorBoundary scope="overlays-modals">
+        {/* Critical prompts and user modals stay mounted even in F11 Fullscreen (UX-01), each isolated */}
+        <ChromeErrorBoundary scope="modal-qr" resetKey={qrModalOpen ? 'open' : 'closed'}>
+          <Suspense fallback={null}>{qrModalOpen && <QrCodeModal />}</Suspense>
+        </ChromeErrorBoundary>
+        <ChromeErrorBoundary
+          scope="modal-visual-switcher"
+          resetKey={visualSwitcherOpen ? 'open' : 'closed'}
+        >
+          <Suspense fallback={null}>{visualSwitcherOpen && <VisualTabSwitcher />}</Suspense>
+        </ChromeErrorBoundary>
+        <ChromeErrorBoundary
+          scope="modal-clear-data"
+          resetKey={clearDataModalOpen ? 'open' : 'closed'}
+        >
+          <Suspense fallback={null}>{clearDataModalOpen && <ClearDataModal />}</Suspense>
+        </ChromeErrorBoundary>
+        <ChromeErrorBoundary
+          scope="modal-checkpoint"
+          resetKey={effectiveFullScreen ? 'fs' : 'win'}
+        >
           <Suspense fallback={null}>
-            {qrModalOpen && <QrCodeModal />}
-            {visualSwitcherOpen && <VisualTabSwitcher />}
-            {clearDataModalOpen && <ClearDataModal />}
             <CheckpointModalRegion />
-            <PermissionPromptRegion isFullScreen={false} />
+          </Suspense>
+        </ChromeErrorBoundary>
+        <ChromeErrorBoundary
+          scope="modal-permission"
+          resetKey={effectiveFullScreen ? 'fs' : 'win'}
+        >
+          <Suspense fallback={null}>
+            <PermissionPromptRegion />
           </Suspense>
         </ChromeErrorBoundary>
 

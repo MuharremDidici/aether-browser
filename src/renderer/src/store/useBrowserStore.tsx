@@ -22,7 +22,6 @@ import { TabMetricsProvider } from './providers/TabMetricsProvider';
 import { TabsProvider, executeSiteSecurityRefresh } from './providers/TabsProvider';
 import { TelemetryProvider } from './providers/TelemetryProvider';
 import {
-  areTabsShallowEqual,
   mergeTabMetricDeltas,
   reconcileTabsPreservingRefs,
 } from './tabSharing';
@@ -42,7 +41,6 @@ export {
   type TabFolderTreeNode,
 } from './tabIslands';
 export {
-  areTabsShallowEqual,
   executeSiteSecurityRefresh,
   mergeTabMetricDeltas,
   normalizeShellSettings,

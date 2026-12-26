@@ -22,7 +22,7 @@ export interface ActiveTabSummary {
 
 export type HostFaviconMap = Record<string, string>;
 
-export function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {

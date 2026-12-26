@@ -165,13 +165,7 @@ export function formatNumber(value: number, locale?: string): string {
   }
 }
 
-export interface RelativeTimeLabels {
-  justNow: string;
-  minutesAgo: (count: number) => string;
-  hoursAgo: (count: number) => string;
-}
-
-export function normalizeTimestampMs(ts: number): number {
+function normalizeTimestampMs(ts: number): number {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return 0;
   return ts < 1_000_000_000_000 ? ts * 1000 : ts;
 }
@@ -195,7 +189,11 @@ function getRelativeTimeFormatter(
 
 export function formatRelativeTime(
   timestamp: number,
-  labels?: RelativeTimeLabels,
+  labels?: {
+    justNow: string;
+    minutesAgo: (count: number) => string;
+    hoursAgo: (count: number) => string;
+  },
   locale?: string
 ): string {
   if (!Number.isFinite(timestamp)) return '';

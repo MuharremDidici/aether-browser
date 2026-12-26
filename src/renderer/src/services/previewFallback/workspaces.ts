@@ -216,6 +216,12 @@ export function createWorkspacesDomain(state: PreviewFallbackState): PreviewWork
           strictIsolation: isPrivate ? false : strictIsolation,
           ...(themeOverride ? { themeOverride } : {}),
           ...(accentOverride ? { accentOverride } : {}),
+          routeMode: 'direct',
+          lockedByBiometric: false,
+          biometricAutoLockMinutes: 0,
+          biometricLockOnBlur: false,
+          externalAgentPolicy: isPrivate ? 'blocked' : 'read-only',
+          routingRules: [],
         };
         state.workspaces = [...state.workspaces, ws];
         state.emitWorkspaces();
@@ -273,6 +279,7 @@ export function createWorkspacesDomain(state: PreviewFallbackState): PreviewWork
       },
       async delete(workspaceId: string) {
         if (state.workspaces.length <= 1) return;
+        state.workspaceLanes.delete(workspaceId.trim().toLowerCase());
         state.workspaces = state.workspaces.filter((w) => w.id !== workspaceId);
         state.tabs = state.tabs.filter((t) => t.workspaceId !== workspaceId);
         if (state.activeWorkspaceId === workspaceId) {

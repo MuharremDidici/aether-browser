@@ -1,6 +1,6 @@
 import { logIgnoredError } from './logIgnoredError';
 
-export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
+const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
 
 /** Reads the user-configured vault clipboard auto-clear timeout (clamped to 15–120s, default 30s). */
 export function getClipboardTimeoutSecs(): number {
@@ -17,7 +17,7 @@ export function getClipboardTimeoutSecs(): number {
   return 30;
 }
 
-export interface NativeClipboardBridge {
+interface NativeClipboardBridge {
   writeSensitive(text: string): Promise<boolean>;
   clearIfMatches(expected: string): Promise<boolean>;
 }
@@ -222,7 +222,12 @@ function wipePendingEntry(): PendingClipboardEntry | null {
  * Registers (or clears with `null`) the native OS clipboard bridge used for
  * blur-safe sensitive writes (with Windows privacy flags) and atomic match-conditional scrubs.
  */
-export function registerNativeClipboardBridge(bridge: NativeClipboardBridge | null): void {
+export function registerNativeClipboardBridge(
+  bridge: {
+    writeSensitive(text: string): Promise<boolean>;
+    clearIfMatches(expected: string): Promise<boolean>;
+  } | null
+): void {
   nativeClipboardBridge = bridge;
   if (!bridge && pendingEntry) {
     if (pendingEntry.maskedBytes) pendingEntry.maskedBytes.fill(0);
