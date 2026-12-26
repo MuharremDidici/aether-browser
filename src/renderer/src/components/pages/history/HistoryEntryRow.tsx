@@ -53,7 +53,7 @@ export const HistoryEntryRow: React.FC<HistoryEntryRowProps> = React.memo(
       <div
         className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg transition-colors ${
           isChecked
-            ? 'bg-tonal-surface ring-2 ring-[var(--aether-tonal-indigo)]'
+            ? 'bg-tonal-surface ring-2 ring-tonal-indigo'
             : 'bg-tonal-surface-low hover:bg-tonal-surface'
         }`}
       >
@@ -85,7 +85,7 @@ export const HistoryEntryRow: React.FC<HistoryEntryRowProps> = React.memo(
           )}
           <div className="flex-1 min-w-0">
             <div className="text-body font-medium truncate">{item.title || item.url}</div>
-            <div className="text-micro text-chrome-muted truncate">{item.url}</div>
+            <div className="text-caption text-chrome-muted truncate">{item.url}</div>
           </div>
         </button>
         {showWorkspaceBadge && workspace && (
@@ -124,14 +124,14 @@ export const HistoryEntryRow: React.FC<HistoryEntryRowProps> = React.memo(
                 <button
                   type="button"
                   onClick={() => onConfirmDeleteDomain(host)}
-                  className="aether-btn-danger px-2 py-0.5 rounded-ae-md text-micro"
+                  className="aether-btn-danger px-2 py-0.5 rounded-ae-md text-caption"
                 >
                   {t('common.confirm')}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelDeleteDomain}
-                  className="aether-btn-secondary px-2 py-0.5 rounded-ae-md text-micro"
+                  className="aether-btn-secondary px-2 py-0.5 rounded-ae-md text-caption"
                 >
                   {t('common.cancel')}
                 </button>

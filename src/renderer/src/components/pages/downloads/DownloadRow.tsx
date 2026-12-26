@@ -67,12 +67,12 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
 
     return (
       <div
-        className={`p-4 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] space-y-2.5 transition-colors ${
+        className={`p-4 rounded-ae-2xl bg-tonal-surface-low space-y-2.5 transition-colors ${
           dl.isDangerous
-            ? 'ring-1 ring-[var(--aether-warning-border)]'
+            ? 'ring-1 ring-status-warning-border'
             : isFailed
-              ? 'ring-1 ring-[var(--aether-danger-border)]'
-              : 'hover:bg-[var(--aether-tonal-surface)]'
+              ? 'ring-1 ring-status-danger-border'
+              : 'hover:bg-tonal-surface'
         }`}
       >
         <div className="flex items-start justify-between gap-2">
@@ -84,7 +84,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 {dl.isDangerous && (
                   <span
                     title={dl.dangerReason || t('downloads.execRisk')}
-                    className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0"
+                    className="aether-badge bg-status-warning-bg text-status-warning-fg shrink-0"
                   >
                     <AlertTriangle className="w-3 h-3" />
                     {t('downloads.execRisk')}
@@ -96,18 +96,18 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   </span>
                 )}
                 {dl.state === 'paused' && (
-                  <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                  <span className="aether-badge bg-status-warning-bg text-status-warning-fg shrink-0">
                     {t('downloads.paused')}
                   </span>
                 )}
                 {dl.state === 'completed' && !dl.isDangerous && (
-                  <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+                  <span className="aether-badge bg-status-success-bg text-status-success-fg shrink-0">
                     <CheckCircle2 className="w-3 h-3" />
                     {t('downloads.filterCompleted')}
                   </span>
                 )}
                 {isFailed && (
-                  <span className="aether-badge bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] shrink-0">
+                  <span className="aether-badge bg-status-danger-bg text-status-danger-fg shrink-0">
                     <ShieldAlert className="w-3 h-3" />
                     {t('downloads.failed')}
                   </span>
@@ -139,7 +139,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('common.cancel')}
                   title={t('common.cancel')}
                   onClick={() => onCancel(dl.id)}
-                  className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                  className="btn-ghost w-7 h-7 hover:bg-status-danger-bg hover:text-status-danger-fg"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -152,7 +152,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('downloads.resume')}
                   title={t('downloads.resume')}
                   onClick={() => onResume(dl.id)}
-                  className="btn-ghost w-7 h-7 text-[var(--aether-success-fg)]"
+                  className="btn-ghost w-7 h-7 text-status-success-fg"
                 >
                   <Play className="w-3.5 h-3.5" />
                 </button>
@@ -161,7 +161,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('common.cancel')}
                   title={t('common.cancel')}
                   onClick={() => onCancel(dl.id)}
-                  className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                  className="btn-ghost w-7 h-7 hover:bg-status-danger-bg text-status-danger-fg"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -208,7 +208,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 title={t('downloads.copyUrl')}
                 onClick={() => onCopyUrl(dl.id, dl.url)}
                 className={`btn-ghost w-7 h-7 ${
-                  isCopiedUrl ? 'text-[var(--aether-success-fg)]' : ''
+                  isCopiedUrl ? 'text-status-success-fg' : ''
                 }`}
               >
                 {isCopiedUrl ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
@@ -219,7 +219,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
               aria-label={`${t('common.delete')} ${dl.filename}`}
               title={t('common.delete')}
               onClick={() => onRequestDelete(dl.id)}
-              className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+              className="btn-ghost w-7 h-7 hover:bg-status-danger-bg hover:text-status-danger-fg"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -258,19 +258,19 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={hasKnownTotal ? pct : undefined}
-              className="h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
+              className="h-1.5 rounded-full bg-tonal-surface-high overflow-hidden"
             >
               {hasKnownTotal ? (
                 <div
                   className={`h-full w-full origin-left rtl:origin-right rounded-full transition-transform duration-ae-micro ease-ae-out ${
-                    dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-[var(--aether-tonal-teal)]'
+                    dl.state === 'paused' ? 'bg-status-warning-fg' : 'bg-tonal-teal'
                   }`}
                   style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}
                 />
               ) : dl.state === 'paused' ? (
                 <div className="h-full w-1/3 rounded-full bg-chrome-muted opacity-60" />
               ) : (
-                <div className="h-full rounded-full bg-[var(--aether-tonal-teal)] aether-loading-bar" />
+                <div className="h-full rounded-full bg-tonal-teal aether-loading-bar" />
               )}
             </div>
             <div className="flex items-center justify-between text-caption text-chrome-muted tabular-nums">
@@ -321,7 +321,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 {isCopiedSha ? <Check className="w-3 h-3" /> : <Copy className="w-2.5 h-2.5 opacity-80" />}
               </button>
             ) : (
-              <span className="inline-flex items-center gap-1 text-micro text-chrome-muted">
+              <span className="inline-flex items-center gap-1 text-caption text-chrome-muted">
                 <ShieldCheck className="w-3 h-3 opacity-60" />
                 SHA-256 —
               </span>

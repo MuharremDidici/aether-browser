@@ -47,19 +47,19 @@ export const WorkComparisonMatrix: React.FC<WorkComparisonMatrixProps> = ({
         >
           <thead>
             <tr className="border-b border-chrome">
-              <th className="py-2 pe-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
+              <th className="py-2 pe-3 font-medium text-caption text-chrome-muted whitespace-nowrap">
                 {tl('work.entityColumn', 'Entity')}
               </th>
               {canvas.columns.map((col) => (
                 <th
                   key={col}
-                  className="py-2 px-3 font-medium text-micro text-chrome-muted whitespace-nowrap"
+                  className="py-2 px-3 font-medium text-caption text-chrome-muted whitespace-nowrap"
                 >
                   {col}
                 </th>
               ))}
               {hasAnyRowUrl && (
-                <th className="py-2 ps-3 font-medium text-micro text-chrome-muted whitespace-nowrap">
+                <th className="py-2 ps-3 font-medium text-caption text-chrome-muted whitespace-nowrap">
                   {tl('work.linkColumn', 'Link')}
                 </th>
               )}

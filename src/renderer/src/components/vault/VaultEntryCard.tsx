@@ -2,27 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Edit2, Eye, EyeOff, FileText, Star, Trash2, User } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useI18n } from '../../i18n';
-import { DEFAULT_FALLBACK_COLOR } from '../../utils/theme';
 import { formatTotpDisplay } from './vaultUtils';
 import { TotpCountdownRing } from './TotpCountdownRing';
 
-const AVATAR_PALETTE = [
-  '#2563EB',
-  '#0891b2',
-  '#059669',
-  DEFAULT_FALLBACK_COLOR,
-  '#d97706',
-  '#e11d48',
-  '#0d9488',
-  '#475569',
-];
+const AVATAR_TONE_COUNT = 8;
 
-export function getEntryAvatarColor(seed: string): string {
+export function getEntryAvatarToneClass(seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? DEFAULT_FALLBACK_COLOR;
+  const toneIdx = Math.abs(hash) % AVATAR_TONE_COUNT;
+  return `aether-favicon-tone-${toneIdx}`;
 }
 
 export function getEntryMonogram(title: string, origin: string): string {
@@ -104,7 +95,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
     }, 1600);
   };
 
-  const avatarColor = getEntryAvatarColor(entry.origin || entry.title);
+  const avatarToneClass = getEntryAvatarToneClass(entry.origin || entry.title);
   const monogram = getEntryMonogram(entry.title, entry.origin);
   const totpPeriod = totp?.period || 30;
   const effectiveTotpRemaining = totpRemainingSecs ?? totp?.remainingSecs ?? totpPeriod;
@@ -115,7 +106,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
       <div
         className={`group relative flex items-center gap-2 px-3 py-2.5 rounded-ae-lg transition-[background-color,box-shadow] shadow-ae-rest ${
           selected
-            ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
+            ? 'bg-tonal-tile ring-2 ring-tonal-indigo'
             : 'bg-tonal-tile hover:bg-tonal-surface'
         }`}
       >
@@ -123,23 +114,19 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
           type="button"
           tabIndex={0}
           onClick={() => onSelect(entry.id)}
-          className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+          className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-ae-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tonal-indigo"
         >
           <div className="relative shrink-0">
             <div
               aria-hidden="true"
-              className="w-8 h-8 rounded-ae-md flex items-center justify-center text-micro font-semibold tracking-tight"
-              style={{
-                backgroundColor: `${avatarColor}18`,
-                color: avatarColor,
-              }}
+              className={`w-8 h-8 rounded-ae-md border flex items-center justify-center text-micro font-semibold tracking-tight ${avatarToneClass}`}
             >
               {monogram}
             </div>
             {healthSeverity !== 'none' && (
               <span
                 aria-label={t('vault.filterIssues')}
-                className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--aether-tonal-surface-low)] ${
+                className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-tonal-surface-low ${
                   healthSeverity === 'critical' ? 'bg-status-danger-fg' : 'bg-status-warning-fg'
                 }`}
               />
@@ -242,18 +229,14 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
       <div className="relative shrink-0 mt-0.5">
         <div
           aria-hidden="true"
-          className="w-8 h-8 rounded-ae-md flex items-center justify-center text-micro font-semibold"
-          style={{
-            backgroundColor: `${avatarColor}18`,
-            color: avatarColor,
-          }}
+          className={`w-8 h-8 rounded-ae-md border flex items-center justify-center text-micro font-semibold ${avatarToneClass}`}
         >
           {monogram}
         </div>
         {healthSeverity !== 'none' && (
           <span
             aria-label={t('vault.filterIssues')}
-            className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--aether-tonal-surface-low)] ${
+            className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-tonal-surface-low ${
               healthSeverity === 'critical' ? 'bg-status-danger-fg' : 'bg-status-warning-fg'
             }`}
           />
@@ -290,7 +273,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   return (
     <div
       className={`p-3.5 rounded-ae-xl bg-tonal-surface-low space-y-2.5 transition-[background-color,box-shadow] ${
-        selected ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
+        selected ? 'ring-2 ring-tonal-indigo' : ''
       }`}
     >
       <div className={`flex ${compact ? 'flex-col gap-2.5' : 'items-start justify-between gap-3'}`}>
@@ -300,7 +283,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               type="button"
               tabIndex={0}
               onClick={() => onSelect(entry.id)}
-              className="w-full min-w-0 flex items-start gap-3 text-start cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full min-w-0 flex items-start gap-3 text-start cursor-pointer rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tonal-indigo"
             >
               {entrySummary}
             </button>

@@ -19,11 +19,11 @@ import {
 } from 'lucide-react';
 import type { VaultEntrySummary } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
+import { isSafeHttpUrl } from '../../../utils/navigation';
 import { PasswordStrengthMeter } from '../../vault/PasswordStrengthMeter';
-import { getEntryAvatarColor, getEntryMonogram } from '../../vault/VaultEntryCard';
+import { getEntryAvatarToneClass, getEntryMonogram } from '../../vault/VaultEntryCard';
 import {
   formatRelativeDays,
-  isSafeHttpUrl,
   scorePasswordStrength,
 } from '../../vault/vaultUtils';
 import type { DetailCopyField } from './vaultTypes';
@@ -71,7 +71,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
 }) => {
   const { t } = useI18n();
   const safeSiteUrl = isSafeHttpUrl(entry.origin);
-  const avatarColor = getEntryAvatarColor(entry.origin || entry.title);
+  const avatarToneClass = getEntryAvatarToneClass(entry.origin || entry.title);
   const monogram = getEntryMonogram(entry.title, entry.origin);
 
   const revealedStrength = useMemo(
@@ -92,11 +92,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <div
             aria-hidden="true"
-            className="w-11 h-11 rounded-ae-xl flex items-center justify-center text-subhead font-bold shrink-0"
-            style={{
-              backgroundColor: `${avatarColor}1c`,
-              color: avatarColor,
-            }}
+            className={`w-11 h-11 rounded-ae-xl border flex items-center justify-center text-subhead font-bold shrink-0 ${avatarToneClass}`}
           >
             {monogram}
           </div>
@@ -220,11 +216,11 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
       </div>
 
       {/* Credential Fields (flat divider-separated rows inside single tonal container) */}
-      <div className="divide-y divide-[var(--aether-border)]">
+      <div className="divide-y divide-chrome">
         {/* Username */}
         <div className="py-3.5 first:pt-0 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-micro font-medium text-chrome-muted">
+            <div className="text-caption font-medium text-chrome-muted">
               {t('vault.username')}
             </div>
             <div className="text-body font-medium text-chrome truncate mt-0.5 select-text">
@@ -237,7 +233,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               const ok = await onCopyUsername(entry.username);
               if (ok) onFlashDetailCopy('user');
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-caption font-medium shrink-0"
           >
             {detailCopied === 'user' ? (
               <Check className="w-3.5 h-3.5 text-tonal-teal" />
@@ -252,7 +248,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         <div className="py-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <div className="text-micro font-medium text-chrome-muted">
+              <div className="text-caption font-medium text-chrome-muted">
                 {t('vault.password')}
               </div>
               <div className="font-mono text-body text-chrome break-all mt-0.5 select-text">
@@ -268,7 +264,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 <button
                   type="button"
                   onClick={() => onRotatePassword(entry.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-status-warning-bg text-status-warning-fg text-micro font-semibold hover:opacity-90"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-md bg-status-warning-bg text-status-warning-fg text-caption font-semibold hover:opacity-90"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>{t('vault.rotatePasswordHint')}</span>
@@ -290,7 +286,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                   const ok = await onCopyPassword(entry.id);
                   if (ok) onFlashDetailCopy('pass');
                 }}
-                className="aether-btn-primary px-3 py-1.5 rounded-ae-md text-micro"
+                className="aether-btn-primary px-3 py-1.5 rounded-ae-md text-caption"
               >
                 {detailCopied === 'pass' ? (
                   <Check className="w-3.5 h-3.5" />
@@ -318,7 +314,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         {/* Tags */}
         {entry.tags && entry.tags.length > 0 && (
           <div className="py-3.5 space-y-2">
-            <div className="text-micro font-medium text-chrome-muted flex items-center gap-1.5">
+            <div className="text-caption font-medium text-chrome-muted flex items-center gap-1.5">
               <Tag className="w-3 h-3" />
               <span>{t('vault.tagsLabel')}</span>
             </div>
@@ -338,7 +334,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         {/* Multiline Notes */}
         {entry.notes && (
           <div className="py-3.5 space-y-1">
-            <div className="text-micro font-medium text-chrome-muted flex items-center gap-1.5">
+            <div className="text-caption font-medium text-chrome-muted flex items-center gap-1.5">
               <FileText className="w-3 h-3" />
               <span>{t('notes.title')}</span>
             </div>
@@ -351,7 +347,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         {/* Metadata Grid */}
         <div className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
+            <div className="flex items-center gap-1 text-caption font-medium text-chrome-muted">
               <Calendar className="w-3 h-3" />
               <span>{t('vault.metaCreated')}</span>
             </div>
@@ -360,7 +356,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
             </div>
           </div>
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
+            <div className="flex items-center gap-1 text-caption font-medium text-chrome-muted">
               <Clock className="w-3 h-3" />
               <span>{t('vault.metaUpdated')}</span>
             </div>
@@ -369,7 +365,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
             </div>
           </div>
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
+            <div className="flex items-center gap-1 text-caption font-medium text-chrome-muted">
               <Globe className="w-3 h-3" />
               <span>{t('vault.metaLastUsed')}</span>
             </div>
@@ -378,7 +374,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
             </div>
           </div>
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 text-micro font-medium text-chrome-muted">
+            <div className="flex items-center gap-1 text-caption font-medium text-chrome-muted">
               <RefreshCw className="w-3 h-3" />
               <span>{t('vault.metaPasswordAge')}</span>
             </div>

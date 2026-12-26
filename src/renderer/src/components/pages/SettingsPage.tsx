@@ -60,7 +60,7 @@ const SectionFallback: React.FC<{ label: string }> = ({ label }) => (
   <div role="status" aria-live="polite" className="py-12 flex items-center justify-center">
     <div
       aria-hidden="true"
-      className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin motion-reduce:animate-none"
+      className="w-5 h-5 rounded-full border-2 border-accent border-t-transparent animate-spin motion-reduce:animate-none"
     />
     <span className="sr-only">{label}</span>
   </div>
@@ -247,13 +247,13 @@ export const SettingsPage: React.FC<{
 
   return (
     <div
-      className={`h-full flex bg-[var(--aether-tonal-surface-lowest)] text-chrome overflow-hidden ${
+      className={`h-full flex bg-tonal-surface-lowest text-chrome overflow-hidden ${
         compact ? 'flex-col' : 'flex-col md:flex-row'
       }`}
     >
       <a
         href="#settings-main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-[var(--aether-tonal-indigo)] focus:text-[var(--aether-tonal-on-indigo)] focus:text-caption focus:font-semibold focus:shadow-ae-raised"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-toast focus:px-3 focus:py-1.5 focus:rounded-ae-lg focus:bg-tonal-indigo focus:text-tonal-on-indigo focus:text-caption focus:font-semibold focus:shadow-ae-raised"
       >
         {t('common.skipToContent')}
       </a>

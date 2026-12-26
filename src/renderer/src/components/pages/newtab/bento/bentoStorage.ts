@@ -14,7 +14,9 @@ export const BENTO_PREFS_KEY = 'aether.ntpBento.v1';
 export const BENTO_TASKS_KEY = 'aether.ntpTasks.v1';
 export const MAX_TASKS = 20;
 
-export const VALID_WIDGET_IDS: BentoWidgetId[] = [
+export const DEFAULT_HIDDEN_WIDGET_IDS: BentoWidgetId[] = ['brief', 'continue'];
+
+const VALID_WIDGET_IDS: readonly BentoWidgetId[] = [
   'focus',
   'tasks',
   'privacy',
@@ -25,16 +27,18 @@ export const VALID_WIDGET_IDS: BentoWidgetId[] = [
 export function loadBentoPrefs(): BentoPrefs {
   try {
     const raw = localStorage.getItem(BENTO_PREFS_KEY);
-    if (!raw) return { hiddenIds: [] };
+    if (!raw) return { hiddenIds: [...DEFAULT_HIDDEN_WIDGET_IDS] };
     const parsed = JSON.parse(raw) as Partial<BentoPrefs> | null;
-    if (!parsed || !Array.isArray(parsed.hiddenIds)) return { hiddenIds: [] };
+    if (!parsed || !Array.isArray(parsed.hiddenIds)) {
+      return { hiddenIds: [...DEFAULT_HIDDEN_WIDGET_IDS] };
+    }
     return {
       hiddenIds: parsed.hiddenIds.filter((id): id is BentoWidgetId =>
         VALID_WIDGET_IDS.includes(id as BentoWidgetId)
       ),
     };
   } catch {
-    return { hiddenIds: [] };
+    return { hiddenIds: [...DEFAULT_HIDDEN_WIDGET_IDS] };
   }
 }
 

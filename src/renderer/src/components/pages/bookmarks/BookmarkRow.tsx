@@ -67,10 +67,10 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
         onDragEnd={onDragEnd}
         className={`group flex items-center gap-2.5 px-3.5 py-2.5 rounded-ae-lg transition-colors ${
           isDragOver && !isDragged
-            ? 'bg-[var(--aether-tonal-surface)] ring-2 ring-[var(--aether-tonal-indigo)]'
+            ? 'bg-tonal-surface ring-2 ring-tonal-indigo'
             : isChecked
-              ? 'bg-[var(--aether-tonal-surface)] ring-2 ring-[var(--aether-tonal-indigo)]'
-              : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)]'
+              ? 'bg-tonal-surface ring-2 ring-tonal-indigo'
+              : 'bg-tonal-surface-low hover:bg-tonal-surface'
         } ${isDragged ? 'opacity-50' : ''}`}
       >
         {canDragReorder && !compact && (
@@ -100,7 +100,7 @@ export const BookmarkRow: React.FC<BookmarkRowProps> = React.memo(
           )}
           <div className="flex-1 min-w-0">
             <div className="text-body font-medium truncate">{bm.title}</div>
-            <div className="text-micro text-chrome-muted truncate">{bm.url}</div>
+            <div className="text-caption text-chrome-muted truncate">{bm.url}</div>
           </div>
         </button>
         {!compact && (

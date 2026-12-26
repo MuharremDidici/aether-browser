@@ -95,7 +95,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
           <button
             type="button"
             onClick={onExportEnv}
-            className="aether-btn-secondary px-2.5 py-1.5 text-micro"
+            className="aether-btn-secondary px-2.5 py-1.5 text-caption"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t('vault.secExportEnvBtn')}</span>
@@ -103,7 +103,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
           <button
             type="button"
             onClick={onToggleSecretForm}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-medium hover:opacity-90"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft text-caption font-medium hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t('vault.secAddBtn')}</span>
@@ -198,7 +198,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                     <div className="text-body font-semibold text-chrome truncate">
                       {sec.name}
                     </div>
-                    <div className="text-micro text-chrome-muted truncate">
+                    <div className="text-caption text-chrome-muted truncate">
                       {[sec.service, `space:${sec.workspaceId}`].filter(Boolean).join(' · ')}
                     </div>
                   </div>
@@ -208,10 +208,10 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="rounded-ae-lg bg-tonal-surface px-3 py-2 font-mono text-micro text-chrome-secondary break-all">
+                <div className="rounded-ae-lg bg-tonal-surface px-3 py-2 font-mono text-caption text-chrome-secondary break-all">
                   {revealedVal !== undefined ? revealedVal : '••••••••••••••••••••••••'}
                 </div>
-                <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
+                <div className="flex items-center justify-between gap-2 text-caption text-chrome-muted">
                   <span className="tabular-nums">
                     {t('vault.metaCreated')}: {formatRelativeDays(sec.updatedAt, t)}
                   </span>
@@ -219,7 +219,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onToggleRevealSecret(sec)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-caption font-medium"
                     >
                       {revealedVal !== undefined ? (
                         <EyeOff className="w-3 h-3" />
@@ -233,7 +233,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => onCopyApiSecret(sec)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-caption font-medium"
                     >
                       <Copy className="w-3 h-3" />
                       <span>{t('common.copy')}</span>
@@ -244,7 +244,7 @@ export const VaultApiSecretsSection: React.FC<VaultApiSecretsSectionProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => onConfirmDeleteSecret(sec.id)}
-                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-micro"
+                          className="aether-btn-danger px-2 py-1 rounded-ae-md text-caption"
                         >
                           {t('vault.confirmDelete')}
                         </button>

@@ -14,19 +14,19 @@ export const NtpPrivateSummary: React.FC<{
         </div>
         <ul className="space-y-2 text-caption text-chrome-secondary">
           <li className="flex items-start gap-2.5">
-            <History className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
+            <History className="w-3.5 h-3.5 text-status-private-fg shrink-0 mt-0.5" />
             <span>{t('private.wontSaveHistory')}</span>
           </li>
           <li className="flex items-start gap-2.5">
-            <Cookie className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
+            <Cookie className="w-3.5 h-3.5 text-status-private-fg shrink-0 mt-0.5" />
             <span>{t('private.wontSaveCookies')}</span>
           </li>
           <li className="flex items-start gap-2.5">
-            <FileText className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
+            <FileText className="w-3.5 h-3.5 text-status-private-fg shrink-0 mt-0.5" />
             <span>{t('private.wontSaveForms')}</span>
           </li>
           <li className="flex items-start gap-2.5">
-            <Bot className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
+            <Bot className="w-3.5 h-3.5 text-status-private-fg shrink-0 mt-0.5" />
             <span>{t('private.wontSaveAi')}</span>
           </li>
         </ul>
@@ -39,15 +39,15 @@ export const NtpPrivateSummary: React.FC<{
         </div>
         <ul className="space-y-2 text-caption text-chrome-secondary">
           <li className="flex items-start gap-2.5">
-            <Globe className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+            <Globe className="w-3.5 h-3.5 text-status-warning-fg shrink-0 mt-0.5" />
             <span>{t('private.visibleSites')}</span>
           </li>
           <li className="flex items-start gap-2.5">
-            <Building2 className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+            <Building2 className="w-3.5 h-3.5 text-status-warning-fg shrink-0 mt-0.5" />
             <span>{t('private.visibleNetwork')}</span>
           </li>
           <li className="flex items-start gap-2.5">
-            <Wifi className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+            <Wifi className="w-3.5 h-3.5 text-status-warning-fg shrink-0 mt-0.5" />
             <span>{t('private.visibleIsp')}</span>
           </li>
         </ul>

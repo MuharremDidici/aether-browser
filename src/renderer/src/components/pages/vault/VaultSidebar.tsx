@@ -164,7 +164,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
       <button
         type="button"
         onClick={() => onSelectView('security')}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-lg text-micro font-semibold w-full text-start transition-opacity hover:opacity-90 ${modeMeta.toneClass}`}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-ae-lg text-caption font-semibold w-full text-start transition-opacity hover:opacity-90 ${modeMeta.toneClass}`}
       >
         <ModeIcon className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate">{t(modeMeta.labelKey)}</span>
@@ -202,7 +202,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
 
       {/* Utilities */}
       <div className="pt-3 border-t border-chrome space-y-1">
-        <div className="px-3 pb-1 text-micro font-medium text-chrome-muted">
+        <div className="px-3 pb-1 text-caption font-medium text-chrome-muted">
           {t('vault.navTools')}
         </div>
         <button

@@ -39,14 +39,14 @@ export const SettingsNavSidebar: React.FC<{
       aria-label={t('settings.title')}
       className={`${
         compact
-          ? 'p-3 bg-[var(--aether-tonal-surface-low)] space-y-2.5 shrink-0'
-          : 'w-full md:w-[244px] md:border-e md:border-chrome p-3.5 bg-[var(--aether-tonal-surface-low)] space-y-3 shrink-0 overflow-y-auto'
+          ? 'p-3 bg-tonal-surface-low space-y-2.5 shrink-0'
+          : 'w-full md:w-[244px] md:border-e md:border-chrome p-3.5 bg-tonal-surface-low space-y-3 shrink-0 overflow-y-auto'
       }`}
     >
       {!compact && (
         <div className="hidden md:flex items-center justify-between gap-2 px-2 pb-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
               <Settings className="w-4 h-4" />
             </div>
             <span className="font-display text-subhead font-bold tracking-[-0.02em] truncate">
@@ -54,7 +54,7 @@ export const SettingsNavSidebar: React.FC<{
             </span>
           </div>
           {justSaved && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold shrink-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-mono text-micro font-semibold shrink-0">
               <Check className="w-3 h-3" />
               {t('notes.saved')}
             </span>
@@ -86,7 +86,7 @@ export const SettingsNavSidebar: React.FC<{
             aria-label={t('common.clear')}
             title={t('common.clear')}
             onClick={() => onSearchChange('')}
-            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
+            className="w-6 h-6 min-w-6 min-h-6 inline-flex items-center justify-center rounded-full hover:bg-tonal-surface text-chrome-muted hover:text-chrome shrink-0"
           >
             <X className="w-3 h-3" />
           </button>
@@ -101,7 +101,7 @@ export const SettingsNavSidebar: React.FC<{
         }
       >
         {filteredNavItems.length === 0 ? (
-          <div className="px-2 py-2 text-micro text-chrome-muted">{t('settings.noResults')}</div>
+          <div className="px-2 py-2 text-caption text-chrome-muted">{t('settings.noResults')}</div>
         ) : (
           filteredNavItems.map((item) => {
             const active = section === item.id;
@@ -118,28 +118,28 @@ export const SettingsNavSidebar: React.FC<{
                 } ${
                   active
                     ? 'bg-tonal-tile text-chrome font-semibold shadow-ae-rest'
-                    : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
+                    : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'
                 }`}
               >
                 {active && !compact && (
                   <span
                     aria-hidden="true"
-                    className="hidden md:block absolute start-1 top-2 bottom-2 w-[3px] rounded-full bg-[var(--aether-tonal-indigo)]"
+                    className="hidden md:block absolute start-1 top-2 bottom-2 w-[3px] rounded-full bg-tonal-indigo"
                   />
                 )}
-                <span className={`shrink-0 ${active ? 'text-[var(--aether-tonal-indigo)]' : ''}`}>
+                <span className={`shrink-0 ${active ? 'text-tonal-indigo' : ''}`}>
                   {item.icon}
                 </span>
                 <span className={compact ? '' : 'md:flex-1 md:whitespace-normal leading-snug'}>
                   {item.label}
                 </span>
                 {settingsSearch.trim().length > 0 && (sectionMatchCounts.get(item.id) ?? 0) > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-micro font-semibold tabular-nums shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft font-mono text-micro font-semibold tabular-nums shrink-0">
                     {sectionMatchCounts.get(item.id)}
                   </span>
                 )}
                 {item.id === 'about' && hasPendingUpdate && (
-                  <span className="w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] shrink-0" />
+                  <span className="w-2 h-2 rounded-full bg-tonal-teal shrink-0" />
                 )}
               </button>
             );

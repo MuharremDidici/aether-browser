@@ -99,7 +99,7 @@ export const LiveMetricsSummary: React.FC<{
       {/* Unified tonal telemetry strip (4 core KPIs + aligned live sparklines, depth <= 1) */}
       <section className="rounded-ae-2xl bg-tonal-surface-low overflow-hidden">
         <div
-          className={`grid divide-y divide-[var(--aether-border)] ${
+          className={`grid divide-y divide-chrome ${
             compact
               ? 'grid-cols-1'
               : 'grid-cols-2 sm:grid-cols-4 sm:divide-y-0 sm:divide-x'
@@ -147,7 +147,7 @@ export const LiveMetricsSummary: React.FC<{
 
         {/* Aligned Live SVG Sparklines */}
         <div
-          className={`border-t border-[var(--aether-border)] grid divide-y divide-[var(--aether-border)] ${
+          className={`border-t border-chrome grid divide-y divide-chrome ${
             compact ? 'grid-cols-1' : 'grid-cols-2 sm:divide-y-0 sm:divide-x'
           }`}
         >
@@ -182,7 +182,7 @@ export const LiveMetricsSummary: React.FC<{
                 />
               </svg>
             ) : (
-              <div className="h-9 flex items-center text-micro text-chrome-muted/70" aria-hidden="true">
+              <div className="h-9 flex items-center text-caption text-chrome-muted/70" aria-hidden="true">
                 —
               </div>
             )}
@@ -218,7 +218,7 @@ export const LiveMetricsSummary: React.FC<{
                 />
               </svg>
             ) : (
-              <div className="h-9 flex items-center text-micro text-chrome-muted/70" aria-hidden="true">
+              <div className="h-9 flex items-center text-caption text-chrome-muted/70" aria-hidden="true">
                 —
               </div>
             )}

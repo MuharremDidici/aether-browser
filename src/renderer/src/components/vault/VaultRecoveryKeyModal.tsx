@@ -99,7 +99,7 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
       closeDisabled
       ariaLabel={t('vault.recoveryKeyTitle')}
       title={t('vault.recoveryKeyTitle')}
-      icon={<KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+      icon={<KeyRound className="w-4 h-4 text-tonal-teal" />}
       maxWidthClassName="max-w-md"
       scrim
     >
@@ -118,7 +118,7 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-micro leading-relaxed">
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-status-warning-fg text-caption leading-relaxed">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div>{t('vault.recoveryKeyWarning')}</div>
@@ -156,7 +156,7 @@ export const VaultRecoveryKeyModal: React.FC<VaultRecoveryKeyModalProps> = ({
         />
 
         {!canConfirm && (
-          <p className="text-micro text-chrome-muted text-center">
+          <p className="text-caption text-chrome-muted text-center">
             {t('vault.recoveryKeyConfirmHint')}
           </p>
         )}

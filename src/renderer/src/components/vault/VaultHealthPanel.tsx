@@ -148,7 +148,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
                 }}
               />
             </div>
-            <div className="text-micro text-chrome-muted">
+            <div className="text-caption text-chrome-muted">
               {entries.length === 0
                 ? t('vault.empty')
                 : health && health.score >= 95 && healthIssueItems.length === 0
@@ -205,7 +205,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
               <ShieldAlert className="w-4 h-4 text-tonal-teal shrink-0" />
               <span>{t('vault.breachCheck')}</span>
             </div>
-            <p className="text-micro text-chrome-muted">{t('vault.breachPrivacyNote')}</p>
+            <p className="text-caption text-chrome-muted">{t('vault.breachPrivacyNote')}</p>
           </div>
           <button
             type="button"
@@ -252,7 +252,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
                   type="button"
                   aria-pressed={activeFilter === 'breached'}
                   onClick={() => toggleFilter('breached')}
-                  className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold shrink-0 transition-colors ${
+                  className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold shrink-0 transition-colors ${
                     activeFilter === 'breached'
                       ? 'bg-tonal-indigo text-tonal-on-indigo'
                       : 'bg-tonal-tile text-chrome shadow-ae-rest'
@@ -283,7 +283,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             <button
               type="button"
               onClick={() => setActiveFilter('all')}
-              className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
+              className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption"
             >
               {t('common.all')}
             </button>
@@ -292,7 +292,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
       ) : (
         <div className="space-y-2 rounded-ae-2xl bg-tonal-surface-low p-3.5">
           {activeFilter !== 'all' && (
-            <div className="flex items-center justify-between px-1 text-micro text-chrome-muted">
+            <div className="flex items-center justify-between px-1 text-caption text-chrome-muted">
               <span>{filteredIssues.length} {t('vault.entriesUnit')}</span>
               <button
                 type="button"
@@ -310,7 +310,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             >
               <div className="min-w-0 flex-1">
                 <div className="text-body font-semibold text-chrome truncate">{entry.title}</div>
-                <div className="text-micro text-chrome-muted truncate">
+                <div className="text-caption text-chrome-muted truncate">
                   {entry.username}
                   {entry.origin ? ` • ${entry.origin}` : ''}
                 </div>
@@ -370,12 +370,12 @@ const HealthStat: React.FC<{
       onClick={onClick}
       className={`p-3 rounded-ae-lg text-start transition-colors space-y-1 shadow-ae-rest ${
         active
-          ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
+          ? 'bg-tonal-tile ring-2 ring-tonal-indigo'
           : 'bg-tonal-tile hover:bg-tonal-surface'
       }`}
     >
       <div className={`text-subhead font-bold tabular-nums ${toneClass}`}>{count}</div>
-      <div className="text-micro text-chrome-muted leading-tight">{label}</div>
+      <div className="text-caption text-chrome-muted leading-tight">{label}</div>
     </button>
   );
 };

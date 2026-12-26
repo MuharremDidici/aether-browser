@@ -174,7 +174,7 @@ export const LiveTaskManager: React.FC<{
 
   return (
     <div className="rounded-ae-2xl bg-tonal-surface-low overflow-hidden">
-      <div className="px-5 py-4 border-b border-[var(--aether-border)] space-y-3">
+      <div className="px-5 py-4 border-b border-chrome space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-subhead font-semibold text-chrome">
             {t('perf.tasksTitle')}
@@ -220,7 +220,7 @@ export const LiveTaskManager: React.FC<{
               type="button"
               aria-pressed={taskFilter === pill.id}
               onClick={() => setTaskFilter(pill.id)}
-              className={`h-7 px-3 rounded-ae-md text-micro font-medium transition-colors ${
+              className={`h-7 px-3 rounded-ae-md text-caption font-medium transition-colors ${
                 taskFilter === pill.id
                   ? 'bg-tonal-teal-soft text-tonal-on-teal-soft font-semibold'
                   : 'bg-tonal-surface hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome'
@@ -273,7 +273,7 @@ export const LiveTaskManager: React.FC<{
               <th className="px-4 py-2 text-end font-semibold">{t('perf.colActions')}</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--aether-border)]">
+          <tbody className="divide-y divide-chrome">
             {taskRows.length === 0 ? (
               <tr>
                 <td

@@ -81,6 +81,22 @@ export const NtpBentoGrid: React.FC<NtpBentoGridProps> = React.memo(
       [isPrivateMode]
     );
 
+    const toggleWidget = useCallback(
+      (id: BentoWidgetId) => {
+        setPrefs((prev) => {
+          const isHidden = prev.hiddenIds.includes(id);
+          const next = {
+            hiddenIds: isHidden
+              ? prev.hiddenIds.filter((item) => item !== id)
+              : [...prev.hiddenIds, id],
+          };
+          if (!isPrivateMode) saveBentoPrefs(next);
+          return next;
+        });
+      },
+      [isPrivateMode]
+    );
+
     const hideFocus = useCallback(() => hideWidget('focus'), [hideWidget]);
     const hideBrief = useCallback(() => hideWidget('brief'), [hideWidget]);
     const hideTasks = useCallback(() => hideWidget('tasks'), [hideWidget]);
@@ -101,35 +117,69 @@ export const NtpBentoGrid: React.FC<NtpBentoGridProps> = React.memo(
     if (isPrivateMode) return null;
 
     const isVisible = (id: BentoWidgetId) => !prefs.hiddenIds.includes(id);
+    const widgetOptions: Array<{ id: BentoWidgetId; label: string }> = [
+      { id: 'focus', label: t('bento.focusTitle') },
+      { id: 'tasks', label: t('bento.tasksTitle') },
+      { id: 'privacy', label: t('bento.privacyTitle') },
+      { id: 'brief', label: t('bento.briefTitle') },
+      { id: 'continue', label: t('bento.continueTitle') },
+    ];
+    const showRestoreBtn = prefs.hiddenIds.length > 0 && (!hideToolbar || editing);
 
     return (
       <section aria-label={t('bento.dashboardLabel')} className="w-full space-y-3.5">
-        {(!hideToolbar || prefs.hiddenIds.length > 0) && (
-          <div className="flex items-center justify-end gap-2">
-            {prefs.hiddenIds.length > 0 && (
-              <button
-                type="button"
-                onClick={restoreAll}
-                className="h-8 px-3 rounded-ae-md bg-tonal-surface-low hover:bg-tonal-surface text-caption font-medium text-tonal-teal inline-flex items-center gap-1.5 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{t('bento.restoreAll')}</span>
-              </button>
+        {(!hideToolbar || showRestoreBtn || editing) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {editing ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {widgetOptions.map((opt) => {
+                  const visible = isVisible(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={visible}
+                      onClick={() => toggleWidget(opt.id)}
+                      className={`h-8 px-2.5 rounded-ae-md text-caption font-medium transition-colors ${
+                        visible
+                          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                          : 'bg-tonal-surface-low text-chrome-muted hover:bg-tonal-surface hover:text-chrome'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div />
             )}
-            {!hideToolbar && (
-              <button
-                type="button"
-                onClick={handleToggleEditing}
-                className={`h-8 px-3 rounded-ae-md text-caption font-medium inline-flex items-center gap-1.5 transition-colors ${
-                  editing
-                    ? 'bg-tonal-indigo text-tonal-on-indigo'
-                    : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome-secondary'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{editing ? t('bento.doneEditing') : t('bento.customize')}</span>
-              </button>
-            )}
+            <div className="flex items-center gap-2 ms-auto">
+              {showRestoreBtn && (
+                <button
+                  type="button"
+                  onClick={restoreAll}
+                  className="h-8 px-3 rounded-ae-md bg-tonal-surface-low hover:bg-tonal-surface text-caption font-medium text-tonal-teal inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t('bento.restoreAll')}</span>
+                </button>
+              )}
+              {!hideToolbar && (
+                <button
+                  type="button"
+                  onClick={handleToggleEditing}
+                  className={`h-8 px-3 rounded-ae-md text-caption font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    editing
+                      ? 'bg-tonal-indigo text-tonal-on-indigo'
+                      : 'bg-tonal-surface-low hover:bg-tonal-surface text-chrome-secondary'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{editing ? t('bento.doneEditing') : t('bento.customize')}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 

@@ -48,14 +48,14 @@ function renderColorizedPassword(pwd: string): React.ReactNode {
   return Array.from(pwd).map((ch, idx) => {
     if (/[0-9]/.test(ch)) {
       return (
-        <span key={idx} className="text-[var(--aether-tonal-teal)] font-semibold">
+        <span key={idx} className="text-tonal-teal font-semibold">
           {ch}
         </span>
       );
     }
     if (/[^A-Za-z0-9]/.test(ch)) {
       return (
-        <span key={idx} className="text-[var(--aether-warning-fg)] font-semibold">
+        <span key={idx} className="text-status-warning-fg font-semibold">
           {ch}
         </span>
       );
@@ -219,7 +219,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
                 type="button"
                 aria-pressed={genMode === 'random'}
                 onClick={() => onChangeMode('random')}
-                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold transition-colors ${
                   genMode === 'random'
                     ? 'bg-tonal-indigo text-tonal-on-indigo'
                     : 'text-chrome-muted hover:text-chrome'
@@ -231,7 +231,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
                 type="button"
                 aria-pressed={genMode === 'passphrase'}
                 onClick={() => onChangeMode('passphrase')}
-                className={`px-2.5 py-1 rounded-ae-md text-micro font-semibold transition-colors ${
+                className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold transition-colors ${
                   genMode === 'passphrase'
                     ? 'bg-tonal-indigo text-tonal-on-indigo'
                     : 'text-chrome-muted hover:text-chrome'
@@ -314,7 +314,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
       )}
 
       {genMode === 'passphrase' ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-micro text-chrome-muted pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-caption text-chrome-muted pt-0.5">
           <label className="flex items-center gap-2.5">
             <span>
               {t('vault.genWordCount')}:{' '}
@@ -365,7 +365,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           />
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-micro text-chrome-muted pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-caption text-chrome-muted pt-0.5">
           <label className="flex items-center gap-2.5">
             <span>
               {t('vault.length')}: <strong className="text-chrome tabular-nums">{genLength}</strong>

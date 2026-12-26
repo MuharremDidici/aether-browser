@@ -130,7 +130,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           title: t('error.offlineTitle'),
           desc: t('error.offlineDesc'),
           toneClass:
-            'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border-[var(--aether-warning-border)]',
+            'bg-status-warning-bg text-status-warning-fg border-status-warning-border',
           icon: <WifiOff className="w-7 h-7" />,
         };
       case 'dns':
@@ -138,7 +138,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           title: t('error.dnsTitle'),
           desc: t('error.dnsDesc'),
           toneClass:
-            'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border-accent/40',
+            'bg-status-info-bg text-status-info-fg border-accent/40',
           icon: <Globe className="w-7 h-7" />,
         };
       case 'cert':
@@ -146,7 +146,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           title: t('error.certTitle'),
           desc: t('error.certDesc'),
           toneClass:
-            'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border-[var(--aether-danger-border)]',
+            'bg-status-danger-bg text-status-danger-fg border-status-danger-border',
           icon: <ShieldAlert className="w-7 h-7" />,
         };
       case 'blocked':
@@ -154,7 +154,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           title: t('error.blockedTitle'),
           desc: t('error.blockedDesc'),
           toneClass:
-            'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border-[var(--aether-danger-border)]',
+            'bg-status-danger-bg text-status-danger-fg border-status-danger-border',
           icon: <ShieldOff className="w-7 h-7" />,
         };
       default:
@@ -162,7 +162,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           title: t('error.genericTitle'),
           desc: t('error.genericDesc'),
           toneClass:
-            'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border-[var(--aether-warning-border)]',
+            'bg-status-warning-bg text-status-warning-fg border-status-warning-border',
           icon: <AlertTriangle className="w-7 h-7" />,
         };
     }
@@ -358,7 +358,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             )}
 
             {tunnelStatus.lastError && (
-              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-ae-md bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-micro">
+              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-ae-md bg-status-danger-bg border border-status-danger-border text-status-danger-fg text-caption">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                 <span className="break-words">{tunnelStatus.lastError}</span>
               </div>
@@ -394,7 +394,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                 type="button"
                 disabled={tunnelTesting}
                 onClick={() => void testTunnelConnection()}
-                className="aether-btn-secondary px-3 py-1 rounded-ae-md text-micro"
+                className="aether-btn-secondary px-3 py-1 rounded-ae-md text-caption"
               >
                 {tunnelTesting ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-tonal-indigo" />
@@ -409,7 +409,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   type="button"
                   disabled={torBusy}
                   onClick={() => void handleTorAction()}
-                  className="aether-btn-primary px-3 py-1 rounded-ae-md text-micro"
+                  className="aether-btn-primary px-3 py-1 rounded-ae-md text-caption"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${torBusy ? 'animate-spin motion-reduce:animate-none' : ''}`}
@@ -522,7 +522,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
               <button
                 type="button"
                 onClick={() => void handleCopyDiagnostics()}
-                className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
+                className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption"
               >
                 {copiedDiag ? (
                   <Check className="w-3 h-3 text-tonal-teal" />

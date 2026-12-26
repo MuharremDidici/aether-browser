@@ -1,7 +1,11 @@
+import { CLIPBOARD_TIMEOUT_STORAGE_KEY } from '../../utils/clipboard';
+import { normalizeTimestampMs as normalizeTimestampMsCore } from '../../utils/format';
+
+export { CLIPBOARD_TIMEOUT_STORAGE_KEY };
+
 export const MIN_MASTER_PASSWORD_LENGTH = 10;
 const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
 export const NEVER_SAVE_CHANGED_EVENT = 'aether:vault-never-save-changed';
-export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
 export const CLIPBOARD_TIMEOUT_OPTIONS = [15, 30, 60, 120] as const;
 const DEFAULT_CLIPBOARD_TIMEOUT_SECS = 30;
 
@@ -45,25 +49,6 @@ export function normalizeVaultOrigin(raw: string): string | null {
       return null;
     }
     return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Returns a strict `http:` or `https:` URL string safe for opening in a browser tab,
- * or `null` if invalid/unsafe.
- */
-export function isSafeHttpUrl(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed || VAULT_CONTROL_CHAR_RE.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
-      return null;
-    }
-    return parsed.href;
   } catch {
     return null;
   }
@@ -174,9 +159,7 @@ export function clearNeverSaveOrigins(): void {
 }
 
 export function normalizeTimestampMs(ts?: number | null): number {
-  if (!ts || !Number.isFinite(ts)) return 0;
-  // Handle either Unix seconds or milliseconds
-  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+  return typeof ts === 'number' ? normalizeTimestampMsCore(ts) : 0;
 }
 
 function hasSequentialRun(chars: string[]): boolean {

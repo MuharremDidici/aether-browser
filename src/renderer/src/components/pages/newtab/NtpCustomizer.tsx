@@ -161,7 +161,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
         className="surface-popover aether-pop-in relative w-[340px] max-w-[92vw] h-full bg-tonal-surface-low flex flex-col overflow-hidden"
       >
         {/* Drawer Header */}
-        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--aether-border)] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-chrome shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-ae-lg bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
               <Palette className="w-4 h-4" />
@@ -170,7 +170,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
               <h2 className="font-display text-subhead font-bold tracking-[-0.02em] text-chrome truncate">
                 {t('newtab.customize')}
               </h2>
-              <p className="text-micro text-chrome-muted truncate">
+              <p className="text-caption text-chrome-muted truncate">
                 {t('settings.ntpBackdrop')}
               </p>
             </div>
@@ -193,7 +193,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
             <div className="text-caption font-semibold text-chrome-secondary">
               {t('settings.layout')}
             </div>
-            <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest divide-y divide-[var(--aether-border)] overflow-hidden">
+            <div className="rounded-ae-lg bg-tonal-tile shadow-ae-rest divide-y divide-chrome overflow-hidden">
               {(
                 [
                   { key: 'showClock', label: t('newtab.showClock') },
@@ -236,12 +236,12 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                     onClick={() => onSelectBackdrop(b.id)}
                     className={`group relative flex flex-col gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-colors ${
                       isSelected
-                        ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                        ? 'ring-2 ring-tonal-indigo'
                         : 'hover:bg-tonal-surface'
                     }`}
                   >
                     <div
-                      className={`w-full h-11 rounded-ae-sm border border-[var(--aether-border)] overflow-hidden bg-tonal-surface ${
+                      className={`w-full h-11 rounded-ae-sm border border-chrome overflow-hidden bg-tonal-surface ${
                         b.backgroundImage ? '' : b.className
                       }`}
                       style={
@@ -312,7 +312,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
             />
 
             {(showInvalid || uploadError) && (
-              <p className="text-micro text-status-danger-fg">
+              <p className="text-caption text-status-danger-fg">
                 {uploadError || t('ntp.customWallpaperInvalid')}
               </p>
             )}
@@ -327,7 +327,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                 }}
               >
                 <div aria-hidden="true" className="absolute inset-0 bg-chrome-bg opacity-55" />
-                <span className="relative px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-micro font-semibold text-chrome">
+                <span className="relative px-2.5 py-1 rounded-ae-md bg-tonal-tile shadow-ae-rest text-caption font-semibold text-chrome">
                   {t('ntp.customWallpaper')}
                 </span>
               </div>

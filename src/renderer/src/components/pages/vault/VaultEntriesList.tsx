@@ -112,7 +112,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
   const filterToolbar = onChangeSearch ? (
     <div className="space-y-2 shrink-0 pb-2 border-b border-chrome">
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-2 h-8.5 px-2.5 rounded-ae-lg bg-tonal-tile border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-ae-rest flex-1 min-w-0">
+        <div className="flex items-center gap-2 h-8.5 px-2.5 rounded-ae-lg bg-tonal-tile border border-transparent focus-within:border-tonal-indigo shadow-ae-rest flex-1 min-w-0">
           <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
           <input
             ref={searchInputRef}
@@ -142,7 +142,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
               aria-label={t('vault.sortRecentUsed')}
               value={sortBy}
               onChange={(e) => onChangeSortBy(e.target.value as EntrySortOption)}
-              className="h-8.5 ps-6 pe-2 rounded-ae-lg bg-tonal-tile text-micro font-medium text-chrome shadow-ae-rest border border-transparent focus:border-[var(--aether-tonal-indigo)] focus-visible:outline-none"
+              className="h-8.5 ps-6 pe-2 rounded-ae-lg bg-tonal-tile text-caption font-medium text-chrome shadow-ae-rest border border-transparent focus:border-tonal-indigo focus-visible:outline-none"
             >
               <option value="lastUsed">{t('vault.sortRecentUsed')}</option>
               <option value="updated">{t('vault.sortRecentUpdated')}</option>

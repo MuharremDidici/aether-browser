@@ -122,7 +122,7 @@ export const HistoryFiltersBar: React.FC<HistoryFiltersBarProps> = ({
           <button
             type="button"
             onClick={onToggleSelectAll}
-            className="px-3 py-1 rounded-ae-md bg-tonal-surface-low hover:bg-tonal-surface text-micro font-medium text-chrome"
+            className="px-3 py-1 rounded-ae-md bg-tonal-surface-low hover:bg-tonal-surface text-caption font-medium text-chrome"
           >
             {selectedCount > 0 ? t('history.clearSelection') : t('history.selectAll')}
           </button>
@@ -132,14 +132,14 @@ export const HistoryFiltersBar: React.FC<HistoryFiltersBarProps> = ({
                 <button
                   type="button"
                   onClick={onConfirmDeleteSelected}
-                  className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
+                  className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-caption"
                 >
                   {t('common.confirm')} ({selectedCount})
                 </button>
                 <button
                   type="button"
                   onClick={onCancelDeleteSelected}
-                  className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro"
+                  className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption"
                 >
                   {t('common.cancel')}
                 </button>
@@ -148,7 +148,7 @@ export const HistoryFiltersBar: React.FC<HistoryFiltersBarProps> = ({
               <button
                 type="button"
                 onClick={onRequestDeleteSelected}
-                className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-micro"
+                className="aether-btn-danger px-2.5 py-1 rounded-ae-md text-caption"
               >
                 <Trash2 className="w-3 h-3" />
                 {t('history.deleteSelected', { count: selectedCount })}

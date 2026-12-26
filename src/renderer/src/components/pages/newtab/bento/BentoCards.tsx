@@ -43,7 +43,7 @@ import {
   type QuickTaskItem,
 } from './bentoStorage';
 
-export const BentoHideOverlayButton: React.FC<{
+const BentoHideOverlayButton: React.FC<{
   editing: boolean;
   label: string;
   onHide: () => void;
@@ -99,7 +99,7 @@ export const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> 
           </div>
         </div>
 
-        <div className="py-5 px-2 border-y border-[var(--aether-border)] text-center space-y-1">
+        <div className="py-5 px-2 border-y border-chrome text-center space-y-1">
           <div className="font-mono text-display font-bold tracking-tight tabular-nums text-tonal-indigo leading-none">
             {formatCountdown(focusTimer.secondsLeft)}
           </div>
@@ -200,9 +200,9 @@ export const DailyBriefCard: React.FC<{
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col divide-y divide-[var(--aether-border)]">
+      <div className="flex-1 flex flex-col divide-y divide-chrome">
         <div className="py-2.5 first:pt-1 space-y-0.5">
-          <div className="text-micro font-medium text-tonal-teal">
+          <div className="text-caption font-medium text-tonal-teal">
             {t('bento.briefWorkspaceEyebrow')}
           </div>
           <p className="text-caption text-chrome-secondary leading-snug truncate">
@@ -214,7 +214,7 @@ export const DailyBriefCard: React.FC<{
         </div>
 
         <div className="py-2.5 space-y-0.5">
-          <div className="text-micro font-medium text-chrome-muted">
+          <div className="text-caption font-medium text-chrome-muted">
             {t('bento.briefReadingEyebrow')}
           </div>
           <p className="text-caption text-chrome-secondary leading-snug line-clamp-2">
@@ -227,7 +227,7 @@ export const DailyBriefCard: React.FC<{
           onClick={() => onOpenAi(t('palette.aiSynthesizeTabs'))}
           className="w-full text-start py-2.5 last:pb-1 -mx-2 px-2 rounded-ae-md hover:bg-tonal-surface space-y-0.5 transition-colors"
         >
-          <div className="text-micro font-medium text-tonal-indigo">
+          <div className="text-caption font-medium text-tonal-indigo">
             {t('bento.briefAiEyebrow')}
           </div>
           <div className="flex items-center justify-between gap-2 text-caption font-semibold text-chrome">
@@ -321,7 +321,7 @@ export const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> 
           </span>
         </div>
 
-        <div className="flex-1 min-h-[104px] max-h-[144px] overflow-y-auto divide-y divide-[var(--aether-border)] pe-0.5">
+        <div className="flex-1 min-h-[104px] max-h-[144px] overflow-y-auto divide-y divide-chrome pe-0.5">
           {tasks.length === 0 ? (
             <div className="h-full min-h-[96px] flex items-center justify-center px-3 text-caption text-chrome-muted text-center">
               {t('bento.tasksEmpty')}
@@ -340,7 +340,7 @@ export const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> 
                   <span
                     className={`w-[18px] h-[18px] rounded-ae-pill border flex items-center justify-center shrink-0 transition-colors ${
                       item.done
-                        ? 'bg-tonal-indigo border-[var(--aether-tonal-indigo)] text-tonal-on-indigo'
+                        ? 'bg-tonal-indigo border-tonal-indigo text-tonal-on-indigo'
                         : 'border-chrome-strong bg-transparent'
                     }`}
                   >
@@ -441,7 +441,7 @@ export const ContinueBrowsingCard: React.FC<{
             <button
               type="button"
               onClick={onReopenClosed}
-              className="text-micro font-medium text-tonal-teal hover:underline shrink-0"
+              className="text-caption font-medium text-tonal-teal hover:underline shrink-0"
             >
               {t('bento.reopenLast')}
             </button>
@@ -449,11 +449,11 @@ export const ContinueBrowsingCard: React.FC<{
         </div>
 
         {previewItems.length === 0 ? (
-          <div className="py-6 text-caption text-chrome-muted text-center border-t border-[var(--aether-border)]">
+          <div className="py-6 text-caption text-chrome-muted text-center border-t border-chrome">
             {t('bento.continueEmpty')}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--aether-border)]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-chrome">
             {previewItems.map((item) => {
               const host = getHostname(item.url) || item.url;
               return (
@@ -475,7 +475,7 @@ export const ContinueBrowsingCard: React.FC<{
                     )}
                   </div>
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="font-mono text-micro text-tonal-teal truncate">
+                    <div className="font-mono text-caption text-tonal-teal truncate">
                       {host}
                     </div>
                     <div className="text-body font-semibold text-chrome truncate">
@@ -536,12 +536,12 @@ export const PrivacyPerfCard: React.FC<{
         </button>
       </div>
 
-      <div className="grid grid-cols-2 divide-x rtl:divide-x-reverse divide-[var(--aether-border)] border-t border-[var(--aether-border)] pt-3">
+      <div className="grid grid-cols-2 divide-x rtl:divide-x-reverse divide-chrome border-t border-chrome pt-3">
         <div className="pe-3 flex flex-col justify-between gap-1.5">
           <div className="font-display text-display font-bold tabular-nums text-tonal-teal leading-none">
             {totalBlocked}
           </div>
-          <div className="text-micro text-chrome-muted leading-snug">
+          <div className="text-caption text-chrome-muted leading-snug">
             {t('bento.trackersBlocked')}
           </div>
         </div>
@@ -549,7 +549,7 @@ export const PrivacyPerfCard: React.FC<{
           <div className="font-display text-display font-bold tabular-nums text-tonal-indigo leading-none">
             {formattedRam}
           </div>
-          <div className="text-micro text-chrome-muted leading-snug">
+          <div className="text-caption text-chrome-muted leading-snug">
             {t('bento.ramSaved')}
           </div>
         </div>

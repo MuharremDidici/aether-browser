@@ -70,14 +70,14 @@ export const BookmarksSearchBar: React.FC<BookmarksSearchBarProps> = ({
                 <button
                   type="button"
                   onClick={onConfirmBulkDelete}
-                  className="aether-btn-danger px-2.5 py-2 text-micro"
+                  className="aether-btn-danger px-2.5 py-2 text-caption"
                 >
                   {t('common.confirm')} ({selectedCount})
                 </button>
                 <button
                   type="button"
                   onClick={onCancelBulkDelete}
-                  className="aether-btn-secondary px-2.5 py-2 text-micro"
+                  className="aether-btn-secondary px-2.5 py-2 text-caption"
                 >
                   {t('common.cancel')}
                 </button>
@@ -86,7 +86,7 @@ export const BookmarksSearchBar: React.FC<BookmarksSearchBarProps> = ({
               <button
                 type="button"
                 onClick={onRequestBulkDelete}
-                className="aether-btn-danger px-3 py-2 text-micro"
+                className="aether-btn-danger px-3 py-2 text-caption"
               >
                 <Trash2 className="w-3 h-3" />
                 {t('bookmarks.deleteSelected')} ({selectedCount})
