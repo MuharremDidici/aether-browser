@@ -44,10 +44,10 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
 
     return (
       <div className="aether-split-card rounded-ae-xl p-1.5 space-y-1">
-        <div className="flex items-center justify-between gap-1 px-1 pb-0.5 text-micro">
+        <div className="flex items-center justify-between gap-1 px-1 pb-0.5 text-caption">
           <span className="inline-flex items-center gap-1.5 font-semibold text-chrome min-w-0">
             <SplitSquareHorizontal
-              className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0"
+              className="w-3.5 h-3.5 text-tonal-teal shrink-0"
               strokeWidth={1.75}
             />
             <span className="truncate">{t('shell.pairedSplitTitle')}</span>
@@ -57,7 +57,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
               <span
                 title={isSplitShowing ? t('shell.pairedSplitActive') : t('split.pairedPaused')}
                 className={`w-2 h-2 rounded-full mx-0.5 shrink-0 ${
-                  isSplitShowing ? 'bg-[var(--aether-tonal-teal)]' : 'bg-chrome-muted'
+                  isSplitShowing ? 'bg-tonal-teal' : 'bg-chrome-muted'
                 }`}
               >
                 <span className="sr-only">
@@ -68,8 +68,8 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
               <span
                 className={`px-1.5 py-0.5 rounded-ae-md text-micro font-semibold leading-none tabular-nums shrink-0 ${
                   isSplitShowing
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted'
+                    ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+                    : 'bg-tonal-surface-high text-chrome-muted'
                 }`}
               >
                 {isSplitShowing ? t('shell.pairedSplitActive') : t('split.pairedPaused')}
@@ -134,7 +134,7 @@ export const VerticalPairedSplitCard: React.FC<VerticalPairedSplitCardProps> = R
                     isNarrowWidth ? 'ps-3 pe-1.5' : 'ps-3 pe-2'
                   } ${
                     isPaneActive
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-[color-mix(in_srgb,var(--aether-accent)_52%,transparent)] text-chrome font-semibold shadow-ae-rest'
+                      ? 'bg-tonal-surface-lowest border-[color-mix(in_srgb,var(--aether-accent)_52%,transparent)] text-chrome font-semibold shadow-ae-rest'
                       : 'bg-[color-mix(in_srgb,var(--aether-tonal-surface)_42%,transparent)] border-transparent text-chrome-secondary font-medium hover:bg-[color-mix(in_srgb,var(--aether-tonal-surface-lowest)_58%,transparent)] hover:text-chrome'
                   }`}
                 >

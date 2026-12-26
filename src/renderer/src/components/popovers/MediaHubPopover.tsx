@@ -131,7 +131,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
       size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
           <Headphones className="w-3.5 h-3.5" />
         </div>
       }
@@ -139,7 +139,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
         <span className="flex items-center gap-1.5">
           <span className="truncate">{t('media.title')}</span>
           {sessions.length > 0 && (
-            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums shrink-0">
+            <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono tabular-nums shrink-0">
               {sessions.length}
             </span>
           )}
@@ -152,7 +152,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
             <button
               type="button"
               onClick={() => void handlePauseAll()}
-              className="aether-btn-secondary py-1.5 px-2.5 text-micro"
+              className="aether-btn-secondary py-1.5 px-2.5 text-caption"
             >
               <Pause className="w-3.5 h-3.5 text-chrome-muted" />
               <span className="truncate">{t('media.pauseAll')}</span>
@@ -160,7 +160,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
             <button
               type="button"
               onClick={() => void handleMuteAll()}
-              className="aether-btn-secondary py-1.5 px-2.5 text-micro"
+              className="aether-btn-secondary py-1.5 px-2.5 text-caption"
             >
               <VolumeX className="w-3.5 h-3.5 text-chrome-muted" />
               <span className="truncate">{t('media.muteAll')}</span>
@@ -171,7 +171,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
         {sessions.length === 0 ? (
           <EmptyState
             compact
-            icon={<Headphones className="w-5 h-5 text-[var(--aether-tonal-teal)]" />}
+            icon={<Headphones className="w-5 h-5 text-tonal-teal" />}
             title={t('media.empty')}
             description={t('media.emptyDesc')}
           />
@@ -183,17 +183,17 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                 className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5 transition-colors"
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="w-8 h-8 rounded-ae-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
+                  <span className="w-8 h-8 rounded-ae-md bg-tonal-surface flex items-center justify-center shrink-0 relative">
                     <MediaFavicon favicon={s.favicon} fallbackClassName="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
                     {!s.isPaused && !s.isMuted && (
-                      <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
+                      <span className="absolute -top-0.5 -end-0.5 w-2 h-2 rounded-full bg-tonal-teal ring-2 ring-[var(--aether-tonal-surface-low)]" />
                     )}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-caption font-semibold truncate text-chrome">{s.title}</span>
                       {s.isPip && (
-                        <span className="aether-badge bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shrink-0">
+                        <span className="aether-badge bg-tonal-indigo text-tonal-on-indigo shrink-0">
                           {t('media.pipActive')}
                         </span>
                       )}
@@ -217,11 +217,11 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                   <button
                     type="button"
                     onClick={() => void handleControl(s.tabId, s.isPaused ? 'play' : 'pause')}
-                    className="aether-btn-secondary flex-1 py-1.5 text-micro rounded-ae-md"
+                    className="aether-btn-secondary flex-1 py-1.5 text-caption rounded-ae-md"
                   >
                     {s.isPaused ? (
                       <>
-                        <Play className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                        <Play className="w-3.5 h-3.5 text-tonal-teal" />
                         {t('media.play')}
                       </>
                     ) : (
@@ -236,12 +236,12 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     onClick={() => void handleControl(s.tabId, s.isMuted ? 'unmute' : 'mute')}
                     aria-label={s.isMuted ? t('media.unmute') : t('media.mute')}
                     title={s.isMuted ? t('media.unmute') : t('media.mute')}
-                    className="aether-btn-secondary px-2.5 py-1.5 text-micro rounded-ae-md"
+                    className="aether-btn-secondary px-2.5 py-1.5 text-caption rounded-ae-md"
                   >
                     {s.isMuted ? (
                       <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
                     ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                      <Volume2 className="w-3.5 h-3.5 text-tonal-teal" />
                     )}
                   </button>
                   <button
@@ -250,10 +250,10 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     aria-label={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
                     aria-pressed={Boolean(s.isPip)}
                     title={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
-                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md text-micro font-semibold transition-colors ${
+                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-ae-md text-caption font-semibold transition-colors ${
                       s.isPip
-                        ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                        : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
+                        ? 'bg-tonal-indigo text-tonal-on-indigo'
+                        : 'bg-tonal-teal-soft text-tonal-on-teal-soft hover:opacity-90'
                     }`}
                   >
                     <PictureInPicture2 className="w-3.5 h-3.5" />
@@ -266,9 +266,9 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     type="button"
                     onClick={() => void handleReturnToTab(s, true)}
                     aria-label={`${t('media.returnToTab')}: ${s.title}`}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-micro font-semibold text-chrome transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-caption font-semibold text-chrome transition-colors"
                   >
-                    <CornerUpLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] rtl:rotate-180" />
+                    <CornerUpLeft className="w-3.5 h-3.5 text-tonal-teal rtl:rotate-180" />
                     <span>{t('media.returnToTab')}</span>
                   </button>
                 )}

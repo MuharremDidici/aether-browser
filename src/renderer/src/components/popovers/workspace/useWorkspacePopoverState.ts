@@ -108,7 +108,7 @@ const INITIAL_WORKSPACE_POPOVER_STATE: WorkspacePopoverState = {
   confirmDeleteSessionId: null,
 };
 
-type WorkspacePopoverAction =
+export type WorkspacePopoverAction =
   | { type: 'setTabMode'; value: 'workspaces' | 'sessions' }
   | { type: 'setCreating'; value: boolean }
   | { type: 'openCreate' }

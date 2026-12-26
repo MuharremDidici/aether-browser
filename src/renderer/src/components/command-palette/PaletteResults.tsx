@@ -51,7 +51,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
             className={`px-2.5 py-1 rounded-full text-micro font-semibold transition-colors shrink-0 ${
               isChipActive
                 ? 'bg-accent text-[var(--aether-accent-fg)]'
-                : 'bg-[var(--aether-tonal-surface-lowest)] text-chrome-secondary hover:text-chrome border border-chrome'
+                : 'bg-tonal-surface-lowest text-chrome-secondary hover:text-chrome border border-chrome'
             }`}
           >
             {chip.label}
@@ -77,7 +77,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
           return (
             <React.Fragment key={action.id}>
               {showSectionHeader && (
-                <div className="px-3 pt-2 pb-1 text-micro font-semibold text-chrome-muted">
+                <div className="px-3 pt-2 pb-1 text-caption font-semibold text-chrome-muted">
                   {action.category}
                 </div>
               )}
@@ -109,7 +109,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
                 <div className="flex-1 min-w-0">
                   <div className="text-body font-medium truncate">{action.label}</div>
                   {action.subtitle && (
-                    <div className="text-micro text-chrome-muted truncate">{action.subtitle}</div>
+                    <div className="text-caption text-chrome-muted truncate">{action.subtitle}</div>
                   )}
                 </div>
                 {action.category && action.category !== commandPaletteLabel && (
@@ -127,7 +127,7 @@ export const PaletteResults: React.FC<PaletteResultsProps> = ({
       )}
     </div>
 
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[color-mix(in_srgb,var(--aether-tonal-surface)_45%,transparent)] text-micro text-chrome-muted">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[color-mix(in_srgb,var(--aether-tonal-surface)_45%,transparent)] text-caption text-chrome-muted">
       <div className="flex items-center gap-3">
         <span className="inline-flex items-center gap-1">
           <kbd className="aether-kbd">↑↓</kbd>

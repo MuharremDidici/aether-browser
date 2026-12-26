@@ -39,17 +39,17 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
             return (
               <div
                 key={entry.id}
-                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest transition-colors"
+                className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest transition-colors"
               >
                 <div className="flex-1 min-w-0 flex items-center gap-2.5">
-                  <span className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-bold flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-bold flex items-center justify-center shrink-0">
                     {initial}
                   </span>
                   <div className="min-w-0">
                     <div className="text-caption font-semibold truncate text-chrome">
                       {entry.username || entry.title || entry.origin}
                     </div>
-                    <div className="text-micro text-chrome-muted truncate">
+                    <div className="text-caption text-chrome-muted truncate">
                       {entry.title && entry.title !== entry.username
                         ? entry.title
                         : entry.origin}
@@ -63,7 +63,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
                       aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
                       title={t('vault.copy2fa')}
                       onClick={() => onCopyTotp(entry.id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-mono font-semibold hover:opacity-90 transition-opacity"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft text-micro font-mono font-semibold hover:opacity-90 transition-opacity"
                     >
                       {copiedTotpId === entry.id ? (
                         <Check className="w-3 h-3" />
@@ -76,7 +76,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
                   <button
                     type="button"
                     onClick={() => onFillEntry(entry.id)}
-                    className="inline-flex items-center justify-center px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95"
+                    className="inline-flex items-center justify-center px-2.5 py-1 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95"
                   >
                     {t('vault.fillBtn')}
                   </button>
@@ -89,7 +89,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
           type="button"
           disabled={fillingGenerated}
           onClick={onGenerateAndFill}
-          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-micro font-medium text-accent shadow-ae-rest disabled:opacity-45 transition-colors"
+          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-caption font-medium text-accent shadow-ae-rest disabled:opacity-45 transition-colors"
         >
           {fillingGenerated ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
@@ -109,7 +109,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
         type="button"
         disabled={fillingGenerated}
         onClick={onGenerateAndFill}
-        className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
+        className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45"
       >
         {fillingGenerated ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
@@ -122,7 +122,7 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
         <button
           type="button"
           onClick={onOpenNewEntry}
-          className="aether-btn-secondary py-1.5 px-2.5 text-micro rounded-ae-md"
+          className="aether-btn-secondary py-1.5 px-2.5 text-caption rounded-ae-md"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">{t('vault.newEntry')}</span>
@@ -131,9 +131,9 @@ export const PasswordPopoverAutofillEntries: React.FC<PasswordPopoverAutofillEnt
           type="button"
           disabled={generating}
           onClick={onQuickGenerate}
-          className="aether-btn-secondary py-1.5 px-2.5 text-micro rounded-ae-md"
+          className="aether-btn-secondary py-1.5 px-2.5 text-caption rounded-ae-md"
         >
-          <Dices className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+          <Dices className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
           <span className="truncate">{t('vault.generate')}</span>
         </button>
       </div>

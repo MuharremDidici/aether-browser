@@ -65,7 +65,7 @@ export const FocusTimerPill: React.FC = () => {
       onClick={() =>
         setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
       }
-      className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest text-micro font-mono font-semibold tabular-nums shrink-0 transition-colors"
+      className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest text-micro font-mono font-semibold tabular-nums shrink-0 transition-colors"
     >
       <Timer className="w-3 h-3" />
       {formatCountdown(focusTimer.secondsLeft)}
@@ -153,8 +153,8 @@ export const TunnelStatusButton: React.FC<{
           : isDoh
             ? 'border-[var(--aether-info-border)] bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
             : isOpen
-              ? 'border-transparent bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest px-2.5'
-              : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-ae-rest hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
+              ? 'border-transparent bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest px-2.5'
+              : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-ae-rest hover:text-chrome hover:bg-tonal-surface-high px-2.5';
 
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
@@ -242,7 +242,7 @@ export const DownloadsBadgeButton: React.FC<{
         setActivePopover(isOpen ? 'none' : 'downloads');
       }}
       className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-6' : 'h-8'} rounded-ae-md shrink-0 hover:bg-tonal-surface-high transition-colors duration-ae-micro ease-ae-out ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-6' : 'w-8'} ${
-        isOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-secondary hover:text-chrome'
+        isOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome'
       } ${className}`}
     >
       <span className="relative flex items-center justify-center w-6 h-6 shrink-0">
@@ -299,7 +299,7 @@ export const DownloadsBadgeButton: React.FC<{
       {!hasActive && hasUnreadDownload && (
         <span
           aria-hidden="true"
-          className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]"
+          className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-tonal-teal ring-2 ring-[var(--aether-tonal-surface-low)]"
         />
       )}
     </button>
@@ -377,8 +377,8 @@ export const NavButton: React.FC<{
       disabled
         ? 'opacity-30 cursor-not-allowed'
         : active
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-          : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+          : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface-high'
     }`}
   >
     {children}
@@ -401,7 +401,23 @@ export function getControlCenterDotClass(
     return 'bg-[var(--aether-info-fg)]';
   }
   if (ecoMode === 'ultra-eco') return 'bg-[var(--aether-warning-fg)]';
-  return 'bg-[var(--aether-tonal-teal)]';
+  return 'bg-tonal-teal';
+}
+
+export function getControlCenterStatusKey(
+  shieldEnabled: boolean,
+  tunnelMode: string,
+  tunnelState: string,
+  ecoMode: string | undefined
+): string {
+  if (tunnelState === 'error') return 'controlCenter.statusTunnelError';
+  if (!shieldEnabled) return 'controlCenter.statusShieldOff';
+  if (tunnelMode !== 'off') {
+    if (tunnelState === 'connecting') return 'controlCenter.statusTunnelConnecting';
+    return 'controlCenter.statusTunnelActive';
+  }
+  if (ecoMode === 'ultra-eco') return 'controlCenter.statusUltraEco';
+  return 'controlCenter.statusNormal';
 }
 
 export function formatTooltipWithShortcut(label: string, shortcut?: string | null): string {
@@ -475,7 +491,7 @@ const PinnedExtensionActionButton: React.FC<{
             </span>
           </div>
           {isPrivateMode && (
-            <p className="px-1.5 text-micro text-chrome-muted">{t('extensions.privateNotice')}</p>
+            <p className="px-1.5 text-caption text-chrome-muted">{t('extensions.privateNotice')}</p>
           )}
           <OverflowItem
             icon={

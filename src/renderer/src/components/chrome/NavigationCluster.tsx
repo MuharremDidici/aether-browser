@@ -213,11 +213,11 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
           size="sm"
           ariaLabel={t('history.title')}
           title={t('history.title')}
-          icon={<Clock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
+          icon={<Clock className="w-3.5 h-3.5 text-tonal-teal" />}
         >
           <div className="p-1.5 space-y-0.5 text-caption text-chrome">
             {navHistoryItems.length === 0 ? (
-              <div className="px-3 py-3 text-chrome-muted text-micro">{t('history.empty')}</div>
+              <div className="px-3 py-3 text-chrome-muted text-caption">{t('history.empty')}</div>
             ) : (
               navHistoryItems.map((entry) => (
                 <button
@@ -251,7 +251,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                       });
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
                 >
                   <SiteFavicon src={entry.favicon} />
                   <div className="min-w-0 flex-1">

@@ -16,12 +16,14 @@ import {
   ProfilesContext,
   useActiveTab,
   useApi,
+  useCapabilities,
   useOverlayActions,
   usePopoverState,
   useSettingsCore,
   useSidebarState,
   useTabsList,
   useTunnel,
+  type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
@@ -68,6 +70,7 @@ const LazyProfileSwitcherPopover = lazy(() =>
 export const UnifiedIslandBar: React.FC = React.memo(() => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const capabilities = useCapabilities();
   const { tabs, workspaces, activeWorkspace, activeWorkspaceId, splitView } = useTabsList();
   const { activeTab } = useActiveTab();
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useSidebarState();
@@ -87,6 +90,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileBtnRef = useRef<HTMLButtonElement>(null);
   const lastWheelWorkspaceSwitchRef = useRef<number>(0);
+  const lastNonAiPanelRef = useRef<Exclude<ExtendedSidebarPanel, 'none' | 'ai'>>('reading-list');
+
+  useEffect(() => {
+    if (sidebarPanel !== 'none' && sidebarPanel !== 'ai') {
+      lastNonAiPanelRef.current = sidebarPanel;
+    }
+  }, [sidebarPanel]);
 
   const mediaTabCount = useMediaTabCount(tabs);
 
@@ -138,8 +148,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       onMouseDown={handleBarMouseDown}
       className={`aether-island-bar relative app-drag flex items-center min-w-0 ps-2 pe-0 select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible ${
         isEcoSurface
-          ? 'bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)]'
-          : 'aether-glass border-b border-[var(--aether-tonal-surface-high)]'
+          ? 'bg-tonal-surface-low border-b border-tonal-surface-high'
+          : 'aether-glass border-b border-tonal-surface-high'
       } ${settings.compactMode ? 'h-[38px]' : 'h-[44px]'}`}
     >
       <NavigationCluster />
@@ -156,8 +166,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         }
         className={`app-no-drag relative flex items-center gap-1.5 h-7 px-2.5 rounded-ae-lg text-caption font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
           activePopover === 'workspace'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-ae-rest'
-            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-[var(--aether-tonal-surface-high)]'
+            ? 'bg-tonal-teal-soft text-tonal-on-teal-soft shadow-ae-rest'
+            : 'bg-tonal-tile text-chrome shadow-ae-rest hover:bg-tonal-surface-high'
         }`}
       >
         <span
@@ -216,7 +226,11 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           active={sidebarPanel !== 'none'}
           ariaExpanded={sidebarPanel !== 'none'}
           className="hidden min-[1080px]:inline-flex"
-          onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
+          onClick={() => {
+            const defaultPanel: Exclude<ExtendedSidebarPanel, 'none'> =
+              capabilities.aiPosture === 'pure' ? lastNonAiPanelRef.current : 'ai';
+            setSidebarPanel(sidebarPanel !== 'none' ? 'none' : defaultPanel);
+          }}
         >
           <PanelRight className="w-4 h-4 rtl:rotate-180" />
         </NavButton>
@@ -260,7 +274,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       >
         <div className="p-1.5 space-y-0.5 text-caption text-chrome">
           <OverflowItem
-            icon={<Search className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<Search className="w-4 h-4 text-tonal-indigo" />}
             label={t('tabs.searchTabs')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -269,7 +283,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+              icon={<Headphones className="w-4 h-4 text-tonal-teal" />}
               label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
@@ -278,7 +292,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             />
           )}
           <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<GlobeLock className="w-4 h-4 text-tonal-indigo" />}
             label={`${t('tunnel.title')}${tunnelStatus.mode !== 'off' ? ` (${tunnelStatus.mode})` : ''}`}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -286,7 +300,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+            icon={<Leaf className="w-4 h-4 text-tonal-teal" />}
             label={t('eco.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -301,9 +315,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('downloads');
             }}
           />
-          <div className="my-1 h-px bg-[var(--aether-tonal-surface-high)]" />
+          <div className="my-1 h-px bg-tonal-surface-high" />
           <OverflowItem
-            icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
+            icon={<Bot className="w-4 h-4 text-tonal-indigo" />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);

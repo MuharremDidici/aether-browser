@@ -219,7 +219,7 @@ export const ScreenshotPopover: React.FC = () => {
       size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
           <Camera className="w-3.5 h-3.5" />
         </div>
       }
@@ -231,12 +231,12 @@ export const ScreenshotPopover: React.FC = () => {
             type="button"
             disabled={!activeTabId || capturing !== null}
             onClick={() => void capture('visible')}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-semibold text-chrome disabled:opacity-45 transition-colors"
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'visible' ? (
               <Loader2 className="w-5 h-5 text-tonal-indigo animate-spin motion-reduce:animate-none" />
             ) : (
-              <Camera className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
+              <Camera className="w-5 h-5 text-tonal-indigo" />
             )}
             <span className="text-center leading-tight">{t('screenshot.visible')}</span>
           </button>
@@ -245,12 +245,12 @@ export const ScreenshotPopover: React.FC = () => {
             type="button"
             disabled={!activeTabId || capturing !== null}
             onClick={() => void capture('full')}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-semibold text-chrome disabled:opacity-45 transition-colors"
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'full' ? (
               <Loader2 className="w-5 h-5 text-tonal-teal animate-spin motion-reduce:animate-none" />
             ) : (
-              <Maximize className="w-5 h-5 text-[var(--aether-tonal-teal)]" />
+              <Maximize className="w-5 h-5 text-tonal-teal" />
             )}
             <span className="text-center leading-tight">{t('screenshot.fullPage')}</span>
           </button>
@@ -259,9 +259,9 @@ export const ScreenshotPopover: React.FC = () => {
             type="button"
             disabled={!activeTabId || capturing !== null}
             onClick={handleStartRegionCapture}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-semibold text-chrome disabled:opacity-45 transition-colors"
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
-            <Crop className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
+            <Crop className="w-5 h-5 text-tonal-indigo" />
             <span className="text-center leading-tight">{t('screenshot.region')}</span>
           </button>
         </div>
@@ -278,8 +278,8 @@ export const ScreenshotPopover: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="flex items-center gap-2 p-2.5 pe-8 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
-                  <FileImage className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
+                <div className="flex items-center gap-2 p-2.5 pe-8 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted">
+                  <FileImage className="w-4 h-4 text-tonal-teal shrink-0" />
                   <span className="truncate font-mono">{result.savedPath}</span>
                 </div>
               )}
@@ -295,9 +295,9 @@ export const ScreenshotPopover: React.FC = () => {
             </div>
 
             {result.width > 0 && result.height > 0 && (
-              <div className="flex items-center justify-between text-micro text-chrome-muted px-0.5">
+              <div className="flex items-center justify-between text-caption text-chrome-muted px-0.5">
                 <span>{t('screenshot.dimensions')}</span>
-                <span className="font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums">
+                <span className="font-mono font-semibold text-tonal-teal tabular-nums">
                   {result.width} × {result.height}
                 </span>
               </div>
@@ -317,7 +317,7 @@ export const ScreenshotPopover: React.FC = () => {
                 type="button"
                 disabled={!result.dataUrl && !result.savedPath}
                 onClick={() => void handleCopy()}
-                className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
+                className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 px-2.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? t('common.copied') : t('screenshot.copy')}</span>
@@ -337,7 +337,7 @@ export const ScreenshotPopover: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleDownload}
-                  className="aether-btn-secondary px-3 py-1.5 text-micro rounded-ae-md"
+                  className="aether-btn-secondary px-3 py-1.5 text-caption rounded-ae-md"
                 >
                   <Download className="w-3.5 h-3.5" />
                   PNG

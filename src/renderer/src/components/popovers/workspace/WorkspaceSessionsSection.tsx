@@ -50,7 +50,7 @@ export const WorkspaceSessionsSection: React.FC<WorkspaceSessionsSectionProps> =
         disabled={isPrivateWorkspace}
         aria-label={t('sessions.saveCurrent')}
         title={t('sessions.saveCurrent')}
-        className="inline-flex items-center justify-center px-3 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 disabled:opacity-45 shrink-0"
+        className="inline-flex items-center justify-center px-3 py-1.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo hover:opacity-95 disabled:opacity-45 shrink-0"
       >
         <Save className="w-3.5 h-3.5" />
       </button>
@@ -65,7 +65,7 @@ export const WorkspaceSessionsSection: React.FC<WorkspaceSessionsSectionProps> =
         {sessions.map((s) => (
           <div
             key={s.id}
-            className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption transition-colors"
+            className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption transition-colors"
           >
             <div className="min-w-0 flex-1">
               <div className="font-semibold truncate text-chrome">{s.name}</div>
@@ -78,7 +78,7 @@ export const WorkspaceSessionsSection: React.FC<WorkspaceSessionsSectionProps> =
               aria-label={`${t('sessions.restore')}: ${s.name}`}
               title={t('sessions.restore')}
               onClick={() => onRestoreSession(s)}
-              className="btn-ghost w-7 h-7 text-[var(--aether-tonal-teal)] shrink-0"
+              className="btn-ghost w-7 h-7 text-tonal-teal shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -87,14 +87,14 @@ export const WorkspaceSessionsSection: React.FC<WorkspaceSessionsSectionProps> =
                 <button
                   type="button"
                   onClick={() => onConfirmDeleteSession(s.id)}
-                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold"
+                  className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold"
                 >
                   {t('common.delete')}
                 </button>
                 <button
                   type="button"
                   onClick={() => onRequestDeleteSession(null)}
-                  className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro"
+                  className="px-1.5 py-1 rounded-ae-md bg-tonal-surface text-micro"
                 >
                   {t('common.cancel')}
                 </button>

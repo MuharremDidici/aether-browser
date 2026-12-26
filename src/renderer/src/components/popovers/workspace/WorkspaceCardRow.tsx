@@ -42,7 +42,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
       className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
         active
           ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]'
-          : 'hover:bg-[var(--aether-tonal-surface)]'
+          : 'hover:bg-tonal-surface'
       }`}
     >
       <button
@@ -61,7 +61,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
             <span className="text-caption font-semibold truncate">{displayName}</span>
             {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
               <span
-                className="inline-flex items-center text-[var(--aether-tonal-teal)] shrink-0"
+                className="inline-flex items-center text-tonal-teal shrink-0"
                 title={t('workspace.customThemeBadge')}
               >
                 <Palette className="w-3 h-3" />
@@ -78,7 +78,7 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
                 {t('containers.strictBadge')}
               </span>
             ) : (
-              <span className="text-micro text-chrome-muted">
+              <span className="text-caption text-chrome-muted">
                 {t('containers.isolatedBadge')}
               </span>
             )}
@@ -87,8 +87,8 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
         <span
           className={`aether-badge font-mono tabular-nums shrink-0 ${
             active
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-              : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+              : 'bg-tonal-surface text-chrome-secondary'
           }`}
         >
           {t('workspace.tabsCount', { count: tabCount })}
@@ -128,14 +128,14 @@ export const WorkspaceCardRow: React.FC<WorkspaceCardRowProps> = ({
               <button
                 type="button"
                 onClick={onConfirmDelete}
-                className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold hover:opacity-90"
+                className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90"
               >
                 {t('common.delete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro"
+                className="px-1.5 py-1 rounded-ae-md bg-tonal-surface text-micro"
               >
                 {t('common.cancel')}
               </button>

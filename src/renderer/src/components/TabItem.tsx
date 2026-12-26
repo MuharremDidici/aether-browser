@@ -2,13 +2,13 @@ import React, { useCallback, useRef } from 'react';
 import type { Tab } from '@shared/types';
 import { getDisplayTabTitle } from '../utils/format';
 import { useI18n } from '../i18n';
-import { AetherPageMark, renderInternalPageIcon } from './chrome/SiteFavicon';
+import { AetherPageMark } from './chrome/SiteFavicon';
 import { clearTabSelection, getSelectedTabIds } from './chrome/tab-item/tabSelectionStore';
 import { TabItemHorizontal } from './chrome/tab-item/TabItemHorizontal';
 import { TabItemVertical } from './chrome/tab-item/TabItemVertical';
 
 export { getLocalizedWorkspaceName } from '../utils/workspace';
-export { AetherPageMark, renderInternalPageIcon };
+export { AetherPageMark };
 export {
   clearTabSelection,
   getSelectedTabIds,

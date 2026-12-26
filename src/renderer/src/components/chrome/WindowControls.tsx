@@ -32,7 +32,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           onClick={() =>
             fireAndForgetIpc(api.window.minimize(), { label: 'WindowControls.minimize' })
           }
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors duration-ae-instant ease-ae-out`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-tonal-surface-highest transition-colors duration-ae-instant ease-ae-out`}
         >
           <svg
             aria-hidden="true"
@@ -55,7 +55,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
               label: 'WindowControls.toggleMaximize',
             })
           }
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors duration-ae-instant ease-ae-out`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-tonal-surface-highest transition-colors duration-ae-instant ease-ae-out`}
         >
           {windowState.isMaximized ? (
             <svg

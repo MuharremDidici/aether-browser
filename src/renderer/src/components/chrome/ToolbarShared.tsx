@@ -51,14 +51,14 @@ export const MediaHubToolbarButton: React.FC<{
         aria-expanded={activePopover === 'media'}
         title={label}
         onClick={onToggle}
-        className={`btn-ghost relative w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`btn-ghost relative w-8 h-8 rounded-ae-lg shrink-0 hover:bg-tonal-surface-high ${
           activePopover === 'media'
-            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-            : 'text-[var(--aether-tonal-teal)]'
+            ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
+            : 'text-tonal-teal'
         }`}
       >
         <Headphones className="w-4 h-4" />
-        <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-micro font-mono font-bold text-[var(--aether-tonal-on-teal)] flex items-center justify-center tabular-nums">
+        <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-tonal-teal text-micro font-mono font-bold text-tonal-on-teal flex items-center justify-center tabular-nums">
           {mediaTabCount}
         </span>
       </button>
@@ -81,8 +81,8 @@ export const ToolbarOverflowButton: React.FC<{
       aria-expanded={open}
       title={label}
       onClick={onToggle}
-      className={`btn-ghost w-8 h-8 rounded-ae-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-        open ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
+      className={`btn-ghost w-8 h-8 rounded-ae-lg shrink-0 hover:bg-tonal-surface-high ${
+        open ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : ''
       }`}
     >
       <ChevronsRight className="w-4 h-4 rtl:rotate-180" />

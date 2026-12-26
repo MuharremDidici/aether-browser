@@ -61,9 +61,9 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
       onSubmit={onSubmit}
       className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_40%,transparent)] space-y-2.5"
     >
-      <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{title}</div>
+      <div className="aether-section-label text-tonal-indigo">{title}</div>
       <label className="block space-y-1">
-        <span className="text-micro font-medium text-chrome-muted">
+        <span className="text-caption font-medium text-chrome-muted">
           {t('profiles.nameLabel')}
         </span>
         <input
@@ -79,7 +79,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
       </label>
 
       <div className="space-y-1">
-        <span className="block text-micro font-medium text-chrome-muted">
+        <span className="block text-caption font-medium text-chrome-muted">
           {t('profiles.avatarEmoji')}
         </span>
         <div className="grid grid-cols-8 gap-1">
@@ -96,8 +96,8 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
                 onClick={() => onAvatarEmojiChange(emoji)}
                 className={`h-7 rounded-ae-md text-body flex items-center justify-center transition-colors ${
                   selected
-                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
-                    : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
+                    ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
+                    : 'bg-tonal-surface text-chrome-secondary hover:text-chrome'
                 }`}
               >
                 {isMonogram ? (
@@ -116,7 +116,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
       </div>
 
       <div className="space-y-1">
-        <span className="block text-micro font-medium text-chrome-muted">
+        <span className="block text-caption font-medium text-chrome-muted">
           {t('profiles.avatarColor')}
         </span>
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -145,7 +145,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="submit"
           disabled={busy || !name.trim()}
-          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
+          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-45"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{submitLabel}</span>
@@ -153,7 +153,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="aether-btn-secondary px-3 py-1.5 text-micro rounded-ae-md"
+          className="aether-btn-secondary px-3 py-1.5 text-caption rounded-ae-md"
         >
           {t('common.cancel')}
         </button>
@@ -304,7 +304,7 @@ const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose })
               className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest transition-colors text-chrome ${
                 isActive
                   ? 'ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]'
-                  : 'hover:bg-[var(--aether-tonal-surface)]'
+                  : 'hover:bg-tonal-surface'
               }`}
             >
               <button
@@ -330,17 +330,17 @@ const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose })
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-caption font-semibold truncate">{profile.name}</span>
                     {isActive && (
-                      <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+                      <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft">
                         {t('profiles.activeBadge')}
                       </span>
                     )}
                     {isDefault && (
-                      <span className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-secondary">
+                      <span className="aether-badge bg-tonal-surface text-chrome-secondary">
                         {t('profiles.defaultBadge')}
                       </span>
                     )}
                   </div>
-                  <div className="text-micro text-chrome-muted truncate flex items-center gap-1 mt-0.5">
+                  <div className="text-caption text-chrome-muted truncate flex items-center gap-1 mt-0.5">
                     <ExternalLink className="w-3 h-3 shrink-0" />
                     <span>{t('profiles.launchWindow')}</span>
                   </div>
@@ -374,7 +374,7 @@ const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose })
                       disabled={busy}
                       aria-label={`${t('profiles.confirmDelete') === 'profiles.confirmDelete' ? 'Confirm delete' : t('profiles.confirmDelete')}: ${profile.name}`}
                       onClick={() => void handleDelete(profile)}
-                      className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold hover:opacity-90 disabled:opacity-50"
+                      className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-caption font-semibold hover:opacity-90 disabled:opacity-50"
                     >
                       {t('common.delete')}
                     </button>
@@ -382,7 +382,7 @@ const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose })
                       type="button"
                       disabled={busy}
                       onClick={() => setConfirmDeleteId(null)}
-                      className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome"
+                      className="px-1.5 py-1 rounded-ae-md bg-tonal-surface text-micro text-chrome"
                     >
                       {t('common.cancel')}
                     </button>
@@ -469,7 +469,7 @@ export const ProfileSwitcherPopover: React.FC<ProfileSwitcherPopoverProps> = ({
       size="sm"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
           <Users className="w-3.5 h-3.5" />
         </div>
       }
@@ -488,7 +488,7 @@ export const ProfilesPageView: React.FC = () => {
   const { t } = useI18n();
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome">
+    <div className="w-full h-full overflow-y-auto bg-tonal-surface-lowest text-chrome">
       <div className="max-w-2xl mx-auto px-6 py-7 space-y-5">
         <PageHeader
           icon={<Users className="w-4 h-4" />}
@@ -496,7 +496,7 @@ export const ProfilesPageView: React.FC = () => {
           subtitle={t('profiles.subtitle')}
         />
 
-        <div className="p-4 rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] shadow-ae-bento">
+        <div className="p-4 rounded-ae-2xl bg-tonal-surface-low shadow-ae-bento">
           <ProfileSwitcherContent />
         </div>
       </div>

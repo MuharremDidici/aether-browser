@@ -368,7 +368,7 @@ export function buildHorizontalUnpinnedItems(args: BuildHorizontalUnpinnedArgs):
                   e.stopPropagation();
                   ungroupIslandDomain(islandKey);
                 }}
-                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high transition-colors"
               >
                 <X className="w-2.5 h-2.5" />
               </button>

@@ -200,7 +200,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               onChange={(e) => setGroupNameDraft(e.target.value)}
               placeholder={t('tabs.groupNamePlaceholder')}
               aria-label={t('tabs.groupNamePlaceholder')}
-              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-micro text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
+              className="w-full h-7 px-2 rounded-ae-md bg-chrome-input border border-chrome text-caption text-chrome focus-visible:outline-none placeholder:text-chrome-muted focus:border-accent"
             />
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5">
@@ -229,14 +229,14 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
                 <button
                   type="button"
                   onClick={() => setNewGroupOpen(false)}
-                  className="btn-ghost px-1.5 h-6 rounded-ae-sm text-micro font-medium text-chrome-muted hover:text-chrome"
+                  className="btn-ghost px-1.5 h-6 rounded-ae-sm text-caption font-medium text-chrome-muted hover:text-chrome"
                 >
                   {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={!groupNameDraft.trim()}
-                  className="px-2 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-micro font-semibold hover:bg-tonal-indigo-hover disabled:opacity-45 transition-colors duration-ae-micro ease-ae-out"
+                  className="px-2 h-6 rounded-ae-sm bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:bg-tonal-indigo-hover disabled:opacity-45 transition-colors duration-ae-micro ease-ae-out"
                 >
                   {t('common.save')}
                 </button>
@@ -257,7 +257,7 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
               </span>
             </div>
             {archivedEntries.length === 0 ? (
-              <p className="text-micro text-chrome-muted py-1">{t('tabs.noClosedTabs')}</p>
+              <p className="text-caption text-chrome-muted py-1">{t('tabs.noClosedTabs')}</p>
             ) : (
               <div className="space-y-0.5 max-h-32 overflow-y-auto">
                 {archivedEntries.slice(0, 8).map((entry, idx) => {

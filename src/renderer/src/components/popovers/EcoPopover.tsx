@@ -38,17 +38,17 @@ const ECO_PROFILES: {
 }[] = [
   {
     mode: 'performance',
-    icon: <Gauge className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
+    icon: <Gauge className="w-4 h-4 text-tonal-indigo" />,
     accent: 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]',
   },
   {
     mode: 'balanced',
-    icon: <Activity className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
+    icon: <Activity className="w-4 h-4 text-tonal-indigo" />,
     accent: 'bg-tonal-tile ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_55%,transparent)]',
   },
   {
     mode: 'eco',
-    icon: <Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+    icon: <Leaf className="w-4 h-4 text-tonal-teal" />,
     accent:
       'bg-[color-mix(in_srgb,var(--aether-tonal-teal-soft)_35%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-teal)_55%,transparent)]',
   },
@@ -231,13 +231,13 @@ export const EcoPopover: React.FC = () => {
       size="md"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center">
           <Cpu className="w-3.5 h-3.5" />
         </div>
       }
       title={t('eco.title')}
       headerExtra={
-        <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums me-1">
+        <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft font-mono tabular-nums me-1">
           {metrics ? `${metrics.totalCpuPercent.toFixed(1)}% ${t('perf.colCpu')}` : '—'}
         </span>
       }
@@ -248,15 +248,15 @@ export const EcoPopover: React.FC = () => {
               type="button"
               disabled={trimming}
               onClick={() => void handleTrimMemory()}
-              className="aether-btn-secondary py-1.5 px-2.5 text-micro rounded-ae-md"
+              className="aether-btn-secondary py-1.5 px-2.5 text-caption rounded-ae-md"
             >
-              <Eraser className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+              <Eraser className="w-3.5 h-3.5 text-tonal-teal shrink-0" />
               <span className="truncate">{t('limiter.trimMemory')}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleHibernateInactive()}
-              className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95"
+              className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95"
             >
               <Moon className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{t('tabs.sleepIdle')}</span>
@@ -265,7 +265,7 @@ export const EcoPopover: React.FC = () => {
           <button
             type="button"
             onClick={() => void openInternalPage('performance')}
-            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-lg text-micro font-medium text-chrome-muted hover:text-[var(--aether-tonal-indigo)] hover:bg-[var(--aether-tonal-surface)] transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-ae-lg text-caption font-medium text-chrome-muted hover:text-tonal-indigo hover:bg-tonal-surface transition-colors"
           >
             <Activity className="w-3.5 h-3.5" />
             {t('eco.openTaskManager')}
@@ -283,7 +283,7 @@ export const EcoPopover: React.FC = () => {
             <div className="text-caption text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
           </div>
           <div className="py-2.5 px-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-            <div className="text-body font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
+            <div className="text-body font-mono font-bold text-tonal-teal tabular-nums">
               {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
             <div className="text-caption text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
@@ -309,7 +309,7 @@ export const EcoPopover: React.FC = () => {
                 className={`flex items-start gap-2 px-2.5 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors ${
                   active
                     ? p.accent
-                    : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
+                    : 'bg-tonal-tile hover:bg-tonal-surface'
                 }`}
               >
                 <span className="mt-0.5 shrink-0">{p.icon}</span>
@@ -428,7 +428,7 @@ export const EcoPopover: React.FC = () => {
           {/* Network Throttle Presets */}
           <div className="space-y-1.5 pt-2 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
             <div className="flex items-center gap-1.5 text-caption font-medium text-chrome-secondary">
-              <Wifi className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+              <Wifi className="w-3.5 h-3.5 text-tonal-teal" />
               <span>{t('limiter.networkLimit')}</span>
             </div>
             <div className="grid grid-cols-4 gap-1">
@@ -454,7 +454,7 @@ export const EcoPopover: React.FC = () => {
                     }
                     className={`py-1.5 rounded-ae-md text-micro font-mono font-semibold transition-colors tabular-nums ${
                       isSelected
-                        ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-ae-rest'
+                        ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
                         : 'bg-chrome-surface text-chrome-muted hover:text-chrome shadow-ae-rest'
                     }`}
                   >

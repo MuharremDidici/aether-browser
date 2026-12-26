@@ -94,10 +94,10 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
                 ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
                 : 'bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
             : isActive
-              ? 'bg-tonal-tile border-[var(--aether-border-strong)] shadow-ae-rest ring-1 ring-inset ring-accent/25 surface-specular'
+              ? 'bg-tonal-tile border-chrome-strong shadow-ae-rest ring-1 ring-inset ring-accent/25 surface-specular'
               : isSelected
                 ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
-                : 'bg-[var(--aether-tonal-surface-low)] border-[var(--aether-border)] hover:bg-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-border-strong)]'
+                : 'bg-tonal-surface-low border-chrome hover:bg-tonal-surface-high hover:border-chrome-strong'
         } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
           isDragging && !isDetaching
             ? 'z-chromeOverlay shadow-ae-raised ring-1 ring-accent/50 opacity-100'
@@ -203,7 +203,7 @@ export const TabItemVertical: React.FC<TabItemVerticalProps> = ({
         ? 'aether-tab-row-selected bg-accent-soft/40 text-chrome border-transparent ring-1 ring-inset ring-accent/70'
         : inGroupContainer
           ? 'aether-tab-row-inactive aether-tab-row-in-group border-transparent text-chrome-secondary hover:text-chrome'
-          : 'aether-tab-row-inactive border-transparent text-chrome-secondary hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome';
+          : 'aether-tab-row-inactive border-transparent text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome';
 
   // UX-04: Make Split action keyboard-reachable whenever its row is focusable or focused
   const splitActionTabIndex = tabIndex === 0 || rowFocused ? 0 : -1;

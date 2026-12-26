@@ -57,7 +57,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
       type="button"
       aria-expanded={routerExpanded}
       onClick={onToggleExpanded}
-      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-tonal-surface transition-colors"
     >
       <span className="inline-flex items-center gap-1.5 min-w-0">
         <Route className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -78,7 +78,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
     {routerExpanded && (
       <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
         <p className="text-caption text-chrome-muted leading-snug">{t('router.desc')}</p>
-        <p className="text-caption text-[var(--aether-tonal-teal)] leading-snug">
+        <p className="text-caption text-tonal-teal leading-snug">
           {t('router.oauthGuardNote')}
         </p>
 
@@ -87,11 +87,11 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
             {allRoutingRules.map(({ workspace: ruleWs, rule }) => (
               <div
                 key={rule.id}
-                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-caption"
+                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-ae-md bg-tonal-surface-lowest border border-chrome text-caption"
               >
                 <div className="min-w-0 flex-1">
                   <div className="font-mono truncate text-chrome">{rule.pattern}</div>
-                  <div className="text-micro text-chrome-muted truncate">
+                  <div className="text-caption text-chrome-muted truncate">
                     {getLocalizedWorkspaceName(ruleWs, t)} · {rule.matchType} · {rule.behavior}
                   </div>
                 </div>
@@ -180,7 +180,7 @@ export const WorkspaceRoutingSection: React.FC<WorkspaceRoutingSectionProps> = (
           {testRouteResult && (
             <div
               data-route-test-result="true"
-              className="px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-caption text-chrome-secondary"
+              className="px-2 py-1 rounded-ae-md bg-tonal-surface-lowest border border-chrome text-caption text-chrome-secondary"
             >
               {testRouteResult.action === 'no-match'
                 ? t('router.testNoMatch')

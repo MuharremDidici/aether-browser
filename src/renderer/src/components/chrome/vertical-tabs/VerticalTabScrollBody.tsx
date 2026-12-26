@@ -119,7 +119,7 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
             <button
               type="button"
               onClick={onRegroupAllIslands}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-micro font-medium text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-sm text-caption font-medium text-accent hover:bg-accent-soft transition-colors duration-ae-micro ease-ae-out"
             >
               <Layers className="w-3 h-3" strokeWidth={1.75} />
               <span>{t('islands.regroupAll')}</span>

@@ -46,10 +46,10 @@ export const OmniboxSecurityButton: React.FC<OmniboxSecurityButtonProps> = ({
       onClick={onClick}
       className={`flex items-center justify-center rounded-full transition-colors shrink-0 w-6 h-6 min-w-6 min-h-6 ${
         isSiteInfoOpen
-          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+          ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
           : secState === 'insecure' || secState === 'warning'
             ? 'bg-[var(--aether-warning-bg)] hover:opacity-90'
-            : 'hover:bg-[var(--aether-tonal-surface-high)]'
+            : 'hover:bg-tonal-surface-high'
       }`}
     >
       {icon}
@@ -141,7 +141,7 @@ export const OmniboxClearButton: React.FC<{
       e.stopPropagation();
       if (hasValue) onClear();
     }}
-    className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
+    className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high shrink-0 transition-colors"
   >
     <X className="w-3.5 h-3.5" />
   </button>

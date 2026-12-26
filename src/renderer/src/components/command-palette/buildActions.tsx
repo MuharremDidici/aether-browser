@@ -115,7 +115,7 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
                 subtitle: t('palette.aiSummarize3Subtitle'),
                 category: aiCat,
                 kind: 'ai' as const,
-                icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+                icon: <Bot className="w-4 h-4 text-tonal-teal" />,
                 run: () => {
                   handoffAiPrompt({
                     prompt: t('palette.aiSummarize3'),
@@ -138,7 +138,7 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
                 subtitle: t('palette.aiSynthesizeSplitSubtitle'),
                 category: aiCat,
                 kind: 'ai' as const,
-                icon: <Columns2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+                icon: <Columns2 className="w-4 h-4 text-tonal-teal" />,
                 run: () => {
                   const prompt = t('split.synthesizePrompt', {
                     leftTitle: splitLeftTab.title || splitLeftTab.url,

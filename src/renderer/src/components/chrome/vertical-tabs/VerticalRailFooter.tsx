@@ -153,7 +153,7 @@ export const VerticalRailFooter: React.FC<VerticalRailFooterProps> = React.memo(
             onClick={() => void handleSleepIdle()}
             aria-label={sleepLabel}
             title={sleepTitle}
-            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-1.5 text-micro font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            className={`aether-sidebar-pill h-7 rounded-ae-md inline-flex items-center gap-1 min-w-0 px-1.5 text-caption font-medium text-chrome-secondary hover:text-chrome overflow-hidden transition-[background-color,border-color,color,transform] duration-ae-micro ease-ae-out active:scale-[0.96] focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
               isNarrowWidth ? 'shrink-0' : 'flex-1 max-w-fit'
             }`}
           >

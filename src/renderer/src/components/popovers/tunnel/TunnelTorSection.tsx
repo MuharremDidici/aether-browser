@@ -47,16 +47,16 @@ export const TunnelTorSection: React.FC<TunnelTorSectionProps> = ({
   t,
 }) => (
   <div className="p-3 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-2.5">
-    <div className="flex items-center justify-between gap-2 text-micro">
+    <div className="flex items-center justify-between gap-2 text-caption">
       <div className="flex items-center gap-1.5 min-w-0">
-        <span className="font-semibold text-[var(--aether-tonal-indigo)] truncate">
+        <span className="font-semibold text-tonal-indigo truncate">
           {t('tunnel.torProgressLabel')}
         </span>
-        <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0">
+        <span className="aether-badge bg-tonal-teal-soft text-tonal-on-teal-soft shrink-0">
           {t('tunnel.torEngineLabel')}
         </span>
       </div>
-      <span className="font-mono font-bold tabular-nums text-[var(--aether-tonal-teal)] shrink-0">
+      <span className="font-mono font-bold tabular-nums text-tonal-teal shrink-0">
         {torPercent}%
       </span>
     </div>
@@ -67,16 +67,16 @@ export const TunnelTorSection: React.FC<TunnelTorSectionProps> = ({
       aria-valuemax={100}
       aria-valuenow={torPercent}
       aria-label={t('tunnel.torProgressLabel')}
-      className="w-full h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
+      className="w-full h-1.5 rounded-full bg-tonal-surface-high overflow-hidden"
     >
       <div
-        className="h-full w-full rounded-full bg-[var(--aether-tonal-indigo)] origin-left rtl:origin-right transition-transform duration-ae-state"
+        className="h-full w-full rounded-full bg-tonal-indigo origin-left rtl:origin-right transition-transform duration-ae-state"
         style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
       />
     </div>
 
     {(sanitizedTorStatusText || torCircuitGen > 0) && (
-      <div className="flex items-center justify-between gap-2 text-micro text-chrome-muted">
+      <div className="flex items-center justify-between gap-2 text-caption text-chrome-muted">
         <span className="truncate">{sanitizedTorStatusText}</span>
         {torCircuitGen > 0 && (
           <span className="font-mono shrink-0 tabular-nums text-chrome-secondary">

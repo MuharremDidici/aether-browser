@@ -177,7 +177,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
                 ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                 : tab.isPrivate
                   ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
-                  : 'text-chrome-secondary hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome'
+                  : 'text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome'
             }`
         : isActive
           ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-ae-lg text-chrome ${
@@ -190,7 +190,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
                 ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                 : tab.isPrivate
                   ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
-                  : 'text-chrome-secondary hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome'
+                  : 'text-chrome-secondary hover:bg-tonal-surface-high hover:text-chrome'
             }`
     } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
       isDragging && !isDetaching
@@ -293,7 +293,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
               e.stopPropagation();
               onToggleMute(tab.id);
             }}
-            className="tab-action-btn w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="tab-action-btn w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full hover:bg-tonal-surface-high text-chrome-muted hover:text-chrome shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {tab.isMuted ? (
               <VolumeX strokeWidth={1.75} className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -313,7 +313,7 @@ export const TabItemHorizontal: React.FC<TabItemHorizontalProps> = ({
             e.stopPropagation();
             onClose(tab.id);
           }}
-          className={`tab-action-btn w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)] ${
+          className={`tab-action-btn w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome hover:bg-tonal-surface-high shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)] ${
             isActive
               ? 'opacity-80 hover:opacity-100 focus-visible:opacity-100'
               : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'

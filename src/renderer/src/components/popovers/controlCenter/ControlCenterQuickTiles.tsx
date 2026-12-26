@@ -15,6 +15,8 @@ interface ControlCenterQuickTilesProps {
   totalMemoryMB?: number;
   isInternal: boolean;
   readerActive: boolean;
+  shieldShortcut?: string;
+  readerShortcut?: string;
   onToggleShield: () => void;
   onToggleTunnel: () => void;
   onCycleEco: () => void;
@@ -33,6 +35,8 @@ export const ControlCenterQuickTiles: React.FC<ControlCenterQuickTilesProps> = (
   totalMemoryMB,
   isInternal,
   readerActive,
+  shieldShortcut,
+  readerShortcut,
   onToggleShield,
   onToggleTunnel,
   onCycleEco,
@@ -78,12 +82,15 @@ export const ControlCenterQuickTiles: React.FC<ControlCenterQuickTilesProps> = (
           </div>
         </div>
         <div className="min-w-0">
-          <div
-            className={`text-caption font-semibold tracking-tight truncate ${
-              shieldEnabled ? 'text-tonal-on-teal-soft' : 'text-chrome'
-            }`}
-          >
-            {t('shield.title')}
+          <div className="flex items-center justify-between gap-1.5">
+            <div
+              className={`text-caption font-semibold tracking-tight truncate ${
+                shieldEnabled ? 'text-tonal-on-teal-soft' : 'text-chrome'
+              }`}
+            >
+              {t('shield.title')}
+            </div>
+            {shieldShortcut && <kbd className="aether-kbd shrink-0">{shieldShortcut}</kbd>}
           </div>
           <div
             className={`text-caption truncate mt-0.5 font-mono tabular-nums ${
@@ -217,12 +224,15 @@ export const ControlCenterQuickTiles: React.FC<ControlCenterQuickTilesProps> = (
               readerActive ? 'text-tonal-on-indigo' : 'text-chrome-muted'
             }`}
           />
-          <div
-            className={`text-caption font-semibold tracking-tight truncate ${
-              readerActive ? 'text-tonal-on-indigo' : 'text-chrome'
-            }`}
-          >
-            {t('reader.title')}
+          <div className="flex items-center justify-between gap-1.5">
+            <div
+              className={`text-caption font-semibold tracking-tight truncate ${
+                readerActive ? 'text-tonal-on-indigo' : 'text-chrome'
+              }`}
+            >
+              {t('reader.title')}
+            </div>
+            {readerShortcut && <kbd className="aether-kbd shrink-0">{readerShortcut}</kbd>}
           </div>
           <div
             className={`text-caption truncate mt-0.5 ${

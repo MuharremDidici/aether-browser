@@ -145,6 +145,33 @@ export const Sidebar: React.FC = React.memo(() => {
   const tablistRef = useRef<HTMLDivElement>(null);
   const isResizingRef = useRef(false);
   const hasSyncedCutoutsOnceRef = useRef(false);
+  const lastNonAiPanelRef = useRef<Exclude<ExtendedSidebarPanel, 'none' | 'ai'>>('reading-list');
+  const prevSidebarPanelRef = useRef<ExtendedSidebarPanel>(sidebarPanel);
+  const explicitAiRequestRef = useRef(false);
+
+  useEffect(() => {
+    if (sidebarPanel !== 'none' && sidebarPanel !== 'ai') {
+      lastNonAiPanelRef.current = sidebarPanel;
+    }
+  }, [sidebarPanel]);
+
+  // When opening the sidebar from closed in Pure posture (e.g. generic toggle shortcut),
+  // default to the last non-AI panel instead of presenting the dormant AI gate.
+  const openedFromClosedToAiInPure =
+    prevSidebarPanelRef.current === 'none' &&
+    sidebarPanel === 'ai' &&
+    capabilities.aiPosture === 'pure' &&
+    !explicitAiRequestRef.current;
+
+  useEffect(() => {
+    prevSidebarPanelRef.current = sidebarPanel;
+    if (sidebarPanel === 'ai') {
+      explicitAiRequestRef.current = false;
+    }
+    if (openedFromClosedToAiInPure) {
+      setSidebarPanel(lastNonAiPanelRef.current);
+    }
+  }, [openedFromClosedToAiInPure, setSidebarPanel, sidebarPanel]);
 
   const startPointerResize = usePointerResize(isResizingRef);
   const { scheduleResize: scheduleDockedResize, commitResize: commitDockedResize } =
@@ -243,6 +270,9 @@ export const Sidebar: React.FC = React.memo(() => {
   };
 
   const handleToggleCompanionPanel = (panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
+    if (panel === 'ai' && sidebarPanel === 'none') {
+      explicitAiRequestRef.current = true;
+    }
     if (sidebarAppState.open) {
       fireAndForgetIpc(closeSidebarApp(), { label: 'Sidebar.closeDockedApp' });
     }
@@ -329,11 +359,18 @@ export const Sidebar: React.FC = React.memo(() => {
     id: Exclude<ExtendedSidebarPanel, 'none' | 'shield'>;
     label: string;
     icon: React.ReactNode;
-  }[] = [
-    { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
-    { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
-    { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
-  ];
+  }[] =
+    capabilities.aiPosture === 'pure'
+      ? [
+          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
+          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
+          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
+        ]
+      : [
+          { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
+          { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
+          { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
+        ];
 
   const framedCanvas = settings.framedCanvas ?? true;
 
@@ -341,7 +378,10 @@ export const Sidebar: React.FC = React.memo(() => {
     return null;
   }
 
-  const hasActivePanelTab = panelTabs.some((pt) => pt.id === sidebarPanel);
+  const effectivePanel: ExtendedSidebarPanel = openedFromClosedToAiInPure
+    ? lastNonAiPanelRef.current
+    : sidebarPanel;
+  const hasActivePanelTab = panelTabs.some((pt) => pt.id === effectivePanel);
 
   return (
     <div
@@ -358,8 +398,8 @@ export const Sidebar: React.FC = React.memo(() => {
             }
           }}
           style={{ width: `min(${panelWidth}px, 85vw)` }}
-          className={`relative flex flex-col bg-[var(--aether-tonal-surface-lowest)] shrink-0 overflow-hidden ${
-            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-[var(--aether-border)]'
+          className={`relative flex flex-col bg-tonal-surface-lowest shrink-0 overflow-hidden ${
+            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-chrome'
           }`}
         >
           <div
@@ -388,15 +428,16 @@ export const Sidebar: React.FC = React.memo(() => {
               saveSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
             }}
             onPointerDown={handleResizePointerDown}
-            className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-[2] hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
+            className="absolute top-0 bottom-0 start-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
           <SidebarPanelHeader
             tablistRef={tablistRef}
             panelTabs={panelTabs}
-            activePanelId={sidebarPanel}
+            activePanelId={effectivePanel}
             hasActivePanelTab={hasActivePanelTab}
             showRail={showRail}
+            railPinned={railPinned}
             onSelectPanel={(id) => setSidebarPanel(id as ExtendedSidebarPanel)}
             onToggleRailPin={toggleRailPin}
             onClose={() => setSidebarPanel('none')}
@@ -406,19 +447,19 @@ export const Sidebar: React.FC = React.memo(() => {
           <div
             id="aether-sidebar-tabpanel"
             role="tabpanel"
-            aria-labelledby={hasActivePanelTab ? `aether-sidebar-tab-${sidebarPanel}` : undefined}
+            aria-labelledby={hasActivePanelTab ? `aether-sidebar-tab-${effectivePanel}` : undefined}
             aria-label={!hasActivePanelTab ? t('toolbar.sidebar') : undefined}
             className="flex-1 min-h-0 flex flex-col overflow-hidden"
           >
             <ErrorBoundary
-              key={sidebarPanel}
+              key={effectivePanel}
               title={t('error.genericTitle')}
               description={t('common.actionFailed')}
               reloadLabel={t('error.retry')}
               onReset={() => {}}
             >
               <Suspense fallback={<SidebarFallback label={t('common.loading')} />}>
-                {sidebarPanel === 'ai' &&
+                {effectivePanel === 'ai' &&
                   (capabilities.aiPosture === 'pure' ? (
                     <PureAiDormantState
                       tl={tl}
@@ -429,14 +470,14 @@ export const Sidebar: React.FC = React.memo(() => {
                   ) : (
                     <AiAssistantPanel />
                   ))}
-                {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
-                {sidebarPanel === 'reading-list' && <ReadingListPanel />}
-                {sidebarPanel === 'notes' && <QuickNotesPanel />}
-                {sidebarPanel === 'history' && <HistoryPage compact />}
-                {sidebarPanel === 'downloads' && <DownloadsPage compact />}
-                {sidebarPanel === 'performance' && <PerformancePage compact />}
-                {sidebarPanel === 'vault' && <VaultPage compact />}
-                {sidebarPanel === 'settings' && <SettingsPage compact />}
+                {effectivePanel === 'bookmarks' && <BookmarksPage compact />}
+                {effectivePanel === 'reading-list' && <ReadingListPanel />}
+                {effectivePanel === 'notes' && <QuickNotesPanel />}
+                {effectivePanel === 'history' && <HistoryPage compact />}
+                {effectivePanel === 'downloads' && <DownloadsPage compact />}
+                {effectivePanel === 'performance' && <PerformancePage compact />}
+                {effectivePanel === 'vault' && <VaultPage compact />}
+                {effectivePanel === 'settings' && <SettingsPage compact />}
               </Suspense>
             </ErrorBoundary>
           </div>
@@ -486,13 +527,13 @@ export const Sidebar: React.FC = React.memo(() => {
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className={`relative z-[1] w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
-            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-[var(--aether-border)]'
+          className={`relative z-10 w-11 flex flex-col items-center py-2.5 gap-1.5 bg-tonal-surface-lowest shrink-0 select-none overflow-y-auto no-scrollbar ${
+            framedCanvas ? 'aether-rail-card rounded-ae-xl' : 'border-t border-s border-chrome'
           }`}
         >
           <SidebarRailButton
             title={t('ai.title')}
-            active={sidebarPanel === 'ai'}
+            active={effectivePanel === 'ai'}
             accentTone="emerald"
             onClick={() => handleToggleCompanionPanel('ai')}
           >
@@ -501,7 +542,7 @@ export const Sidebar: React.FC = React.memo(() => {
 
           {enabledApps.length > 0 && (
             <>
-              <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
+              <div className="w-5 h-px bg-tonal-surface-high my-0.5" />
               {enabledApps.map((app) => {
                 const isActiveApp = Boolean(
                   sidebarAppState.open && sidebarAppState.appId === app.id
@@ -524,14 +565,14 @@ export const Sidebar: React.FC = React.memo(() => {
 
           <SidebarRailButton
             title={t('menu.readingList')}
-            active={sidebarPanel === 'reading-list'}
+            active={effectivePanel === 'reading-list'}
             onClick={() => handleToggleCompanionPanel('reading-list')}
           >
             <BookMarked className="w-4 h-4" />
           </SidebarRailButton>
           <SidebarRailButton
             title={t('menu.quickNotes')}
-            active={sidebarPanel === 'notes'}
+            active={effectivePanel === 'notes'}
             onClick={() => handleToggleCompanionPanel('notes')}
           >
             <StickyNote className="w-4 h-4" />

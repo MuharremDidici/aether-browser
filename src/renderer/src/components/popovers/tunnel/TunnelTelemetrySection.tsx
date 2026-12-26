@@ -36,7 +36,7 @@ export const TunnelTelemetrySection: React.FC<TunnelTelemetrySectionProps> = ({
             <div className="text-caption font-mono font-semibold text-chrome tabular-nums truncate">
               :{tunnelStatus.proxyPort}
             </div>
-            <div className="text-micro text-chrome-muted truncate">
+            <div className="text-caption text-chrome-muted truncate">
               {t('tunnel.localProxy')}
             </div>
           </div>
@@ -46,21 +46,21 @@ export const TunnelTelemetrySection: React.FC<TunnelTelemetrySectionProps> = ({
                 ? formatNumber(dohQueriesTotal, lang)
                 : formatBytes(tunnelStatus.bytesProxied)}
             </div>
-            <div className="text-micro text-chrome-muted truncate">
+            <div className="text-caption text-chrome-muted truncate">
               {dohQueriesTotal > 0
                 ? t('tunnel.dohQueries')
                 : t('tunnel.activeConns', { count: tunnelStatus.activeConnections })}
             </div>
           </div>
           <div className="p-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
-            <div className="text-caption font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums truncate">
+            <div className="text-caption font-mono font-semibold text-tonal-teal tabular-nums truncate">
               {isTor || blockedLeaks > 0
                 ? formatNumber(blockedLeaks, lang)
                 : tunnelStatus.dpiActive
                   ? 'SNI'
                   : 'DoH'}
             </div>
-            <div className="text-micro text-chrome-muted truncate">
+            <div className="text-caption text-chrome-muted truncate">
               {isTor || blockedLeaks > 0
                 ? t('tunnel.blockedLeaks')
                 : tunnelStatus.dpiActive
@@ -75,13 +75,13 @@ export const TunnelTelemetrySection: React.FC<TunnelTelemetrySectionProps> = ({
         type="button"
         disabled={tunnelTesting}
         onClick={onTestConnection}
-        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-50 transition-colors"
+        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-tonal-surface shadow-ae-rest text-caption font-semibold text-chrome disabled:opacity-50 transition-colors"
       >
         <Activity
           className={`w-3.5 h-3.5 ${
             tunnelTesting
-              ? 'animate-pulse motion-reduce:animate-none text-[var(--aether-tonal-teal)]'
-              : 'text-[var(--aether-tonal-teal)]'
+              ? 'animate-pulse motion-reduce:animate-none text-tonal-teal'
+              : 'text-tonal-teal'
           }`}
         />
         {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
@@ -89,9 +89,9 @@ export const TunnelTelemetrySection: React.FC<TunnelTelemetrySectionProps> = ({
 
       {lastTestResult && (
         <div
-          className={`rounded-ae-lg px-3 py-2 text-micro space-y-0.5 shadow-ae-rest ${
+          className={`rounded-ae-lg px-3 py-2 text-caption space-y-0.5 shadow-ae-rest ${
             lastTestResult.ok
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+              ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
               : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
           }`}
         >
@@ -115,7 +115,7 @@ export const TunnelTelemetrySection: React.FC<TunnelTelemetrySectionProps> = ({
             </span>
           </div>
           {lastTestResult.message && !lastTestResult.message.includes('(preview)') && (
-            <div className="text-micro opacity-90 break-words leading-snug">
+            <div className="text-caption opacity-90 break-words leading-snug">
               {lastTestResult.message}
             </div>
           )}

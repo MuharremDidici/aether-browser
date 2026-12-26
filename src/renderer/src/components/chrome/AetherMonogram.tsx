@@ -27,5 +27,3 @@ export const AetherMonogram: React.FC<AetherMonogramProps> = ({ className, size 
     <path d="M12 3.25L15.1 11.1" />
   </svg>
 );
-
-export default AetherMonogram;
