@@ -27,7 +27,11 @@ pub(super) fn spawn_ai_stream_worker(
     window_id: Option<tao::window::WindowId>,
     request_id: String,
 ) {
-    std::thread::spawn(move || {
+    let err_proxy = ctx.proxy.clone();
+    let err_provider = ctx.provider.clone();
+    let err_model = ctx.model.clone();
+    let err_request_id = request_id.clone();
+    if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
         let AiWorkerContext {
             proxy,
             cancel_flag,
@@ -90,11 +94,32 @@ pub(super) fn spawn_ai_stream_worker(
                 payload: done_payload,
             });
         }
-    });
+    }) {
+        eprintln!("[aether-ai] failed to queue AI stream worker: {err}");
+        if let Some(wid) = window_id {
+            let done_payload = format_ai_stream_done_payload(
+                &err_request_id,
+                Err(format!("Failed to queue AI worker: {err}")),
+                "",
+                false,
+                &err_provider,
+                &err_model,
+            );
+            let _ = err_proxy.send_event(UserEvent::EmitEvent {
+                window_id: wid,
+                channel: "event:ai-stream-done".to_string(),
+                payload: done_payload,
+            });
+        }
+    }
 }
 
 pub(super) fn spawn_ai_sync_worker(ctx: AiWorkerContext, ipc_id: String) {
-    std::thread::spawn(move || {
+    let err_proxy = ctx.proxy.clone();
+    let err_provider = ctx.provider.clone();
+    let err_model = ctx.model.clone();
+    let err_ipc_id = ipc_id.clone();
+    if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
         let AiWorkerContext {
             proxy,
             cancel_flag,
@@ -136,7 +161,21 @@ pub(super) fn spawn_ai_sync_worker(ctx: AiWorkerContext, ipc_id: String) {
             ok: true,
             payload,
         });
-    });
+    }) {
+        eprintln!("[aether-ai] failed to queue AI sync worker: {err}");
+        let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+            id: err_ipc_id,
+            ok: true,
+            payload: json!({
+                "ok": false,
+                "message": "",
+                "error": format!("Failed to queue AI worker: {err}"),
+                "cancelled": false,
+                "provider": err_provider,
+                "model": err_model,
+            }),
+        });
+    }
 }
 
 pub struct AiPageContextRequest {

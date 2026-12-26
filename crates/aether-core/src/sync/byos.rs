@@ -300,12 +300,14 @@ pub fn sync_with_byos(
     sync_with_byos_with_agent_opts(
         state,
         sync_root_key,
-        &kdf,
-        &agent,
-        &url,
-        bearer_token,
-        active_proxy.is_some(),
-        now_ms,
+        ByosSyncOpts {
+            kdf: &kdf,
+            agent: &agent,
+            url: &url,
+            bearer_token,
+            no_lan_header: active_proxy.is_some(),
+            now_ms,
+        },
     )
 }
 
@@ -322,26 +324,39 @@ pub(crate) fn sync_with_byos_with_agent(
     sync_with_byos_with_agent_opts(
         state,
         sync_root_key,
+        ByosSyncOpts {
+            kdf,
+            agent,
+            url,
+            bearer_token,
+            no_lan_header: false,
+            now_ms,
+        },
+    )
+}
+
+pub(crate) struct ByosSyncOpts<'a> {
+    pub(crate) kdf: &'a SyncKdfMeta,
+    pub(crate) agent: &'a ureq::Agent,
+    pub(crate) url: &'a str,
+    pub(crate) bearer_token: Option<&'a str>,
+    pub(crate) no_lan_header: bool,
+    pub(crate) now_ms: u64,
+}
+
+pub(crate) fn sync_with_byos_with_agent_opts(
+    state: &mut SyncLocalState,
+    sync_root_key: &[u8; SYNC_KEY_LEN],
+    opts: ByosSyncOpts<'_>,
+) -> Result<(), String> {
+    let ByosSyncOpts {
         kdf,
         agent,
         url,
         bearer_token,
-        false,
+        no_lan_header,
         now_ms,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sync_with_byos_with_agent_opts(
-    state: &mut SyncLocalState,
-    sync_root_key: &[u8; SYNC_KEY_LEN],
-    kdf: &SyncKdfMeta,
-    agent: &ureq::Agent,
-    url: &str,
-    bearer_token: Option<&str>,
-    no_lan_header: bool,
-    now_ms: u64,
-) -> Result<(), String> {
+    } = opts;
     let mut effective_kdf = kdf.clone();
     for attempt in 0..BYOS_PUT_MAX_ATTEMPTS {
         let remote_res = byos_get_envelope(agent, url, bearer_token, no_lan_header)?;

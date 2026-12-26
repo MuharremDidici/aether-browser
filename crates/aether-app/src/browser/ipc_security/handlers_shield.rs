@@ -71,7 +71,12 @@ impl BrowserEngine {
         let _lock = SNAPSHOT_WRITE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, bytes);
+        if let Err(err) = aether_core::storage::write_bytes_atomic(&snapshot_path, bytes) {
+            eprintln!(
+                "[aether-shield] warning: failed persisting snapshot '{}': {err}",
+                snapshot_path.display()
+            );
+        }
     }
 
     pub fn refresh_tab_shields_with_js(&self, cosmetic_js: &str) {

@@ -235,7 +235,11 @@ impl BrowserEngine {
 
         let should_auto_swap = source_norm == "auto" && explicit_norm.is_none();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        let err_proxy = proxy.clone();
+        let err_tab_id = tab_id.clone();
+        let err_req_id = req_id.clone();
+        let err_target_lang = target_lang.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let mut effective_target = target_lang;
             let first = translator::translate_single_detailed(
                 &trimmed,
@@ -304,7 +308,19 @@ impl BrowserEngine {
                 target_lang: effective_target,
                 truncated,
             });
-        });
+        }) {
+            eprintln!("[aether-translate] failed to queue selection translation: {err}");
+            let _ = err_proxy.send_event(UserEvent::SelectionTranslationResult {
+                tab_id: err_tab_id,
+                request_id: err_req_id,
+                result: Err(TranslateError::new(
+                    TranslateErrorCode::Unknown,
+                    format!("Translation queue is busy: {err}"),
+                )),
+                target_lang: err_target_lang,
+                truncated,
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -605,7 +621,11 @@ impl BrowserEngine {
     pub(super) fn spawn_save_image_task(&self, ipc_id: String, tab_id: String, img_url: String) {
         let dl_dir = self.resolve_download_dir();
         let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
+        let err_proxy = proxy.clone();
+        let err_ipc_id = ipc_id.clone();
+        let err_tab_id = tab_id.clone();
+        let err_img_url = img_url.clone();
+        if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
             let result =
                 translator::download_image_to_dir(&img_url, &dl_dir).map(|(saved_path, size)| {
                     let sha = webview2_hooks::compute_file_sha256(&saved_path);
@@ -617,7 +637,15 @@ impl BrowserEngine {
                 url: img_url,
                 result,
             });
-        });
+        }) {
+            eprintln!("[aether-tabs] failed to queue save-image task: {err}");
+            let _ = err_proxy.send_event(UserEvent::SaveImageFinished {
+                ipc_id: err_ipc_id,
+                tab_id: err_tab_id,
+                url: err_img_url,
+                result: Err(format!("Failed to queue image download: {err}")),
+            });
+        }
     }
 
     /// Shared dispatcher for page/element context-menu actions invoked natively

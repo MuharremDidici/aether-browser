@@ -26,6 +26,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use byos::{
     compute_byos_412_backoff, sync_with_byos_with_agent, sync_with_byos_with_agent_opts,
+    ByosSyncOpts,
 };
 pub use byos::{
     sync_with_byos, validate_remote_revision, validate_sync_endpoint_syntax,

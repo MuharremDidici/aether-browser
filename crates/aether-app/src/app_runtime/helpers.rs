@@ -172,9 +172,19 @@ pub(super) fn load_shield_engine_from_disk(
         if count > 0 {
             let bytes = shield_engine.serialize_engine_snapshot();
             if let Some(parent) = snapshot_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    eprintln!(
+                        "[aether-shield] warning: failed creating snapshot dir '{}': {err}",
+                        parent.display()
+                    );
+                }
             }
-            let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes);
+            if let Err(err) = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes) {
+                eprintln!(
+                    "[aether-shield] warning: failed writing snapshot '{}': {err}",
+                    snapshot_path.display()
+                );
+            }
         }
         count
     };

@@ -42,11 +42,31 @@ pub fn load_pending_origin_burns(data_dir: &Path) -> Vec<PendingOriginBurn> {
 fn save_pending_origin_burns(data_dir: &Path, items: &[PendingOriginBurn]) {
     let path = pending_burns_path(data_dir);
     if items.is_empty() {
-        let _ = std::fs::remove_file(path);
+        if let Err(err) = std::fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[aether-forgetful] warning: failed removing pending burns file '{}': {err}",
+                    path.display()
+                );
+            }
+        }
         return;
     }
-    if let Ok(json) = serde_json::to_string(items) {
-        let _ = aether_core::storage::write_bytes_atomic(&path, json.as_bytes());
+    match serde_json::to_string(items) {
+        Ok(json) => {
+            if let Err(err) = aether_core::storage::write_bytes_atomic(&path, json.as_bytes()) {
+                eprintln!(
+                    "[aether-forgetful] warning: failed writing pending burns file '{}': {err}",
+                    path.display()
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "[aether-forgetful] warning: failed serializing pending burns for '{}': {err}",
+                path.display()
+            );
+        }
     }
 }
 

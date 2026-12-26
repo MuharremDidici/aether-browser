@@ -130,13 +130,10 @@ pub(in crate::browser) fn get_cached_ax_snapshot(tab_id: &str) -> Option<Sanitiz
     LAST_AX_SNAPSHOTS.lock().ok()?.get(tab_id)
 }
 
-/// Returns `true` when `binding` represents a password field that must never receive `type_text`.
+/// Returns `true` when `binding` represents a password or sensitive-autocomplete field that
+/// must never receive automated click or `type_text` actions.
 pub(in crate::browser) fn is_password_ax_binding(binding: &NodeBinding) -> bool {
-    binding
-        .input_type
-        .as_deref()
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
-        || binding.role.trim().eq_ignore_ascii_case("password")
+    aether_pilot::is_sensitive_ax_binding(binding)
 }
 
 /// Resolves the canonical `tree_path` for `binding`, walking `tree` if legacy snapshots omitted it.
@@ -254,6 +251,7 @@ pub(in crate::browser) fn parse_mcp_ax_action_result(
         | "toctou-href-changed"
         | "toctou-formaction-changed"
         | "toctou-inputtype-changed"
+        | "toctou-autocomplete-changed"
         | "toctou-hidden"
         | "toctou-opacity-hidden"
         | "toctou-aria-hidden" => "checkpoint_invalid",
@@ -348,10 +346,15 @@ impl BrowserEngine {
             )));
             return;
         };
-        if text.is_some() && is_password_ax_binding(&binding) {
+        if is_password_ax_binding(&binding) {
+            let verb = if text.is_some() {
+                "Typing into"
+            } else {
+                "Clicking"
+            };
             let _ = responder.send(Err((
                 ERR_POLICY_DENIED,
-                "Typing into password fields is hard-blocked".to_string(),
+                format!("{verb} password or sensitive fields is hard-blocked"),
                 Some(json!({ "decision": "denied" })),
             )));
             return;

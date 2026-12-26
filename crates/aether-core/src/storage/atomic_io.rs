@@ -103,6 +103,7 @@ pub(crate) fn is_sensitive_filename(path: &Path) -> bool {
         || name.eq_ignore_ascii_case("profiles.json")
         || name.eq_ignore_ascii_case("extensions.json")
         || name.eq_ignore_ascii_case("mcp-bridge.json")
+        || name.eq_ignore_ascii_case("ai_key_origins.json")
         || name.eq_ignore_ascii_case("pilot_memory.json")
         || name.eq_ignore_ascii_case("pilot_rag_index.json")
         || lower.ends_with(".corrupt.bak")
@@ -207,6 +208,8 @@ mod tests {
         for name in [
             "mcp-bridge.json",
             "MCP-BRIDGE.JSON",
+            "ai_key_origins.json",
+            "AI_KEY_ORIGINS.JSON",
             "pilot_memory.json",
             "pilot_rag_index.json",
             "vault.enc.json.bak",

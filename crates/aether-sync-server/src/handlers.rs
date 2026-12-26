@@ -267,7 +267,7 @@ async fn dispatch_request(req: ParsedRequest, state: &Arc<SyncServerState>) -> H
                 StatusCode::OK,
                 serde_json::json!({
                     "status": "ok",
-                    "service": "aether-sync-server",
+                    "service": "aether-sync-relay",
                     "version": 2,
                     "timestampMs": state.now_ms(),
                 }),

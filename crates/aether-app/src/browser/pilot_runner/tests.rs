@@ -152,6 +152,7 @@ fn find_handle_tree_path_matches_perception_dot_paths_and_toctou_token_is_single
         href: None,
         form_action: None,
         input_type: None,
+        autocomplete: None,
         bounds: AxRect {
             x: 0.0,
             y: 0.0,

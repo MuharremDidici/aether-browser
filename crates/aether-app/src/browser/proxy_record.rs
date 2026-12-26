@@ -98,14 +98,17 @@ pub fn remove_dir_with_retry(dir: PathBuf) {
     if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
         return;
     }
-    std::thread::spawn(move || {
+    let dir_label = dir.display().to_string();
+    if let Err(err) = super::bg_pool::shared_bg_io_pool().submit(move || {
         for delay_ms in [150u64, 500, 1500] {
             std::thread::sleep(Duration::from_millis(delay_ms));
             if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
                 break;
             }
         }
-    });
+    }) {
+        eprintln!("[aether-proxy] failed to queue dir cleanup for '{dir_label}': {err}");
+    }
 }
 
 #[cfg(test)]

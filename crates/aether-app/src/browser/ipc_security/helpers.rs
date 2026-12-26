@@ -79,11 +79,13 @@ pub fn spawn_unmounted_partition_wipes(data_dir: &std::path::Path, partitions: &
         .iter()
         .map(|part| partition_profile_dir(data_dir, part))
         .collect();
-    std::thread::spawn(move || {
+    if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
         for profile_dir in dirs_to_wipe {
             safely_remove_unmounted_partition_files(&profile_dir);
         }
-    });
+    }) {
+        eprintln!("[aether-security] failed to queue partition wipes: {err}");
+    }
 }
 
 /// Rebuilds `ShieldEngine` from cached filter lists + `target_cfg` off-lock, persists the

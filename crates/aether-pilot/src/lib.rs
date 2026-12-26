@@ -3,6 +3,7 @@
 //! Guarantees zero heap allocations, zero background threads, and zero sockets when
 //! [`PilotPosture::Pure`] is active (`PilotSlot::Dormant`).
 
+pub mod action_classify;
 pub mod agent_loop;
 pub mod checkpoints;
 pub mod expeditions;
@@ -42,8 +43,8 @@ pub use mcp::{
 };
 pub use memory::{MemoryError, MemoryFact, MemoryStore, MAX_MEMORY_BYTES, MAX_MEMORY_ENTRIES};
 pub use perception::{
-    compute_dom_node_hash, AxRect, ColorRgb, EphemeralHandle, NodeBinding, RawAxNode,
-    SanitizeConfig, SanitizedAxNode, SanitizedAxTree,
+    compute_dom_node_hash, is_sensitive_autocomplete, is_sensitive_ax_binding, AxRect, ColorRgb,
+    EphemeralHandle, NodeBinding, RawAxNode, SanitizeConfig, SanitizedAxNode, SanitizedAxTree,
 };
 pub use policy::{AgentActor, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision};
 pub use rag::{
@@ -302,6 +303,7 @@ mod tests {
             href: None,
             form_action: None,
             input_type: None,
+            autocomplete: None,
             bounds: AxRect {
                 x: 10.0,
                 y: 20.0,

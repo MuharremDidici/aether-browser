@@ -298,7 +298,9 @@ pub(super) fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 
     let mut hw = HashWriter(&mut hasher);
     if let Ok(val) = serde_json::to_value(storage.settings_ref().redacted_for_ipc()) {
         let canonical = canonicalize_json(val);
-        let _ = serde_json::to_writer(&mut hw, &canonical);
+        if let Err(err) = serde_json::to_writer(&mut hw, &canonical) {
+            eprintln!("[aether-sync] warning: failed to hash redacted settings: {err}");
+        }
     }
 
     let opt_mask = AUTO_SYNC_OPTIONAL_MASK.load(Ordering::Acquire);
@@ -441,8 +443,11 @@ impl BrowserEngine {
             let proxy_url = self.runtime.active_http_proxy_url();
             let proxy = self.proxy.clone();
             let window_id = self.window_id;
-            std::thread::spawn(move || {
-                let _in_flight_guard = SyncInFlightGuard;
+            let in_flight_guard = SyncInFlightGuard;
+            let err_proxy = proxy.clone();
+            let err_data_dir = data_dir.clone();
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+                let _in_flight_guard = in_flight_guard;
                 let start_status = load_sync_state(&data_dir).to_status(true);
                 super::byoc::emit_sync_status_event_enriched(
                     &proxy,
@@ -490,7 +495,17 @@ impl BrowserEngine {
                         );
                     }
                 }
-            });
+            }) {
+                eprintln!("[aether-sync] failed to queue auto-sync task: {err}");
+                let mut status = load_sync_state(&err_data_dir).to_status(false);
+                status.last_error = Some(format!("Failed to queue auto-sync task: {err}"));
+                super::byoc::emit_sync_status_event_enriched(
+                    &err_proxy,
+                    window_id,
+                    &err_data_dir,
+                    &status,
+                );
+            }
             return;
         }
 

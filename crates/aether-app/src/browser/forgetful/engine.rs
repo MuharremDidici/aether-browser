@@ -95,15 +95,29 @@ impl BrowserEngine {
                 .pending_burn_webviews
                 .insert(burn_id.clone(), wv);
             let proxy_timeout = self.proxy.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                    burn_id,
+            let err_proxy = self.proxy.clone();
+            let err_burn_id = burn_id.clone();
+            if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+                std::time::Duration::from_secs(2),
+                move || {
+                    let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                        burn_id,
+                        partition: String::new(),
+                        origin: String::new(),
+                        ok: false,
+                    });
+                },
+            ) {
+                eprintln!(
+                    "[aether-forgetful] failed to schedule burn timeout ({err}); releasing immediately"
+                );
+                let _ = err_proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                    burn_id: err_burn_id,
                     partition: String::new(),
                     origin: String::new(),
                     ok: false,
                 });
-            });
+            }
         } else {
             dispose_parked_burn_webview(wv);
         }
@@ -204,20 +218,27 @@ impl BrowserEngine {
         let still_pending = prev_after_sentinel > release_delta;
 
         if dispatched_any && still_pending {
-            self.security.pending_burn_navigations.insert(
-                gate_id.clone(),
-                (tab_id.to_string(), target_url.to_string()),
-            );
             let proxy_timeout = self.proxy.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-                let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                    burn_id: gate_id,
-                    partition: String::new(),
-                    origin: String::new(),
-                    ok: false,
-                });
-            });
+            let gate_c = gate_id.clone();
+            if let Err(err) = crate::browser::bg_pool::shared_timer_scheduler().schedule_after(
+                std::time::Duration::from_millis(1500),
+                move || {
+                    let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                        burn_id: gate_c,
+                        partition: String::new(),
+                        origin: String::new(),
+                        ok: false,
+                    });
+                },
+            ) {
+                eprintln!(
+                    "[aether-forgetful] failed to schedule burn navigation gate timeout ({err}); failing open only after dispatch"
+                );
+                return false;
+            }
+            self.security
+                .pending_burn_navigations
+                .insert(gate_id, (tab_id.to_string(), target_url.to_string()));
             true
         } else {
             false

@@ -92,6 +92,7 @@ const SENSITIVE_CREDENTIAL_FIELDS: &[&str] = &[
     "totpSecret",
     "value",
     "audioWavBase64",
+    "customProxyUrl",
 ];
 
 const POSITIONAL_SECRET_CHANNELS: &[&str] = &[
@@ -573,6 +574,7 @@ mod tests {
                 "totpSecret": "ts",
                 "value": "val",
                 "audioWavBase64": "UklGRg==",
+                "customProxyUrl": "socks5://user:pass@proxy.example:1080",
             }),
             json!("positional-secret"),
         ];
@@ -590,6 +592,7 @@ mod tests {
             "totpSecret",
             "value",
             "audioWavBase64",
+            "customProxyUrl",
         ] {
             assert_eq!(ext_args[0][key], json!(""), "expected {key} zeroized");
         }

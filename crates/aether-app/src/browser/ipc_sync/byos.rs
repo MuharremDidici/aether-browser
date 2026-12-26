@@ -292,10 +292,16 @@ pub(super) struct ByosSyncJob {
     pub(super) require_auto_sync_ready: bool,
 }
 
-/// Spawns a background thread to run a BYOS sync cycle. Caller must already hold `SYNC_IN_FLIGHT`.
+/// Spawns a background task on `shared_bg_io_pool()` to run a BYOS sync cycle.
+/// Caller must already hold `SYNC_IN_FLIGHT`.
 pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
-    std::thread::spawn(move || {
-        let _in_flight_guard = SyncInFlightGuard;
+    let in_flight_guard = SyncInFlightGuard;
+    let err_proxy = job.proxy.clone();
+    let err_window_id = job.window_id;
+    let err_data_dir = job.data_dir.clone();
+    let err_ipc_id = job.ipc_id.clone();
+    if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+        let _in_flight_guard = in_flight_guard;
         let res = (|| -> Result<Option<SyncOperationResult>, SyncTaskErr> {
             let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = load_sync_state(&job.data_dir);
@@ -453,5 +459,25 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
                 payload,
             });
         }
-    });
+    }) {
+        eprintln!("[aether-sync] failed to queue BYOS sync task: {err}");
+        let mut status = load_sync_state(&err_data_dir).to_status(false);
+        let msg = format!("Failed to queue BYOS sync task: {err}");
+        status.last_error = Some(msg.clone());
+        emit_sync_status_event_enriched(&err_proxy, err_window_id, &err_data_dir, &status);
+        if let Some(ipc_id) = err_ipc_id {
+            let mut val = json!(error_operation_result(status.clone(), msg));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "status".to_string(),
+                    enrich_sync_status_json(&err_data_dir, &status),
+                );
+            }
+            let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: val,
+            });
+        }
+    }
 }

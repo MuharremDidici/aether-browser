@@ -72,9 +72,13 @@ impl BrowserEngine {
                     if is_full_disk_wipe {
                         let data_dir = self.storage_lock().data_dir().to_path_buf();
                         let profile_dir = partition_profile_dir(&data_dir, part);
-                        std::thread::spawn(move || {
-                            safely_remove_unmounted_partition_files(&profile_dir);
-                        });
+                        if let Err(err) =
+                            crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
+                                safely_remove_unmounted_partition_files(&profile_dir);
+                            })
+                        {
+                            eprintln!("[aether-security] failed to queue partition wipe: {err}");
+                        }
                     }
                 }
             }
@@ -100,11 +104,13 @@ impl BrowserEngine {
             }
         }
         if !dirs_to_wipe.is_empty() {
-            std::thread::spawn(move || {
+            if let Err(err) = crate::browser::bg_pool::shared_bg_io_pool().submit(move || {
                 for profile_dir in dirs_to_wipe {
                     safely_remove_unmounted_partition_files(&profile_dir);
                 }
-            });
+            }) {
+                eprintln!("[aether-security] failed to queue partition wipes: {err}");
+            }
         }
     }
 

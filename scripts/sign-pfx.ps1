@@ -13,8 +13,9 @@ $ErrorActionPreference = 'Stop'
 function Test-MicrosoftAuthenticode {
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Label)
     $sig = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
-        throw "Refusing to use $Label with invalid Authenticode signature (status=$($sig.Status), signer=$($sig.SignerCertificate.Subject)): $Path"
+    $signerSubject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+    if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $signerSubject -notmatch '(^|, )CN=Microsoft Corporation(, |$)' -or $signerSubject -notmatch '(^|, )O=Microsoft Corporation(, |$)') {
+        throw "Refusing to use $Label with invalid Authenticode signature (status=$($sig.Status), signer=$signerSubject): $Path"
     }
 }
 

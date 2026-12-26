@@ -88,7 +88,7 @@ pub(crate) fn build_cdp_screenshot_payload_from_raw(
         return Value::Null;
     };
 
-    let (width, height, saved_path) = if save_to_disk {
+    let (width, height, saved_path, saved_ok, write_err) = if save_to_disk {
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
             return Value::Null;
         };
@@ -100,16 +100,23 @@ pub(crate) fn build_cdp_screenshot_payload_from_raw(
             .or_else(dirs::download_dir)
             .unwrap_or_else(|| PathBuf::from("."))
             .join("AetherBrowser");
-        let _ = std::fs::create_dir_all(&dir);
         let file_path = dir.join(format!("{file_prefix}-{}.png", now_millis()));
-        let saved = match std::fs::write(&file_path, &bytes) {
-            Ok(()) => file_path.to_string_lossy().to_string(),
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file_path, &bytes)) {
+            Ok(()) => (w, h, file_path.to_string_lossy().to_string(), true, None),
             Err(err) => {
-                eprintln!("[aether-screenshot] Failed writing screenshot: {err}");
-                String::new()
+                eprintln!(
+                    "[aether-screenshot] Failed writing screenshot '{}': {err}",
+                    file_path.display()
+                );
+                (
+                    w,
+                    h,
+                    String::new(),
+                    false,
+                    Some(format!("Failed writing screenshot: {err}")),
+                )
             }
-        };
-        (w, h, saved)
+        }
     } else {
         // Parse PNG IHDR dimensions from the first 32 base64 chars (24 bytes) without decoding the full image.
         let prefix = b64.get(..32).unwrap_or(b64);
@@ -118,14 +125,28 @@ pub(crate) fn build_cdp_screenshot_payload_from_raw(
             .ok()
             .and_then(|hdr| webview2_hooks::parse_png_dimensions(&hdr))
             .unwrap_or((0, 0));
-        (dims.0, dims.1, String::new())
+        (dims.0, dims.1, String::new(), false, None)
     };
+
+    if let Some(error) = write_err {
+        return json!({
+            "ok": false,
+            "error": error,
+            "savedPath": "",
+            "path": "",
+            "savedToDisk": false,
+            "dataUrl": format!("data:image/png;base64,{b64}"),
+            "mode": mode,
+            "width": width,
+            "height": height,
+        });
+    }
 
     json!({
         "ok": true,
         "savedPath": saved_path,
         "path": saved_path,
-        "savedToDisk": save_to_disk,
+        "savedToDisk": saved_ok,
         "dataUrl": format!("data:image/png;base64,{b64}"),
         "mode": mode,
         "width": width,
@@ -143,22 +164,39 @@ pub(crate) fn build_cdp_screenshot_payload(
     match bytes_opt {
         Some(bytes) if !bytes.is_empty() => {
             let (width, height) = webview2_hooks::parse_png_dimensions(&bytes).unwrap_or((0, 0));
+            let data_url = format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            );
             let saved_path = if save_to_disk {
                 let dir = dirs::picture_dir()
                     .or_else(dirs::download_dir)
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("AetherBrowser");
-                let _ = std::fs::create_dir_all(&dir);
                 let file_path = dir.join(format!("{file_prefix}-{}.png", now_millis()));
-                let _ = std::fs::write(&file_path, &bytes);
+                if let Err(err) =
+                    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file_path, &bytes))
+                {
+                    eprintln!(
+                        "[aether-screenshot] Failed writing screenshot '{}': {err}",
+                        file_path.display()
+                    );
+                    return json!({
+                        "ok": false,
+                        "error": format!("Failed writing screenshot: {err}"),
+                        "savedPath": "",
+                        "path": "",
+                        "savedToDisk": false,
+                        "dataUrl": data_url,
+                        "mode": mode,
+                        "width": width,
+                        "height": height,
+                    });
+                }
                 file_path.to_string_lossy().to_string()
             } else {
                 String::new()
             };
-            let data_url = format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(&bytes)
-            );
             json!({
                 "ok": true,
                 "savedPath": saved_path,
