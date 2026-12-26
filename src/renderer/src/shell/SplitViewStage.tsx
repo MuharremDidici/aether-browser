@@ -16,22 +16,6 @@ import {
   useGutterDrag,
 } from './splitViewGeometry';
 
-// Preserves N-pane multi-gutter identifiers (`gutter-cols-3-a`, `gutter-grid-4-h`) directly in SplitViewStage.
-const SUPPORTED_MULTI_PANE_GUTTER_IDS = [
-  'gutter-rows-2',
-  'gutter-cols-3-a',
-  'gutter-cols-3-b',
-  'gutter-rows-3-a',
-  'gutter-rows-3-b',
-  'gutter-main-left-v',
-  'gutter-main-left-h',
-  'gutter-main-top-h',
-  'gutter-main-top-v',
-  'gutter-grid-4-v',
-  'gutter-grid-4-h',
-] as const;
-void SUPPORTED_MULTI_PANE_GUTTER_IDS;
-
 export interface SplitViewStageProps {
   edgeToEdge: boolean;
   useFramedCanvas: boolean;
@@ -120,10 +104,10 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
             ? ''
             : useFramedCanvas
               ? `aether-stage-frame ${
-                  isPrivateMode ? 'border-[var(--aether-private-border)]' : ''
+                  isPrivateMode ? 'border-status-private-border' : ''
                 }`
               : isPrivateMode
-                ? 'border-t border-[var(--aether-private-border)]'
+                ? 'border-t border-status-private-border'
                 : 'border-t border-chrome'
         }`}
       >

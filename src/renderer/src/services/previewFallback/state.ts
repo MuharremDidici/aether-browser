@@ -1,77 +1,18 @@
 /// <reference types="vite/client" />
 import {
-  BOOKMARKS_BAR_FOLDER_ID,
   DEFAULT_SETTINGS,
   DEFAULT_SHIELD_CONFIG,
   DEFAULT_TUNNEL_CONFIG,
   DEFAULT_WORKSPACES,
-  INTERNAL_NEW_TAB_URL,
 } from '@shared/constants';
 import type {
-  AetherModManifest,
-  AiInlineActionPayload,
-  AiPosture,
-  AiStreamChunkPayload,
-  AiStreamDonePayload,
-  Bookmark,
   BrowserSettings,
-  CheckpointChallenge,
-  ClosedTabEntry,
-  DownloadItem,
   ExtensionsManifest,
-  FilterListsStatus,
-  GlanceState,
-  HistoryEntry,
-  InstalledExtension,
-  MemoryFact,
-  PilotRunState,
-  PilotSkillManifest,
-  PilotStatus,
-  PilotTaskEventPayload,
   ProfilesManifest,
-  PwaManifestSummary,
-  ReadingListItem,
-  ScheduledPilotTask,
-  ScreenshotClip,
-  ScreenshotMode,
-  ScreenshotResult,
-  SessionSnapshot,
-  SidebarAppState,
-  SiteBoostConfig,
-  SpaceRouteEventPayload,
-  SplitViewState,
-  SystemMetrics,
   Tab,
-  TabFolder,
-  TabGroup,
-  TabMetricsDeltaMap,
-  VaultApiSecretSummary,
-  VaultPasskeySummary,
-  VaultSshKeySummary,
-  VoiceSessionState,
-  VoiceTranscriptPayload,
-  WindowState,
-  WorkCanvas,
-  WorkExpedition,
-  WorkUpdatedPayload,
   Workspace,
 } from '@shared/types';
-import type {
-  InlineAutofillRequest,
-  ShieldConfig,
-  ShieldStats,
-  SitePermissionRecord,
-  SyncStatus,
-  TunnelConfig,
-  TunnelMode,
-  TunnelStatus,
-  VaultAddress,
-  VaultCard,
-  VaultCardSummary,
-  VaultEntry,
-  VaultProtectionMode,
-  VaultStatus,
-} from '@shared/security-types';
+import type { ShieldConfig, TunnelConfig, TunnelMode } from '@shared/security-types';
 import { getHostname } from '../../utils/format';
 import {
   BOOSTS_STORAGE_KEY,
@@ -83,6 +24,20 @@ import {
   normalizeTunnelMode,
   readStorageJson,
 } from './helpers';
+import {
+  createEmptyPreviewListeners,
+  createSeedBookmarks,
+  createSeedFilterListsState,
+  createSeedHistory,
+  createSeedPilotSkills,
+  createSeedProfilesManifest,
+  createSeedShieldStats,
+  createSeedSyncStatus,
+  createSeedTabs,
+  createSeedTunnelStatus,
+  createSeedVoiceState,
+} from './stateSeed';
+import type { PreviewFallbackState } from './stateTypes';
 
 export {
   BOOSTS_STORAGE_KEY,
@@ -105,160 +60,98 @@ export {
   writeStorageJson,
 } from './helpers';
 
-export type PreviewSyncStatus = SyncStatus & { byocPath?: string };
+export type {
+  ActiveAiStreamEntry,
+  PreviewFallbackState,
+  PreviewListeners,
+  PreviewSyncStatus,
+  StoredPreviewApiSecret,
+  StoredPreviewSshKey,
+} from './stateTypes';
 
-export interface StoredPreviewSshKey extends VaultSshKeySummary {
-  privateKey?: string;
-}
-
-export interface StoredPreviewApiSecret extends VaultApiSecretSummary {
-  value: string;
-  notes?: string;
-}
-
-export interface ActiveAiStreamEntry {
-  timer: ReturnType<typeof setTimeout> | null;
-  fullText: string;
-  provider: string;
-  model: string;
-  cancelled: boolean;
-}
-
-export interface PreviewListeners {
-  tabs: Set<(p: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void>;
-  groups: Set<(g: TabGroup[]) => void>;
-  folders: Set<(f: TabFolder[]) => void>;
-  workspaces: Set<(p: { workspaces: Workspace[]; activeWorkspaceId: string }) => void>;
-  split: Set<(s: SplitViewState) => void>;
-  glance: Set<(g: GlanceState) => void>;
-  mods: Set<(m: AetherModManifest[]) => void>;
-  pwaApps: Set<(apps: PwaManifestSummary[]) => void>;
-  spaceRouted: Set<(p: SpaceRouteEventPayload) => void>;
-  spaceRoutePrompt: Set<(p: SpaceRouteEventPayload) => void>;
-  chromeThemeChanged: Set<(p: { theme: string }) => void>;
-  fullscreenChanged: Set<(p: { fullscreen: boolean }) => void>;
-  pilotCheckpoint: Set<(c: CheckpointChallenge | null) => void>;
-  pilotStatus: Set<(s: PilotStatus) => void>;
-  pilotStepUpdated: Set<(s: PilotRunState) => void>;
-  pilotTaskEvent: Set<(p: PilotTaskEventPayload) => void>;
-  voiceTranscript: Set<(p: VoiceTranscriptPayload) => void>;
-  workUpdated: Set<(p: WorkUpdatedPayload) => void>;
-  window: Set<(s: WindowState) => void>;
-  settings: Set<(s: BrowserSettings) => void>;
-  metrics: Set<(m: SystemMetrics) => void>;
-  tabMetrics: Set<(m: TabMetricsDeltaMap) => void>;
-  downloads: Set<(d: DownloadItem[]) => void>;
-  shieldStats: Set<(s: ShieldStats) => void>;
-  tunnelStatus: Set<(s: TunnelStatus) => void>;
-  vaultStatus: Set<(s: VaultStatus) => void>;
-  vaultCards: Set<(c: VaultCardSummary[]) => void>;
-  vaultAddresses: Set<(a: VaultAddress[]) => void>;
-  inlineAutofill: Set<(p: InlineAutofillRequest) => void>;
-  extensions: Set<(m: ExtensionsManifest) => void>;
-  profiles: Set<(m: ProfilesManifest) => void>;
-  sidebar: Set<(s: SidebarAppState) => void>;
-  aiStreamChunk: Set<(p: AiStreamChunkPayload) => void>;
-  aiStreamDone: Set<(p: AiStreamDonePayload) => void>;
-  aiInlineAction: Set<(p: AiInlineActionPayload) => void>;
-  syncStatus: Set<(s: SyncStatus) => void>;
-  openCommandPalette: Set<(p?: { source?: string }) => void>;
-  zapperSelected: Set<
-    (p: {
-      tabId: string;
-      origin: string;
-      selector: string;
-      stopped?: boolean;
-      config?: SiteBoostConfig;
-    }) => void
-  >;
-}
-
-export interface PreviewFallbackState {
-  nextId: (prefix: string) => string;
-  settings: BrowserSettings;
-  workspaces: Workspace[];
-  activeWorkspaceId: string;
-  tabGroups: TabGroup[];
-  tabFolders: TabFolder[];
-  glanceState: GlanceState;
-  modsList: AetherModManifest[];
-  installedPwas: PwaManifestSummary[];
-  pilotPosture: AiPosture;
-  pendingCheckpoint: CheckpointChallenge | null;
-  pilotMemories: MemoryFact[];
-  pilotRuns: Map<string, PilotRunState>;
-  pilotSkills: PilotSkillManifest[];
-  scheduledTasks: ScheduledPilotTask[];
-  voiceState: VoiceSessionState;
-  workExpeditions: WorkExpedition[];
-  workCanvases: Map<string, WorkCanvas>;
-  activeWorkExpeditionId: string | null;
-  closedTabs: ClosedTabEntry[];
-  tabs: Tab[];
-  activeTabId: string | null;
-  splitView: SplitViewState;
-  windowState: WindowState;
-  bookmarks: Bookmark[];
-  history: HistoryEntry[];
-  downloads: DownloadItem[];
-  shieldConfig: ShieldConfig;
-  tunnelConfig: TunnelConfig;
-  tunnelStatus: TunnelStatus;
-  shieldStats: ShieldStats;
-  permissions: SitePermissionRecord[];
-  vaultInitialized: boolean;
-  vaultUnlocked: boolean;
-  vaultMasterPassword: string;
-  vaultProtectionMode: VaultProtectionMode;
-  vaultRecoveryKey: string;
-  vaultRequireVerifyOnReveal: boolean;
-  vaultHelloEnabled: boolean;
-  vaultHelloClearOnLock: boolean;
-  vaultAutoLockMinutes: number;
-  vaultEntries: VaultEntry[];
-  vaultCards: VaultCard[];
-  vaultAddresses: VaultAddress[];
-  vaultPasskeys: Map<string, VaultPasskeySummary>;
-  vaultSshKeys: Map<string, StoredPreviewSshKey>;
-  vaultApiSecrets: Map<string, StoredPreviewApiSecret>;
-  extensionsList: InstalledExtension[];
-  profilesManifest: ProfilesManifest;
-  sidebarAppState: SidebarAppState;
-  telemetryActive: boolean;
-  boostsMap: Record<string, SiteBoostConfig>;
-  readingList: ReadingListItem[];
-  notesText: string;
-  sessions: SessionSnapshot[];
-  filterListsState: FilterListsStatus;
-  syncStatus: PreviewSyncStatus;
-  activeAiStreams: Map<string, ActiveAiStreamEntry>;
-  zoomByOrigin: Map<string, number>;
-  listeners: PreviewListeners;
-  emitTabs: () => void;
-  emitGroups: () => void;
-  emitFolders: () => void;
-  emitWorkspaces: () => void;
-  emitSplit: () => void;
-  emitGlance: () => void;
-  emitMods: () => void;
-  emitPwaApps: () => void;
-  emitPilotStatus: () => void;
-  emitSettings: () => void;
-  emitTunnelStatus: () => void;
-  emitVaultStatus: () => void;
-  emitVaultCards: () => void;
-  emitVaultAddresses: () => void;
-  emitExtensions: () => void;
-  emitProfiles: () => void;
-  emitSidebar: () => void;
-  emitSyncStatus: () => void;
-  getPilotStatusSnapshot: () => PilotStatus;
-  getVaultStatusSnapshot: () => VaultStatus;
-  summarizeCards: () => VaultCardSummary[];
-  applyTunnelModeState: (mode: TunnelMode) => void;
-  recordPreviewHistory: (url: string, title: string, workspaceId: string, isPrivate: boolean) => void;
-  getMetrics: () => SystemMetrics;
-  buildPreviewScreenshot: (mode?: ScreenshotMode, clip?: ScreenshotClip) => ScreenshotResult;
+function applyTunnelMode(state: PreviewFallbackState, mode: TunnelMode): void {
+  const valid = normalizeTunnelMode(mode);
+  state.tunnelConfig = { ...state.tunnelConfig, mode: valid };
+  state.settings = { ...state.settings, tunnel: { ...state.tunnelConfig } };
+  if (valid === 'off') {
+    state.tunnelStatus = {
+      ...state.tunnelStatus,
+      mode: 'off',
+      state: 'off',
+      proxyPort: 0,
+      torBootstrapPercent: 0,
+      torStatusText: 'Off',
+      lastError: null,
+      dpiActive: false,
+      quicDirect: true,
+    };
+  } else if (valid === 'doh') {
+    state.tunnelStatus = {
+      ...state.tunnelStatus,
+      mode: 'doh',
+      state: 'connected',
+      proxyPort: 49152,
+      torBootstrapPercent: 0,
+      torStatusText: 'Encrypted DNS (DoH) active',
+      lastError: null,
+      dohEnabled: true,
+      dohQueriesTotal: (state.tunnelStatus.dohQueriesTotal ?? 0) + 1,
+      dohLastLatencyMs: 18,
+      dpiActive: false,
+      quicDirect: false,
+    };
+  } else if (valid === 'fast-dpi') {
+    state.tunnelStatus = {
+      ...state.tunnelStatus,
+      mode: 'fast-dpi',
+      state: 'connected',
+      proxyPort: 49152,
+      torBootstrapPercent: 0,
+      torStatusText: 'Fast DPI active',
+      lastError: null,
+      dohEnabled: true,
+      dohQueriesTotal: (state.tunnelStatus.dohQueriesTotal ?? 0) + 1,
+      dohLastLatencyMs: 22,
+      dpiActive: Boolean(state.tunnelConfig.dpiSplitSni),
+      quicDirect: false,
+    };
+  } else if (valid === 'proxy') {
+    const display = formatRedactedProxyDisplay(state.tunnelConfig.customProxyUrl ?? '');
+    state.tunnelStatus = {
+      ...state.tunnelStatus,
+      mode: 'proxy',
+      state: display ? 'connected' : 'error',
+      proxyPort: 49152,
+      torBootstrapPercent: 0,
+      torStatusText: display ? `Custom proxy (${display})` : 'Proxy URL required',
+      lastError: display ? null : 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL',
+      dpiActive: false,
+      customProxyDisplay: display,
+      quicDirect: false,
+    };
+  } else {
+    state.tunnelStatus = {
+      ...state.tunnelStatus,
+      mode: 'tor',
+      state: 'connected',
+      proxyPort: 49152,
+      torBootstrapPercent: 100,
+      torStatusText: 'Tor circuit ready (preview)',
+      lastError: null,
+      torCircuitGeneration: Math.max(1, state.tunnelStatus.torCircuitGeneration ?? 0),
+      torEngine: 'arti-embedded',
+      dpiActive: false,
+      quicDirect: false,
+    };
+  }
+  state.tunnelStatus = {
+    ...state.tunnelStatus,
+    onionSupported: true,
+    firstPartyIsolation: true,
+    torBridges: [...(state.tunnelConfig.torBridges ?? [])],
+    torEphemeralPrivate: Boolean(state.tunnelConfig.torEphemeralPrivate),
+  };
+  state.emitTunnelStatus();
 }
 
 export function createInitialPreviewState(): PreviewFallbackState {
@@ -272,73 +165,12 @@ export function createInitialPreviewState(): PreviewFallbackState {
     ...structuredClone(DEFAULT_SETTINGS),
     tunnel: { ...tunnelConfig },
   };
-  const tabs: Tab[] = [
-    {
-      id: 'tab-preview-1',
-      url: INTERNAL_NEW_TAB_URL,
-      title: 'New Tab',
-      favicon: '',
-      isLoading: false,
-      canGoBack: false,
-      canGoForward: false,
-      isPinned: false,
-      isMuted: false,
-      isAudible: false,
-      isHibernated: false,
-      groupId: null,
-      workspaceId: activeWorkspaceId,
-      memoryKB: 24576,
-      cpuPercent: 0.1,
-      lastActiveAt: Date.now(),
-      isPrivate: false,
-      zoomFactor: 1,
-      blockedCount: 0,
-    },
-  ];
-  const listeners: PreviewListeners = {
-    tabs: new Set(),
-    groups: new Set(),
-    folders: new Set(),
-    workspaces: new Set(),
-    split: new Set(),
-    glance: new Set(),
-    mods: new Set(),
-    pwaApps: new Set(),
-    spaceRouted: new Set(),
-    spaceRoutePrompt: new Set(),
-    chromeThemeChanged: new Set(),
-    fullscreenChanged: new Set(),
-    pilotCheckpoint: new Set(),
-    pilotStatus: new Set(),
-    pilotStepUpdated: new Set(),
-    pilotTaskEvent: new Set(),
-    voiceTranscript: new Set(),
-    workUpdated: new Set(),
-    window: new Set(),
-    settings: new Set(),
-    metrics: new Set(),
-    tabMetrics: new Set(),
-    downloads: new Set(),
-    shieldStats: new Set(),
-    tunnelStatus: new Set(),
-    vaultStatus: new Set(),
-    vaultCards: new Set(),
-    vaultAddresses: new Set(),
-    inlineAutofill: new Set(),
-    extensions: new Set(),
-    profiles: new Set(),
-    sidebar: new Set(),
-    aiStreamChunk: new Set(),
-    aiStreamDone: new Set(),
-    aiInlineAction: new Set(),
-    syncStatus: new Set(),
-    openCommandPalette: new Set(),
-    zapperSelected: new Set(),
-  };
+  const tabs: Tab[] = createSeedTabs(activeWorkspaceId);
+  const listeners = createEmptyPreviewListeners();
 
   const notesText = (() => {
     try {
-      return typeof localStorage !== 'undefined' ? localStorage.getItem(NOTES_KEY) ?? '' : '';
+      return typeof localStorage !== 'undefined' ? (localStorage.getItem(NOTES_KEY) ?? '') : '';
     } catch (err) {
       logPreviewDebug('notes.read', err);
       return '';
@@ -350,6 +182,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     settings,
     workspaces,
     activeWorkspaceId,
+    workspaceLanes: new Map(),
     tabGroups: [],
     tabFolders: [],
     glanceState: {
@@ -366,71 +199,12 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pendingCheckpoint: null,
     pilotMemories: [],
     pilotRuns: new Map(),
-    pilotSkills: [
-      {
-        id: 'compare-tabs',
-        name: 'Compare Open Tabs',
-        description: 'Synthesize a cited comparison matrix across selected tabs.',
-        version: '1.0.0',
-        maxSteps: 8,
-        allowedTools: ['list_tabs', 'read_ax_tree'],
-        promptTemplate: 'Compare the open tabs for: {{goal}}',
-        requiredPosture: 'assist',
-        minTierOverride: 0,
-        builtIn: true,
-      },
-      {
-        id: 'research-brief',
-        name: 'Research Brief',
-        description: 'Compile a structured summary brief with verified citations.',
-        version: '1.0.0',
-        maxSteps: 8,
-        allowedTools: ['list_tabs', 'read_ax_tree'],
-        promptTemplate: 'Write a cited research brief for: {{goal}}',
-        requiredPosture: 'assist',
-        minTierOverride: 0,
-        builtIn: true,
-      },
-      {
-        id: 'page-audit',
-        name: 'Page Audit',
-        description: 'Inspect the active page accessibility tree and layout.',
-        version: '1.0.0',
-        maxSteps: 6,
-        allowedTools: ['read_ax_tree', 'screenshot'],
-        promptTemplate: 'Audit the current page for: {{goal}}',
-        requiredPosture: 'assist',
-        minTierOverride: 0,
-        builtIn: true,
-      },
-      {
-        id: 'form-helper',
-        name: 'Form Helper',
-        description: 'Assist with filling forms using checkpoint confirmation.',
-        version: '1.0.0',
-        maxSteps: 8,
-        allowedTools: ['read_ax_tree', 'click', 'type_text'],
-        promptTemplate: 'Help complete the form for: {{goal}}',
-        requiredPosture: 'pilot',
-        minTierOverride: 2,
-        builtIn: true,
-      },
-    ],
+    pilotSkills: createSeedPilotSkills(),
     workExpeditions: [],
     workCanvases: new Map(),
     activeWorkExpeditionId: null,
     scheduledTasks: [],
-    voiceState: {
-      enabled: false,
-      modelId: 'ggml-base.en.bin',
-      capturing: false,
-      localOnly: true,
-      modelInstalled: false,
-      binaryAvailable: false,
-      modelPath: null,
-      lastTranscript: null,
-      error: null,
-    },
+    voiceState: createSeedVoiceState(),
     closedTabs: [],
     tabs,
     activeTabId: tabs[0]?.id ?? null,
@@ -448,75 +222,13 @@ export function createInitialPreviewState(): PreviewFallbackState {
       width: 1280,
       height: 800,
     },
-    bookmarks: [
-      {
-        id: 'bm-1',
-        title: 'GitHub',
-        url: 'https://github.com',
-        folder: BOOKMARKS_BAR_FOLDER_ID,
-        createdAt: Date.now() - 86400000,
-      },
-      {
-        id: 'bm-2',
-        title: 'MDN Web Docs',
-        url: 'https://developer.mozilla.org',
-        folder: BOOKMARKS_BAR_FOLDER_ID,
-        createdAt: Date.now() - 43200000,
-      },
-    ],
-    history: [
-      {
-        id: 'h-1',
-        url: 'https://github.com',
-        title: 'GitHub',
-        visitCount: 5,
-        lastVisitedAt: Date.now() - 300_000,
-      },
-    ],
+    bookmarks: createSeedBookmarks(),
+    history: createSeedHistory(),
     downloads: [],
     shieldConfig,
     tunnelConfig,
-    tunnelStatus: {
-      mode: 'off',
-      state: 'off',
-      proxyPort: 0,
-      torBootstrapPercent: 0,
-      torStatusText: 'Off',
-      activeConnections: 0,
-      bytesProxied: 0,
-      dohProvider: shieldConfig.dohProvider || 'cloudflare',
-      lastError: null,
-      dohEnabled: Boolean(shieldConfig.dohEnabled),
-      dohCustomUrl: shieldConfig.dohCustomUrl || '',
-      dohQueriesTotal: 0,
-      dohCacheHits: 0,
-      dohLastLatencyMs: null,
-      blockedLeaks: 0,
-      torCircuitGeneration: 0,
-      torEngine: 'arti-embedded',
-      dpiActive: false,
-      torExitCountry: '',
-      customProxyDisplay: '',
-      onionSupported: true,
-      firstPartyIsolation: true,
-      torBridges: [],
-      torEphemeralPrivate: true,
-      quicDirect: true,
-    },
-    shieldStats: {
-      totalBlocked: 0,
-      adBlockCount: 0,
-      trackerBlockCount: 0,
-      cryptominerBlockCount: 0,
-      malwareBlockCount: 0,
-      httpsUpgrades: 0,
-      trackingParamsStripped: 0,
-      popupsBlocked: 0,
-      cookieBannersBlocked: 0,
-      estimatedBytesSaved: 0,
-      estimatedTimeSavedMs: 0,
-      perTabBlocked: {},
-    },
+    tunnelStatus: createSeedTunnelStatus(shieldConfig),
+    shieldStats: createSeedShieldStats(),
     permissions: [],
     vaultInitialized: false,
     vaultUnlocked: false,
@@ -534,19 +246,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     vaultSshKeys: new Map(),
     vaultApiSecrets: new Map(),
     extensionsList: [],
-    profilesManifest: {
-      activeProfileId: 'default',
-      profiles: [
-        {
-          id: 'default',
-          name: 'Default',
-          avatarColor: '#6366f1',
-          avatarEmoji: '🌐',
-          createdAt: Date.now(),
-          lastUsedAt: Date.now(),
-        },
-      ],
-    },
+    profilesManifest: createSeedProfilesManifest(),
     sidebarAppState: {
       open: false,
       appId: null,
@@ -558,34 +258,8 @@ export function createInitialPreviewState(): PreviewFallbackState {
     readingList: readStorageJson(READING_LIST_KEY, []),
     notesText,
     sessions: readStorageJson(SESSIONS_STORAGE_KEY, []),
-    filterListsState: {
-      totalRules: 140500,
-      lists: [
-        { id: 'easylist', name: 'EasyList', ruleCount: 68420, enabled: true },
-        { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 24180, enabled: true },
-        { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 34120, enabled: true },
-        { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 1420, enabled: true },
-        { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 8640, enabled: true },
-        { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 3720, enabled: true },
-      ],
-    },
-    syncStatus: {
-      configured: false,
-      deviceId: 'preview-device-1',
-      namespaceId: null,
-      revision: 0,
-      collections: {
-        bookmarks: true,
-        settings: true,
-        workspaces: true,
-        readingList: true,
-      },
-      endpointUrl: null,
-      hasBearerToken: false,
-      lastSyncAt: null,
-      lastError: null,
-      syncing: false,
-    },
+    filterListsState: createSeedFilterListsState(),
+    syncStatus: createSeedSyncStatus(),
     activeAiStreams: new Map(),
     zoomByOrigin: new Map(),
     listeners,
@@ -664,90 +338,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     },
     emitSidebar: () => listeners.sidebar.forEach((cb) => cb({ ...state.sidebarAppState })),
     emitSyncStatus: () => listeners.syncStatus.forEach((cb) => cb({ ...state.syncStatus })),
-    applyTunnelModeState: (mode: TunnelMode) => {
-      const valid = normalizeTunnelMode(mode);
-      state.tunnelConfig = { ...state.tunnelConfig, mode: valid };
-      state.settings = { ...state.settings, tunnel: { ...state.tunnelConfig } };
-      if (valid === 'off') {
-        state.tunnelStatus = {
-          ...state.tunnelStatus,
-          mode: 'off',
-          state: 'off',
-          proxyPort: 0,
-          torBootstrapPercent: 0,
-          torStatusText: 'Off',
-          lastError: null,
-          dpiActive: false,
-          quicDirect: true,
-        };
-      } else if (valid === 'doh') {
-        state.tunnelStatus = {
-          ...state.tunnelStatus,
-          mode: 'doh',
-          state: 'connected',
-          proxyPort: 49152,
-          torBootstrapPercent: 0,
-          torStatusText: 'Encrypted DNS (DoH) active',
-          lastError: null,
-          dohEnabled: true,
-          dohQueriesTotal: (state.tunnelStatus.dohQueriesTotal ?? 0) + 1,
-          dohLastLatencyMs: 18,
-          dpiActive: false,
-          quicDirect: false,
-        };
-      } else if (valid === 'fast-dpi') {
-        state.tunnelStatus = {
-          ...state.tunnelStatus,
-          mode: 'fast-dpi',
-          state: 'connected',
-          proxyPort: 49152,
-          torBootstrapPercent: 0,
-          torStatusText: 'Fast DPI active',
-          lastError: null,
-          dohEnabled: true,
-          dohQueriesTotal: (state.tunnelStatus.dohQueriesTotal ?? 0) + 1,
-          dohLastLatencyMs: 22,
-          dpiActive: Boolean(state.tunnelConfig.dpiSplitSni),
-          quicDirect: false,
-        };
-      } else if (valid === 'proxy') {
-        const display = formatRedactedProxyDisplay(state.tunnelConfig.customProxyUrl ?? '');
-        state.tunnelStatus = {
-          ...state.tunnelStatus,
-          mode: 'proxy',
-          state: display ? 'connected' : 'error',
-          proxyPort: 49152,
-          torBootstrapPercent: 0,
-          torStatusText: display ? `Custom proxy (${display})` : 'Proxy URL required',
-          lastError: display ? null : 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL',
-          dpiActive: false,
-          customProxyDisplay: display,
-          quicDirect: false,
-        };
-      } else {
-        state.tunnelStatus = {
-          ...state.tunnelStatus,
-          mode: 'tor',
-          state: 'connected',
-          proxyPort: 49152,
-          torBootstrapPercent: 100,
-          torStatusText: 'Tor circuit ready (preview)',
-          lastError: null,
-          torCircuitGeneration: Math.max(1, state.tunnelStatus.torCircuitGeneration ?? 0),
-          torEngine: 'arti-embedded',
-          dpiActive: false,
-          quicDirect: false,
-        };
-      }
-      state.tunnelStatus = {
-        ...state.tunnelStatus,
-        onionSupported: true,
-        firstPartyIsolation: true,
-        torBridges: [...(state.tunnelConfig.torBridges ?? [])],
-        torEphemeralPrivate: Boolean(state.tunnelConfig.torEphemeralPrivate),
-      };
-      state.emitTunnelStatus();
-    },
+    applyTunnelModeState: (mode: TunnelMode) => applyTunnelMode(state, mode),
     recordPreviewHistory: (url, title, workspaceId, isPrivate) => {
       if (isPrivate || !/^https?:\/\//i.test(url)) return;
       const now = Date.now();

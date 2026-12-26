@@ -65,7 +65,6 @@ import {
   normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
-  normalizeScreenshotResult,
   rangeToMs,
   resetNativeTransportRefs,
   stripTrackingParamsLocal,
@@ -143,7 +142,6 @@ export {
   normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
-  normalizeScreenshotResult,
   rangeToMs,
   stripTrackingParamsLocal,
 };

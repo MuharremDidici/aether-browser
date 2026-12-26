@@ -16,8 +16,12 @@ import { hasUnsafeUrlScheme } from '../../utils/format';
 
 const RPC_TIMEOUT_DEFAULT_MS = 30_000;
 const RPC_TIMEOUT_LONG_MS = 120_000;
+const RPC_TIMEOUT_PILOT_MS = 300_000;
 
 export function getChannelTimeoutMs(channel: string): number {
+  if (channel === IPC_INVOKE.PILOT_RUN_START) {
+    return RPC_TIMEOUT_PILOT_MS;
+  }
   if (
     channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
     channel.startsWith('dialog:') ||
@@ -29,7 +33,6 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.VAULT_UNLOCK_HELLO ||
     channel === IPC_INVOKE.VAULT_HELLO_ENABLE ||
     channel === IPC_INVOKE.WORKSPACE_UNLOCK ||
-    channel === IPC_INVOKE.PILOT_RUN_START ||
     channel === IPC_INVOKE.FOLDERS_REFRESH_LIVE
   ) {
     return 0;

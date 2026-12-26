@@ -34,8 +34,8 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   );
 
   const trapActive = Boolean(ws && isLocked && sidebarPanel !== 'settings');
-  // Relax focus trap only while the user opened the Settings sidebar escape hatch.
-  useFocusTrap(trapActive, dialogRef);
+  // Relax focus trap only while the user opened the Settings sidebar escape hatch; block Escape leak while locked.
+  useFocusTrap(trapActive, dialogRef, { escapeDisabled: true });
   useModalInert(trapActive, dialogRef);
 
   const handleUnlock = useCallback(async () => {
@@ -85,20 +85,26 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
       tabIndex={-1}
       data-aether-cutout="true"
       data-cutout-interactive="true"
+      onKeyDown={(e) => {
+        if (trapActive && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       className="absolute inset-0 z-chromeOverlay flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
     >
-      <div className="w-full max-w-sm rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-ae-modal p-6 text-center space-y-4">
-        <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
+      <div className="w-full max-w-sm rounded-ae-xl bg-tonal-surface-low border border-chrome shadow-ae-modal p-6 text-center space-y-4">
+        <div className="mx-auto w-12 h-12 rounded-ae-xl flex items-center justify-center bg-tonal-surface border border-chrome relative">
           <Lock className="w-5 h-5 text-accent" />
           <span
             aria-hidden="true"
-            className="absolute -bottom-1 -end-1 w-3.5 h-3.5 rounded-full border-2 border-[var(--aether-tonal-surface-low)]"
+            className="absolute -bottom-1 -end-1 w-3.5 h-3.5 rounded-full border-2 border-tonal-surface-low"
             style={{ backgroundColor: wsColor }}
           />
         </div>
 
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-micro font-semibold text-chrome-secondary">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-tonal-surface text-micro font-semibold text-chrome-secondary">
             <ShieldCheck className="w-3 h-3 text-accent" />
             <span>{displayName}</span>
           </div>
@@ -113,7 +119,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
             type="button"
             disabled={unlocking}
             onClick={() => void handleUnlock()}
-            className="inline-flex items-center justify-center gap-2 w-full py-2 px-4 rounded-ae-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 w-full py-2 px-4 rounded-ae-xl bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <Fingerprint className="w-4 h-4" />
             <span>{t('spaces.biometricUnlock')}</span>
@@ -139,7 +145,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
                 type="button"
                 disabled={unlocking}
                 onClick={() => setSidebarPanel('settings')}
-                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-micro"
+                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-caption"
               >
                 <Settings className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{t('settings.title')}</span>
@@ -154,7 +160,7 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
                     errorMessage: t('common.actionFailed'),
                   })
                 }
-                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-micro"
+                className="aether-btn-secondary py-1.5 px-2.5 rounded-ae-xl text-caption"
               >
                 <VenetianMask className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{t('private.newWindow')}</span>

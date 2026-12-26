@@ -84,6 +84,7 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
           ...state.tunnelStatus,
           torCircuitGeneration: (state.tunnelStatus.torCircuitGeneration ?? 1) + 1,
         };
+        state.emitTunnelStatus();
         return { ok: true };
       },
       async testConnection(): Promise<TunnelTestResult> {
@@ -125,13 +126,56 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         };
       },
       async getWorkspaceLanes() {
-        return [];
+        return Array.from(state.workspaceLanes.values()).map((lane) => ({
+          ...lane,
+          ...(lane.customProxyUrl
+            ? { customProxyUrl: formatRedactedProxyDisplay(lane.customProxyUrl) || null }
+            : {}),
+        }));
       },
       async setWorkspaceLane(policy) {
-        return { ...policy };
+        const wsId = policy.workspaceId.trim();
+        if (!wsId) {
+          throw new Error('Invalid or missing workspaceId');
+        }
+        const stored = {
+          ...policy,
+          workspaceId: wsId,
+        };
+        state.workspaceLanes.set(wsId.toLowerCase(), stored);
+        let changed = false;
+        state.workspaces = state.workspaces.map((ws) => {
+          if (ws.id.toLowerCase() === wsId.toLowerCase() && ws.routeMode !== stored.mode) {
+            changed = true;
+            return { ...ws, routeMode: stored.mode };
+          }
+          return ws;
+        });
+        if (changed) {
+          state.emitWorkspaces();
+        }
+        return {
+          ...stored,
+          ...(stored.customProxyUrl
+            ? { customProxyUrl: formatRedactedProxyDisplay(stored.customProxyUrl) || null }
+            : {}),
+        };
       },
       async removeWorkspaceLane(workspaceId: string) {
-        return { ok: true, workspaceId };
+        const wsId = workspaceId.trim();
+        const removed = state.workspaceLanes.delete(wsId.toLowerCase());
+        let changed = false;
+        state.workspaces = state.workspaces.map((ws) => {
+          if (ws.id.toLowerCase() === wsId.toLowerCase() && ws.routeMode !== 'direct') {
+            changed = true;
+            return { ...ws, routeMode: 'direct' };
+          }
+          return ws;
+        });
+        if (changed) {
+          state.emitWorkspaces();
+        }
+        return { ok: removed, workspaceId: wsId };
       },
     },
     clipboard: {
@@ -215,6 +259,12 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
           state.syncStatus = {
             ...state.syncStatus,
             collections: { ...state.syncStatus.collections, ...config.collections },
+          };
+        }
+        if (config.autoSyncEnabled !== undefined) {
+          state.syncStatus = {
+            ...state.syncStatus,
+            autoSyncEnabled: Boolean(config.autoSyncEnabled),
           };
         }
         state.emitSyncStatus();

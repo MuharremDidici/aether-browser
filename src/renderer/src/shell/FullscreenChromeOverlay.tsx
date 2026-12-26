@@ -211,7 +211,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
                 <button
                   type="button"
                   onClick={handleExitFullscreen}
-                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-micro font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-caption font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <Minimize2 className="w-3 h-3 text-accent shrink-0" />
                   <span>{t('fullscreen.exitHint')}</span>

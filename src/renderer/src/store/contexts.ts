@@ -194,12 +194,7 @@ export const BookmarksContext = createContext<BookmarksContextValue | null>(null
 export const BookmarksActionsContext = createContext<BookmarksActionsContextValue | null>(null);
 export const FindResultContext = createContext<FindResultContextValue | null>(null);
 export const TranslateStatesContext = createContext<TranslateStatesContextValue | null>(null);
-export interface TabMetricEntry {
-  memoryKb: number;
-  cpuPercent: number;
-}
-
-export type TabMetricsMap = Record<string, TabMetricEntry>;
+export type TabMetricsMap = Record<string, { memoryKb: number; cpuPercent: number }>;
 
 export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
 export const TabsActionsContext = createContext<TabsActionsContextValue | null>(null);
@@ -207,13 +202,12 @@ export const ActiveTabContext = createContext<ActiveTabContextValue | null>(null
 export const TabsListContext = createContext<TabsListContextValue | null>(null);
 export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
 export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
-export interface TabsHealthSummary {
-  uncleanShutdown: boolean;
-  bootstrapError: string | null;
-}
 
 export const SplitViewContext = createContext<SplitViewState | null>(null);
-export const TabsHealthContext = createContext<TabsHealthSummary | null>(null);
+export const TabsHealthContext = createContext<{
+  uncleanShutdown: boolean;
+  bootstrapError: string | null;
+} | null>(null);
 export const WorkspaceSummaryContext = createContext<WorkspaceSummary | null>(null);
 export const ActiveTabSummaryContext = createContext<ActiveTabSummary | null | undefined>(
   undefined
@@ -667,7 +661,7 @@ export function useSplitView(): SplitViewState {
 }
 
 /** Narrow shell health selector (crash/bootstrap status) insulated from tab list churn. */
-export function useTabsHealth(): TabsHealthSummary {
+export function useTabsHealth(): { uncleanShutdown: boolean; bootstrapError: string | null } {
   const ctx = useContext(TabsHealthContext);
   if (ctx) return ctx;
   const list = use(TabsListContext);

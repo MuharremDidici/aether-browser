@@ -86,6 +86,7 @@ export const DEFAULT_TUNNEL_CONFIG: TunnelConfig = {
   blockLanInTor: true,
   torExitCountry: '',
   customProxyUrl: '',
+  torBridges: [],
   torEphemeralPrivate: true,
 };
 
@@ -180,6 +181,7 @@ export const DEFAULT_STUDIO_PALETTE: StudioPaletteConfig = {
   chroma: 0.14,
   luminance: 0.58,
   microGrain: false,
+  grainIntensity: 35,
   wcagLevel: 'AA',
 };
 

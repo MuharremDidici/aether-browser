@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
   ForgetfulDomainToggleResult,
@@ -29,6 +29,13 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
   const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
   const [queue, setQueue] = useState<PermissionPromptPayload[]>([]);
   const queueRef = useRef<PermissionPromptPayload[]>(queue);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useLayoutEffect(() => {
     queueRef.current = queue;
   }, [queue]);
@@ -66,11 +73,13 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
           prompt,
           ...queueRef.current.filter((p) => p.requestId !== prompt.requestId),
         ];
-        setQueue((prev) => [prompt, ...prev.filter((p) => p.requestId !== prompt.requestId)]);
-        telemetryDispatch?.showToast(
-          translateCached(langRef.current, 'common.actionFailed'),
-          'error'
-        );
+        if (mountedRef.current) {
+          setQueue((prev) => [prompt, ...prev.filter((p) => p.requestId !== prompt.requestId)]);
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'common.actionFailed'),
+            'error'
+          );
+        }
       }
     },
     [api, telemetryDispatch, langRef]
@@ -91,8 +100,19 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
       })
       .catch((err) => {
         console.warn('[useBrowserStore] Failed to dismiss permission prompt:', err);
+        queueRef.current = [
+          prompt,
+          ...queueRef.current.filter((p) => p.requestId !== prompt.requestId),
+        ];
+        if (mountedRef.current) {
+          setQueue((prev) => [prompt, ...prev.filter((p) => p.requestId !== prompt.requestId)]);
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'common.actionFailed'),
+            'error'
+          );
+        }
       });
-  }, [api]);
+  }, [api, telemetryDispatch, langRef]);
 
   const toggleForgetfulDomain = useCallback(
     async (domain: string): Promise<ForgetfulDomainToggleResult> => {

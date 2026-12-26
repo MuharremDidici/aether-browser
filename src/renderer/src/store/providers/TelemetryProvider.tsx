@@ -34,7 +34,9 @@ import type {
 const POMODORO_COUNT_KEY = 'aether.focusTimer.completedCount';
 const CHIME_ENABLED_KEY = 'aether.focusTimer.chimeEnabled';
 
-function playFocusChime(): void {
+function playFocusChime(
+  onRegisterTimer?: (timer: ReturnType<typeof setTimeout>, close: () => void) => () => void
+): void {
   try {
     if (typeof window === 'undefined') return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -56,11 +58,17 @@ function playFocusChime(): void {
     };
     playTone(587.33, 0, 0.28);
     playTone(880.0, 0.16, 0.42);
-    window.setTimeout(() => {
+    const closeCtx = () => {
       void ctx.close().catch((err) => {
         logIgnoredError('TelemetryProvider.closeAudioCtx', err);
       });
+    };
+    let unregister: (() => void) | undefined;
+    const timer = window.setTimeout(() => {
+      unregister?.();
+      closeCtx();
     }, 900);
+    unregister = onRegisterTimer?.(timer, closeCtx);
   } catch (err) {
     logIgnoredError('TelemetryProvider.playFocusChime', err);
   }
@@ -92,6 +100,7 @@ export const TelemetryProvider: React.FC<{
   }, [toasts]);
   const toastSeqRef = useRef(0);
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const chimeCleanupsRef = useRef<Set<() => void>>(new Set());
   const shieldStatsPushedSeqRef = useRef(0);
 
   const dismissToast = useCallback((id: number) => {
@@ -146,11 +155,16 @@ export const TelemetryProvider: React.FC<{
 
   useEffect(() => {
     const timers = toastTimersRef.current;
+    const chimeCleanups = chimeCleanupsRef.current;
     return () => {
       for (const timer of timers.values()) {
         clearTimeout(timer);
       }
       timers.clear();
+      for (const cleanup of Array.from(chimeCleanups)) {
+        cleanup();
+      }
+      chimeCleanups.clear();
     };
   }, []);
 
@@ -198,7 +212,18 @@ export const TelemetryProvider: React.FC<{
           nextCount = current + 1;
           localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount));
           if (localStorage.getItem(CHIME_ENABLED_KEY) !== 'false') {
-            playFocusChime();
+            playFocusChime((timer, closeCtx) => {
+              const cleanup = () => {
+                clearTimeout(timer);
+                chimeCleanupsRef.current.delete(cleanup);
+                closeCtx();
+              };
+              const unregister = () => {
+                chimeCleanupsRef.current.delete(cleanup);
+              };
+              chimeCleanupsRef.current.add(cleanup);
+              return unregister;
+            });
           }
         }
       } catch (err) {

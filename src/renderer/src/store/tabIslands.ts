@@ -95,7 +95,7 @@ export function ungroupIslandDomain(domain: string): void {
   emit();
 }
 
-export function regroupAllIslands(): void {
+function regroupAllIslands(): void {
   if (state.ungroupedDomains.length === 0) return;
   state = {
     ...state,
@@ -105,7 +105,7 @@ export function regroupAllIslands(): void {
   emit();
 }
 
-export function toggleIslandCollapsed(domain: string): void {
+function toggleIslandCollapsed(domain: string): void {
   if (!domain) return;
   const nextCollapsed = { ...state.collapsedDomains };
   if (nextCollapsed[domain]) {

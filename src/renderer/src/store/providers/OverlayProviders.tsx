@@ -246,6 +246,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const openGlance = useCallback(
     async (url: string, sourceTabId?: string | null) => {
       const seq = ++glanceReqSeqRef.current;
+      glanceOpenRef.current = true;
       setGlance({
         open: true,
         url,
@@ -257,6 +258,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
         if (api.glance?.open) {
           const next = await api.glance.open(url, sourceTabId);
           if (mountedRef.current && glanceReqSeqRef.current === seq) {
+            glanceOpenRef.current = Boolean(next.open);
             setGlance(next);
           }
         }
@@ -272,6 +274,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
 
   const closeGlance = useCallback(async () => {
     glanceReqSeqRef.current += 1;
+    glanceOpenRef.current = false;
     setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
     try {
       await api.glance?.close();
@@ -285,6 +288,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     try {
       await api.glance?.promoteToTab();
       if (mountedRef.current && glanceReqSeqRef.current === seq) {
+        glanceOpenRef.current = false;
         setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
       }
     } catch (err) {
@@ -298,6 +302,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     try {
       await api.glance?.promoteToSplit();
       if (mountedRef.current && glanceReqSeqRef.current === seq) {
+        glanceOpenRef.current = false;
         setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
       }
     } catch (err) {
@@ -352,6 +357,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
         ? [
             api.on.glanceUpdated((next) => {
               glanceReqSeqRef.current += 1;
+              glanceOpenRef.current = Boolean(next.open);
               setGlance(next);
             }),
           ]

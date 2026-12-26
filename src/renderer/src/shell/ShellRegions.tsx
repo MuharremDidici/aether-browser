@@ -19,6 +19,7 @@ import { useI18n } from '../i18n';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { isInternalUrl } from '../utils/format';
+import { ChromeErrorBoundary } from './ChromeErrorBoundary';
 import {
   CheckpointModal,
   InlineAutofillBanner,
@@ -44,7 +45,7 @@ export const StatusBarPill: React.FC<{
     <div
       data-aether-cutout={needsCutout ? 'true' : undefined}
       data-aether-cutout-persistent={needsCutout ? 'true' : undefined}
-      className="fixed bottom-1.5 start-1.5 z-chromeOverlay max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-micro text-chrome-muted truncate pointer-events-none shadow-ae-rest"
+      className="fixed bottom-1.5 start-1.5 z-chromeOverlay max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-caption text-chrome-muted truncate pointer-events-none shadow-ae-rest"
     >
       {trimmed}
     </div>
@@ -100,8 +101,8 @@ export const AutofillToastWatcher: React.FC = React.memo(() => {
 AutofillToastWatcher.displayName = 'AutofillToastWatcher';
 
 /** Isolated app-update banner slot so download progress ticks never re-render BrowserShell. */
-export const UpdateBannerRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
-  ({ isFullScreen }) => {
+export const UpdateBannerRegion: React.FC<{ isFullScreen?: boolean }> = React.memo(
+  ({ isFullScreen = false }) => {
     const { updateState, bannerDismissed } = useAppUpdate();
     const showUpdateBanner =
       !bannerDismissed &&
@@ -121,11 +122,15 @@ export const UpdateBannerRegion: React.FC<{ isFullScreen: boolean }> = React.mem
 UpdateBannerRegion.displayName = 'UpdateBannerRegion';
 
 /** Isolated permission prompt slot so prompt queue changes never re-render BrowserShell. */
-export const PermissionPromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
-  ({ isFullScreen }) => {
+export const PermissionPromptRegion: React.FC<{ isFullScreen?: boolean }> = React.memo(
+  ({ isFullScreen = false }) => {
     const { currentPrompt } = usePermissionPrompt();
     if (isFullScreen || !currentPrompt) return null;
-    return <PermissionPromptBanner />;
+    return (
+      <ChromeErrorBoundary scope="permission-prompt" resetKey={currentPrompt.requestId}>
+        <PermissionPromptBanner />
+      </ChromeErrorBoundary>
+    );
   }
 );
 PermissionPromptRegion.displayName = 'PermissionPromptRegion';
@@ -159,9 +164,11 @@ export const CheckpointModalRegion: React.FC = React.memo(() => {
 
   if (!aiEnabled || !challenge) return null;
   return (
-    <Suspense fallback={null}>
-      <CheckpointModal challenge={challenge} onResolved={handleResolved} />
-    </Suspense>
+    <ChromeErrorBoundary scope="checkpoint-modal" resetKey={challenge.id}>
+      <Suspense fallback={null}>
+        <CheckpointModal challenge={challenge} onResolved={handleResolved} />
+      </Suspense>
+    </ChromeErrorBoundary>
   );
 });
 CheckpointModalRegion.displayName = 'CheckpointModalRegion';

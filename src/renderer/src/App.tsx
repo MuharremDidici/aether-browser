@@ -565,5 +565,3 @@ export const App: React.FC = () => (
     </BrowserProvider>
   </ErrorBoundary>
 );
-
-export default App;

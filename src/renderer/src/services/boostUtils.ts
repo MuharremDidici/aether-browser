@@ -22,228 +22,499 @@ function clampFontScale(raw: unknown): number {
   return Math.min(MAX_BOOST_FONT_SCALE, Math.max(MIN_BOOST_FONT_SCALE, pct));
 }
 
+const MAX_BOOST_CSS_SANITIZE_PASSES = 32;
+
+function stripCssControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x0c) {
+      out += '\n';
+    } else if (code === 0xe000 || code === 0xe001 || code === 0x7f) {
+      continue;
+    } else if (code >= 0x20 || code === 0x0a || code === 0x0d || code === 0x09) {
+      out += raw[i]!;
+    }
+  }
+  return out;
+}
+
 function decodeCssEscapes(input: string): string {
-  return input
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_m, hex: string) => {
-      const cp = Number.parseInt(hex, 16);
-      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-        return '\ufffd';
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch !== '\\') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= input.length) {
+      break;
+    }
+    const nextCh = input[i + 1]!;
+    if (nextCh === '\n' || nextCh === '\r' || nextCh === '\f') {
+      i += nextCh === '\r' && input[i + 2] === '\n' ? 3 : 2;
+      continue;
+    }
+    if (/[0-9a-fA-F]/.test(nextCh)) {
+      let end = i + 1;
+      let hex = '';
+      while (end < input.length && hex.length < 6 && /[0-9a-fA-F]/.test(input[end]!)) {
+        hex += input[end]!;
+        end += 1;
       }
-      return String.fromCodePoint(cp);
-    })
-    .replace(/\\([^\r\n\f0-9a-fA-F])/g, '$1');
+      const ws = input[end];
+      if (ws === ' ' || ws === '\t' || ws === '\n' || ws === '\r' || ws === '\f') {
+        end += ws === '\r' && input[end + 1] === '\n' ? 2 : 1;
+      }
+      const cp = Number.parseInt(hex, 16);
+      out +=
+        !Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+          ? '\ufffd'
+          : String.fromCodePoint(cp);
+      i = end;
+      continue;
+    }
+    out += nextCh;
+    i += 2;
+  }
+  return out;
+}
+
+/**
+ * Advances past a quoted CSS string starting at `start` (`"` or `'`), respecting `\` escapes
+ * and terminating at unescaped newlines (`\n`, `\r`, `\f`, CSS `<bad-string-token>`).
+ */
+function findQuotedStringEnd(input: string, start: number): number {
+  const quote = input[start];
+  let i = start + 1;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '\\') {
+      if (i + 1 >= input.length) return input.length;
+      if (input[i + 1] === '\r' && input[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
+      const cp = input.codePointAt(i + 1);
+      i += cp !== undefined && cp > 0xffff ? 3 : 2;
+      continue;
+    }
+    if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return input.length;
 }
 
 function isProtectedContentPropertyPrefix(emitted: string): boolean {
   return /(?:^|[{};\s])content\s*:\s*$/i.test(emitted);
 }
 
-const ALLOWED_RASTER_DATA_IMAGE_RE =
-  /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico);/i;
+const ALLOWED_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp|gif)[;,]/i;
+
+function isSafeDataImageUri(compactLower: string): boolean {
+  return ALLOWED_RASTER_DATA_IMAGE_RE.test(compactLower);
+}
 
 function isBlockedCssUrlTarget(rawInner: string): boolean {
-  const decoded = decodeCssEscapes(rawInner)
-    .replace(/\/\*[\s\S]*?\*\//g, '')
+  const trimmed = rawInner.trim();
+  let unquoted = trimmed;
+  if (trimmed.length > 0 && (trimmed[0] === '"' || trimmed[0] === "'")) {
+    const q = trimmed[0];
+    unquoted = trimmed.endsWith(q) && trimmed.length >= 2 ? trimmed.slice(1, -1) : trimmed.slice(1);
+  }
+  const decoded = decodeCssEscapes(unquoted);
+  const compact = decoded
     .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .trim();
-  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
-  if (!compact) return false;
-  if (compact.startsWith('#')) return false;
-  if (ALLOWED_RASTER_DATA_IMAGE_RE.test(compact)) return false;
-  return true;
+    .replace(/[\u0000-\u0020\u007f]+/g, '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
+  if (compact.startsWith('data:')) {
+    return !isSafeDataImageUri(compact);
+  }
+  if (compact.startsWith('//')) {
+    return true;
+  }
+  const beforeDelim = compact.split(/[/?#]/)[0] ?? compact;
+  return beforeDelim.includes(':');
 }
 
-function sanitizeImageSetArguments(args: string): string {
-  let out = '';
-  let i = 0;
-  while (i < args.length) {
-    const ch = args[i]!;
+function findMatchingParenEnd(input: string, openParen: number): number {
+  let depth = 1;
+  let cursor = openParen + 1;
+  while (cursor < input.length && depth > 0) {
+    const ch = input[cursor]!;
     if (ch === '"' || ch === "'") {
-      const quote = ch;
-      const start = i;
-      i += 1;
-      while (i < args.length) {
-        const c = args[i]!;
-        if (c === '\\' && i + 1 < args.length) {
-          i += 2;
-          continue;
-        }
-        if (c === quote) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      const literal = args.slice(start, i);
-      const inner = literal.slice(1, -1);
-      // Only neutralize bare string image candidates (url(...) arguments were already sanitized)
-      const trimmedBefore = out.trimEnd();
-      const insideUrlCall = /\burl\s*\(\s*$/i.test(trimmedBefore);
-      out += !insideUrlCall && isBlockedCssUrlTarget(inner) ? '""' : literal;
+      cursor = findQuotedStringEnd(input, cursor);
       continue;
     }
-    out += ch;
-    i += 1;
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+    cursor += 1;
   }
-  return out;
+  return cursor;
 }
 
-function neutralizeImageSetCalls(css: string): string {
-  const re = /(?:-webkit-)?image-set\s*\(/gi;
-  let result = '';
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+function isCssIdentStart(input: string, pos: number): boolean {
+  if (pos === 0) return true;
+  const prev = input[pos - 1]!;
+  return !/[a-zA-Z0-9_-]/.test(prev);
+}
 
-  while ((match = re.exec(css)) !== null) {
-    const openParenIdx = match.index + match[0].length - 1;
-    result += css.slice(lastIndex, openParenIdx + 1);
-
-    let depth = 1;
-    let i = openParenIdx + 1;
-    while (i < css.length && depth > 0) {
-      const ch = css[i]!;
-      if (ch === '"' || ch === "'") {
-        const quote = ch;
-        i += 1;
-        while (i < css.length) {
-          const c = css[i]!;
-          if (c === '\\' && i + 1 < css.length) {
-            i += 2;
-            continue;
-          }
-          if (c === quote) {
-            i += 1;
-            break;
-          }
-          i += 1;
+function imageSetContainsDangerousSource(inner: string): boolean {
+  const lower = inner.toLowerCase();
+  let i = 0;
+  while (i < inner.length) {
+    const ch = inner[i]!;
+    if (ch === '"' || ch === "'") {
+      const end = findQuotedStringEnd(inner, i);
+      if (isBlockedCssUrlTarget(inner.slice(i, end))) {
+        return true;
+      }
+      i = end;
+      continue;
+    }
+    let kwLen = 0;
+    let isNestedSet = false;
+    if (isCssIdentStart(inner, i)) {
+      if (lower.startsWith('url', i) || lower.startsWith('src', i)) {
+        kwLen = 3;
+      } else if (lower.startsWith('-webkit-image-set', i)) {
+        kwLen = 17;
+        isNestedSet = true;
+      } else if (lower.startsWith('image-set', i)) {
+        kwLen = 9;
+        isNestedSet = true;
+      } else if (lower.startsWith('image', i)) {
+        kwLen = 5;
+        isNestedSet = true;
+      }
+    }
+    if (kwLen > 0) {
+      let open = i + kwLen;
+      while (open < inner.length && /\s/.test(inner[open]!)) open += 1;
+      if (inner[open] === '(') {
+        const cursor = findMatchingParenEnd(inner, open);
+        const arg = inner.slice(open + 1, cursor);
+        if (isNestedSet ? imageSetContainsDangerousSource(arg) : isBlockedCssUrlTarget(arg)) {
+          return true;
         }
+        i = inner[cursor] === ')' ? cursor + 1 : cursor;
         continue;
       }
-      if (ch === '(') depth += 1;
-      else if (ch === ')') depth -= 1;
-      i += 1;
     }
-
-    const closeIdx = depth === 0 ? i - 1 : css.length;
-    const inner = css.slice(openParenIdx + 1, closeIdx);
-    result += sanitizeImageSetArguments(inner);
-    if (depth === 0) {
-      result += ')';
-      lastIndex = closeIdx + 1;
-      re.lastIndex = lastIndex;
-    } else {
-      lastIndex = css.length;
-      break;
-    }
-  }
-
-  result += css.slice(lastIndex);
-  return result;
-}
-
-function neutralizeUnsafeCssUrls(css: string): string {
-  const afterUrls = css.replace(
-    /\burl\s*\(\s*((?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^)]*))\)/gi,
-    (full, inner: string) => (isBlockedCssUrlTarget(inner) ? 'url("")' : full)
-  );
-  return neutralizeImageSetCalls(afterUrls);
-}
-
-/** Sanitizes user-supplied Boost CSS using a converged multi-pass neutralization loop. */
-export function sanitizeBoostCustomCss(raw: string): string {
-  const cleaned = raw
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ue000\ue001]/g, '')
-    .trim();
-  if (!cleaned) return '';
-
-  const protectedContents: string[] = [];
-  let scanned = '';
-  let i = 0;
-
-  while (i < cleaned.length) {
-    const ch = cleaned[i]!;
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      const start = i;
-      i += 1;
-      while (i < cleaned.length) {
-        const c = cleaned[i]!;
-        if (c === '\\' && i + 1 < cleaned.length) {
-          i += 2;
-          continue;
-        }
-        if (c === quote) {
-          i += 1;
-          break;
-        }
+    if (!/\s/.test(ch) && ch !== ',' && ch !== '(' && ch !== ')') {
+      const tokStart = i;
+      while (
+        i < inner.length &&
+        !/\s/.test(inner[i]!) &&
+        inner[i] !== ',' &&
+        inner[i] !== '"' &&
+        inner[i] !== "'" &&
+        inner[i] !== '(' &&
+        inner[i] !== ')'
+      ) {
         i += 1;
       }
-      const literal = cleaned.slice(start, i);
-      if (isProtectedContentPropertyPrefix(scanned)) {
+      if (i > tokStart && isBlockedCssUrlTarget(inner.slice(tokStart, i))) {
+        return true;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function stripCommentsAndDecodeUnquoted(
+  input: string,
+  protectContent: boolean,
+  protectedContents: string[]
+): { out: string; changed: boolean } {
+  let out = '';
+  let changed = false;
+  let i = 0;
+  let unquotedStart = 0;
+
+  const flushUnquoted = (slice: string) => {
+    if (!slice) return;
+    if (slice.includes('\\')) {
+      const decoded = decodeCssEscapes(slice);
+      if (decoded !== slice) changed = true;
+      out += decoded;
+    } else {
+      out += slice;
+    }
+  };
+
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '"' || ch === "'") {
+      flushUnquoted(input.slice(unquotedStart, i));
+      const end = findQuotedStringEnd(input, i);
+      const literal = input.slice(i, end);
+      if (protectContent && isProtectedContentPropertyPrefix(out)) {
         const safeLiteral = literal.replace(/<\/?(?:style|script)\b[^>]*>/gi, '');
         const token = `\uE000C${protectedContents.length}\uE001`;
         protectedContents.push(safeLiteral);
-        scanned += token;
+        out += token;
       } else {
-        scanned += literal;
+        out += literal;
       }
+      i = end;
+      unquotedStart = i;
       continue;
     }
-
-    if (ch === '/' && cleaned[i + 1] === '*') {
-      const end = cleaned.indexOf('*/', i + 2);
-      i = end === -1 ? cleaned.length : end + 2;
+    if (ch === '/' && input[i + 1] === '*') {
+      flushUnquoted(input.slice(unquotedStart, i));
+      changed = true;
+      const close = input.indexOf('*/', i + 2);
+      i = close === -1 ? input.length : close + 2;
+      unquotedStart = i;
       continue;
     }
-
-    if (ch === '\\' && i + 1 < cleaned.length) {
-      const hexMatch = /^\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/.exec(cleaned.slice(i));
-      if (hexMatch) {
-        const cp = Number.parseInt(hexMatch[1]!, 16);
-        scanned +=
-          Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
-            ? String.fromCodePoint(cp)
-            : '\ufffd';
-        i += hexMatch[0].length;
-        continue;
-      }
-      const nextChar = cleaned[i + 1]!;
-      if (!/[\r\n\f]/.test(nextChar)) {
-        scanned += nextChar;
-        i += 2;
-        continue;
-      }
-    }
-
-    scanned += ch;
     i += 1;
   }
+  flushUnquoted(input.slice(unquotedStart));
+  return { out, changed };
+}
 
-  let prev = scanned.trim();
-  for (let pass = 0; pass < 10; pass++) {
-    let next = prev
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/<[^>]*>/g, '')
-      .replace(
-        /@import\b\s*(?:url\s*\([\s\S]*?\)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^;{}\r\n])*(?:;|$)/gi,
-        ''
-      )
-      .replace(/@import\b[^;{}\r\n]*;?/gi, '');
-    next = neutralizeUnsafeCssUrls(next)
-      .replace(/expression\s*\(/gi, 'blocked(')
-      .replace(/javascript\s*:/gi, 'blocked:')
-      .replace(/vbscript\s*:/gi, 'blocked:')
-      .replace(/behavior\s*:/gi, 'blocked:')
-      .replace(/-moz-binding\s*:/gi, 'blocked:');
-    if (next === prev) {
-      prev = next.trim();
+function stripHtmlTagsOnce(input: string): { out: string; changed: boolean } {
+  const next = input.replace(/<[^>]*>/g, '');
+  return { out: next, changed: next !== input };
+}
+
+function stripMultilineAtImportOnce(input: string): { out: string; changed: boolean } {
+  const lower = input.toLowerCase();
+  let out = '';
+  let pos = 0;
+  let changed = false;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === '"' || ch === "'") {
+      const end = findQuotedStringEnd(input, pos);
+      out += input.slice(pos, end);
+      pos = end;
+      continue;
+    }
+    if (lower.startsWith('@import', pos)) {
+      const nextCh = input[pos + 7];
+      const boundary = nextCh === undefined || !/[a-zA-Z0-9_-]/.test(nextCh);
+      if (!boundary) {
+        pos += 7;
+        changed = true;
+        continue;
+      }
+      let cursor = pos + 7;
+      let parenDepth = 0;
+      while (cursor < input.length) {
+        const cb = input[cursor]!;
+        if (cb === '"' || cb === "'") {
+          cursor = findQuotedStringEnd(input, cursor);
+          continue;
+        }
+        if (cb === '(') {
+          parenDepth += 1;
+        } else if (cb === ')') {
+          parenDepth = Math.max(0, parenDepth - 1);
+        } else if (cb === ';' && parenDepth === 0) {
+          cursor += 1;
+          break;
+        } else if (cb === '}' && parenDepth === 0) {
+          break;
+        }
+        cursor += 1;
+      }
+      pos = cursor;
+      changed = true;
+      continue;
+    }
+    out += ch;
+    pos += 1;
+  }
+  return { out, changed };
+}
+
+function stripImageSetExternalOnce(input: string): { out: string; changed: boolean } {
+  const lower = input.toLowerCase();
+  let out = '';
+  let pos = 0;
+  let changed = false;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === '"' || ch === "'") {
+      const end = findQuotedStringEnd(input, pos);
+      out += input.slice(pos, end);
+      pos = end;
+      continue;
+    }
+    let kwLen = 0;
+    if (isCssIdentStart(input, pos)) {
+      if (lower.startsWith('-webkit-image-set', pos)) kwLen = 17;
+      else if (lower.startsWith('image-set', pos)) kwLen = 9;
+      else if (lower.startsWith('image', pos)) kwLen = 5;
+    }
+    if (kwLen > 0) {
+      let open = pos + kwLen;
+      while (open < input.length && /\s/.test(input[open]!)) open += 1;
+      if (input[open] === '(') {
+        const cursor = findMatchingParenEnd(input, open);
+        const inner = input.slice(open + 1, cursor);
+        const end = input[cursor] === ')' ? cursor + 1 : cursor;
+        if (imageSetContainsDangerousSource(inner)) {
+          pos = end;
+          changed = true;
+          continue;
+        }
+        out += input.slice(pos, end);
+        pos = end;
+        continue;
+      }
+    }
+    out += ch;
+    pos += 1;
+  }
+  return { out, changed };
+}
+
+function stripExternalUrlsOnce(input: string): { out: string; changed: boolean } {
+  const lower = input.toLowerCase();
+  let out = '';
+  let pos = 0;
+  let changed = false;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === '"' || ch === "'") {
+      const end = findQuotedStringEnd(input, pos);
+      out += input.slice(pos, end);
+      pos = end;
+      continue;
+    }
+    const kwLen =
+      isCssIdentStart(input, pos) && (lower.startsWith('url', pos) || lower.startsWith('src', pos))
+        ? 3
+        : 0;
+    if (kwLen > 0) {
+      let open = pos + kwLen;
+      while (open < input.length && /\s/.test(input[open]!)) open += 1;
+      if (input[open] === '(') {
+        const cursor = findMatchingParenEnd(input, open);
+        const inner = input.slice(open + 1, cursor);
+        const end = input[cursor] === ')' ? cursor + 1 : cursor;
+        if (isBlockedCssUrlTarget(inner) || imageSetContainsDangerousSource(inner)) {
+          pos = end;
+          changed = true;
+          continue;
+        }
+        out += input.slice(pos, end);
+        pos = end;
+        continue;
+      }
+    }
+    out += ch;
+    pos += 1;
+  }
+  return { out, changed };
+}
+
+function stripCiWithWsDelimOnce(
+  input: string,
+  keywordLower: string,
+  delim: string,
+  delimOptional: boolean
+): { out: string; changed: boolean } {
+  const lower = input.toLowerCase();
+  let out = '';
+  let pos = 0;
+  let changed = false;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === '"' || ch === "'") {
+      const end = findQuotedStringEnd(input, pos);
+      out += input.slice(pos, end);
+      pos = end;
+      continue;
+    }
+    if (lower.startsWith(keywordLower, pos)) {
+      let end = pos + keywordLower.length;
+      while (end < input.length && /\s/.test(input[end]!)) end += 1;
+      if (input[end] === delim) {
+        pos = end + 1;
+        changed = true;
+        continue;
+      }
+      if (delimOptional) {
+        pos += keywordLower.length;
+        changed = true;
+        continue;
+      }
+    }
+    out += ch;
+    pos += 1;
+  }
+  return { out, changed };
+}
+
+function runSanitizeBoostCssPass(
+  input: string,
+  protectContent: boolean,
+  protectedContents: string[]
+): { out: string; changed: boolean } {
+  let anyChanged = false;
+  const r0 = stripCommentsAndDecodeUnquoted(input, protectContent, protectedContents);
+  anyChanged = anyChanged || r0.changed;
+  const r1 = stripHtmlTagsOnce(r0.out);
+  anyChanged = anyChanged || r1.changed;
+  const r2 = stripMultilineAtImportOnce(r1.out);
+  anyChanged = anyChanged || r2.changed;
+  const rImgSet = stripImageSetExternalOnce(r2.out);
+  anyChanged = anyChanged || rImgSet.changed;
+  const rUrl = stripExternalUrlsOnce(rImgSet.out);
+  anyChanged = anyChanged || rUrl.changed;
+  const r3 = stripCiWithWsDelimOnce(rUrl.out, 'expression', '(', false);
+  anyChanged = anyChanged || r3.changed;
+  const r4 = stripCiWithWsDelimOnce(r3.out, 'javascript', ':', false);
+  anyChanged = anyChanged || r4.changed;
+  const r5 = stripCiWithWsDelimOnce(r4.out, 'vbscript', ':', false);
+  anyChanged = anyChanged || r5.changed;
+  const r6 = stripCiWithWsDelimOnce(r5.out, 'behavior', ':', false);
+  anyChanged = anyChanged || r6.changed;
+  const r7 = stripCiWithWsDelimOnce(r6.out, '-moz-binding', ':', true);
+  anyChanged = anyChanged || r7.changed;
+  return { out: r7.out, changed: anyChanged };
+}
+
+/**
+ * Sanitizes user-supplied Boost CSS using a converged multi-pass neutralization loop aligned with
+ * Rust `boost_css.rs`. Fails closed (returns `""`) if the sanitizer does not reach a fixed point.
+ */
+export function sanitizeBoostCustomCss(raw: string): string {
+  const cleaned = stripCssControlChars(raw).trim();
+  if (!cleaned) return '';
+
+  const protectedContents: string[] = [];
+  let s = cleaned;
+  let converged = false;
+  for (let pass = 0; pass < MAX_BOOST_CSS_SANITIZE_PASSES; pass += 1) {
+    const res = runSanitizeBoostCssPass(s, pass === 0, protectedContents);
+    s = res.out;
+    if (!res.changed) {
+      converged = true;
       break;
     }
-    prev = next;
+  }
+  if (!converged) {
+    return '';
   }
 
-  const restored = prev.replace(/\uE000C(\d+)\uE001/g, (_m, idxStr: string) => {
+  const restored = s.replace(/\uE000C(\d+)\uE001/g, (_m, idxStr: string) => {
     const idx = Number(idxStr);
     return protectedContents[idx] ?? '""';
   });
@@ -253,7 +524,25 @@ export function sanitizeBoostCustomCss(raw: string): string {
 export function sanitizeBoostSelector(raw: string): string {
   const trimmed = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!trimmed || trimmed.length > 256) return '';
-  if (/[{};<>]|\/\*|\*\/|@import|\burl\s*\(/i.test(trimmed)) return '';
+  const decoded = decodeCssEscapes(trimmed);
+  if (!trimmed.includes('\ufffd') && decoded.includes('\ufffd')) return '';
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return '';
+  for (const candidate of [trimmed, decoded]) {
+    if (/[{};<>]|\/\*|\*\//.test(candidate)) return '';
+    const compact = candidate.toLowerCase().replace(/\s+/g, '');
+    if (
+      compact.includes('@import') ||
+      compact.includes('url(') ||
+      compact.includes('src(') ||
+      compact.includes('image(') ||
+      compact.includes('image-set(') ||
+      compact.includes('expression(') ||
+      compact.includes('javascript:') ||
+      compact.includes('vbscript:')
+    ) {
+      return '';
+    }
+  }
   return trimmed;
 }
 

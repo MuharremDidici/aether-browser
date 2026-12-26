@@ -87,19 +87,17 @@ export function useCapabilities(): FeatureCapabilities {
   );
 }
 
-export interface CapabilityGateProps {
+/**
+ * Zero-overhead capability boundary: when disabled, children are never mounted
+ * (preventing React.lazy chunk fetches, effects, and DOM nodes).
+ */
+export const CapabilityGate: React.FC<{
   feature?: CapabilityKey;
   when?: (capabilities: FeatureCapabilities) => boolean;
   capabilities?: FeatureCapabilities;
   fallback?: React.ReactNode;
   children: React.ReactNode;
-}
-
-/**
- * Zero-overhead capability boundary: when disabled, children are never mounted
- * (preventing React.lazy chunk fetches, effects, and DOM nodes).
- */
-export const CapabilityGate: React.FC<CapabilityGateProps> = ({
+}> = ({
   feature,
   when,
   capabilities: capabilitiesProp,

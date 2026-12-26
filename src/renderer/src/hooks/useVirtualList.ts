@@ -31,6 +31,8 @@ export interface UseVirtualListResult<T, E extends HTMLElement = HTMLDivElement>
   onScroll: (e: React.UIEvent<E>) => void;
   /** Optional ref callback helper to measure variable-height rows dynamically via `ResizeObserver`. */
   measureElement?: (index: number, el: HTMLElement | null) => void;
+  /** Optional callback ref alternative to `containerRef` for conditional mounts. */
+  setContainerRef?: (el: E | null) => void;
   /** Clears cached dynamic row measurements. */
   resetMeasurements?: () => void;
 }
@@ -71,18 +73,51 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
   fallbackViewportHeight = DEFAULT_FALLBACK_VIEWPORT_HEIGHT,
   getItemKey,
 }: UseVirtualListOptions<T>): UseVirtualListResult<T, E> {
-  const containerRef = useRef<E | null>(null);
+  const backingContainerRef = useRef<E | null>(null);
+  const mountedRef = useRef(true);
+  const [containerEl, setContainerEl] = useState<E | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [measuredHeight, setMeasuredHeight] = useState(0);
-  const [measureVersion, setMeasureVersion] = useState(0);
+  const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string | number, number>>(
+    () => new Map()
+  );
 
   const itemsRef = useRef(items);
   const getItemKeyRef = useRef(getItemKey);
-  const measuredHeightsRef = useRef<Map<string | number, number>>(new Map());
+  const pendingHeightsRef = useRef<Map<string | number, number>>(new Map());
   const keyToNodeRef = useRef<Map<string | number, HTMLElement>>(new Map());
   const nodeToKeyRef = useRef<Map<HTMLElement, string | number>>(new Map());
   const itemRoRef = useRef<ResizeObserver | null>(null);
   const bumpRafRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setContainerRef = useCallback((node: E | null) => {
+    if (backingContainerRef.current === node) return;
+    backingContainerRef.current = node;
+    if (mountedRef.current) {
+      setContainerEl(node);
+    }
+  }, []);
+
+  const containerRef = useMemo<React.RefObject<E | null>>(() => {
+    const refObj: React.RefObject<E | null> = { current: null };
+    Object.defineProperty(refObj, 'current', {
+      enumerable: true,
+      get() {
+        return backingContainerRef.current;
+      },
+      set(node: E | null) {
+        setContainerRef(node);
+      },
+    });
+    return refObj;
+  }, [setContainerRef]);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -96,52 +131,109 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
       ? fallbackViewportHeight
       : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
 
+  const flushPendingHeights = useCallback(() => {
+    const pending = pendingHeightsRef.current;
+    if (pending.size === 0 || !mountedRef.current) return;
+    const batch = Array.from(pending.entries());
+    pending.clear();
+    setMeasuredHeights((prev) => {
+      let next: Map<string | number, number> | null = null;
+      for (const [key, nextHeight] of batch) {
+        const prevHeight = prev.get(key);
+        if (prevHeight === undefined || Math.abs(prevHeight - nextHeight) >= HEIGHT_EPSILON_PX) {
+          if (!next) next = new Map(prev);
+          next.set(key, nextHeight);
+        }
+      }
+      return next ?? prev;
+    });
+  }, []);
+
   const scheduleMeasureBump = useCallback(() => {
     if (bumpRafRef.current) return;
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       bumpRafRef.current = window.requestAnimationFrame(() => {
         bumpRafRef.current = 0;
-        setMeasureVersion((v) => v + 1);
+        flushPendingHeights();
       });
     } else {
-      setMeasureVersion((v) => v + 1);
+      flushPendingHeights();
     }
-  }, []);
+  }, [flushPendingHeights]);
 
   const recordNodeHeight = useCallback(
     (key: string | number, nextHeight: number, immediate = false) => {
       if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
-      const prevHeight = measuredHeightsRef.current.get(key);
-      if (prevHeight !== undefined && Math.abs(prevHeight - nextHeight) < HEIGHT_EPSILON_PX) {
+      const queuedHeight = pendingHeightsRef.current.get(key);
+      if (queuedHeight !== undefined && Math.abs(queuedHeight - nextHeight) < HEIGHT_EPSILON_PX) {
         return;
       }
-      measuredHeightsRef.current.set(key, nextHeight);
+      pendingHeightsRef.current.set(key, nextHeight);
       if (immediate) {
-        setMeasureVersion((v) => v + 1);
+        flushPendingHeights();
       } else {
         scheduleMeasureBump();
       }
     },
-    [scheduleMeasureBump]
+    [flushPendingHeights, scheduleMeasureBump]
   );
 
+  // Dynamically observe the active container element across conditional mounts/remounts.
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!containerEl) {
+      setMeasuredHeight((prev) => (prev === 0 ? prev : 0));
+      return;
+    }
 
     const syncHeight = () => {
-      const h = el.clientHeight;
+      const h = containerEl.clientHeight;
       setMeasuredHeight((prev) => (prev === h ? prev : h));
     };
 
     syncHeight();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
-    ro?.observe(el);
+    ro?.observe(containerEl);
 
     return () => {
       ro?.disconnect();
     };
-  }, []);
+  }, [containerEl]);
+
+  // Prune stale measurements and observers when items are removed or keys change.
+  useEffect(() => {
+    const activeKeys = new Set<string | number>();
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const key = item !== undefined && getItemKey ? getItemKey(item, i) : i;
+      activeKeys.add(key);
+    }
+
+    for (const [key, node] of Array.from(keyToNodeRef.current.entries())) {
+      if (!activeKeys.has(key)) {
+        itemRoRef.current?.unobserve(node);
+        nodeToKeyRef.current.delete(node);
+        keyToNodeRef.current.delete(key);
+      }
+    }
+
+    for (const key of Array.from(pendingHeightsRef.current.keys())) {
+      if (!activeKeys.has(key)) {
+        pendingHeightsRef.current.delete(key);
+      }
+    }
+
+    setMeasuredHeights((prev) => {
+      if (prev.size === 0) return prev;
+      let next: Map<string | number, number> | null = null;
+      for (const key of prev.keys()) {
+        if (!activeKeys.has(key)) {
+          if (!next) next = new Map(prev);
+          next.delete(key);
+        }
+      }
+      return next ?? prev;
+    });
+  }, [items, getItemKey]);
 
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
@@ -156,9 +248,9 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
           entry.contentRect?.height ??
           readElementHeight(target);
         if (!Number.isFinite(nextH) || nextH <= 0) continue;
-        const prevH = measuredHeightsRef.current.get(key);
-        if (prevH === undefined || Math.abs(prevH - nextH) >= HEIGHT_EPSILON_PX) {
-          measuredHeightsRef.current.set(key, nextH);
+        const queuedH = pendingHeightsRef.current.get(key);
+        if (queuedH === undefined || Math.abs(queuedH - nextH) >= HEIGHT_EPSILON_PX) {
+          pendingHeightsRef.current.set(key, nextH);
           changed = true;
         }
       }
@@ -214,8 +306,8 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
   );
 
   const resetMeasurements = useCallback(() => {
-    measuredHeightsRef.current.clear();
-    setMeasureVersion((v) => v + 1);
+    pendingHeightsRef.current.clear();
+    setMeasuredHeights((prev) => (prev.size === 0 ? prev : new Map()));
   }, []);
 
   const onScroll = useCallback((e: React.UIEvent<E>) => {
@@ -223,23 +315,21 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     setScrollTop((prev) => (prev === nextTop ? prev : nextTop));
   }, []);
 
-  const hasDynamicMeasurements = measuredHeightsRef.current.size > 0;
+  const hasDynamicMeasurements = measuredHeights.size > 0;
   const viewportHeight = measuredHeight > 0 ? measuredHeight : safeFallbackHeight;
 
   const prefixOffsets = useMemo(() => {
-    void measureVersion;
     if (!hasDynamicMeasurements || items.length === 0) return null;
     const offsets = new Float64Array(items.length + 1);
-    const cache = measuredHeightsRef.current;
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       const key = item !== undefined && getItemKey ? getItemKey(item, i) : i;
-      const h = cache.get(key);
+      const h = measuredHeights.get(key);
       offsets[i + 1] =
         (offsets[i] ?? 0) + (h !== undefined && h > 0 ? h : safeItemHeight);
     }
     return offsets;
-  }, [hasDynamicMeasurements, items, getItemKey, safeItemHeight, measureVersion]);
+  }, [hasDynamicMeasurements, items, getItemKey, safeItemHeight, measuredHeights]);
 
   const totalHeight = prefixOffsets
     ? (prefixOffsets[items.length] ?? 0)
@@ -321,6 +411,7 @@ export function useVirtualList<T, E extends HTMLElement = HTMLDivElement>({
     visibleItems,
     onScroll,
     measureElement,
+    setContainerRef,
     resetMeasurements,
   };
 }

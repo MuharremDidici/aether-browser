@@ -1,46 +1,15 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { markBackgroundInert } from '../hooks/useModalInert';
 import { useOptionalI18n } from '../i18n';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
+
+export { markBackgroundInert };
 
 function useOptionalCloseLabel(): string {
   const i18n = useOptionalI18n();
   return i18n ? i18n.t('common.close') : 'Close';
-}
-
-const INERT_DEPTH_ATTR = 'data-aether-inert-depth';
-
-export function markBackgroundInert(activeNode: HTMLElement): () => void {
-  const marked: HTMLElement[] = [];
-  let cursor: HTMLElement | null = activeNode;
-  while (cursor && cursor !== document.body && cursor.parentElement) {
-    const parent: HTMLElement = cursor.parentElement;
-    for (const child of Array.from(parent.children)) {
-      if (!(child instanceof HTMLElement)) continue;
-      if (child === cursor) continue;
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK') continue;
-      const depth = Number(child.getAttribute(INERT_DEPTH_ATTR) ?? '0');
-      child.setAttribute(INERT_DEPTH_ATTR, String(depth + 1));
-      if (depth === 0) {
-        child.setAttribute('inert', '');
-      }
-      marked.push(child);
-    }
-    cursor = parent;
-  }
-  return () => {
-    for (const el of marked) {
-      const depth = Number(el.getAttribute(INERT_DEPTH_ATTR) ?? '1') - 1;
-      if (depth <= 0) {
-        el.removeAttribute(INERT_DEPTH_ATTR);
-        el.removeAttribute('inert');
-      } else {
-        el.setAttribute(INERT_DEPTH_ATTR, String(depth));
-      }
-    }
-  };
 }
 
 interface ModalShellProps {
@@ -133,10 +102,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
-        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-ae-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] ${className}`}
+        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-ae-2xl bg-tonal-surface-low border border-chrome shadow-ae-modal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tonal-indigo ${className}`}
       >
         {hasHeader && (
-          <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-[var(--aether-border)] shrink-0">
+          <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-chrome shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               {icon && <span className="shrink-0 flex items-center justify-center">{icon}</span>}
               <div className="min-w-0">
@@ -149,7 +118,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
                   </h2>
                 )}
                 {subtitle !== undefined && (
-                  <p className="text-micro text-chrome-muted truncate mt-0.5">{subtitle}</p>
+                  <p className="text-caption text-chrome-muted truncate mt-0.5">{subtitle}</p>
                 )}
               </div>
             </div>
@@ -169,7 +138,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         )}
         <div className="overflow-y-auto flex-1 min-h-0">{children}</div>
         {footer && (
-          <div className="px-5 py-3 border-t border-[var(--aether-border)] bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] shrink-0">
+          <div className="px-5 py-3 border-t border-chrome bg-[color-mix(in_srgb,var(--aether-tonal-surface)_65%,transparent)] shrink-0">
             {footer}
           </div>
         )}
