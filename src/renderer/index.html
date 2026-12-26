@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-tab-layout="vertical">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -11,13 +11,17 @@
     <style>
       :root {
         --boot-bg: #f2f3f7;
+        --boot-rail-bg: #ebedf3;
         --boot-fg: #191c1f;
         --boot-border: rgba(24, 28, 80, 0.08);
         --boot-bar-bg: rgba(242, 243, 247, 0.72);
+        --boot-bar-h: 38px;
+        --boot-rail-w: 244px;
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --boot-bg: #111416;
+          --boot-rail-bg: #14171a;
           --boot-fg: #e1e2e6;
           --boot-border: rgba(255, 255, 255, 0.08);
           --boot-bar-bg: rgba(17, 20, 22, 0.68);
@@ -25,51 +29,62 @@
       }
       html[data-theme="light"] {
         --boot-bg: #f2f3f7;
+        --boot-rail-bg: #ebedf3;
         --boot-fg: #191c1f;
         --boot-border: rgba(24, 28, 80, 0.08);
         --boot-bar-bg: rgba(242, 243, 247, 0.72);
       }
       html.theme-paper {
         --boot-bg: #f3ede0;
+        --boot-rail-bg: #ece5d6;
         --boot-fg: #1f1c18;
         --boot-border: rgba(38, 30, 18, 0.095);
         --boot-bar-bg: rgba(243, 237, 224, 0.64);
       }
       html.dark {
         --boot-bg: #111416;
+        --boot-rail-bg: #14171a;
         --boot-fg: #e1e2e6;
         --boot-border: rgba(255, 255, 255, 0.08);
         --boot-bar-bg: rgba(17, 20, 22, 0.68);
       }
       html.theme-midnight {
         --boot-bg: #000000;
+        --boot-rail-bg: #050507;
         --boot-fg: #f8fafc;
         --boot-border: rgba(255, 255, 255, 0.085);
         --boot-bar-bg: rgba(0, 0, 0, 0.68);
       }
       html.theme-nord {
         --boot-bg: #232832;
+        --boot-rail-bg: #1e232c;
         --boot-fg: #eceff4;
         --boot-border: rgba(216, 222, 233, 0.11);
         --boot-bar-bg: rgba(35, 40, 50, 0.68);
       }
       html.theme-rose-pine {
         --boot-bg: #171522;
+        --boot-rail-bg: #14121e;
         --boot-fg: #e0def4;
         --boot-border: rgba(224, 222, 244, 0.1);
         --boot-bar-bg: rgba(23, 21, 34, 0.68);
       }
       html.theme-forest {
         --boot-bg: #0c1511;
+        --boot-rail-bg: #0a120e;
         --boot-fg: #ecfdf5;
         --boot-border: rgba(209, 250, 229, 0.095);
         --boot-bar-bg: rgba(12, 21, 17, 0.68);
       }
       html.aether-private-mode {
         --boot-bg: #131118;
+        --boot-rail-bg: #100e15;
         --boot-fg: #f3f1f8;
         --boot-border: rgba(216, 204, 245, 0.12);
         --boot-bar-bg: rgba(19, 17, 24, 0.58);
+      }
+      html[data-tab-layout="horizontal"] {
+        --boot-bar-h: 44px;
       }
       html,
       body,
@@ -94,16 +109,33 @@
         flex-direction: column;
       }
       .aether-boot-bar {
-        height: 44px;
+        height: var(--boot-bar-h, 38px);
         width: 100%;
+        flex-shrink: 0;
         border-bottom: 1px solid var(--boot-border);
         background-color: var(--boot-bg);
       }
-      html.aether-mica .aether-boot-bar {
+      .aether-boot-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+      .aether-boot-rail {
+        width: var(--boot-rail-w, 244px);
+        flex-shrink: 0;
+        border-inline-end: 1px solid var(--boot-border);
+        background-color: var(--boot-rail-bg);
+      }
+      html[data-tab-layout="horizontal"] .aether-boot-rail {
+        display: none;
+      }
+      html.aether-mica .aether-boot-bar,
+      html.aether-mica .aether-boot-rail {
         background-color: var(--boot-bar-bg);
       }
       .aether-boot-stage {
         flex: 1;
+        min-width: 0;
         background-color: var(--boot-bg);
       }
     </style>
@@ -112,7 +144,10 @@
     <div id="root">
       <div class="aether-boot-shell" aria-hidden="true">
         <div class="aether-boot-bar"></div>
-        <div class="aether-boot-stage"></div>
+        <div class="aether-boot-body">
+          <div class="aether-boot-rail"></div>
+          <div class="aether-boot-stage"></div>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

@@ -13,6 +13,7 @@ import { fuzzyMatch } from '../../utils/format';
 import { fireAndForgetIpc } from '../../utils/ipcHelpers';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { ModalShell } from '../ModalShell';
+import { Button, ChromeIcon } from '../ui';
 import { SectionTitle } from './SettingsPrimitives';
 
 /**
@@ -583,24 +584,24 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
         role="alertdialog"
         ariaLabel={tl(t, 'shortcuts.resetAllConfirmTitle', 'Reset all shortcuts?')}
         title={tl(t, 'shortcuts.resetAllConfirmTitle', 'Reset all shortcuts?')}
-        icon={<RotateCcw className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+        icon={<ChromeIcon icon={RotateCcw} size={16} className="text-[var(--aether-warning-fg)] shrink-0" />}
         maxWidthClassName="max-w-sm"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => setConfirmResetAllOpen(false)}
-              className="aether-btn-secondary px-3 py-1.5 text-caption"
             >
               {t('common.cancel')}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
               onClick={() => void handleResetAll()}
-              className="aether-btn-danger px-3 py-1.5 text-caption"
             >
               {t('settings.shortcutResetAll')}
-            </button>
+            </Button>
           </div>
         }
       >

@@ -35,29 +35,28 @@ import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import { translateCached } from '../../i18n/localeCache';
 import {
   ActiveTabContext,
-  ActiveTabSummaryContext,
   BookmarksActionsContext,
   BookmarksContext,
   DownloadsContext,
   FindResultContext,
-  HostFaviconMapContext,
   SettingsCoreContext,
   SiteSecurityContext,
-  SplitViewContext,
   TabsActionsContext,
   TabsCoreContext,
-  TabsHealthContext,
   TabsListContext,
   TabsRefContext,
   TranslateStatesContext,
   WindowStateContext,
-  WorkspaceSummaryContext,
-  WorkspaceTabsCountContext,
   useApi,
   useOverlayDispatch,
   useSettingsDispatch,
   useTelemetryDispatch,
 } from '../contexts';
+import {
+  TabSelectorStoreContext,
+  releaseTabSelectorStore,
+  syncTabSelectorStore,
+} from '../tabSelectorStore';
 import type {
   ActiveTabContextValue,
   BookmarksActionsContextValue,
@@ -205,6 +204,27 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
   const settingsCore = useContext(SettingsCoreContext);
   const tabStripScope: 'workspace' | 'unified' =
     settingsCore?.settings.tabStripScope === 'unified' ? 'unified' : 'workspace';
+  const currentTabLayout = settingsCore?.settings.tabLayout;
+  const settingsHydrated = Boolean(settingsCore?.hydrated);
+
+  useEffect(() => {
+    if (
+      !settingsHydrated ||
+      (currentTabLayout !== 'vertical' && currentTabLayout !== 'horizontal')
+    ) {
+      return;
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement?.setAttribute('data-tab-layout', currentTabLayout);
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('aether_tab_layout', currentTabLayout);
+      }
+    } catch (err) {
+      logIgnoredError('TabsProvider.persistTabLayout', err);
+    }
+  }, [settingsHydrated, currentTabLayout]);
 
   const lockedWorkspaceIds = useMemo(
     () => workspaces.filter((w) => Boolean(w.lockedByBiometric)).map((w) => w.id),
@@ -627,52 +647,100 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       bootstrapError,
     ]
   );
-  const tabsHealthValue = useMemo(
-    () => ({ uncleanShutdown, bootstrapError }),
-    [uncleanShutdown, bootstrapError]
-  );
+  const storeOwnerRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    const owner = (storeOwnerRef.current ??= Symbol('TabsProvider'));
+    syncTabSelectorStore(owner, {
+      ready,
+      tabs,
+      workspaceTabs,
+      visibleTabs,
+      essentialsTabs,
+      workspacePinnedTabs,
+      todayTabs,
+      tabGroups,
+      tabFolders,
+      workspaces,
+      activeWorkspaceId,
+      activeWorkspace,
+      lockedWorkspaceIds,
+      tabStripScope,
+      activeTabId,
+      activeTab,
+      activeSiteSecurity,
+      splitView,
+      uncleanShutdown,
+      bootstrapError,
+      workspaceSummary,
+      activeTabSummary,
+      hostFaviconMap,
+    });
+  }, [
+    ready,
+    tabs,
+    workspaceTabs,
+    visibleTabs,
+    essentialsTabs,
+    workspacePinnedTabs,
+    todayTabs,
+    tabGroups,
+    tabFolders,
+    workspaces,
+    activeWorkspaceId,
+    activeWorkspace,
+    lockedWorkspaceIds,
+    tabStripScope,
+    activeTabId,
+    activeTab,
+    activeSiteSecurity,
+    splitView,
+    uncleanShutdown,
+    bootstrapError,
+    workspaceSummary,
+    activeTabSummary,
+    hostFaviconMap,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (storeOwnerRef.current) {
+        releaseTabSelectorStore(storeOwnerRef.current);
+      }
+    };
+  }, []);
+
   const coreValue = useMemo<TabsCoreContextValue>(
     () => ({ ...tabsListValue, ...activeTabValue, ...tabsActionsValue }),
     [tabsListValue, activeTabValue, tabsActionsValue]
   );
 
   return (
-    <DownloadsContext.Provider value={downloadsValue}>
-      <WindowStateContext.Provider value={windowStateValue}>
-        <SiteSecurityContext.Provider value={siteSecurityValue}>
-          <BookmarksActionsContext.Provider value={bookmarksActionsValue}>
-            <BookmarksContext.Provider value={bookmarksValue}>
-              <FindResultContext.Provider value={findResultValue}>
-                <TranslateStatesContext.Provider value={translateStatesValue}>
-                  <TabsRefContext.Provider value={tabsRef}>
-                    <TabsActionsContext.Provider value={tabsActionsValue}>
-                      <SplitViewContext.Provider value={splitView}>
-                        <TabsHealthContext.Provider value={tabsHealthValue}>
-                          <WorkspaceSummaryContext.Provider value={workspaceSummary}>
-                            <WorkspaceTabsCountContext.Provider value={workspaceTabs.length}>
-                              <HostFaviconMapContext.Provider value={hostFaviconMap}>
-                                <ActiveTabSummaryContext.Provider value={activeTabSummary}>
-                                  <TabsListContext.Provider value={tabsListValue}>
-                                    <ActiveTabContext.Provider value={activeTabValue}>
-                                      <TabsCoreContext.Provider value={coreValue}>
-                                        {children}
-                                      </TabsCoreContext.Provider>
-                                    </ActiveTabContext.Provider>
-                                  </TabsListContext.Provider>
-                                </ActiveTabSummaryContext.Provider>
-                              </HostFaviconMapContext.Provider>
-                            </WorkspaceTabsCountContext.Provider>
-                          </WorkspaceSummaryContext.Provider>
-                        </TabsHealthContext.Provider>
-                      </SplitViewContext.Provider>
-                    </TabsActionsContext.Provider>
-                  </TabsRefContext.Provider>
-                </TranslateStatesContext.Provider>
-              </FindResultContext.Provider>
-            </BookmarksContext.Provider>
-          </BookmarksActionsContext.Provider>
-        </SiteSecurityContext.Provider>
-      </WindowStateContext.Provider>
-    </DownloadsContext.Provider>
+    <TabSelectorStoreContext.Provider value={true}>
+      <DownloadsContext.Provider value={downloadsValue}>
+        <WindowStateContext.Provider value={windowStateValue}>
+          <SiteSecurityContext.Provider value={siteSecurityValue}>
+            <BookmarksActionsContext.Provider value={bookmarksActionsValue}>
+              <BookmarksContext.Provider value={bookmarksValue}>
+                <FindResultContext.Provider value={findResultValue}>
+                  <TranslateStatesContext.Provider value={translateStatesValue}>
+                    <TabsRefContext.Provider value={tabsRef}>
+                      <TabsActionsContext.Provider value={tabsActionsValue}>
+                        <TabsListContext.Provider value={tabsListValue}>
+                          <ActiveTabContext.Provider value={activeTabValue}>
+                            <TabsCoreContext.Provider value={coreValue}>
+                              {children}
+                            </TabsCoreContext.Provider>
+                          </ActiveTabContext.Provider>
+                        </TabsListContext.Provider>
+                      </TabsActionsContext.Provider>
+                    </TabsRefContext.Provider>
+                  </TranslateStatesContext.Provider>
+                </FindResultContext.Provider>
+              </BookmarksContext.Provider>
+            </BookmarksActionsContext.Provider>
+          </SiteSecurityContext.Provider>
+        </WindowStateContext.Provider>
+      </DownloadsContext.Provider>
+    </TabSelectorStoreContext.Provider>
   );
 };

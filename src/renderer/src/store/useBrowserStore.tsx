@@ -30,6 +30,26 @@ export * from './types';
 export * from './contexts';
 export * from './CapabilityGate';
 export {
+  shallowEqual,
+  useActiveTabIdSelector,
+  useActiveTabMetaSelector,
+  useHibernatedCountSelector,
+  useOverlaySelector,
+  useSplitViewSelector,
+  useTabCountSelector,
+  useTabSelector,
+  useWorkspaceTabCountSelector,
+  useWorkspacesSelector,
+  type ActiveTabMeta,
+  type OverlaySelectorState,
+  type TabSelectorState,
+} from './tabSelectorStore';
+export {
+  applyTabPatchPreservingRefs,
+  type TabPatchFields,
+  type TabPatchPayload,
+} from './providers/useTabsSubscriptions';
+export {
   buildTabFolderTree,
   filterUnifiedTabStrip,
   getDescendantFolderIds,

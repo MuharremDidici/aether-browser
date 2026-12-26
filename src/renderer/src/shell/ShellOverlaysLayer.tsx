@@ -2,7 +2,8 @@ import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import { Route, X } from 'lucide-react';
 import type { SpaceRouteEventPayload } from '@shared/types';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
-import { useApi, useFullscreenState, useTabsList, useToast } from '../store/useBrowserStore';
+import { useApi, useFullscreenState, useToast, useWorkspacesSelector } from '../store/useBrowserStore';
+import { Button, ChromeIcon } from '../components/ui';
 import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
 import { createTl, useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
@@ -56,7 +57,7 @@ type SpaceRoutePromptPayload = SpaceRouteEventPayload & {
 const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
   ({ isFullScreen }) => {
     const api = useApi();
-    const { workspaces } = useTabsList();
+    const { workspaces } = useWorkspacesSelector();
     const { showToast } = useToast();
     const { t } = useI18n();
     const tl = useMemo(() => createTl(t), [t]);
@@ -183,7 +184,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
       >
         <div className="flex items-start gap-2.5">
           <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0 mt-0.5">
-            <Route className="w-3.5 h-3.5" />
+            <ChromeIcon icon={Route} size={14} />
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-caption font-semibold text-chrome leading-snug">
@@ -193,33 +194,29 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
               {displayHost}
             </p>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             disabled={busy}
             aria-label={t('common.close')}
             onClick={handleStayHere}
-            className="btn-ghost w-6 h-6 shrink-0"
+            className="w-6 h-6"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
+            <ChromeIcon icon={X} size={14} />
+          </Button>
         </div>
         <div className="flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleStayHere}
-            className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-caption font-medium"
-          >
+          <Button variant="secondary" size="sm" disabled={busy} onClick={handleStayHere}>
             {tl('spaces.routePromptStay', 'Stay Here')}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             disabled={busy}
             onClick={() => void handleSwitchSpace()}
-            className="inline-flex items-center justify-center px-3 py-1 rounded-ae-md bg-tonal-indigo text-tonal-on-indigo text-caption font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {tl('spaces.routePromptSwitch', 'Switch Space')}
-          </button>
+          </Button>
         </div>
       </div>
     );

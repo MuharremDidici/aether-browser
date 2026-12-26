@@ -1,4 +1,4 @@
-import { createContext, use, useContext } from 'react';
+import { createContext, use, useContext, useMemo } from 'react';
 import type React from 'react';
 import { APP_VERSION, DEFAULT_TUNNEL_CONFIG } from '@shared/constants';
 export { DEFAULT_TUNNEL_CONFIG };
@@ -14,13 +14,26 @@ import type {
 } from '@shared/types';
 import type { ShieldStats, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
-import type {
-  ActiveTabSummary,
-  HostFaviconMap,
-  WorkspaceSummary,
-} from './providers/tabsSummarySelectors';
-import { buildActiveTabSummary, buildHostFaviconMap } from './providers/tabsSummarySelectors';
-export type { ActiveTabSummary, HostFaviconMap, WorkspaceSummary };
+import {
+  OverlaySelectorStoreContext,
+  TabSelectorStoreContext,
+  buildActiveTabSummary,
+  buildHostFaviconMap,
+  registerLegacySelectorFallbackContexts,
+  shallowEqual,
+  useOverlaySelector,
+  useSplitViewSelector,
+  useTabSelector,
+  useWorkspaceTabCountSelector,
+  useWorkspacesSelector,
+  type ActiveTabMeta,
+  type ActiveTabSummary,
+  type HostFaviconMap,
+  type OverlaySelectorState,
+  type TabSelectorState,
+  type WorkspaceSummary,
+} from './tabSelectorStore';
+export type { ActiveTabMeta, ActiveTabSummary, HostFaviconMap, WorkspaceSummary };
 import type { AetherAPI } from '@shared/ipc';
 import type {
   ActiveTabContextValue,
@@ -392,13 +405,45 @@ export function useOverlayActions(): OverlayActionsContextValue {
   throw new Error('useOverlayActions must be used inside OverlayProvider');
 }
 
+const selectOverlayActivePopover = (s: OverlaySelectorState) => s.activePopover;
+const selectOverlayFindBarOpen = (s: OverlaySelectorState) => s.findBarOpen;
+const selectOverlaySidebarSlice = (s: OverlaySelectorState) => ({
+  sidebarPanel: s.sidebarPanel,
+  verticalTabsCollapsed: s.verticalTabsCollapsed,
+  glassDrawerOpen: s.glassDrawerOpen,
+});
+const selectOverlayGlance = (s: OverlaySelectorState) => s.glance;
+const selectOverlayModalState = (s: OverlaySelectorState): ModalOverlayStateContextValue => ({
+  commandPaletteOpen: s.commandPaletteOpen,
+  clearDataModalOpen: s.clearDataModalOpen,
+  zenMode: s.zenMode,
+  visualSwitcherOpen: s.visualSwitcherOpen,
+  qrModalOpen: s.qrModalOpen,
+  regionCaptureOpen: s.regionCaptureOpen,
+  readerContent: s.readerContent,
+  tabContextMenu: s.tabContextMenu,
+  hasOverlay: s.hasOverlay,
+});
+const selectOverlayIsFullscreen = (s: OverlaySelectorState) => s.isFullscreen;
+
 export function usePopoverState(): PopoverStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(PopoverStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const actions = useContext(OverlayActionsContext);
+  const activePopover = useOverlaySelector(selectOverlayActivePopover);
+  const storeValue = useMemo<PopoverStateContextValue | null>(
+    () =>
+      isStoreBound && actions
+        ? { activePopover, setActivePopover: actions.setActivePopover }
+        : null,
+    [isStoreBound, actions, activePopover]
+  );
   if (legacy) {
     return { activePopover: legacy.activePopover, setActivePopover: legacy.setActivePopover };
   }
   if (ctx) return ctx;
+  if (storeValue) return storeValue;
   const core = use(OverlayCoreContext);
   if (core) {
     return { activePopover: core.activePopover, setActivePopover: core.setActivePopover };
@@ -409,10 +454,19 @@ export function usePopoverState(): PopoverStateContextValue {
 export function useFindBarState(): FindBarStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(FindBarStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const actions = useContext(OverlayActionsContext);
+  const findBarOpen = useOverlaySelector(selectOverlayFindBarOpen);
+  const storeValue = useMemo<FindBarStateContextValue | null>(
+    () =>
+      isStoreBound && actions ? { findBarOpen, setFindBarOpen: actions.setFindBarOpen } : null,
+    [isStoreBound, actions, findBarOpen]
+  );
   if (legacy) {
     return { findBarOpen: legacy.findBarOpen, setFindBarOpen: legacy.setFindBarOpen };
   }
   if (ctx) return ctx;
+  if (storeValue) return storeValue;
   const core = use(OverlayCoreContext);
   if (core) {
     return { findBarOpen: core.findBarOpen, setFindBarOpen: core.setFindBarOpen };
@@ -423,6 +477,24 @@ export function useFindBarState(): FindBarStateContextValue {
 export function useSidebarState(): SidebarStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(SidebarStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const actions = useContext(OverlayActionsContext);
+  const sidebarSlice = useOverlaySelector(selectOverlaySidebarSlice, shallowEqual);
+  const storeValue = useMemo<SidebarStateContextValue | null>(
+    () =>
+      isStoreBound && actions
+        ? {
+            sidebarPanel: sidebarSlice.sidebarPanel,
+            setSidebarPanel: actions.setSidebarPanel,
+            toggleSidebarPanel: actions.toggleSidebarPanel,
+            verticalTabsCollapsed: sidebarSlice.verticalTabsCollapsed,
+            setVerticalTabsCollapsed: actions.setVerticalTabsCollapsed,
+            glassDrawerOpen: sidebarSlice.glassDrawerOpen,
+            setGlassDrawerOpen: actions.setGlassDrawerOpen,
+          }
+        : null,
+    [isStoreBound, actions, sidebarSlice]
+  );
   if (legacy) {
     return {
       sidebarPanel: legacy.sidebarPanel,
@@ -435,6 +507,7 @@ export function useSidebarState(): SidebarStateContextValue {
     };
   }
   if (ctx) return ctx;
+  if (storeValue) return storeValue;
   const core = use(OverlayCoreContext);
   if (core) {
     return {
@@ -453,6 +526,22 @@ export function useSidebarState(): SidebarStateContextValue {
 export function useGlanceState(): GlanceStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(GlanceStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const actions = useContext(OverlayActionsContext);
+  const glance = useOverlaySelector(selectOverlayGlance);
+  const storeValue = useMemo<GlanceStateContextValue | null>(
+    () =>
+      isStoreBound && actions
+        ? {
+            glance,
+            openGlance: actions.openGlance,
+            closeGlance: actions.closeGlance,
+            promoteGlanceToTab: actions.promoteGlanceToTab,
+            promoteGlanceToSplit: actions.promoteGlanceToSplit,
+          }
+        : null,
+    [isStoreBound, actions, glance]
+  );
   if (legacy?.glance) {
     return {
       glance: legacy.glance,
@@ -463,6 +552,7 @@ export function useGlanceState(): GlanceStateContextValue {
     };
   }
   if (ctx) return ctx;
+  if (storeValue) return storeValue;
   const core = use(OverlayCoreContext);
   if (core?.glance) {
     return {
@@ -479,6 +569,8 @@ export function useGlanceState(): GlanceStateContextValue {
 export function useModalOverlayState(): ModalOverlayStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(ModalOverlayStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const modalState = useOverlaySelector(selectOverlayModalState, shallowEqual);
   if (legacy) {
     return {
       commandPaletteOpen: legacy.commandPaletteOpen,
@@ -493,6 +585,7 @@ export function useModalOverlayState(): ModalOverlayStateContextValue {
     };
   }
   if (ctx) return ctx;
+  if (isStoreBound) return modalState;
   const core = use(OverlayCoreContext);
   if (core) {
     return {
@@ -513,10 +606,17 @@ export function useModalOverlayState(): ModalOverlayStateContextValue {
 export function useFullscreenState(): FullscreenStateContextValue {
   const legacy = useContext(OverlayContext);
   const ctx = useContext(FullscreenStateContext);
+  const isStoreBound = useContext(OverlaySelectorStoreContext);
+  const isFullscreen = useOverlaySelector(selectOverlayIsFullscreen);
+  const storeValue = useMemo<FullscreenStateContextValue>(
+    () => ({ isFullscreen }),
+    [isFullscreen]
+  );
   if (legacy && typeof legacy.isFullscreen === 'boolean') {
     return { isFullscreen: legacy.isFullscreen };
   }
   if (ctx) return ctx;
+  if (isStoreBound) return storeValue;
   const core = use(OverlayCoreContext);
   return { isFullscreen: Boolean(core?.isFullscreen) };
 }
@@ -649,10 +749,20 @@ export function useTabsRef(): React.RefObject<Tab[]> {
 
 const EMPTY_HOST_FAVICON_MAP: HostFaviconMap = {};
 
+const selectTabsHealth = (s: TabSelectorState) => ({
+  uncleanShutdown: s.uncleanShutdown,
+  bootstrapError: s.bootstrapError,
+});
+const selectActiveTabSummary = (s: TabSelectorState) => s.activeTabSummary;
+const selectHostFaviconMap = (s: TabSelectorState) => s.hostFaviconMap;
+
 /** Narrow split-view-only selector that skips re-renders on tab title/loading/favicon churn. */
 export function useSplitView(): SplitViewState {
   const ctx = useContext(SplitViewContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeSplitView = useSplitViewSelector();
   if (ctx) return ctx;
+  if (isStoreBound) return storeSplitView;
   const list = use(TabsListContext);
   if (list) return list.splitView;
   const core = use(TabsCoreContext);
@@ -663,7 +773,10 @@ export function useSplitView(): SplitViewState {
 /** Narrow shell health selector (crash/bootstrap status) insulated from tab list churn. */
 export function useTabsHealth(): { uncleanShutdown: boolean; bootstrapError: string | null } {
   const ctx = useContext(TabsHealthContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeHealth = useTabSelector(selectTabsHealth, shallowEqual);
   if (ctx) return ctx;
+  if (isStoreBound) return storeHealth;
   const list = use(TabsListContext);
   if (list) {
     return {
@@ -684,7 +797,10 @@ export function useTabsHealth(): { uncleanShutdown: boolean; bootstrapError: str
 /** Narrow workspace-only selector that skips re-renders on tab title/loading/favicon churn. */
 export function useWorkspaceSummary(): WorkspaceSummary {
   const ctx = useContext(WorkspaceSummaryContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeSummary = useWorkspacesSelector();
   if (ctx) return ctx;
+  if (isStoreBound) return storeSummary;
   const list = use(TabsListContext);
   if (list) {
     return {
@@ -711,7 +827,10 @@ export function useWorkspaceSummary(): WorkspaceSummary {
 /** Narrow active-tab summary selector that avoids subscribing to the full tabs array. */
 export function useActiveTabSummary(): ActiveTabSummary | null {
   const ctx = useContext(ActiveTabSummaryContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeSummary = useTabSelector(selectActiveTabSummary);
   if (ctx !== undefined) return ctx;
+  if (isStoreBound) return storeSummary;
   const activeCtx = use(ActiveTabContext);
   if (activeCtx) return buildActiveTabSummary(activeCtx.activeTab);
   const core = use(TabsCoreContext);
@@ -722,7 +841,10 @@ export function useActiveTabSummary(): ActiveTabSummary | null {
 /** Narrow primitive selector returning the count of tabs in the active workspace. */
 export function useWorkspaceTabsCount(): number {
   const ctx = useContext(WorkspaceTabsCountContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeCount = useWorkspaceTabCountSelector();
   if (ctx !== null) return ctx;
+  if (isStoreBound) return storeCount;
   const list = use(TabsListContext);
   if (list) return list.workspaceTabs.length;
   const core = use(TabsCoreContext);
@@ -733,7 +855,10 @@ export function useWorkspaceTabsCount(): number {
 /** Narrow selector returning a host-to-favicon lookup map (stable ref when unchanged). */
 export function useHostFaviconMap(): HostFaviconMap {
   const ctx = useContext(HostFaviconMapContext);
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const storeMap = useTabSelector(selectHostFaviconMap);
   if (ctx !== null) return ctx;
+  if (isStoreBound) return storeMap;
   const list = use(TabsListContext);
   if (list) return buildHostFaviconMap(list.tabs);
   const core = use(TabsCoreContext);
@@ -741,11 +866,18 @@ export function useHostFaviconMap(): HostFaviconMap {
   return EMPTY_HOST_FAVICON_MAP;
 }
 
-/** Looks up a single tab by ID (falling back cleanly to `null` when absent). */
+/** Looks up a single tab by ID without re-rendering when unrelated tabs mutate. */
 export function useTabById(tabId: string | null | undefined): Tab | null {
-  const list = useTabsList();
-  if (!tabId) return null;
-  return list.tabs.find((t) => t.id === tabId) ?? null;
+  const isStoreBound = useContext(TabSelectorStoreContext);
+  const selected = useTabSelector((s) =>
+    tabId ? (s.tabs.find((t) => t.id === tabId) ?? null) : null
+  );
+  if (isStoreBound) return selected;
+  const list = use(TabsListContext);
+  if (list) return tabId ? (list.tabs.find((t) => t.id === tabId) ?? null) : null;
+  const core = use(TabsCoreContext);
+  if (core) return tabId ? (core.tabs.find((t) => t.id === tabId) ?? null) : null;
+  throw new Error('useTabsList must be used inside TabsProvider');
 }
 
 export function getEffectiveTabMetrics(
@@ -799,3 +931,12 @@ export function useVaultAutofill(): VaultAutofillContextValue {
   if (!ctx) throw new Error('useVaultAutofill must be used inside BrowserProvider');
   return ctx;
 }
+
+registerLegacySelectorFallbackContexts({
+  TabsListContext,
+  ActiveTabContext,
+  TabsCoreContext,
+  SiteSecurityContext,
+  OverlayContext,
+  OverlayCoreContext,
+});
