@@ -318,6 +318,7 @@ export const BrowserMenuPopover: React.FC = () => {
                 }
               }}
             />
+            <div className="my-1 h-px mx-2 bg-tonal-surface-high" />
             <MenuBtn
               icon={<Command className="w-4 h-4 text-accent" />}
               label={t('menu.commandPalette')}
@@ -354,39 +355,71 @@ export const BrowserMenuPopover: React.FC = () => {
                 setZenMode(!zenMode);
               }}
             />
+            <MenuBtn
+              icon={<Bookmark className="w-4 h-4" />}
+              label={
+                settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')
+              }
+              shortcut={shortcuts['view.bookmarksBar']}
+              onClick={async () => {
+                close();
+                try {
+                  await api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
           </MenuSection>
         </div>
 
         <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
           <MenuSection label={t('menu.sectionLibrary')}>
-            <MenuBtn
-              icon={<Bookmark className="w-4 h-4" />}
-              label={t('menu.bookmarks')}
-              shortcut={shortcuts['tools.bookmarks']}
-              onClick={() => handleOpenPage('bookmarks')}
-            />
-            <MenuBtn
-              icon={<History className="w-4 h-4" />}
-              label={t('menu.history')}
-              shortcut={shortcuts['tools.history']}
-              onClick={() => handleOpenPage('history')}
-            />
-            <MenuBtn
-              icon={<Download className="w-4 h-4" />}
-              label={t('menu.downloads')}
-              shortcut={shortcuts['tools.downloads']}
-              onClick={() => handleOpenPage('downloads')}
-            />
-            <MenuBtn
-              icon={<KeyRound className="w-4 h-4 text-accent" />}
-              label={t('menu.vault')}
-              onClick={() => handleOpenPage('vault')}
-            />
-            <MenuBtn
-              icon={<Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-              label={t('menu.performance')}
-              onClick={() => handleOpenPage('performance')}
-            />
+            <div className="grid grid-cols-4 gap-1 px-1 pb-1.5 pt-0.5">
+              {(
+                [
+                  {
+                    page: 'bookmarks',
+                    label: t('menu.bookmarks'),
+                    shortcut: shortcuts['tools.bookmarks'],
+                    icon: <Bookmark className="w-4 h-4 text-chrome-secondary" strokeWidth={1.75} />,
+                  },
+                  {
+                    page: 'history',
+                    label: t('menu.history'),
+                    shortcut: shortcuts['tools.history'],
+                    icon: <History className="w-4 h-4 text-chrome-secondary" strokeWidth={1.75} />,
+                  },
+                  {
+                    page: 'downloads',
+                    label: t('menu.downloads'),
+                    shortcut: shortcuts['tools.downloads'],
+                    icon: <Download className="w-4 h-4 text-chrome-secondary" strokeWidth={1.75} />,
+                  },
+                  {
+                    page: 'vault',
+                    label: t('menu.vault'),
+                    shortcut: undefined,
+                    icon: <KeyRound className="w-4 h-4 text-accent" strokeWidth={1.75} />,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.page}
+                  type="button"
+                  role="menuitem"
+                  title={item.shortcut ? `${item.label} (${item.shortcut})` : item.label}
+                  onClick={() => handleOpenPage(item.page)}
+                  className="flex flex-col items-center justify-center gap-1 px-1 py-2 rounded-ae-md bg-tonal-surface hover:bg-tonal-surface-high text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {item.icon}
+                  <span className="w-full text-center text-micro font-medium truncate">
+                    {item.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="my-1 h-px mx-2 bg-tonal-surface-high" />
             <MenuBtn
               icon={<Puzzle className="w-4 h-4 text-accent" />}
               label={t('extensions.title')}
@@ -398,12 +431,26 @@ export const BrowserMenuPopover: React.FC = () => {
               onClick={() => handleOpenPage('settings?section=sync')}
             />
             <MenuBtn
+              icon={<Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={t('menu.performance')}
+              onClick={() => handleOpenPage('performance')}
+            />
+            <MenuBtn
               icon={<Compass className="w-4 h-4 text-tonal-teal" />}
               label={t('work.title')}
               badge={capabilities.aiPosture === 'pure' ? tl(t, 'ai.pureModeBadge', 'Pure') : undefined}
               onClick={() =>
                 handleOpenPage(capabilities.aiPosture === 'pure' ? 'settings?section=ai' : 'work')
               }
+            />
+            <div className="my-1 h-px mx-2 bg-tonal-surface-high" />
+            <MenuBtn
+              icon={<Bot className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={t('controlCenter.quickAi')}
+              onClick={() => {
+                close();
+                setSidebarPanel('ai');
+              }}
             />
             <MenuBtn
               icon={<BookMarked className="w-4 h-4 text-accent" />}
@@ -419,14 +466,6 @@ export const BrowserMenuPopover: React.FC = () => {
               onClick={() => {
                 setSidebarPanel('notes');
                 close();
-              }}
-            />
-            <MenuBtn
-              icon={<Bot className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-              label={t('controlCenter.quickAi')}
-              onClick={() => {
-                close();
-                setSidebarPanel('ai');
               }}
             />
           </MenuSection>
@@ -481,6 +520,7 @@ export const BrowserMenuPopover: React.FC = () => {
                 onClick={() => void actions.handleInstallPwa()}
               />
             )}
+            <div className="my-1 h-px mx-2 bg-tonal-surface-high" />
             <MenuBtn
               icon={<Camera className="w-4 h-4" />}
               label={t('screenshot.title')}
@@ -606,22 +646,7 @@ export const BrowserMenuPopover: React.FC = () => {
           />
         )}
 
-        <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-0.5">
-          <MenuBtn
-            icon={<Bookmark className="w-4 h-4" />}
-            label={
-              settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')
-            }
-            shortcut={shortcuts['view.bookmarksBar']}
-            onClick={async () => {
-              close();
-              try {
-                await api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
+        <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
           <MenuBtn
             icon={<Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />}
             label={t('menu.clearData')}

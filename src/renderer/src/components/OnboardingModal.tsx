@@ -288,6 +288,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   };
 
   const activePersona = normalizePersonaPreset(settings.personaPreset);
+  const activePersonaMeta = PERSONA_PRESETS.find((p) => p.id === activePersona);
+  const recommendedShell: ChromeStyleMode | undefined = activePersonaMeta
+    ? activePersonaMeta.capabilities.chromeStyle === 'spatial'
+      ? 'spatial'
+      : 'island'
+    : undefined;
+  const activePersonaLabel = activePersonaMeta ? t(activePersonaMeta.labelKey) : undefined;
   const stepMeta = [
     { title: t('onboarding.welcomeTitle'), subtitle: t('onboarding.welcomeSubtitle') },
     { title: t('onboarding.layoutTitle'), subtitle: t('onboarding.layoutSubtitle') },
@@ -420,8 +427,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         {step === 1 && (
           <OnboardingStepLayout
             currentShell={currentShell}
+            recommendedShell={recommendedShell}
+            activePersonaLabel={activePersonaLabel}
             layoutOptions={layoutOptions}
             onSelectLayout={handleSelectLayout}
+            t={t}
           />
         )}
         {step === 2 && (

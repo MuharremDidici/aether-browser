@@ -306,11 +306,19 @@ export const ControlCenterPopover: React.FC = () => {
           zenMode={zenMode}
           zenShortcut={shortcuts['ui.toggle-zen-mode']}
           spatialShortcut={shortcuts['view.verticalTabs']}
+          historyShortcut={shortcuts['tools.history']}
+          downloadsShortcut={shortcuts['tools.downloads']}
+          settingsShortcut={shortcuts['app.settings']}
           onSwitchLayout={handleSwitchLayout}
           onSwitchTheme={handleSwitchTheme}
           onToggleZen={() => {
             setActivePopover('none');
             setZenMode(!zenMode);
+          }}
+          onOpenPage={(page) => {
+            setControlCenterAnchorSource(null);
+            setActivePopover('none');
+            void openInternalPage(page);
           }}
           t={t}
         />

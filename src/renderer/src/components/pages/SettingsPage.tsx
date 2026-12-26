@@ -20,6 +20,11 @@ import { SearchSettingsSection } from './settings/SearchSettingsSection';
 
 export type { SettingsSection } from './settings/settingsCatalog';
 
+const TabsNavigationSection = lazy(() =>
+  import('../settings/TabsNavigationSection').then((m) => ({
+    default: m.TabsNavigationSection,
+  }))
+);
 const PrivacySecuritySection = lazy(() =>
   import('../settings/PrivacySecuritySection').then((m) => ({
     default: m.PrivacySecuritySection,
@@ -306,6 +311,12 @@ export const SettingsPage: React.FC<{
                 onUpdateNtpWidgets={handleUpdateNtpWidgets}
                 onSettingSaved={flashSaved}
               />
+            )}
+
+            {section === 'tabs' && (
+              <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
+                <TabsNavigationSection compact={compact} onSettingSaved={flashSaved} />
+              </Suspense>
             )}
 
             {section === 'performance' && (

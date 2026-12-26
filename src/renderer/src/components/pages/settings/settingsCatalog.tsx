@@ -5,6 +5,7 @@ import {
   HardDriveDownload,
   Info,
   Keyboard,
+  Layers,
   Palette,
   Power,
   RefreshCw,
@@ -17,6 +18,7 @@ export type TranslateFn = ReturnType<typeof useI18n>['t'];
 
 export type SettingsSection =
   | 'appearance'
+  | 'tabs'
   | 'performance'
   | 'privacy'
   | 'sync'
@@ -29,6 +31,7 @@ export type SettingsSection =
 
 export const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
+  'tabs',
   'performance',
   'privacy',
   'sync',
@@ -74,7 +77,25 @@ export function buildSettingsNavItems(t: TranslateFn): SettingsNavItem[] {
         t('settings.defaultZoom'),
         t('settings.ntpBackdrop'),
         t('ntp.customWallpaper'),
+        t('sidebarApps.title'),
+        t('sidebarApps.desc'),
         t('settings.kwAppearance'),
+        'sidebar apps whatsapp telegram discord',
+      ].join(' '),
+    },
+    {
+      id: 'tabs',
+      label: t('settings.tabsNavigation'),
+      icon: <Layers className="w-4 h-4" />,
+      keywords: [
+        t('settings.tabsNavigationDesc'),
+        t('islands.title'),
+        t('islands.autoGroup'),
+        t('islands.autoGroupDesc'),
+        t('gestures.title'),
+        t('gestures.enable'),
+        t('gestures.hint'),
+        'tabs navigation islands auto-group mouse gestures',
       ].join(' '),
     },
     {
@@ -146,8 +167,7 @@ export function buildSettingsNavItems(t: TranslateFn): SettingsNavItem[] {
         t('ai.endpoint'),
         t('ai.model'),
         t('ai.apiKey'),
-        t('sidebarApps.title'),
-        'ollama openai anthropic claude llm chat sidebar whatsapp telegram discord',
+        'ollama openai anthropic claude llm chat',
       ].join(' '),
     },
     {
@@ -173,10 +193,8 @@ export function buildSettingsNavItems(t: TranslateFn): SettingsNavItem[] {
         t('settings.homepageUrl'),
         t('settings.askDownload'),
         t('settings.downloadDirectory'),
-        t('islands.title'),
-        t('gestures.title'),
         t('sessions.title'),
-        'startup homepage session downloads directory islands gestures',
+        'startup homepage session downloads directory',
       ].join(' '),
     },
     {
@@ -219,6 +237,10 @@ export function buildSearchableSettings(t: TranslateFn): SearchableSettingEntry[
     { id: 'appearance-bookmarks-bar', section: 'appearance', label: t('settings.showBookmarksBar'), description: t('settings.appearanceDesc'), keywords: `${t('settings.kwAppearance')} ${t('settings.showBookmarksBar')}` },
     { id: 'appearance-zoom', section: 'appearance', label: t('settings.defaultZoom'), description: t('settings.appearanceDesc'), keywords: `${t('settings.kwAppearance')} ${t('settings.defaultZoom')}` },
     { id: 'appearance-backdrop', section: 'appearance', label: t('settings.ntpBackdrop'), description: t('ntp.customWallpaper'), keywords: `${t('settings.kwAppearance')} ${t('ntp.customWallpaper')} aurora ocean emerald dusk minimal` },
+    { id: 'appearance-sidebar-apps', section: 'appearance', label: t('sidebarApps.title'), description: t('sidebarApps.desc'), keywords: `${t('settings.kwAppearance')} ${t('sidebarApps.title')} whatsapp telegram discord chatgpt sidebar` },
+
+    { id: 'tabs-islands', section: 'tabs', label: t('islands.title'), description: t('islands.autoGroupDesc'), keywords: `${t('settings.tabsNavigation')} ${t('islands.title')} ${t('islands.autoGroup')}` },
+    { id: 'tabs-gestures', section: 'tabs', label: t('gestures.title'), description: t('gestures.hint'), keywords: `${t('settings.tabsNavigation')} ${t('gestures.title')} ${t('gestures.enable')}` },
 
     { id: 'perf-limiter', section: 'performance', label: t('limiter.title'), description: t('limiter.subtitle'), keywords: `${t('settings.kwPerformance')} ${t('limiter.title')}` },
     { id: 'perf-eco', section: 'performance', label: t('settings.activeEcoProfile'), description: t('settings.perfDesc'), keywords: `${t('settings.kwPerformance')} performance balanced ultra-eco` },
@@ -250,15 +272,12 @@ export function buildSearchableSettings(t: TranslateFn): SearchableSettingEntry[
     { id: 'search-custom', section: 'search', label: t('settings.customSearch'), description: t('settings.addSearchEngine'), keywords: `${t('settings.customSearch')} bang keyword` },
 
     { id: 'ai-provider', section: 'ai', label: t('ai.provider'), description: t('settings.aiSubtitle'), keywords: `${t('ai.title')} ${t('ai.provider')} ollama openai anthropic claude llm` },
-    { id: 'ai-sidebar-apps', section: 'ai', label: t('sidebarApps.title'), description: t('settings.aiSubtitle'), keywords: `${t('sidebarApps.title')} whatsapp telegram discord chatgpt` },
 
     { id: 'import-browser', section: 'import', label: t('importer.title'), description: t('importer.desc'), keywords: `${t('importer.title')} chrome edge firefox bitwarden csv` },
 
     { id: 'startup-session', section: 'startup', label: t('settings.restoreSession'), description: t('settings.startupDesc'), keywords: `${t('settings.restoreSession')} ${t('settings.startup')}` },
     { id: 'startup-ntp', section: 'startup', label: t('settings.newTabPage'), description: t('settings.homepageUrl'), keywords: `${t('settings.newTabPage')} ${t('settings.homepageUrl')}` },
     { id: 'startup-downloads', section: 'startup', label: t('settings.downloadDirectory'), description: t('settings.askDownload'), keywords: `${t('settings.downloadDirectory')} ${t('settings.askDownload')}` },
-    { id: 'startup-islands', section: 'startup', label: t('islands.title'), description: t('settings.startupDesc'), keywords: `${t('islands.title')} ${t('islands.autoGroup')}` },
-    { id: 'startup-gestures', section: 'startup', label: t('gestures.title'), description: t('settings.startupDesc'), keywords: `${t('gestures.title')}` },
     { id: 'startup-sessions', section: 'startup', label: t('sessions.title'), description: t('settings.startupDesc'), keywords: `${t('sessions.title')}` },
 
     { id: 'shortcuts-main', section: 'shortcuts', label: t('settings.shortcuts'), description: t('settings.shortcutsDesc'), keywords: `${t('settings.shortcuts')} ${t('settings.shortcutsDesc')} ctrl alt shift` },

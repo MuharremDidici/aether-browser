@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Trash2, Ungroup } from 'lucide-react';
+import { FolderPlus, Trash2, Ungroup } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import type { TabGroup, TabGroupColor } from '@shared/types';
+import type { Tab, TabGroup, TabGroupColor } from '@shared/types';
 import { useApi, useOverlayActions, useTabsList, useToast } from '../store/useBrowserStore';
+import { ungroupIslandDomain } from '../store/tabIslands';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalInert } from '../hooks/useModalInert';
@@ -10,23 +11,39 @@ import { getGroupColorHex } from '../utils/theme';
 import { GROUP_COLOR_I18N_KEYS } from '../utils/workspace';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 
-export interface GroupContextMenuState {
-  group: TabGroup;
-  x: number;
-  y: number;
+export interface IslandContextMenuTarget {
+  islandKey: string;
+  displayLabel: string;
+  colorHex: string;
+  tabs: Tab[];
 }
+
+export type GroupContextMenuState =
+  | {
+      kind?: 'group';
+      group: TabGroup;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'island';
+      island: IslandContextMenuTarget;
+      x: number;
+      y: number;
+    };
 
 export const TabGroupContextMenu: React.FC<{
   state: GroupContextMenuState | null;
   onClose: () => void;
 }> = ({ state, onClose }) => {
   const api = useApi();
-  const { workspaceTabs } = useTabsList();
+  const { workspaceTabs, activeWorkspaceId } = useTabsList();
   const { registerDismissHandler } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const [nameDraft, setNameDraft] = useState('');
+  const [islandColor, setIslandColor] = useState<TabGroupColor>('indigo');
   const [confirmCloseGroup, setConfirmCloseGroup] = useState(false);
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -40,7 +57,8 @@ export const TabGroupContextMenu: React.FC<{
 
   useEffect(() => {
     if (state) {
-      setNameDraft(state.group.name);
+      setNameDraft(state.kind === 'island' ? state.island.displayLabel : state.group.name);
+      setIslandColor('indigo');
       setConfirmCloseGroup(false);
       setClampedPos(null);
     }
@@ -59,16 +77,30 @@ export const TabGroupContextMenu: React.FC<{
 
   if (!state) return null;
 
-  const { group } = state;
-  const groupTabs = workspaceTabs.filter((tab) => tab.groupId === group.id);
-  const closableIds = groupTabs.filter((x) => !x.isPinned).map((x) => x.id);
+  const isIsland = state.kind === 'island';
+  const group = isIsland ? null : state.group;
+  const island = isIsland ? state.island : null;
+  const targetTabs = isIsland
+    ? island!.tabs
+    : workspaceTabs.filter((tab) => tab.groupId === group!.id);
+  const closableIds = targetTabs.filter((x) => !x.isPinned).map((x) => x.id);
+  const ariaName = isIsland ? island!.displayLabel : group!.name;
+  const selectedColor: TabGroupColor = isIsland ? islandColor : group!.color;
 
-  const handleRename = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = nameDraft.trim();
     if (!trimmed) return;
     try {
-      await api.groups.update(group.id, { name: trimmed });
+      if (isIsland && island) {
+        const wsId = island.tabs[0]?.workspaceId ?? activeWorkspaceId;
+        const created = await api.groups.create(trimmed, islandColor, wsId);
+        await Promise.all(island.tabs.map((tab) => api.tabs.setGroup(tab.id, created.id)));
+        ungroupIslandDomain(island.islandKey);
+        showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
+      } else if (group) {
+        await api.groups.update(group.id, { name: trimmed });
+      }
       onClose();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -76,6 +108,11 @@ export const TabGroupContextMenu: React.FC<{
   };
 
   const handleRecolor = async (color: TabGroupColor) => {
+    if (isIsland) {
+      setIslandColor(color);
+      return;
+    }
+    if (!group) return;
     try {
       await api.groups.update(group.id, { color });
       onClose();
@@ -86,7 +123,11 @@ export const TabGroupContextMenu: React.FC<{
 
   const handleUngroup = async () => {
     try {
-      await api.groups.delete(group.id);
+      if (isIsland && island) {
+        ungroupIslandDomain(island.islandKey);
+      } else if (group) {
+        await api.groups.delete(group.id);
+      }
       onClose();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -98,7 +139,11 @@ export const TabGroupContextMenu: React.FC<{
       if (closableIds.length > 0) {
         await api.tabs.closeMany(closableIds);
       }
-      await api.groups.delete(group.id);
+      if (isIsland && island) {
+        ungroupIslandDomain(island.islandKey);
+      } else if (group) {
+        await api.groups.delete(group.id);
+      }
       onClose();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -125,16 +170,16 @@ export const TabGroupContextMenu: React.FC<{
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={group.name}
+        aria-label={ariaName}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
         className="surface-popover fixed w-56 rounded-ae-2xl bg-tonal-surface-low p-3 text-caption text-chrome space-y-2.5"
       >
-        <form onSubmit={(e) => void handleRename(e)} className="space-y-1.5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-1.5">
           <div className="text-micro font-semibold text-chrome-secondary">
-            {t('tabs.tabGroup')}
+            {isIsland ? t('islands.title') : t('tabs.tabGroup')}
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -152,13 +197,24 @@ export const TabGroupContextMenu: React.FC<{
               aria-label={t('tabs.groupNamePlaceholder')}
               className="flex-1 min-w-0 px-2.5 py-1 rounded-ae-xl bg-tonal-tile shadow-ae-rest text-caption text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
+            {!isIsland && (
+              <button
+                type="submit"
+                className="aether-btn-primary px-2.5 py-1 rounded-ae-xl text-micro shrink-0"
+              >
+                {t('common.save')}
+              </button>
+            )}
+          </div>
+          {isIsland && (
             <button
               type="submit"
-              className="aether-btn-primary px-2.5 py-1 rounded-ae-xl text-micro shrink-0"
+              className="aether-btn-primary w-full justify-center px-2.5 py-1.5 rounded-ae-xl text-micro"
             >
-              {t('common.save')}
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>{t('islands.convertToGroup')}</span>
             </button>
-          </div>
+          )}
         </form>
 
         <div className="flex items-center gap-0.5 flex-wrap">
@@ -170,7 +226,7 @@ export const TabGroupContextMenu: React.FC<{
                 key={c}
                 type="button"
                 aria-label={label}
-                aria-pressed={group.color === c}
+                aria-pressed={selectedColor === c}
                 title={label}
                 onClick={() => void handleRecolor(c)}
                 className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -178,7 +234,7 @@ export const TabGroupContextMenu: React.FC<{
                 <span
                   aria-hidden="true"
                   className={`w-4 h-4 rounded-full transition-transform ${
-                    group.color === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'hover:scale-110'
+                    selectedColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'hover:scale-110'
                   }`}
                   style={{ backgroundColor: hex }}
                 />
@@ -194,7 +250,7 @@ export const TabGroupContextMenu: React.FC<{
             className="w-full flex items-center gap-2 px-2 py-1.5 rounded-ae-lg hover:bg-tonal-surface-high text-start transition-colors"
           >
             <Ungroup className="w-3.5 h-3.5 text-chrome-muted" />
-            <span>{t('islands.ungroup')}</span>
+            <span>{isIsland ? t('islands.ungroupAction') : t('islands.ungroup')}</span>
           </button>
           {confirmCloseGroup ? (
             <div className="px-2 py-1.5 rounded-ae-lg bg-[var(--aether-danger-bg)] space-y-1.5">

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowLeft,
@@ -18,8 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import { BOOKMARKS_BAR_FOLDER_ID } from '@shared/constants';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { TabGroupColor } from '@shared/types';
 import {
+  SettingsCoreContext,
   useActiveTab,
   useApi,
   useBookmarks,
@@ -63,7 +65,13 @@ export const TabContextMenu: React.FC = () => {
   const { setTabContextMenu, registerDismissHandler, openGlance } = useOverlayActions();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const settingsCore = useContext(SettingsCoreContext);
   const selectedTabIds = useSelectedTabIds();
+
+  const shortcuts = useMemo(
+    () => resolveEffectiveShortcuts(settingsCore?.settings?.shortcutOverrides),
+    [settingsCore?.settings?.shortcutOverrides]
+  );
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -343,6 +351,7 @@ export const TabContextMenu: React.FC = () => {
           <TabContextMenuItem
             icon={<RotateCw className="w-3.5 h-3.5" />}
             label={t('ctx.reloadTab')}
+            shortcut={shortcuts['nav.reload'] || undefined}
             role={itemRole}
             onClick={() => {
               void Promise.all(
@@ -361,6 +370,7 @@ export const TabContextMenu: React.FC = () => {
                 />
               }
               label={t('ctx.bookmarkTab')}
+              shortcut={shortcuts['tools.bookmark'] || undefined}
               role={itemRole}
               disabled={!canBookmark}
               onClick={() => void handleBookmarkTab()}
@@ -400,6 +410,7 @@ export const TabContextMenu: React.FC = () => {
               )
             }
             label={tab.isMuted ? t('tabs.unmute') : t('tabs.mute')}
+            shortcut={shortcuts['tab.mute'] || undefined}
             role={itemRole}
             onClick={() => {
               void Promise.all(
@@ -431,6 +442,7 @@ export const TabContextMenu: React.FC = () => {
           />
           {!isMultiSelect && (
             <>
+              <div className="my-1 h-px mx-1.5 bg-tonal-surface-high" />
               <TabContextMenuItem
                 icon={<ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />}
                 label={t('tabs.moveEarlier')}
@@ -466,6 +478,7 @@ export const TabContextMenu: React.FC = () => {
               <TabContextMenuItem
                 icon={<Columns2 className="w-3.5 h-3.5" />}
                 label={t('tabs.openSplit')}
+                shortcut={shortcuts['view.splitView'] || undefined}
                 role={itemRole}
                 onClick={() => {
                   void Promise.resolve(api.splitView.enable(undefined, tab.id)).catch(() =>
@@ -478,6 +491,7 @@ export const TabContextMenu: React.FC = () => {
                 <TabContextMenuItem
                   icon={<Eye className="w-3.5 h-3.5 text-tonal-teal" />}
                   label={t('glance.title')}
+                  shortcut={shortcuts['view.glance'] || undefined}
                   role={itemRole}
                   disabled={!canBookmark}
                   onClick={() => {
@@ -570,6 +584,7 @@ export const TabContextMenu: React.FC = () => {
           <TabContextMenuItem
             icon={<RotateCcw className="w-3.5 h-3.5" />}
             label={t('tabs.reopenClosed')}
+            shortcut={shortcuts['tab.reopen'] || undefined}
             role={itemRole}
             onClick={() => {
               void Promise.resolve(api.tabs.reopenClosed()).catch(() =>
@@ -621,6 +636,7 @@ export const TabContextMenu: React.FC = () => {
                   ? `${t('tabs.closeTab')} (${closableSelectedIds.length})`
                   : t('tabs.closeTab')
               }
+              shortcut={!isMultiSelect ? shortcuts['tab.close'] || undefined : undefined}
               role={itemRole}
               onClick={() => {
                 requestBulkClose(closableSelectedIds.length, async () => {

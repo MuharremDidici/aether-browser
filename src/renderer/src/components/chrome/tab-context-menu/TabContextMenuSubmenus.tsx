@@ -11,10 +11,11 @@ import { clearTabSelection } from '../../TabItem';
 export const TabContextMenuItem: React.FC<{
   icon: React.ReactNode;
   label: string;
+  shortcut?: string;
   role?: 'menuitem';
   disabled?: boolean;
   onClick: () => void;
-}> = ({ icon, label, role = 'menuitem', disabled = false, onClick }) => (
+}> = ({ icon, label, shortcut, role = 'menuitem', disabled = false, onClick }) => (
   <button
     type="button"
     role={role}
@@ -25,7 +26,8 @@ export const TabContextMenuItem: React.FC<{
     }`}
   >
     <span className="text-chrome-muted shrink-0">{icon}</span>
-    <span className="truncate">{label}</span>
+    <span className="flex-1 truncate">{label}</span>
+    {shortcut && <kbd className="aether-kbd shrink-0">{shortcut}</kbd>}
   </button>
 );
 

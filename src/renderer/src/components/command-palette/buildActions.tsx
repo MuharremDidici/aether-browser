@@ -302,7 +302,11 @@ export function buildStaticPaletteActions(p: BuildStaticActionsParams): PaletteA
       icon: <Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
       run: async () => {
         const count = await api.tabs.hibernateInactive();
-        showToast(count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'), 'success');
+        if (count > 0) {
+          showToast(`${count} ${t('tabs.hibernated')}`, 'success');
+        } else {
+          showToast(t('tabs.noIdleTabsToSleep'), 'info');
+        }
       },
     },
     {

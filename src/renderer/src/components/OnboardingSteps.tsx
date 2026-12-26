@@ -314,81 +314,120 @@ export interface OnboardingLayoutOption {
 
 export const OnboardingStepLayout: React.FC<{
   currentShell: ChromeStyleMode;
+  recommendedShell?: ChromeStyleMode;
+  activePersonaLabel?: string;
   layoutOptions: OnboardingLayoutOption[];
   onSelectLayout: (layout: ChromeStyleMode, tabLayout: 'horizontal' | 'vertical') => void;
-}> = ({ currentShell, layoutOptions, onSelectLayout }) => (
-  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-    {layoutOptions.map((opt) => {
-      const active = currentShell === opt.id;
-      return (
-        <button
-          key={opt.id}
-          type="button"
-          aria-pressed={active}
-          onClick={() => onSelectLayout(opt.id, opt.tabLayout)}
-          className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
-            active
-              ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
-              : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
-          }`}
-        >
-          <div
-            aria-hidden="true"
-            className="w-full h-20 rounded-ae-md border border-chrome overflow-hidden p-2 flex flex-col gap-1.5"
-          >
-            {opt.id === 'island' && (
-              <>
-                <div className="h-3 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1.5">
-                  <span className="w-5 h-1.5 rounded-full bg-tonal-indigo" />
-                  <span className="flex-1 h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
-                </div>
-                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
-              </>
-            )}
-            {opt.id === 'spatial' && (
-              <div className="flex-1 flex gap-1.5">
-                <div className="w-6 rounded-ae-sm bg-tonal-surface-high p-1 flex flex-col gap-1">
-                  <span className="h-1.5 rounded-full bg-tonal-indigo" />
-                  <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
-                  <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
-                </div>
-                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
-              </div>
-            )}
-            {opt.id === 'classic' && (
-              <>
-                <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1">
-                  <span className="w-6 h-1.5 rounded-ae-xs bg-tonal-indigo" />
-                  <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-border-strong)]" />
-                </div>
-                <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high px-1 flex items-center">
-                  <span className="w-full h-1 rounded-full bg-[var(--aether-border-strong)]" />
-                </div>
-                <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
-              </>
-            )}
-          </div>
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}> = ({
+  currentShell,
+  recommendedShell,
+  activePersonaLabel,
+  layoutOptions,
+  onSelectLayout,
+  t,
+}) => {
+  const recommendedOption = recommendedShell
+    ? layoutOptions.find((opt) => opt.id === recommendedShell)
+    : undefined;
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className={`text-body font-semibold ${
-                  active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
-                }`}
+  return (
+    <div className="space-y-3">
+      {activePersonaLabel && recommendedOption && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-ae-lg bg-tonal-surface border border-chrome text-caption text-chrome-secondary">
+          <span>
+            {t('onboarding.layoutPersonaHint', {
+              persona: activePersonaLabel,
+              layout: recommendedOption.title,
+            })}
+          </span>
+        </div>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {layoutOptions.map((opt) => {
+          const active = currentShell === opt.id;
+          const isRecommended = recommendedShell === opt.id && Boolean(activePersonaLabel);
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onSelectLayout(opt.id, opt.tabLayout)}
+              className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
+                active
+                  ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
+                  : 'bg-tonal-tile hover:bg-tonal-surface text-chrome'
+              }`}
+            >
+              <div
+                aria-hidden="true"
+                className="w-full h-20 rounded-ae-md border border-chrome overflow-hidden p-2 flex flex-col gap-1.5"
               >
-                {opt.title}
-              </span>
-              {active && (
-                <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
-              )}
-            </div>
-            <p className="text-caption text-chrome-muted leading-snug">{opt.desc}</p>
-          </div>
-        </button>
-      );
-    })}
-  </div>
-);
+                {opt.id === 'island' && (
+                  <>
+                    <div className="h-3 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1.5">
+                      <span className="w-5 h-1.5 rounded-full bg-tonal-indigo" />
+                      <span className="flex-1 h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
+                    </div>
+                    <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
+                  </>
+                )}
+                {opt.id === 'spatial' && (
+                  <div className="flex-1 flex flex-col gap-1.5">
+                    <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high flex items-center justify-center px-1.5">
+                      <span className="w-10 h-1 rounded-full bg-tonal-indigo" />
+                    </div>
+                    <div className="flex-1 flex gap-1.5">
+                      <div className="w-6 rounded-ae-sm bg-tonal-surface-high p-1 flex flex-col gap-1">
+                        <span className="h-1.5 rounded-full bg-tonal-indigo" />
+                        <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
+                        <span className="h-1.5 rounded-full bg-[var(--aether-border-strong)]" />
+                      </div>
+                      <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
+                    </div>
+                  </div>
+                )}
+                {opt.id === 'classic' && (
+                  <>
+                    <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high flex items-center gap-1 px-1">
+                      <span className="w-6 h-1.5 rounded-ae-xs bg-tonal-indigo" />
+                      <span className="w-6 h-1.5 rounded-ae-xs bg-[var(--aether-border-strong)]" />
+                    </div>
+                    <div className="h-2.5 rounded-ae-sm bg-tonal-surface-high px-1 flex items-center">
+                      <span className="w-full h-1 rounded-full bg-[var(--aether-border-strong)]" />
+                    </div>
+                    <div className="flex-1 rounded-ae-sm bg-tonal-surface-lowest" />
+                  </>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-body font-semibold ${
+                      active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
+                    }`}
+                  >
+                    {opt.title}
+                  </span>
+                  {active && (
+                    <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+                  )}
+                </div>
+                {isRecommended && activePersonaLabel && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-tonal-teal-soft text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium">
+                    {t('onboarding.recommendedForPersona', { persona: activePersonaLabel })}
+                  </span>
+                )}
+                <p className="text-caption text-chrome-muted leading-snug">{opt.desc}</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 export const OnboardingStepImport: React.FC<{
   detectingBrowsers: boolean;

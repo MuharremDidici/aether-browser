@@ -23,14 +23,17 @@ import { getLocalizedWorkspaceName } from './TabItem';
 const TabSearchFavicon: React.FC<{
   src?: string;
   url: string;
+  title?: string;
   fallback: React.ReactNode;
-}> = ({ src, url, fallback }) => {
+}> = ({ src, url, title, fallback }) => {
   if (isInternalUrl(url)) {
     return <AetherMonogram size={14} className="text-accent shrink-0" />;
   }
   return (
     <SiteFavicon
       src={src}
+      url={url}
+      title={title}
       className="w-3.5 h-3.5 rounded-ae-sm object-contain shrink-0"
       fallback={fallback}
     />
@@ -313,6 +316,7 @@ export const TabSearchPopover: React.FC = () => {
                         <TabSearchFavicon
                           src={tab.favicon}
                           url={tab.url}
+                          title={tab.title || tab.url}
                           fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
                         />
                       )}
@@ -447,6 +451,7 @@ export const TabSearchPopover: React.FC = () => {
                     <TabSearchFavicon
                       src={entry.favicon}
                       url={entry.url}
+                      title={entry.title || entry.url}
                       fallback={<RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />}
                     />
                     <div className="flex-1 min-w-0">

@@ -3,6 +3,7 @@ import type { NtpWidgetConfig } from '@shared/types';
 import { logIgnoredError } from '../../utils/logIgnoredError';
 import { applyAetherModsToDocument } from '../../utils/theme';
 import { SectionTitle } from './SettingsPrimitives';
+import { SidebarAppsCard } from './ai-import/SidebarAppsCard';
 import { ModsManagerCard } from './theme/ModsManagerCard';
 import {
   LanguageCard,
@@ -125,6 +126,8 @@ export const ThemeAppearanceSection: React.FC<{
         onUpdateSetting={c.updateSetting}
         t={c.t}
       />
+
+      <SidebarAppsCard compact={compact} onSettingSaved={onSettingSaved} />
 
       <WallpaperCard
         compact={compact}
