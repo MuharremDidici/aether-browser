@@ -660,24 +660,24 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       const harness = setupAppHarness();
       await act(async () => {
         render(<App />);
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 30));
       });
 
-      await act(async () => {
-        await waitFor(() => {
-          expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
-        });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
       // Open sidebar, then press Escape to close it
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: en['toolbar.sidebar'] }));
+        await Promise.resolve();
       });
       await waitFor(() => {
         expect(screen.getByRole('complementary')).toBeTruthy();
       });
       await act(async () => {
         fireEvent.keyDown(window, { key: 'Escape' });
+        await Promise.resolve();
       });
       await waitFor(() => {
         expect(screen.queryByRole('complementary')).toBeNull();
@@ -686,6 +686,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       // Emit status bar link preview, then enter fullscreen -> status pill hidden & cutouts cleared
       await act(async () => {
         harness.emit('statusBarText', { text: 'https://hover.example', tabId: 'tab-app-1' });
+        await Promise.resolve();
       });
       await waitFor(() => {
         expect(screen.getByText('https://hover.example')).toBeTruthy();
@@ -693,6 +694,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
       await act(async () => {
         harness.setWindowState({ isFullScreen: true });
+        await Promise.resolve();
       });
       await waitFor(() => {
         expect(screen.queryByText('https://hover.example')).toBeNull();
@@ -704,13 +706,11 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       const harness = setupAppHarness({ mouseGesturesEnabled: true });
       await act(async () => {
         render(<App />);
-        await new Promise((r) => setTimeout(r, 20));
+        await new Promise((r) => setTimeout(r, 30));
       });
 
-      await act(async () => {
-        await waitFor(() => {
-          expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
-        });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
       // Right-drag left (> 48px threshold)
@@ -725,6 +725,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
       await act(async () => {
         fireEvent.mouseUp(window, { button: 2, clientX: 200, clientY: 200 });
+        await Promise.resolve();
       });
 
       expect(screen.queryByText(en['gestures.back']!)).toBeNull();
@@ -750,10 +751,8 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
         await new Promise((r) => setTimeout(r, 30));
       });
 
-      await act(async () => {
-        await waitFor(() => {
-          expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();
-        });
+      await waitFor(() => {
+        expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();
       });
 
       const header = container.querySelector('header.app-drag');
@@ -766,11 +765,17 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       expect(form?.getAttribute('data-no-drag')).toBe('true');
 
       // Double-clicking inside the Omnibox pill must NOT maximize the window
-      fireEvent.mouseDown(form!, { button: 0, detail: 2, clientX: 120, clientY: 16 });
+      await act(async () => {
+        fireEvent.mouseDown(form!, { button: 0, detail: 2, clientX: 120, clientY: 16 });
+        await Promise.resolve();
+      });
       expect(harness.toggleMaximize).not.toHaveBeenCalled();
 
       // Double-clicking the empty caption grid cell outside the Omnibox form MUST toggle maximize
-      fireEvent.mouseDown(slotWrapper!, { button: 0, detail: 2, clientX: 480, clientY: 16 });
+      await act(async () => {
+        fireEvent.mouseDown(slotWrapper!, { button: 0, detail: 2, clientX: 480, clientY: 16 });
+        await Promise.resolve();
+      });
       expect(harness.toggleMaximize).toHaveBeenCalledTimes(1);
     });
 

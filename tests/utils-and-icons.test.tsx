@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { Tab } from '@shared/types';
-import { isDirectUrlOrBang } from '../src/renderer/src/components/pages/newtab/ntpTypes';
+import { isDirectNtpUrl } from '../src/renderer/src/components/pages/newtab/ntpTypes';
 import { buildLocalMediaSessions } from '../src/renderer/src/utils/media';
 import {
   MIN_MASTER_PASSWORD_LENGTH,
@@ -270,13 +270,13 @@ describe('Regression fixes: notesUtils, clipboard, ntpTypes', () => {
     }
   });
 
-  it('ntpTypes.isDirectUrlOrBang does not hijack !bangs or =calc expressions', () => {
-    expect(isDirectUrlOrBang('!g rust')).toBe(false);
-    expect(isDirectUrlOrBang('!yt music')).toBe(false);
-    expect(isDirectUrlOrBang('= 2 + 2')).toBe(false);
-    expect(isDirectUrlOrBang('https://example.com')).toBe(true);
-    expect(isDirectUrlOrBang('aether://vault')).toBe(true);
-    expect(isDirectUrlOrBang('localhost:3000')).toBe(true);
-    expect(isDirectUrlOrBang('example.org/docs')).toBe(true);
+  it('ntpTypes.isDirectNtpUrl does not hijack !bangs or =calc expressions', () => {
+    expect(isDirectNtpUrl('!g rust')).toBe(false);
+    expect(isDirectNtpUrl('!yt music')).toBe(false);
+    expect(isDirectNtpUrl('= 2 + 2')).toBe(false);
+    expect(isDirectNtpUrl('https://example.com')).toBe(true);
+    expect(isDirectNtpUrl('aether://vault')).toBe(true);
+    expect(isDirectNtpUrl('localhost:3000')).toBe(true);
+    expect(isDirectNtpUrl('example.org/docs')).toBe(true);
   });
 });

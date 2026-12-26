@@ -2,7 +2,7 @@
 
 **A privacy-focused, low-overhead native desktop web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / Fast-DPI / Arti Tor `.onion` v3 & per-workspace lanes)**, **pure-Rust Vault v4 (Passwords, TOTP, Cards, Addresses, Passkeys, SSH Keys & Workspace API/Env Secrets + TPM-CNG Windows Hello)**, **multi-tier E2EE Sync**, **dual-posture Aether Pilot + local Named Pipe MCP Bridge**, and a **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **Verified on `master` (Wave 4.5 Closure, `v4.6.1`):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`, edition 2024) · **`cargo check --offline --workspace --tests` & `cargo clippy --offline --workspace --all-targets -- -W clippy::all`: `0` errors, `0` warnings** · **`cargo test --offline --workspace`: `1,010` passed, `0` failed, `3` ignored (`45` suites; `aether-app` bin: `542` passed, `3` ignored)** · **`pnpm run tokens:check` & `pnpm run typecheck` clean** (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`) · **`pnpm run test`: `532` passed, `2` skipped (`534` total across `68` Vitest files)** · **`pnpm run test:build`: `3/3` passed (`0` skipped)** · **`node --test workers/sync-relay/tests/sync_relay.test.mjs`: `9/9` passed** · **`8` locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity verified by `tests/i18n-parity.test.ts` · **`8` fuzz targets** (`fuzz/Cargo.lock`, 543 packages; compiles on Linux/clang libFuzzer — host MinGW `g++.exe` cannot compile `libfuzzer-sys@0.4.13` `FuzzerExtFunctionsWindows.cpp`).
+> **v4.6.2 Status (Wave 3 Sync — exact final pass counts confirmed by Wave 4 verifier):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`, edition 2024) · **`cargo check --workspace --all-targets` & `cargo clippy --workspace --all-targets -- -D warnings` clean** · **`pnpm run tokens:check`** (verifying both `layout/mod.rs` and `theme/tokens.rs`), **`pnpm run typecheck`** (all 4 tsconfigs incl. `workers/sync-relay/tsconfig.json`), and **AST-backed `pnpm run lint` (`0` baseline caps)** · **`72` Vitest test files** (incl. `tests/v462-10of10-closure.test.tsx`; pre-Wave-3 baseline: `562` passed, `2` skipped across `71` files) · **`pnpm run test:build`** (`3/3`) · **`node --test workers/sync-relay/tests/sync_relay.test.mjs`** · **`8` locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity (**`2,211` keys**) verified by `tests/i18n-parity.test.ts` · **`8` fuzz targets** (`fuzz/Cargo.lock`, 543 packages; compiles on Linux/clang libFuzzer — host MinGW `g++.exe` cannot compile `libfuzzer-sys@0.4.13` `FuzzerExtFunctionsWindows.cpp`).
 
 ---
 
@@ -14,7 +14,7 @@ Aether eliminates Electron and Node.js completely. Its primary Windows 10/11 (`x
 | :--- | :--- |
 | **Host & Window Shell** | Pure Rust (`tao` + `http = "1"` + `webview2-com`) + `aether-shell-native` (Win32 DWM Mica/Acrylic, `WM_NCHITTEST`, Snap Layouts, multi-pane split bounds) |
 | **UI Chrome** | React 19 + TypeScript + Pure Vite 6 + Tailwind (`out/renderer/` embedded via `rust-embed`, served strictly on `aether-chrome://localhost`) |
-| **Web Engine** | Unified System WebView2 (`SharedTabEnvManager`: `direct_env` + lazy `tunneled_env`); experimental optional `cef` feature (`aether-engine-cef`, unbundled external runtime discovery) |
+| **Web Engine** | Unified System WebView2 (`SharedTabEnvManager`: `direct_env` + lazy `tunneled_env`); standalone experimental `aether-engine-cef` crate (in-memory stub, not wired into `aether-app`) |
 | **Network Shield** | **2 `adblock::Engine` instances** (`content_engine` + `malware_engine`) + `tracker_rule_hashes` / `annoyance_rule_hashes`, live updater (incl. AdGuard Turkish), **CNAME uncloaking**, and **Bounce-tracking defense** |
 | **Privacy Tunnel** | Lazy 0-thread `aether-tunnel`: DoH, Fast-DPI TLS SNI splitting, embedded Arti Tor (`arti-client 0.49`, default feature `tor`, bridges, exit country, circuit rotation, **`tor_ephemeral_private: true` default** protecting logins on Tor exit, `.onion` gated to Tor mode), custom upstream proxy, and per-workspace **`WorkspaceLaneRouter`** |
 | **Encrypted Vault v4** | `scrypt` (`log_n = 17` prod / `12` test), AES-256-GCM + domain-separated AAD, HMAC-SHA256, `zeroize`: **Passwords, TOTP, Payment Cards, Addresses, Passkeys (`ES256`/`EdDSA`), SSH Keys (`Ed25519`/`P-256`), Workspace API/Env Secrets**, and Windows Hello (TPM-CNG RSA-2048 OAEP + DPAPI fallback) |
@@ -91,11 +91,11 @@ All synced payloads are encrypted client-side before leaving the device using `s
 
 - **Windows 10 / 11 (`x64`) — Primary Full Target:** Full support for WebView2 (`SharedTabEnvManager`), DWM Mica/Acrylic, TPM-CNG Windows Hello, DPAPI, NTFS DACLs, EcoQoS, Job Object CPU caps, DXGI/PDH GPU telemetry, Start Menu `.lnk` PWA shortcuts, and Named Pipe MCP bridge.
 - **Linux — Experimental / In-Development:** `aether-platform-linux` (portable procfs/PSI/DRM-fdinfo parsers, systemd scope builder, POSIX/oo7 store, Wayland/X11 backdrop), `.github/workflows/linux-ci.yml` (format, test, and Clippy across the 12 Linux-portable workspace crates), and `installer/linux/` (`build-appimage.sh`, `org.aetherbrowser.Aether.yml` Flatpak manifest, `.desktop`, metainfo). Not yet at feature parity with Windows desktop app packaging.
-- **CEF Backend — Experimental / In-Development:** `aether-engine-cef` behind optional feature `cef` on `aether-app` (`cef-native` opt-in in `aether-engine-cef`). External CEF runtime discovery is required; CEF binaries are not bundled with Aether.
+- **CEF Backend — Experimental / Standalone Stub:** `crates/aether-engine-cef` is a standalone experimental crate (in-memory stub with `capture_preview_png` returning `Unsupported`, `cef-native` opt-in). It is **not** a dependency or Cargo feature of `aether-app`, and CEF binaries are not bundled with Aether.
 - **`aether-chrome-gpui` — Excluded / Experimental (`edition = "2024"`):** Standalone GPUI chrome prototype excluded from the default Cargo workspace (no workspace `Cargo.lock`).
 - **Local Voice (Whisper) — `.wav` File Transcription Only:** Opt-in local Whisper currently transcribes user-selected `.wav` files (<= 10 MiB, SHA-256 pinned GGML weights, zero cloud audio upload). **Live microphone capture is not yet implemented.**
 - **Faz 4 Scheduled Tasks — Checkpoint-Gated:** Bounded headless scheduled tasks pause at `PausedForCheckpoint` until approved/resumed in an interactive Aether Work session.
-- **Wave 1–2B Security, Architecture & UX Upgrades:** Modularized `ipc_v4/` into 7 focused submodules; extracted shared **`aether_core::extensions_pkg`** (optional `extensions-pkg` feature, fixing CRX3 multi-proof `any()` + truncated protobuf + XML entity/boundary parsing); elevated updater Authenticode signer thumbprint pinning + `FILE_SHARE_READ` TOCTOU fix; `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` and release-mode `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` removal; `FrameNavigationStarting` allow-list on `chrome_webview` and web tabs + `frame-src 'none'` in `CHROME_CSP`; composite `(workspace_id, etld1)` Tor isolation + strict PT binary containment; `vault.devicekey.json` v2 authenticated flags and `requireVerifyOnReveal` coverage across `vault:get`, `vault:totp`, `vault:get-card`, `vault:ssh-sign`, `vault:api-secrets-get`, `vault:api-secrets-export-env`, and `vault:autofill-inline` card fills; X25519 zero-knowledge pairing + DPAPI-sealed `sync_v2_byoc.json` + Panic Burn RAM/disk cleanup (`wipe_sync_state`); real SSRF-safe HTTPS Live Folders (`folders:refresh-live`) & PWA manifest inspect (`pwa:inspect-manifest` returning unwrapped `PwaManifestSummary | null`); `design-tokens.json` active codegen via `scripts/sync-design-tokens.mjs`; `ECO_MODE_PRESETS['ultra-eco']` & `'cobalt'` accent alignment; dedicated `zapper_inbound_token`; `openExternal:<scheme>` scoping; hardened Whisper streaming SHA-256 & `<data_dir>/voice-models`-only lookup; 118 dead i18n keys pruned across all 8 locales (107 in Wave 1–2 + 11 in v4.6.1).
+- **Wave 1–3 v4.6.2 Hardening, Parity & UX Upgrades:** Fixed `MONITORINFO.cbSize`, multi-window primary close `session.json` overwrite, isolated per-modal `ChromeErrorBoundary` regions, adaptive Vault/theme-schedule ticker sleep, `BoundedBgPool` background work routing, pre-overwrite Vault v2/v4 sync validation + `.pre-sync.bak` ACLs, Worker/sync-server pre-auth IP rate limits & compaction race protection, `ipc_tunnel` credential redaction, fail-closed workspace lanes, pinned `hFile` PT verification, `ipc_router` `ZeroizeArgsGuard`, `ICoreWebView2_18` fail-closed gate, `ax_tree` `safeValue` redaction, `skills` runtime enforcement, `aether_tidy_tabs(apply=true)` `DeleteResource` + `ReadOnly` checks, `firewall` NFKC/balanced beacons, persisted `ai_key_origins.json`, 256-bit autofill tickets, `atomic_io` pre-rename ACLs, calm 3-card NTP default, localized `StartupSection` capability badges, `ShortcutsSection` Reset All modal, `HistoryPage` undo delete, `ControlCenterPill` WCAG 1.4.1 labels, `AiPanelToolStrip` 2-row strip, `de.ts` German fixes, and 118+ pruned dead i18n keys across 8 locales (`2,211` keys per locale).
 - **macOS / iOS / iPadOS / Android:** Not yet supported.
 - **Extensions (WebView2 API Limits):** MV3 extensions install via WebView2 `AddBrowserExtension` with real **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match) and zip-slip-safe unpacking (`64 MB` / `2,048` files). Due to WebView2 runtime limits, there is **no 1-click Chrome Web Store install/auto-update**, **no `chrome.action` popups**, **no `chrome.sidePanel`**, and **no MV2 opt-in policy on WebView2**.
 - **Code Signing:** Commercial Windows Authenticode signing (`WINDOWS_SIGN_PFX`) requires an external certificate; unsigned builds report `authenticodeSigned: false` in `security:get-audit`. Ed25519 release signature verification (`ed25519-dalek::verify_strict`) is built in (`require-release-signing` feature).
@@ -113,7 +113,7 @@ aether-browser/
 │   ├── aether-shield/                   # 2 adblock::Engine instances (content_engine + malware_engine) + tracker/annoyance rule hashes, CNAME uncloaking, BounceTracker, built-in-only scriptlets, updater
 │   ├── aether-vault/                    # Vault v4: Passwords, TOTP, Cards, Addresses, Passkeys (ES256/EdDSA), SSH Keys (Ed25519/P-256), Workspace API/Env Secrets, scrypt, AES-256-GCM+AAD, HMAC-SHA256
 │   ├── aether-tunnel/                   # DoH (DohConnPool), Fast-DPI SNI split, Arti Tor (arti-client 0.49, default `tor` feature), custom upstream proxy, WorkspaceLaneRouter, SSRF defense
-│   ├── aether-app/                      # Primary Windows binary (`aether-browser.exe`, optional `cef` & `require-release-signing` features), WebView2 COM hooks, CRX2/CRX3 verify, MCP Named Pipe bridge, PWA launcher, Windows Hello v2, updater
+│   ├── aether-app/                      # Primary Windows binary (`aether-browser.exe`, features: `default`, `require-release-signing`), WebView2 COM hooks, CRX2/CRX3 verify, MCP Named Pipe bridge, PWA launcher, Windows Hello v2, updater
 │   ├── aether-shell-native/             # Lean Win32 DWM Mica/Acrylic/Rounded Corners, WM_NCHITTEST / Snap Layouts, theme tokens & multi-pane split-bounds solver
 │   ├── aether-platform/                 # Pure-Rust, zero-OS-dependency platform trait contracts, DTOs & mocks
 │   ├── aether-platform-win/             # Windows 11 implementation of aether-platform (Mica DWM, DPAPI+DACL, EcoQoS/WorkingSet, PrivateWorkingSetSize/DXGI)
@@ -129,7 +129,7 @@ aether-browser/
 ├── fuzz/                                # 8 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
 ├── scripts/                             # ui-e2e-gate.ps1 & sign-release-ed25519.mjs
 ├── src/                                 # Shared TS/IPC contracts + React 19 + Vite 6 + Tailwind Chrome UI (8 locales)
-├── tests/                               # 68 Vitest test files (532 passed, 2 skipped build-audit tests)
+├── tests/                               # 72 Vitest test files (incl. v462-10of10-closure.test.tsx; 2 build-audit tests opt-in via test:build)
 └── docs/                                # PRD, Architecture, Security, Performance & milestone PRDs
 ```
 
@@ -146,11 +146,11 @@ aether-browser/
 pnpm install
 pnpm build:renderer
 
-# 2. Typecheck & run Vitest (68 files / 532 passed, 2 build-audit skipped opt-in via test:build)
+# 2. Typecheck & run Vitest (72 files incl. v462-10of10-closure.test.tsx; 2 build-audit skipped opt-in via test:build)
 pnpm run typecheck
 pnpm test
 
-# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 1,010 passed, 0 failed, 3 ignored)
+# 3. Format, strict Clippy & Rust workspace tests (14 active crates)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -201,7 +201,7 @@ cargo run -p aether-cli -- mcp-serve
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — `v4.6.1` product specification, feature matrix, and honest scope boundaries.
+- [Product Requirements Document (PRD)](docs/PRD.md) — `v4.6.2` product specification, feature matrix, and honest scope boundaries.
 - [System Architecture](docs/ARCHITECTURE.md) — Unified WebView2 `SharedTabEnvManager`, 14-crate workspace architecture, IPC domains, multi-tier Sync v2, Vault v4, Pilot & Named Pipe MCP Bridge, and persistence schemas.
 - [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE model, 4-layer Chrome isolation, 2-engine Shield + CNAME uncloaking + `BounceTracker`, Vault v4, CRX2/CRX3 signature verification, `aether-tunnel`, `PromptInjectionFirewall`, and `8` fuzz targets.
 - [AI Architecture & Roadmap (Faz 1–4)](docs/AI-ARCHITECTURE-ROADMAP.md) — Shipped Faz 1–4 AI architecture, security boundaries, crate/module mapping, and IPC contracts.

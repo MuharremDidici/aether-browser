@@ -189,11 +189,12 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     });
     const { rerender, queryByText } = utils;
 
+    // Calm 3-card default: focus, tasks, privacy visible; brief & continue hidden by default
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
     expect(screen.getByText(tEn('bento.tasksTitle'))).toBeTruthy();
     expect(screen.getByText(tEn('bento.privacyTitle'))).toBeTruthy();
-    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
-    expect(screen.getByText(tEn('bento.continueTitle'))).toBeTruthy();
+    expect(queryByText(tEn('bento.briefTitle'))).toBeNull();
+    expect(queryByText(tEn('bento.continueTitle'))).toBeNull();
 
     // Add task and verify persistence
     const taskInput = screen.getByPlaceholderText(tEn('bento.tasksPlaceholder'));
@@ -201,16 +202,25 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     fireEvent.submit(taskInput.closest('form')!);
     expect(screen.getByText('Test Stitch Bento')).toBeTruthy();
 
-    // Enter edit mode and hide Focus Timer widget
+    // Enter edit mode, toggle Daily Brief on, and verify it appears
     fireEvent.click(screen.getByRole('button', { name: tEn('bento.customize') }));
+    const briefToggle = screen.getByRole('button', { name: tEn('bento.briefTitle') });
+    expect(briefToggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(briefToggle);
+    expect(briefToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
+
+    // Hide Focus Timer widget via overlay button
     const hideButtons = screen.getAllByRole('button', { name: tEn('bento.hideWidget') });
     expect(hideButtons.length).toBeGreaterThan(0);
     fireEvent.click(hideButtons[0]!);
     expect(queryByText(tEn('bento.focusTitle'))).toBeNull();
 
-    // Restore widgets
+    // Restore widgets brings back all 5 cards
     fireEvent.click(screen.getByRole('button', { name: tEn('bento.restoreAll') }));
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.continueTitle'))).toBeTruthy();
 
     // Private mode guard
     await act(async () => {

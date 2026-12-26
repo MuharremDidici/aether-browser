@@ -1,4 +1,4 @@
-# Aether Browser — AI Mimarisi ve Uygulama Yol Haritası (Faz 1 → Faz 4 · v4.6.1)
+# Aether Browser — AI Mimarisi ve Uygulama Yol Haritası (Faz 1 → Faz 4 · v4.6.2)
 
 Bu belge, Aether Browser'ın çift duruşlu (**Pure / Assist / Pilot**) yapay zekâ ve otonom tarayıcı ajanı mimarisini Faz 1'den Faz 4'e kadar tanımlar. Her faz; somut veri modellerini, IPC sözleşmelerini, crate sınırlarını, güvenlik güven sınırlarını, dosya sahiplik haritasını ve CI kabul kriterlerini içerir.
 

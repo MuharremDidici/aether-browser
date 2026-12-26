@@ -81,6 +81,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       torEphemeralPrivate: true,
       torExitCountry: '',
       customProxyUrl: '',
+      torBridges: [],
     });
 
     expect(DEFAULT_TUNNEL_STATUS).toEqual({
@@ -161,6 +162,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       torEphemeralPrivate: true,
       torExitCountry: '',
       customProxyUrl: '',
+      torBridges: [],
     });
 
     await api.tunnel.updateConfig({ dpiChunkSize: 0, torExitCountry: 'ca' });
@@ -576,7 +578,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       proxyPort: 49152,
     });
     expect(dohToolbar).toContain('DoH');
-    expect(dohToolbar).toContain('border-[var(--aether-info-border)]');
+    expect(dohToolbar).toMatch(/border-status-info-border|border-\[var\(--aether-info-border\)\]/);
 
     const fastToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -585,7 +587,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       proxyPort: 49152,
     });
     expect(fastToolbar).toContain('Hızlı DPI');
-    expect(fastToolbar).toContain('border-[var(--aether-success-border)]');
+    expect(fastToolbar).toMatch(/border-status-success-border|border-\[var\(--aether-success-border\)\]/);
 
     const proxyToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -595,7 +597,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       customProxyDisplay: 'socks5://edge.example:1080',
     });
     expect(proxyToolbar).toContain('>Proxy<');
-    expect(proxyToolbar).toContain('border-[var(--aether-warning-border)]');
+    expect(proxyToolbar).toMatch(/border-status-warning-border|border-\[var\(--aether-warning-border\)\]/);
 
     const torConnectingEcoToolbar = renderToolbar(
       {
@@ -629,7 +631,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     });
     expect(errToolbar).toContain('>Hata<');
     expect(errToolbar).toContain('Aether Tüneli: Bağlantı Hatası');
-    expect(errToolbar).toContain('border-[var(--aether-danger-border)]');
+    expect(errToolbar).toMatch(/border-status-danger-border|border-\[var\(--aether-danger-border\)\]/);
 
     function TurkishPrivacyHarness() {
       const baseSettings = useSettingsCore();

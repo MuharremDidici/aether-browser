@@ -1,7 +1,7 @@
 # Aether Browser — Performance & Resource Optimization Blueprint
 
-**Version:** 4.6.1 (Historical Single-Engine Profiling Baseline from v3.1.0 + v4.6.1 Architecture Alignment)  
-> **Note:** The live Windows 11 measurements below (`21.27 MB` binary, `618.3 ms` HWND, `S1`/`S2`/`S3` rows) are **historical v3.1.0 profiling baselines** recorded prior to v4.x Arti Tor / Vault v4 / Pilot expansions. Do not treat them as fresh v4.6.1 benchmark outputs until re-measured.  
+**Version:** 4.6.2 (Historical Single-Engine Profiling Baseline from v3.1.0 + v4.6.2 Architecture Alignment)  
+> **Note:** The live Windows 11 measurements below (`21.27 MB` binary, `618.3 ms` HWND, `S1`/`S2`/`S3` rows) are **historical v3.1.0 profiling baselines** recorded prior to v4.x Arti Tor / Vault v4 / Pilot expansions. Do not treat them as fresh v4.6.2 benchmark outputs until re-measured.  
 **Verified Release Binary (`target/release/aether-browser.exe`):** **21.27 MB (`22,298,112` bytes)** · `http = "1"` + `tao` + `webview2-com`  
 **Live Windows 11 Single-Engine Measurements (`protectedPathsUntouched: true`, `exitCode: 0`):**
 - **Idle NTP (UI E2E Gate 8/8 PASS, `out/ui-e2e-report.json`):** Visible HWND `5505180` in **618.3 ms** (`<= 2500 ms` budget) · **7** Processes (`<= 10`) · **55.54 MB** Host WS (`<= 75 MB`) · **445.43 MB** Total WS (`<= 475 MB`) · **448.44 MB** Total Private (`S1-warm`: **391.04 MB** Total WS / **243.13 MB** Private; `S1-cold`: **418.69 MB** Total WS / **303.69 MB** Private) · Clean teardown (`leftovers=0`, `profileLockReleased=true`, `sessionActiveRemoved=true`, `exitCode=0`)

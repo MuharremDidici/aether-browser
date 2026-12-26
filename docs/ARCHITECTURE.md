@@ -1,6 +1,6 @@
 # Aether Browser — System Architecture
 
-**Version:** 4.6.1  
+**Version:** 4.6.2  
 **Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `x25519-dalek` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` [optional `extensions-pkg`] · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
 **Chrome UI Stack:** Unified Single-Engine WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, DWM Mica/Acrylic)  
 **Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development; `aether-chrome-gpui` (edition 2024) is standalone/excluded from the default Cargo workspace
@@ -92,7 +92,7 @@ flowchart TB
 
 ```text
 aether-browser/
-├── Cargo.toml                                # Workspace root (v4.6.1, 14 members + 1 excluded)
+├── Cargo.toml                                # Workspace root (v4.6.2, 14 members + 1 excluded)
 ├── LICENSE                                   # MIT License
 ├── vite.config.ts                            # Pure Vite 6 build -> out/renderer/
 ├── crates/
@@ -100,7 +100,7 @@ aether-browser/
 │   ├── aether-shield/                        # lib, engine, matching, bounce, cname, cosmetic, threat, url_utils, scriptlets/, snapshot/, updater/ (incl. AdGuard Turkish)
 │   ├── aether-vault/                         # Vault v4: lib, auth, cards_addresses, crypto/, dev_secrets, dev_secrets_store, entries, lockout, passkeys, passkeys_store, totp
 │   ├── aether-tunnel/                        # lib, proxy/, doh, dpi, tor/bridges/ (discovery, mod, parse, pt_verify), upstream, security, WorkspaceLaneRouter
-│   ├── aether-app/                           # Primary Windows host (`aether-browser.exe`, features: `require-release-signing`, `cef`)
+│   ├── aether-app/                           # Primary Windows host (`aether-browser.exe`, features: `default`, `require-release-signing`)
 │   │   └── src/
 │   │       ├── main.rs, app_runtime/ (init/{mod,locked,tunnel_setup,bg_tasks}), events.rs, event_dispatch.rs, user_event_dispatch.rs, user_event_ops.rs
 │   │       ├── assets.rs, compositor.rs, installer/, instance_bootstrap.rs, limiter.rs, locale_strings.rs, mcp_bridge.rs, translator/, updater/, vault_hello/, window_manager/, window_subclass/
@@ -109,9 +109,9 @@ aether-browser/
 │   ├── aether-shell-native/                  # compositor.rs (DWM Mica/Acrylic/Corners), hit_test.rs (WM_NCHITTEST/Snap), layout.rs (split bounds), theme.rs
 │   ├── aether-platform/                      # Zero-OS-dependency platform trait contracts, DTOs & mocks
 │   ├── aether-platform-win/                  # Windows 11 implementation (backdrop, governor, secure_store, telemetry)
-│   ├── aether-platform-linux/                # Experimental Linux implementation (procfs/PSI/DRM-fdinfo, systemd, POSIX/oo7, Wayland/X11)
+│   ├── aether-platform-linux/                # Experimental Linux skeleton (procfs/PSI/DRM-fdinfo, systemd, POSIX/oo7, Wayland/X11)
 │   ├── aether-engine-api/                    # Canonical BrowserEngineBackend, extension host traits & CompositeEngineRouter
-│   ├── aether-engine-cef/                    # Experimental CEF Chrome Runtime backend (`cef-native` optional; cws/, runtime/, bootstrap, native_bridge)
+│   ├── aether-engine-cef/                    # Standalone experimental CEF stub crate (`cef-native` optional; not wired into `aether-app`)
 │   ├── aether-pilot/                         # lib (PilotSlot), agent_loop, checkpoints, expeditions, firewall, mcp, memory, perception, policy, rag, scheduler, skills, tidy_boost
 │   ├── aether-sync-server/                   # Self-hosted Sync v2 & zero-knowledge X25519 pairing relay (handlers, http_proto, lib, namespace, pairing, rate_limit, storage)
 │   ├── aether-cli/                           # Standalone `aether` CLI & stdio MCP server (args, bridge_client, lib, main, mcp)
@@ -121,22 +121,22 @@ aether-browser/
 ├── fuzz/                                     # 8 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope, sync_http_proto, webdav_hrefs, sync_delta_checkpoint, pilot_parsers)
 ├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs, sign-azure.ps1, sign-pfx.ps1, lint-frontend.mjs
 ├── src/
-│   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.1)
+│   ├── shared/                               # Canonical TS types, design-tokens.json -> generatedTokens.ts, IPC channels/events/api (`APP_VERSION` 4.6.2)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
-├── tests/                                    # 71 Vitest test files (unit, DOM, parity, WCAG 11x9 matrix & 10/10 regressions)
+├── tests/                                    # 72 Vitest test files (unit, DOM, parity, WCAG 11-theme semantic/favicon matrix & v4.6.2 closure regressions)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
 
 ### Platform & Backend Status
 - **Windows 10/11 `x64`:** Full primary target.
 - **Linux (`aether-platform-linux`, `.github/workflows/linux-ci.yml`, `installer/linux/`):** Experimental/in-development. Linux CI verifies format, tests, and Clippy across the 12 Linux-portable crates (`aether-core`, `aether-shield`, `aether-vault`, `aether-tunnel`, `aether-platform`, `aether-platform-linux`, `aether-engine-api`, `aether-engine-cef`, `aether-pilot`, `aether-shell-native`, `aether-sync-server`, `aether-cli`).
-- **CEF (`aether-engine-cef`):** Experimental/in-development optional backend (`--features aether-app/cef`).
+- **CEF (`aether-engine-cef`):** Standalone experimental stub crate (`capture_preview_png` returns `Unsupported`; optional `cef-native` feature inside `aether-engine-cef`). It is **not** a dependency or Cargo feature of `aether-app` (`aether-app` defines only `default` and `require-release-signing`).
 - **`aether-chrome-gpui`:** Standalone experimental GPUI prototype (`edition = "2024"`), excluded from the default Cargo workspace and without a workspace lockfile.
 - **macOS / iOS / iPadOS / Android:** Not yet supported.
 
 ---
 
-## 3. IPC Architecture & Current v4.6.1 Channels
+## 3. IPC Architecture & Current v4.6.2 Channels
 
 ### 3.1 Renderer ↔ Rust Transport (`window.ipc` JSON-RPC)
 - **Request:** `nativeTransport/*` sends `window.ipc.postMessage(JSON.stringify({ id, channel, args }))` exclusively from `chrome_webview` (`aether-chrome://localhost`).
@@ -144,7 +144,7 @@ aether-browser/
 - **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-metrics-updated`, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
 - **Preview Fallback:** Outside WebView2, `previewFallback/*` supplies matching mock implementations for `pnpm dev` and Vitest.
 
-### 3.2 Key IPC Domains (Including v4.6.1 Additions)
+### 3.2 Key IPC Domains (Including v4.6.2 Additions)
 | Domain | Key Channels |
 | :--- | :--- |
 | `app:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:{get-state,check,download,install-and-restart}` |
@@ -156,6 +156,8 @@ aether-browser/
 | `sync:*` | `sync:{get-status,setup-key,configure,export-bundle,import-bundle,run-now,disconnect,create-pairing,join-pairing,set-tier,byoc-sync-now}`, **`sync:send-tab`**, **`sync:poll-sent-tabs`** |
 | `pilot:*` / `ai:*` / `work:*` / `rag:*` / `voice:*` | `pilot:{status,set-posture,tidy-tabs,generate-boost,checkpoint-approve,checkpoint-reject,memory-*,run-start,run-cancel,run-status,skills-*,tasks-*}`, `ai:{chat,chat-stream,summarize-tab,rewrite-selection,capture-tab-screenshot,list-models,cancel}`, `work:{expedition-start,expedition-cancel,canvas-get,canvas-export-md}`, `rag:{search,reindex,clear}`, `voice:{start,stop,status,model-download}` |
 | `pwa:*` / `extensions:*` / `folders:*` | `pwa:{list,inspect-manifest,install-app,launch-app,remove-app}` (unwrapped `PwaManifestSummary | null` on inspect, `shortcutPath` on install), `folders:{upsert,delete,refresh-live}` (SSRF-safe HTTPS `liveItems`), `extensions:*` (shared `aether_core::extensions_pkg` CRX2/CRX3 verified install/manage/remove) |
+
+- **Bootstrap-Superseded Public `AetherAPI` Methods (`312/312` Contract Parity):** Eight IPC methods remain intentionally exposed on `AetherAPI` (`src/shared/ipc/api.ts`) even though initial hydration now comes through `app:get-snapshot`: `tabs.translate`, `zoom.get`, `zoom.set`, `downloads.list`, `settings.get`, `boosts.list`, `tunnel.getStatus`, and `sync.getStatus`. They are retained as documented public contract methods so `tests/ipc-rust-parity.test.ts` stays at `312/312` with zero breaking removals.
 
 ### 3.3 Live MCP Bridge (`mcp_bridge.rs` ↔ `aether-cli`)
 ```mermaid
@@ -234,7 +236,7 @@ stateDiagram-v2
 - Full-viewport overlays (`ReaderOverlay`, `RegionCaptureOverlay`, `OnboardingModal`) hide child WebViews via `window:set-overlay-visible(true)`.
 - Split View clamps pane ratio to `[0.20..0.80]` with a `4 px` divider using deterministic `compute_split_bounds()` / `compute_split_bounds_n()`.
 
-### 5.3 v4.6.1 Modularization & Quality Gates
+### 5.3 v4.6.2 Modularization & Quality Gates
 - **Backend & Relay Splits:** `workers/sync-relay/src/` is split into 6 focused modules (`auth.ts`, `index.ts`, `namespaces.ts`, `pairing.ts`, `rateLimit.ts`, `sendTab.ts`); `crates/aether-sync-server/src/` into `handlers.rs`, `http_proto.rs`, `lib.rs`, `namespace.rs`, `pairing.rs`, `rate_limit.rs`, and `storage.rs`; `crates/aether-tunnel/src/tor/bridges/` into `discovery.rs`, `mod.rs`, `parse.rs`, and `pt_verify.rs`; and `crates/aether-app/src/browser/ipc_vault/handlers_autofill/` into `inline_autofill.rs`, `mod.rs`, and `password_prompts.rs`.
-- **Frontend Unification:** `src/renderer/src/utils/aiPromptHandoff.ts` unifies all 4 handoff modes (Normal/Private × Closed/Open) with strict in-memory isolation for Private prompts; `useVirtualList` supports dynamic row heights alongside virtualization.
-- **CI & Automated Gates:** `pnpm run typecheck`, `pnpm run lint` (`scripts/lint-frontend.mjs`), `pnpm run tokens:check`, `pnpm run test` (incl. `ipc-rust-parity.test.ts` split-dispatch + bidirectional timeout exemption checks, `wcag-theme-accent-matrix.test.ts`, and `remediation-10of10.test.tsx`), `pnpm run test:build`, `node --test workers/sync-relay/tests/sync_relay.test.mjs`, and `--locked` Cargo test/clippy/build jobs in `.github/workflows/ci.yml` and `release.yml`.
+- **Frontend Unification & God-File Splits:** `src/renderer/src/utils/aiPromptHandoff.ts` unifies all 4 handoff modes (Normal/Private × Closed/Open) with strict in-memory isolation for Private prompts; `useSyncController.ts` delegates to `syncStatusHelpers.ts`, `useSyncKeyActions.ts`, and `useSyncTierActions.ts`; `VaultPage.tsx` splits TOTP polling/display into `pages/vault/VaultTotpCodeDisplay.tsx`; `useVirtualList` supports dynamic `ResizeObserver` measurements and key pruning.
+- **CI & Automated Gates:** `pnpm run typecheck`, AST-backed `pnpm run lint` (`scripts/lint-frontend.mjs`, `0` baseline caps), `pnpm run tokens:check` (verifying both `layout/mod.rs` and `theme/tokens.rs`), `pnpm run test` (incl. `ipc-rust-parity.test.ts` split-dispatch + bidirectional timeout exemption checks, `wcag-theme-accent-matrix.test.ts`, and `v462-10of10-closure.test.tsx`), `pnpm run test:build`, `node --test workers/sync-relay/tests/sync_relay.test.mjs`, and `--locked` Cargo test/clippy/build jobs in `.github/workflows/ci.yml` and `release.yml`.

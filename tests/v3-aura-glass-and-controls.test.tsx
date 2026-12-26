@@ -191,7 +191,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       )
     );
     expect(islandHtml).toContain(`aria-label="${TRANSLATIONS.tr['media.title']}"`);
-    expect(islandHtml).toContain(`aria-label="${TRANSLATIONS.tr['controlCenter.title']}"`);
+    expect(islandHtml).toContain(
+      `aria-label="${TRANSLATIONS.tr['controlCenter.title']} — ${TRANSLATIONS.tr['controlCenter.statusNormal']}"`
+    );
 
     const toolbarHtml = renderToStaticMarkup(
       React.createElement(
@@ -209,7 +211,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       )
     );
     expect(toolbarHtml).toContain(`aria-label="${TRANSLATIONS.tr['media.title']}"`);
-    expect(toolbarHtml).toContain(`aria-label="${TRANSLATIONS.tr['controlCenter.title']}"`);
+    expect(toolbarHtml).toContain(
+      `aria-label="${TRANSLATIONS.tr['controlCenter.title']} — ${TRANSLATIONS.tr['controlCenter.statusNormal']}"`
+    );
   });
 
   it('renders Live Now Playing mini-card in VerticalTabBar only when an audible or paused media tab exists', () => {

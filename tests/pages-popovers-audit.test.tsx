@@ -606,12 +606,14 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
     expect(healthSrc).not.toContain("shortIdSet.size === 0 && item.tags.some((tag) => tag.kind === 'weak')");
   });
 
-  it('WPP-03: isolates 1s TOTP countdown into memoized TotpCodeDisplay, tracks per-entry expiration, and pauses polling off entries view', () => {
+  it('WPP-03: isolates 1s TOTP countdown into memoized VaultTotpCodeDisplay, tracks per-entry expiration, and pauses polling off entries view', () => {
     const vaultSrc = readComponent(path.join('pages', 'VaultPage.tsx'));
+    const totpSrc = readComponent(path.join('pages', 'vault', 'VaultTotpCodeDisplay.tsx'));
     // Semantic checks rather than brittle single-line source matching
-    expect(vaultSrc).toMatch(/const\s+TotpCodeDisplay[\s\S]*?React\.memo\(/);
-    expect(vaultSrc).toContain('totpExpiresAtRef');
-    expect(vaultSrc).toMatch(/fetchedAt\s*\+\s*remaining\s*\*\s*1000/);
+    expect(totpSrc).toMatch(/export const\s+VaultTotpCodeDisplay[\s\S]*?React\.memo\(/);
+    expect(totpSrc).toContain('totpExpiresAtRef');
+    expect(totpSrc).toMatch(/fetchedAt\s*\+\s*remaining\s*\*\s*1000/);
+    expect(vaultSrc).toContain('useVaultTotp');
     const entryViewCheck = vaultSrc.match(/const\s+isEntryListView\s*=([^;]+);/);
     expect(entryViewCheck).not.toBeNull();
     const expr = entryViewCheck?.[1] ?? '';
@@ -620,6 +622,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
     }
     expect(vaultSrc).toMatch(/if\s*\(\s*!status\?\.unlocked\s*\|\|\s*!isEntryListView\s*\|\|\s*!hasTotpEntries\s*\)\s*return;/);
     expect(vaultSrc).not.toContain('Math.floor(nowSec / 30)');
+    expect(totpSrc).not.toContain('Math.floor(nowSec / 30)');
   });
 
   it('WPP-04: clears VaultPage form secrets on cancel/close, caps & clears CSV import in AiImportSection, and validates sessionStorage in AiAssistantPanel', () => {
