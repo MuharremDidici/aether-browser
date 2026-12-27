@@ -10,7 +10,7 @@ export type {
 } from './types/settings';
 export type {
   ChromeLayoutInsets, ClosedTabEntry, ExternalAgentPolicy, GlanceState,
-  LiveFolderConfig, LiveFolderItem, OverlayCutoutRect, SavedTab, SessionData,
+  LiveFolderConfig, LiveFolderItem, OverlayCutoutRect, OverlayCutoutViewportMeta, SavedTab, SessionData,
   SessionSnapshot, SpaceRouteBehavior, SpaceRouteEventPayload, SpaceRouteMatchType,
   SpaceRouteTestResult, SpaceRoutingRule, SplitLayoutPreset, SplitPaneSlot,
   SplitViewState, Tab, TabFolder, TabGroup, TabGroupColor, TabMetricDelta,

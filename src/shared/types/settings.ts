@@ -390,6 +390,7 @@ export interface WindowState {
   isFocused: boolean;
   width: number;
   height: number;
+  scaleFactor?: number;
 }
 
 export interface KeyboardShortcut {

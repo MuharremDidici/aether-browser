@@ -480,7 +480,7 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
       },
       async setInsets() {},
       async setOverlayVisible() {},
-      async setOverlayCutouts(_rects, _interactive, _preserveChromeFocus) {},
+      async setOverlayCutouts(_rects, _interactive, _preserveChromeFocus, _viewportMeta) {},
     },
     tabs: tabsApi,
     folders: {
