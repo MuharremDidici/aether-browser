@@ -330,6 +330,7 @@ impl BrowserEngine {
     }
 
     pub fn set_chrome_webview(&mut self, wv: Rc<webview2_hooks::AetherWebView>) {
+        self.chrome.last_com_scale = webview2_hooks::chrome_css_to_phys_scale(&wv);
         self.chrome.chrome_webview = Some(wv);
         layout_chrome::reset_chrome_layout_cache(self.window_id);
     }

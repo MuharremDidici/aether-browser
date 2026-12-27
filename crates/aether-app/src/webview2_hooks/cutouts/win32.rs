@@ -40,7 +40,8 @@ mod imp {
             if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
                 let hwnd_key = hwnd.0 as isize;
                 let target_bounds = (phys_x, phys_y, w, h);
-                if !region::bounds_cache_matches(hwnd_key, target_bounds) {
+                let bounds_changed = !region::bounds_cache_matches(hwnd_key, target_bounds);
+                if bounds_changed {
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -58,6 +59,8 @@ mod imp {
                     });
                     region::bounds_cache_record(hwnd_key, target_bounds);
                 }
+                let effective_redraw =
+                    region::should_redraw_cutout_region(redraw_rgn, bounds_changed);
                 apply_rgn_to_hwnd(
                     hwnd,
                     phys_x,
@@ -66,7 +69,7 @@ mod imp {
                     h,
                     scale_factor,
                     cutouts,
-                    redraw_rgn,
+                    effective_redraw,
                     corner_radius,
                 );
             } else {

@@ -475,6 +475,15 @@ pub(crate) fn effective_outer_region_radius(
     clamp_cutout_radius(corner_radius as f64, scale_factor, phys_w, phys_h)
 }
 
+/// Returns `true` when `SetWindowRgn` should trigger an immediate repaint (`bRedraw = true`):
+/// either explicitly requested by caller OR when the child HWND bounds did not change (so no
+/// `SetWindowPos` repaint occurred to flush an updated cutout/scale region, e.g. Zen / fullscreen).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[inline]
+pub(crate) const fn should_redraw_cutout_region(redraw_rgn: bool, bounds_changed: bool) -> bool {
+    redraw_rgn || !bounds_changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -546,5 +555,18 @@ mod tests {
         assert_eq!(effective_outer_region_radius(12, 1.5, 1280, 800), 18);
         assert_eq!(effective_outer_region_radius(12, 2.0, 1280, 800), 24);
         assert_eq!(effective_outer_region_radius(12, 2.0, 20, 20), 10);
+    }
+
+    #[test]
+    fn cutout_region_redraw_triggers_when_bounds_unchanged_and_skips_during_resize_drag() {
+        use super::should_redraw_cutout_region;
+
+        // Resize drag (`bounds_changed == true`, `redraw_rgn == false`): skip extra GDI redraw.
+        assert!(!should_redraw_cutout_region(false, true));
+        // Unchanged bounds (e.g. Zen / fullscreen cutout or scale change): force immediate redraw.
+        assert!(should_redraw_cutout_region(false, false));
+        // Explicit caller redraw always respected.
+        assert!(should_redraw_cutout_region(true, true));
+        assert!(should_redraw_cutout_region(true, false));
     }
 }

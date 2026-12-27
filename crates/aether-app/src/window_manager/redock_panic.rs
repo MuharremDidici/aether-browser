@@ -172,10 +172,11 @@ impl WindowManagerState {
 
         let bw = self.windows.get(&target_wid)?;
         let (cx, cy, cw, ch) = browser::get_window_client_screen_rect(&bw.window)?;
+        let eff_scale = bw.engine.effective_chrome_scale(&bw.window, cw);
         let ratio = browser::compute_redock_drop_ratio(
             (screen_x, screen_y),
             (cx, cy, cw, ch),
-            bw.window.scale_factor(),
+            eff_scale,
             bw.engine.insets.left as f64,
         )?;
         Some((target_wid, ratio))

@@ -175,6 +175,20 @@ pub(crate) fn parse_chrome_scale_telemetry(payload: &Value) -> (Option<f64>, Opt
     (dpr, viewport)
 }
 
+/// Returns `true` when the live COM `RasterizationScale × ZoomFactor` changed relative to
+/// the previously observed COM scale (`last_com`), indicating stale DOM DPR/viewport telemetry
+/// should be cleared until Chrome JS re-emits under the new scale.
+pub(crate) fn should_clear_reported_telemetry_on_com_scale(
+    live_com: Option<f64>,
+    last_com: Option<f64>,
+) -> bool {
+    match (live_com, last_com) {
+        (Some(a), Some(b)) => (a - b).abs() > 1e-4,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// Minimum interval between `event:window-state-updated` emissions during live resize drags
 /// (maximize/fullscreen/focus state transitions bypass throttling immediately).
 pub(crate) const WINDOW_STATE_RESIZE_THROTTLE: Duration = Duration::from_millis(100);
@@ -249,12 +263,7 @@ impl BrowserEngine {
             .chrome_webview
             .as_deref()
             .and_then(webview2_hooks::chrome_css_to_phys_scale);
-        let com_changed = match (live_com, self.chrome.last_com_scale) {
-            (Some(a), Some(b)) => (a - b).abs() > 1e-4,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if com_changed {
+        if should_clear_reported_telemetry_on_com_scale(live_com, self.chrome.last_com_scale) {
             self.chrome.reported_chrome_dpr = None;
             self.chrome.reported_chrome_viewport = None;
         }
@@ -1307,5 +1316,24 @@ mod tests {
             parse_chrome_scale_telemetry(&json!({ "rects": [], "interactive": false }));
         assert_eq!(legacy_dpr, None);
         assert_eq!(legacy_vp, None);
+
+        // 8. Initialized `last_com_scale` prevents a lagging unchanged COM scale from wiping valid DOM DPR
+        use super::should_clear_reported_telemetry_on_com_scale;
+        assert!(!should_clear_reported_telemetry_on_com_scale(
+            Some(1.0),
+            Some(1.0)
+        ));
+        assert!(should_clear_reported_telemetry_on_com_scale(
+            Some(1.2),
+            Some(1.0)
+        ));
+        assert!(should_clear_reported_telemetry_on_com_scale(
+            Some(1.2),
+            None
+        ));
+        assert!(!should_clear_reported_telemetry_on_com_scale(
+            None,
+            Some(1.0)
+        ));
     }
 }
