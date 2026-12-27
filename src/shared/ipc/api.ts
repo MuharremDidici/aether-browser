@@ -34,6 +34,7 @@ import type {
   VaultModeActionResult, VaultSetupModePayload, VaultStatus,
   VaultSwitchModePayload,
 } from '../security-types';
+import type { OverlayCutoutViewportMeta } from '../types/tabs';
 import type { AetherEventsAPI } from './events';
 import type { AiDraftConfig, CreateTabOptions } from './types';
 
@@ -56,8 +57,9 @@ export interface AetherAPI {
     setOverlayVisible(visible: boolean): Promise<void>;
     setOverlayCutouts(
       rects: OverlayCutoutRect[],
-      interactive: boolean,
-      preserveChromeFocus?: boolean
+      interactive?: boolean,
+      preserveChromeFocus?: boolean,
+      viewportMeta?: OverlayCutoutViewportMeta
     ): Promise<void>;
   };
   tabs: {

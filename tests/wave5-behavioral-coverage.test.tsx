@@ -699,7 +699,16 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       await waitFor(() => {
         expect(screen.queryByText('https://hover.example')).toBeNull();
       });
-      expect(harness.setOverlayCutouts).toHaveBeenCalledWith([], false, false);
+      expect(harness.setOverlayCutouts).toHaveBeenCalledWith(
+        [],
+        false,
+        false,
+        expect.objectContaining({
+          devicePixelRatio: expect.any(Number),
+          viewportWidth: expect.any(Number),
+          viewportHeight: expect.any(Number),
+        })
+      );
     });
 
     it('shows gesture HUD on right-button drag, dispatches nav.back, and suppresses contextmenu once', async () => {

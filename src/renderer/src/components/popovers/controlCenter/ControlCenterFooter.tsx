@@ -39,12 +39,12 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
   onOpenPage,
   t,
 }) => (
-  <div className="space-y-2">
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-caption font-semibold tracking-tight text-chrome-muted shrink-0">
+  <div className="space-y-1.5">
+    <div className="flex flex-nowrap items-center justify-between gap-2">
+      <span className="text-caption font-semibold tracking-tight text-chrome-muted whitespace-nowrap shrink-0">
         {t('controlCenter.layoutLabel')}
       </span>
-      <div className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-surface-high">
+      <div className="inline-flex flex-nowrap items-center p-0.5 rounded-ae-md bg-tonal-surface-high shrink-0">
         {(
           [
             { id: 'island', label: tl(t, 'controlCenter.layoutIsland', 'Island') },
@@ -58,7 +58,7 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
             aria-pressed={activeChromeStyle === item.id}
             title={item.id === 'spatial' && spatialShortcut ? `${item.label} (${spatialShortcut})` : item.label}
             onClick={() => onSwitchLayout(item.id)}
-            className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+            className={`px-2.5 py-1 rounded-ae-md text-caption font-semibold whitespace-nowrap shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
               activeChromeStyle === item.id
                 ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
                 : 'text-chrome-secondary hover:text-chrome'
@@ -70,73 +70,79 @@ export const ControlCenterFooter: React.FC<ControlCenterFooterProps> = ({
       </div>
     </div>
 
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-caption font-semibold tracking-tight text-chrome-muted shrink-0">
+    <div
+      data-control-center-theme-row="true"
+      className="flex flex-nowrap items-center justify-between gap-2"
+    >
+      <span className="text-caption font-semibold tracking-tight text-chrome-muted whitespace-nowrap shrink-0">
         {t('controlCenter.themeLabel')}
       </span>
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <div className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-surface-high shrink-0">
-          <button
-            type="button"
-            aria-pressed={isDarkPolarity}
-            onClick={() => onSwitchTheme('dark')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-              isDarkPolarity
-                ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
-                : 'text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            <ChromeIcon icon={Moon} className="w-3 h-3" />
-            <span>{t('controlCenter.themeDark')}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={isLightPolarity}
-            onClick={() => onSwitchTheme('light')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-              isLightPolarity
-                ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
-                : 'text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            <ChromeIcon icon={Sun} className="w-3 h-3" />
-            <span>{t('controlCenter.themeLight')}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={isSystemTheme}
-            onClick={() => onSwitchTheme('system')}
-            className={`px-2 py-1 rounded-ae-md text-caption font-semibold transition-[background-color,color,transform] active:scale-[0.97] shrink-0 ${
-              isSystemTheme
-                ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
-                : 'text-chrome-secondary hover:text-chrome'
-            }`}
-          >
-            {t('settings.themeSystem')}
-          </button>
-        </div>
-        <Button
-          variant="tonal"
-          size="sm"
-          active={zenMode}
-          aria-pressed={zenMode}
-          title={zenShortcut ? `${t('controlCenter.quickZen')} (${zenShortcut})` : t('controlCenter.quickZen')}
-          onClick={onToggleZen}
-          className={`h-auto gap-1 px-2.5 py-1.5 font-semibold shrink-0 shadow-ae-rest ${
-            zenMode
-              ? 'bg-tonal-indigo text-tonal-on-indigo border-transparent hover:bg-tonal-indigo'
-              : 'bg-tonal-tile text-chrome-secondary hover:text-chrome'
+      <div className="inline-flex flex-nowrap items-center p-0.5 rounded-ae-md bg-tonal-surface-high shrink-0">
+        <button
+          type="button"
+          aria-pressed={isDarkPolarity}
+          onClick={() => onSwitchTheme('dark')}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-caption font-semibold whitespace-nowrap shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+            isDarkPolarity
+              ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
+              : 'text-chrome-secondary hover:text-chrome'
           }`}
         >
-          <ChromeIcon icon={Maximize2} className="w-3 h-3" />
-          <span>{t('controlCenter.quickZen')}</span>
-          {zenShortcut && <kbd className="aether-kbd shrink-0">{zenShortcut}</kbd>}
-        </Button>
+          <ChromeIcon icon={Moon} className="w-3 h-3 shrink-0" />
+          <span>{t('controlCenter.themeDark')}</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={isLightPolarity}
+          onClick={() => onSwitchTheme('light')}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-caption font-semibold whitespace-nowrap shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+            isLightPolarity
+              ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
+              : 'text-chrome-secondary hover:text-chrome'
+          }`}
+        >
+          <ChromeIcon icon={Sun} className="w-3 h-3 shrink-0" />
+          <span>{t('controlCenter.themeLight')}</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={isSystemTheme}
+          onClick={() => onSwitchTheme('system')}
+          className={`px-2 py-1 rounded-ae-md text-caption font-semibold whitespace-nowrap shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
+            isSystemTheme
+              ? 'bg-tonal-indigo text-tonal-on-indigo shadow-ae-rest'
+              : 'text-chrome-secondary hover:text-chrome'
+          }`}
+        >
+          {t('settings.themeSystem')}
+        </button>
       </div>
     </div>
 
+    <div data-control-center-zen-row="true" className="flex flex-nowrap items-center">
+      <Button
+        variant="tonal"
+        size="sm"
+        active={zenMode}
+        aria-pressed={zenMode}
+        title={zenShortcut ? `${t('controlCenter.quickZen')} (${zenShortcut})` : t('controlCenter.quickZen')}
+        onClick={onToggleZen}
+        className={`w-full h-auto justify-between gap-2 px-2.5 py-1 font-semibold whitespace-nowrap shrink-0 shadow-ae-rest ${
+          zenMode
+            ? 'bg-tonal-indigo text-tonal-on-indigo border-transparent hover:bg-tonal-indigo'
+            : 'bg-tonal-tile text-chrome-secondary hover:text-chrome'
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <ChromeIcon icon={Maximize2} className="w-3 h-3 shrink-0" />
+          <span>{t('controlCenter.quickZen')}</span>
+        </span>
+        {zenShortcut && <kbd className="aether-kbd shrink-0 whitespace-nowrap">{zenShortcut}</kbd>}
+      </Button>
+    </div>
+
     {onOpenPage && (
-      <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-chrome">
+      <div className="grid grid-cols-4 gap-1.5 pt-1.5 border-t border-chrome">
         {(
           [
             {

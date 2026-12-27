@@ -65,6 +65,11 @@ function estimatePanelWidth(widthClassName: string, size: PopoverSize): number {
   return POPOVER_WIDTHS[size];
 }
 
+function estimatePanelHeight(viewportHeight: number): number {
+  const maxFit = Math.max(160, viewportHeight - VIEWPORT_MARGIN * 2);
+  return Math.round(Math.min(maxFit, Math.max(280, Math.min(480, viewportHeight * 0.6))));
+}
+
 function computeInitialCoords(params: {
   anchor: AnchorRectLike | null;
   panelWidth: number;
@@ -73,12 +78,14 @@ function computeInitialCoords(params: {
   offset: number;
 }): { top: number; left: number; maxHeight: number } | null {
   if (!params.anchor || typeof window === 'undefined') return null;
+  const viewportWidth = window.innerWidth || 1280;
+  const viewportHeight = window.innerHeight || 800;
   return computeAnchoredPosition({
     anchor: params.anchor,
     panelWidth: params.panelWidth,
-    panelHeight: 280,
-    viewportWidth: window.innerWidth || 1280,
-    viewportHeight: window.innerHeight || 800,
+    panelHeight: estimatePanelHeight(viewportHeight),
+    viewportWidth,
+    viewportHeight,
     align: params.align,
     side: params.side,
     offset: params.offset,
@@ -245,7 +252,6 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       }
       lastCoordsRef.current = next;
       setCoords(next);
-      window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
     };
 
     const commitFallbackCoords = (panel: HTMLElement | null) => {
@@ -298,8 +304,8 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       const panelRect = panel.getBoundingClientRect();
       const next = computeAnchoredPosition({
         anchor: rect,
-        panelWidth: panelRect.width || POPOVER_WIDTHS[size],
-        panelHeight: panelRect.height || 240,
+        panelWidth: panelRect.width || estimatePanelWidth(resolvedWidthClassName, size),
+        panelHeight: panelRect.height || estimatePanelHeight(vh),
         viewportWidth: vw,
         viewportHeight: vh,
         align,
@@ -319,12 +325,15 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     if (ro && panel) ro.observe(panel);
     if (ro && anchorEl) ro.observe(anchorEl);
     const onTransitionEnd = () => updatePosition();
+    const visualViewport = window.visualViewport;
     anchorEl?.addEventListener('transitionend', onTransitionEnd);
+    visualViewport?.addEventListener('resize', updatePosition);
     window.addEventListener('resize', updatePosition);
     return () => {
       if (fallbackRafId) window.cancelAnimationFrame(fallbackRafId);
       ro?.disconnect();
       anchorEl?.removeEventListener('transitionend', onTransitionEnd);
+      visualViewport?.removeEventListener('resize', updatePosition);
       window.removeEventListener('resize', updatePosition);
     };
   }, [
@@ -344,7 +353,14 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     fallbackTop,
     fallbackRight,
     size,
+    resolvedWidthClassName,
   ]);
+
+  // Notify OverlayCutoutSync AFTER React commits updated `coords` (`top/left/maxHeight`) to DOM.
+  useLayoutEffect(() => {
+    if (!isOpen || !coords || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
+  }, [isOpen, coords]);
 
   if (!isOpen) return null;
 

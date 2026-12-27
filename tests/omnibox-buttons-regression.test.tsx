@@ -441,14 +441,19 @@ describe('Omnibox inline action buttons & focus preservation regressions', () =>
     await act(async () => {
       await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
     });
-    expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false);
+    const expectedMeta = expect.objectContaining({
+      devicePixelRatio: expect.any(Number),
+      viewportWidth: expect.any(Number),
+      viewportHeight: expect.any(Number),
+    });
+    expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false, expectedMeta);
 
     setOverlayCutouts.mockClear();
     rerender(<Harness hasStaticFloatingUi={true} />);
     await act(async () => {
       await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
     });
-    expect(setOverlayCutouts).toHaveBeenCalledWith([], false, true);
+    expect(setOverlayCutouts).toHaveBeenCalledWith([], false, true, expectedMeta);
 
     // Transitioning back to false while focus is on an Omnibox button must emit/keep preserveChromeFocus=true.
     setOverlayCutouts.mockClear();
@@ -458,6 +463,7 @@ describe('Omnibox inline action buttons & focus preservation regressions', () =>
     await act(async () => {
       await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
     });
+    expect(setOverlayCutouts).not.toHaveBeenCalledWith([], false, false, expect.anything());
     expect(setOverlayCutouts).not.toHaveBeenCalledWith([], false, false);
   });
 });

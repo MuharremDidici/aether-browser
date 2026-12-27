@@ -87,7 +87,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
       className={`app-drag aether-aura-caption aether-mica-header relative z-chromeOverlay h-[var(--aether-aura-caption-h,38px)] min-w-0 shrink-0 ps-2 pe-0 border-b border-chrome grid ${
         verticalTabsCollapsed
           ? 'grid-cols-[minmax(max-content,1fr)_minmax(120px,560px)_minmax(max-content,1fr)]'
-          : 'grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
+          : 'grid-cols-[minmax(max-content,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
       } items-center gap-2 select-none overflow-x-clip overflow-y-visible`}
     >
       {/* Column 1: Sidebar Toggle + Full Navigation Cluster + Collapsed Workspace Indicator */}
