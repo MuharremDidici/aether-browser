@@ -317,20 +317,17 @@ impl BrowserEngine {
         }
 
         let hook_id = sidebar_hook_tab_id(window);
-        let scale = window.scale_factor();
-        let eff_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let size = window.inner_size().to_logical::<i32>(eff_scale);
-        let (_, sidebar_rect) = self.effective_insets_and_sidebar_bounds(size.width, size.height);
+        let phys_size = window.inner_size();
+        let eff_scale = self.effective_chrome_scale(window, phys_size.width);
+        let logical_w = (phys_size.width.max(1) as f64 / eff_scale).round() as i32;
+        let logical_h = (phys_size.height.max(1) as f64 / eff_scale).round() as i32;
+        let (_, sidebar_rect) = self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
         let rect = sidebar_rect.unwrap_or(Rect {
-            x: (size.width - self.sidebar.panel_width + SIDEBAR_RESIZE_HANDLE_WIDTH).max(0),
+            x: (logical_w - self.sidebar.panel_width + SIDEBAR_RESIZE_HANDLE_WIDTH).max(0),
             y: self.insets.top + SIDEBAR_HEADER_HEIGHT,
             width: (clamp_sidebar_width(self.sidebar.panel_width) - SIDEBAR_RESIZE_HANDLE_WIDTH)
                 .max(1),
-            height: (size.height - self.insets.top - SIDEBAR_HEADER_HEIGHT - self.insets.bottom)
+            height: (logical_h - self.insets.top - SIDEBAR_HEADER_HEIGHT - self.insets.bottom)
                 .max(1),
         });
 
@@ -341,12 +338,7 @@ impl BrowserEngine {
         spec.is_private = is_private;
         spec.use_tunneled_env = use_tunneled_env;
         spec.proxy_port = active_port;
-        spec.bounds = (
-            (rect.x as f64 * eff_scale).round() as i32,
-            (rect.y as f64 * eff_scale).round() as i32,
-            ((rect.width as f64 * eff_scale).round() as i32).max(1),
-            ((rect.height as f64 * eff_scale).round() as i32).max(1),
-        );
+        spec.bounds = super::layout_chrome::logical_rect_to_phys_bounds(rect, eff_scale);
         spec.visible = false;
         spec.initial_url = None;
 

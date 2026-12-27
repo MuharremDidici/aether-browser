@@ -12,7 +12,6 @@ use crate::events::UserEvent;
 use crate::webview2_hooks::{self, TabWebViewSpec};
 use aether_core::layout::compute_single_bounds;
 use aether_core::models::INTERNAL_PROTOCOL;
-use tao::dpi::LogicalSize;
 use tao::window::Window;
 
 impl BrowserEngine {
@@ -61,20 +60,12 @@ impl BrowserEngine {
             }
         };
 
-        let scale = window.scale_factor();
-        let eff_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let size: LogicalSize<i32> = window.inner_size().to_logical(eff_scale);
-        let rect = compute_single_bounds(size.width, size.height, self.insets);
-        let phys_bounds = (
-            (rect.x as f64 * eff_scale).round() as i32,
-            (rect.y as f64 * eff_scale).round() as i32,
-            ((rect.width as f64 * eff_scale).round() as i32).max(1),
-            ((rect.height as f64 * eff_scale).round() as i32).max(1),
-        );
+        let phys_size = window.inner_size();
+        let eff_scale = self.effective_chrome_scale(window, phys_size.width);
+        let logical_w = (phys_size.width.max(1) as f64 / eff_scale).round() as i32;
+        let logical_h = (phys_size.height.max(1) as f64 / eff_scale).round() as i32;
+        let rect = compute_single_bounds(logical_w, logical_h, self.insets);
+        let phys_bounds = super::super::layout_chrome::logical_rect_to_phys_bounds(rect, eff_scale);
 
         let (tab_private, ws_id, initial_scroll_y, zoom_factor, is_muted) = self
             .tabs

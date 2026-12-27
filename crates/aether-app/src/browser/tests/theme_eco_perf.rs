@@ -456,6 +456,7 @@ fn window_state_resize_throttle_and_spare_tab_warming_guards_work() {
         is_focused: true,
         width: 1280,
         height: 800,
+        scale_factor: None,
     };
     assert!(should_emit_window_state_now(None, &base, None, t0));
 

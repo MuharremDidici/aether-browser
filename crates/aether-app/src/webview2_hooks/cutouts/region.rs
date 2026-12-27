@@ -20,6 +20,31 @@ pub struct OverlayCutoutRect {
     pub kind: Option<String>,
 }
 
+/// Converts a logical rect `(x, y, w, h)` to physical pixel bounds `(px, py, pw, ph)` using
+/// edge rounding (`((x + w) * s).round() - (x * s).round()`) so adjacent panes, sidebars,
+/// glance surfaces, and `SetWindowRgn` cutout regions share exact integer pixel boundaries
+/// with zero ±1px fractional-DPI seam or region-cache mismatch.
+pub fn logical_rect_f64_to_phys_bounds(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+) -> (i32, i32, i32, i32) {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let px = (x * s).round() as i32;
+    let py = (y * s).round() as i32;
+    let right_px = ((x + w) * s).round() as i32;
+    let bottom_px = ((y + h) * s).round() as i32;
+    let pw = right_px.saturating_sub(px).max(1);
+    let ph = bottom_px.saturating_sub(py).max(1);
+    (px, py, pw, ph)
+}
+
 /// Clamps a CSS border-radius (in logical pixels) scaled to physical pixels against half of the
 /// minimum cutout dimension so `rounded-full` (`9999px`) pills never produce oversized Win32
 /// `CreateRoundRectRgn` ellipses that clip pill text.

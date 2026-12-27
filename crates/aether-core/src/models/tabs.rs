@@ -417,21 +417,64 @@ impl Default for SplitViewState {
     }
 }
 
+fn deserialize_round_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct RoundI32Visitor;
+
+    impl serde::de::Visitor<'_> for RoundI32Visitor {
+        type Value = i32;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a finite integer or floating-point number")
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v.min(i32::MAX as u64) as i32)
+        }
+
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if !v.is_finite() {
+                return Err(E::custom("expected finite number"));
+            }
+            Ok(v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
+        }
+    }
+
+    deserializer.deserialize_any(RoundI32Visitor)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarStageRect {
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub x: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub y: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub width: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub height: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChromeLayoutInsets {
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub top: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub left: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub right: i32,
+    #[serde(deserialize_with = "deserialize_round_i32")]
     pub bottom: i32,
     #[serde(
         rename = "sidebarStageRect",
@@ -468,6 +511,8 @@ pub struct WindowState {
     pub is_focused: bool,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_factor: Option<f64>,
 }
 
 impl Default for WindowState {
@@ -478,6 +523,7 @@ impl Default for WindowState {
             is_focused: true,
             width: 1400,
             height: 900,
+            scale_factor: None,
         }
     }
 }
@@ -706,5 +752,85 @@ mod tests {
         });
         let snap: BrowserSnapshot = serde_json::from_value(snap_json).unwrap();
         assert!(snap.tab_folders.is_empty());
+    }
+
+    #[test]
+    fn chrome_layout_insets_and_stage_rects_accept_float_and_int_json_numbers() {
+        let float_payload = serde_json::json!({
+            "top": 38.4,
+            "left": 244.6,
+            "right": 0.0,
+            "bottom": 8.2,
+            "cornerRadius": 12.0,
+            "devicePixelRatio": 1.2,
+            "viewportWidth": 1600.0,
+            "viewportHeight": 900.0,
+            "sidebarStageRect": {
+                "x": 864.6,
+                "y": 91.8,
+                "width": 355.4,
+                "height": 692.2
+            },
+            "glanceStageRect": {
+                "x": 120.2,
+                "y": 60.5,
+                "width": 960.4,
+                "height": 639.7
+            }
+        });
+        let insets: ChromeLayoutInsets = serde_json::from_value(float_payload).unwrap();
+        assert_eq!(insets.top, 38);
+        assert_eq!(insets.left, 245);
+        assert_eq!(insets.right, 0);
+        assert_eq!(insets.bottom, 8);
+        assert_eq!(
+            insets.sidebar_stage_rect,
+            Some(SidebarStageRect {
+                x: 865,
+                y: 92,
+                width: 355,
+                height: 692,
+            })
+        );
+        assert_eq!(
+            insets.glance_stage_rect,
+            Some(SidebarStageRect {
+                x: 120,
+                y: 61,
+                width: 960,
+                height: 640,
+            })
+        );
+
+        let legacy_int = serde_json::json!({
+            "top": 38,
+            "left": 244,
+            "right": 0,
+            "bottom": 0
+        });
+        let parsed_legacy: ChromeLayoutInsets = serde_json::from_value(legacy_int).unwrap();
+        assert_eq!(parsed_legacy.top, 38);
+        assert_eq!(parsed_legacy.left, 244);
+        assert_eq!(parsed_legacy.sidebar_stage_rect, None);
+        assert_eq!(parsed_legacy.glance_stage_rect, None);
+    }
+
+    #[test]
+    fn window_state_scale_factor_is_optional_and_backwards_compatible() {
+        let legacy = r#"{"isMaximized":true,"isFullScreen":false,"isFocused":true,"width":1920,"height":1080}"#;
+        let parsed: WindowState = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.is_maximized);
+        assert_eq!(parsed.scale_factor, None);
+        let ser_none = serde_json::to_string(&parsed).unwrap();
+        assert!(!ser_none.contains("scaleFactor"));
+
+        let with_scale = WindowState {
+            scale_factor: Some(1.2),
+            ..parsed
+        };
+        let ser_some = serde_json::to_string(&with_scale).unwrap();
+        assert!(ser_some.contains("\"scaleFactor\":1.2"));
+        let roundtrip: WindowState = serde_json::from_str(&ser_some).unwrap();
+        assert_eq!(roundtrip.scale_factor, Some(1.2));
     }
 }

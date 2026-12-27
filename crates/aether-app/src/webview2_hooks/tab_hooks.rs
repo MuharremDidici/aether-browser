@@ -171,12 +171,32 @@ pub(crate) fn link_click_tracker_js(token: &str) -> String {
     )
 }
 
+/// Validates and combines WebView2 `ICoreWebView2Controller3::RasterizationScale` and
+/// `ICoreWebView2Controller::ZoomFactor` into a safe Chrome CSS-to-physical scale ratio (`0.5..=4.0`).
+pub(crate) fn sanitize_chrome_com_scale(rasterization_scale: f64, zoom_factor: f64) -> Option<f64> {
+    if !rasterization_scale.is_finite() || rasterization_scale <= 0.0 {
+        return None;
+    }
+    let zf = if zoom_factor.is_finite() && zoom_factor > 0.0 {
+        zoom_factor
+    } else {
+        1.0
+    };
+    let combined = rasterization_scale * zf;
+    if combined.is_finite() && (0.5..=4.0).contains(&combined) {
+        Some(combined)
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Settings4, ICoreWebView2_10,
-        ICoreWebView2_12, ICoreWebView2_15, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller3, ICoreWebView2Settings4,
+        ICoreWebView2_10, ICoreWebView2_12, ICoreWebView2_15, ICoreWebView2_8,
+        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
     use webview2_com::{
@@ -184,8 +204,8 @@ mod imp {
         ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
         FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, ProcessFailedEventHandler,
-        StatusBarTextChangedEventHandler, WindowCloseRequestedEventHandler,
-        ZoomFactorChangedEventHandler,
+        RasterizationScaleChangedEventHandler, StatusBarTextChangedEventHandler,
+        WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     };
     use windows::core::{Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
@@ -248,7 +268,24 @@ mod imp {
         ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
-    /// Hooks focus, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
+    /// Queries the live Chrome UI WebView2's effective CSS-to-physical pixel scale factor
+    /// (`ICoreWebView2Controller3::RasterizationScale` × `ICoreWebView2Controller::ZoomFactor`),
+    /// capturing monitor DPI, Windows Accessibility TextScaleFactor, and any transient zoom.
+    pub fn chrome_css_to_phys_scale<W: AsWebViewRef + ?Sized>(webview: &W) -> Option<f64> {
+        let controller = webview.wv_controller()?;
+        // SAFETY: Queries `RasterizationScale` and `ZoomFactor` from a live
+        // `ICoreWebView2Controller` / `ICoreWebView2Controller3` on the UI STA thread.
+        unsafe {
+            let c3 = controller.cast::<ICoreWebView2Controller3>().ok()?;
+            let mut raster_scale = 0.0f64;
+            c3.RasterizationScale(&mut raster_scale).ok()?;
+            let mut zoom_factor = 1.0f64;
+            let _ = controller.ZoomFactor(&mut zoom_factor);
+            sanitize_chrome_com_scale(raster_scale, zoom_factor)
+        }
+    }
+
+    /// Hooks focus, scale/zoom monitoring, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
     pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(
         webview: &W,
         window_id: WindowId,
@@ -266,9 +303,9 @@ mod imp {
         let Some(controller) = webview.wv_controller() else {
             return;
         };
-        // SAFETY: Registers focus and crash-recovery COM callbacks on the UI STA thread owning
-        // `controller`. Chrome WebView2 settings and the `NavigationStarting` URI guard are
-        // configured in `env_manager::finalize_chrome_webview` before the initial `load_url`.
+        // SAFETY: Registers focus, scale/zoom, and crash-recovery COM callbacks on the UI STA
+        // thread owning `controller`. Chrome WebView2 settings and the `NavigationStarting` URI
+        // guard are configured in `env_manager::finalize_chrome_webview` before initial `load_url`.
         unsafe {
             let focus_proxy = proxy.clone();
             let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
@@ -278,6 +315,40 @@ mod imp {
             let mut tok = 0i64;
             if let Err(err) = controller.add_GotFocus(&focus_handler, &mut tok) {
                 eprintln!("[aether-webview2] chrome add_GotFocus failed: {err}");
+            }
+
+            if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
+                let scale_proxy = proxy.clone();
+                let scale_handler =
+                    RasterizationScaleChangedEventHandler::create(Box::new(move |_, _| {
+                        let _ = scale_proxy.send_event(UserEvent::ChromeScaleChanged(window_id));
+                        Ok(())
+                    }));
+                let mut scale_tok = 0i64;
+                if let Err(err) = c3.add_RasterizationScaleChanged(&scale_handler, &mut scale_tok) {
+                    eprintln!(
+                        "[aether-webview2] chrome add_RasterizationScaleChanged failed: {err}"
+                    );
+                }
+            }
+
+            let zoom_proxy = proxy.clone();
+            let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
+                if let Some(c) = ctrl {
+                    let mut factor = 1.0f64;
+                    if c.ZoomFactor(&mut factor).is_ok()
+                        && factor.is_finite()
+                        && (factor - 1.0).abs() > 1e-4
+                    {
+                        let _ = c.SetZoomFactor(1.0);
+                        let _ = zoom_proxy.send_event(UserEvent::ChromeScaleChanged(window_id));
+                    }
+                }
+                Ok(())
+            }));
+            let mut zoom_tok = 0i64;
+            if let Err(err) = controller.add_ZoomFactorChanged(&zoom_handler, &mut zoom_tok) {
+                eprintln!("[aether-webview2] chrome add_ZoomFactorChanged failed: {err}");
             }
 
             if let Ok(core) = controller.CoreWebView2() {
@@ -802,6 +873,10 @@ mod imp {
         ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
+    pub fn chrome_css_to_phys_scale<W: AsWebViewRef + ?Sized>(_webview: &W) -> Option<f64> {
+        None
+    }
+
     pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(
         _webview: &W,
         _window_id: WindowId,
@@ -832,7 +907,9 @@ mod imp {
     }
 }
 
-pub use imp::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
+pub use imp::{
+    attach_chrome_webview_hooks, attach_tab_hooks, chrome_css_to_phys_scale, cleanup_tab_hooks,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1038,5 +1115,19 @@ mod tests {
             super::proxy_auth_username_for_workspace("bad:user"),
             "aether"
         );
+    }
+
+    #[test]
+    fn sanitize_chrome_com_scale_combines_rasterization_and_zoom_within_bounds() {
+        assert_eq!(super::sanitize_chrome_com_scale(1.0, 1.0), Some(1.0));
+        assert_eq!(super::sanitize_chrome_com_scale(1.2, 1.0), Some(1.2));
+        assert_eq!(super::sanitize_chrome_com_scale(1.25, 1.2), Some(1.5));
+        assert_eq!(super::sanitize_chrome_com_scale(2.0, 2.0), Some(4.0));
+        assert_eq!(super::sanitize_chrome_com_scale(1.5, f64::NAN), Some(1.5));
+        assert_eq!(super::sanitize_chrome_com_scale(1.5, 0.0), Some(1.5));
+        assert_eq!(super::sanitize_chrome_com_scale(0.0, 1.0), None);
+        assert_eq!(super::sanitize_chrome_com_scale(f64::NAN, 1.0), None);
+        assert_eq!(super::sanitize_chrome_com_scale(0.25, 1.0), None);
+        assert_eq!(super::sanitize_chrome_com_scale(4.5, 1.0), None);
     }
 }

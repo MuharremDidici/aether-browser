@@ -111,6 +111,11 @@ fn handle_parsed_ipc_message(
         None
     };
     if is_ready_hint {
+        if let Some(bw) = state.windows.get_mut(&window_id) {
+            if !bw.initial_shown {
+                bw.engine.layout_webviews(&bw.window);
+            }
+        }
         state.reveal_window_if_hidden(window_id);
         emit_tunnel_startup_error_if_present(window_id, state);
     }
@@ -282,6 +287,22 @@ fn handle_window_and_chrome_event(
                 bw.engine.on_chrome_webview_focused();
             }
         }
+        UserEvent::ChromeScaleChanged(window_id) => {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.on_chrome_scale_changed(&bw.window);
+                let phys = bw.window.inner_size();
+                if phys.width > 0 && phys.height > 0 {
+                    bw.last_chrome_phys = (phys.width, phys.height);
+                }
+                let st = bw.engine.window_state(&bw.window);
+                bw.engine.record_immediate_window_state_emit(&st);
+                emit_to_chrome(
+                    &bw.chrome_webview,
+                    "event:window-state-updated",
+                    &serde_json::json!(st),
+                );
+            }
+        }
         UserEvent::RestoreWindowFocus(window_id) => {
             if let Some(bw) = state.windows.get(&window_id) {
                 bw.engine.restore_window_focus(&bw.window);
@@ -291,7 +312,14 @@ fn handle_window_and_chrome_event(
             eprintln!("[aether] chrome webview process failed ({code}); rebuilding");
             state.rebuild_chrome_webview_on_crash(window_id);
         }
-        UserEvent::ShowWindowFallback(window_id) => state.reveal_window_if_hidden(window_id),
+        UserEvent::ShowWindowFallback(window_id) => {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                if !bw.initial_shown {
+                    bw.engine.layout_webviews(&bw.window);
+                }
+            }
+            state.reveal_window_if_hidden(window_id);
+        }
         UserEvent::CreateWindow {
             mut payload,
             source_window_id,

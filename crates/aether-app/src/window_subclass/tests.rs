@@ -1,8 +1,8 @@
 use super::{
-    clamp_windowpos_to_fullscreen_rect, compute_fullscreen_minmaxinfo, hit_test_max_button_rect,
-    parse_max_button_rect, should_bypass_nccalcsize_for_fullscreen, strip_fullscreen_window_style,
-    FullscreenMonitorRect, MaxButtonRect, FULLSCREEN_STRIP_STYLE_MASK, FULLSCREEN_SWP_NOMOVE,
-    FULLSCREEN_SWP_NOSIZE,
+    clamp_windowpos_to_fullscreen_rect, compute_fullscreen_minmaxinfo, hit_test_frameless_client,
+    hit_test_max_button_rect, parse_max_button_rect, should_bypass_nccalcsize_for_fullscreen,
+    strip_fullscreen_window_style, FullscreenMonitorRect, MaxButtonRect,
+    FULLSCREEN_STRIP_STYLE_MASK, FULLSCREEN_SWP_NOMOVE, FULLSCREEN_SWP_NOSIZE,
 };
 use serde_json::json;
 
@@ -120,7 +120,8 @@ fn htmaxbutton_hit_test_uses_reported_rect_with_dpi_and_disables_when_absent() {
             x: 1190.0,
             y: 4.0,
             width: 32.0,
-            height: 28.0
+            height: 28.0,
+            scale: 0.0,
         }
     );
 
@@ -133,6 +134,41 @@ fn htmaxbutton_hit_test_uses_reported_rect_with_dpi_and_disables_when_absent() {
     // At 150% DPI: [1785, 1833) x [6, 48)
     assert!(hit_test_max_button_rect(1800, 20, 1.5, Some(rect)));
     assert!(!hit_test_max_button_rect(1780, 20, 1.5, Some(rect)));
+
+    // TextScaleFactor 120% on 100% monitor DPI: max_btn.scale = 1.2 overrides monitor_scale = 1.0
+    // while outer window resize borders stay at monitor DPI (6px at 1.0x).
+    let scaled_btn = parse_max_button_rect(Some(&json!({
+        "x": 1520.5,
+        "y": 4.0,
+        "width": 32.0,
+        "height": 28.0
+    })))
+    .unwrap()
+    .with_scale(1.2);
+    // Physical bounds at 1.20x: x in [1825, 1863), y in [5, 38)
+    assert_eq!(
+        hit_test_frameless_client(1840, 20, 1920, 1080, 1.0, true, false, Some(scaled_btn)),
+        Some(aether_shell_native::hit_test::HT_MAXBUTTON)
+    );
+    // Old 1.0x position (1536, 18) must NOT trigger HTMAXBUTTON when Chrome is at 1.20x!
+    assert_eq!(
+        hit_test_frameless_client(1536, 18, 1920, 1080, 1.0, true, false, Some(scaled_btn)),
+        None
+    );
+    // Restored window resize border thickness stays 6px at monitor_scale = 1.0 (not 7px from 1.2x).
+    assert_eq!(
+        hit_test_frameless_client(5, 500, 1920, 1080, 1.0, false, false, Some(scaled_btn)),
+        Some(aether_shell_native::hit_test::HT_LEFT)
+    );
+    assert_eq!(
+        hit_test_frameless_client(6, 500, 1920, 1080, 1.0, false, false, Some(scaled_btn)),
+        None
+    );
+    // Restored window HTMAXBUTTON still works at 1.20x below the 6px top resize border.
+    assert_eq!(
+        hit_test_frameless_client(1840, 20, 1920, 1080, 1.0, false, false, Some(scaled_btn)),
+        Some(aether_shell_native::hit_test::HT_MAXBUTTON)
+    );
 }
 
 #[test]

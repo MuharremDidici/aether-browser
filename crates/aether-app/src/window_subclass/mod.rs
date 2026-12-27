@@ -16,12 +16,11 @@ mod win_subclass;
 #[cfg(test)]
 mod tests;
 
-pub use geometry::parse_max_button_rect;
 #[cfg(test)]
 pub use geometry::{
-    clamp_windowpos_to_fullscreen_rect, compute_fullscreen_minmaxinfo, hit_test_max_button_rect,
-    should_bypass_nccalcsize_for_fullscreen, should_clamp_windowpos_for_monitor,
-    strip_fullscreen_window_style, FullscreenMonitorRect, MaxButtonRect,
+    clamp_windowpos_to_fullscreen_rect, compute_fullscreen_minmaxinfo, hit_test_frameless_client,
+    hit_test_max_button_rect, should_bypass_nccalcsize_for_fullscreen,
+    should_clamp_windowpos_for_monitor, strip_fullscreen_window_style, FullscreenMonitorRect,
     FULLSCREEN_STRIP_STYLE_MASK, FULLSCREEN_SWP_NOMOVE, FULLSCREEN_SWP_NOSIZE,
     GLOBAL_LAUNCHER_HOTKEY_ID,
 };
@@ -31,6 +30,7 @@ pub(crate) use geometry::{
     should_abort_drag_on_killfocus, should_allow_max_button_hit_test,
     should_expire_single_tab_drag,
 };
+pub use geometry::{parse_max_button_rect, MaxButtonRect};
 pub use state::{
     consume_pending_single_tab_drag_clear_hwnd, register_active_window_manager,
     reset_pending_single_tab_drag_clear,

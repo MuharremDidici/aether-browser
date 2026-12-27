@@ -221,26 +221,17 @@ fn hit_test_frameless(
             return None;
         }
         let dpi = GetDpiForWindow(hwnd);
-        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-        let max_rect = max_btn_rect.map(|r| {
-            aether_shell_native::ShellRect::new(
-                r.x as f32,
-                r.y as f32,
-                r.width as f32,
-                r.height as f32,
-            )
-        });
-        aether_shell_native::hit_test_frameless_window(
+        let monitor_scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+        super::geometry::hit_test_frameless_client(
             pt.x,
             pt.y,
             rc.right,
             rc.bottom,
-            scale,
+            monitor_scale,
             is_maximized,
             false,
-            max_rect,
+            max_btn_rect,
         )
-        .map(|hit| hit.to_win32_ht())
     }
 }
 

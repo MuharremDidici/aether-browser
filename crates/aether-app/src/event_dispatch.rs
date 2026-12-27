@@ -147,14 +147,22 @@ pub(crate) fn handle_scale_factor_changed(
     state: &mut WindowManagerState,
 ) {
     if let Some(bw) = state.windows.get_mut(&window_id) {
+        bw.engine.on_scale_factor_changed_prepare();
         if is_fullscreen_active(bw.engine.f11_fullscreen, bw.engine.html_fullscreen) {
             crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
         }
-        if phys.width > 0 && phys.height > 0 {
-            bw.last_chrome_phys = (phys.width, phys.height);
+        let target_phys = if phys.width > 0 && phys.height > 0 {
+            phys
+        } else {
+            bw.window.inner_size()
+        };
+        if target_phys.width > 0 && target_phys.height > 0 {
+            bw.last_chrome_phys = (target_phys.width, target_phys.height);
             bw.engine
-                .layout_webviews_with_metrics(&bw.window, phys, scale_factor);
+                .layout_webviews_with_metrics(&bw.window, target_phys, scale_factor);
+            bw.engine.apply_cutouts_to_visible(&bw.window);
         }
+        bw.engine.notify_visible_webviews_moved();
         let st = bw.engine.window_state(&bw.window);
         bw.engine.record_immediate_window_state_emit(&st);
         emit_to_chrome(
@@ -162,6 +170,11 @@ pub(crate) fn handle_scale_factor_changed(
             "event:window-state-updated",
             &serde_json::json!(st),
         );
+        // Reconcile after `tao` finishes Win32 `SetWindowPos` for Win11's `WM_DPICHANGED` suggested rect
+        // and WebView2 finishes updating `RasterizationScale`.
+        let _ = state
+            .proxy
+            .send_event(UserEvent::ChromeScaleChanged(window_id));
     }
 }
 

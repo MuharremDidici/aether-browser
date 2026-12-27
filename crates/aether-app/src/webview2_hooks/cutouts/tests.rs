@@ -273,3 +273,33 @@ fn collect_carved_cutout_rects_preserves_unclamped_top_edge_for_straddling_dropd
     let above = vec![sample_cutout(200.0, 0.0, 420.0, 40.0, 16.0)];
     assert!(collect_carved_cutout_rects(0, 60, 1280, 720, 1.0, &above).is_empty());
 }
+
+#[test]
+fn logical_rect_f64_to_phys_bounds_uses_edge_rounding_without_fractional_dpi_seams() {
+    use super::region::logical_rect_f64_to_phys_bounds;
+
+    // Fractional DPI edge case where width-rounding `(497 * 1.25).round() == 621`
+    // disagreed by 1px with edge-rounding `((241 + 497) * 1.25).round() - (241 * 1.25).round() == 622`.
+    let (px, py, pw, ph) = logical_rect_f64_to_phys_bounds(241.0, 38.0, 497.0, 762.0, 1.25);
+    assert_eq!((px, py, pw, ph), (301, 48, 622, 952));
+
+    // Adjacent left + right panes spanning [0..1600] CSS px at 1.20x TextScaleFactor = exact 1920px.
+    for scale in [1.0, 1.2, 1.25, 1.5, 1.75, 2.0, 2.25] {
+        let (lx, ly, lw, lh) = logical_rect_f64_to_phys_bounds(0.0, 38.0, 244.0, 862.0, scale);
+        let (rx, ry, rw, rh) = logical_rect_f64_to_phys_bounds(244.0, 38.0, 1356.0, 862.0, scale);
+        assert_eq!(lx + lw, rx, "sidebar/content seam must be 0px at {scale}x");
+        assert_eq!(ly, ry);
+        assert_eq!(lh, rh);
+        assert_eq!(
+            rx + rw,
+            (1600.0 * scale).round() as i32,
+            "right edge must match physical viewport width at {scale}x"
+        );
+    }
+
+    // Invalid scales fall back safely to 1.0 and degenerate dims clamp to >= 1.
+    assert_eq!(
+        logical_rect_f64_to_phys_bounds(10.0, 20.0, 0.0, -5.0, f64::NAN),
+        (10, 20, 1, 1)
+    );
+}

@@ -31,13 +31,41 @@ impl FullscreenMonitorRect {
 }
 
 /// Logical CSS-pixel bounding box (relative to client top-left) of the active maximize button,
-/// reported by the frontend inside `window:set-insets` (`maxButtonRect`).
+/// reported by the frontend inside `window:set-insets` (`maxButtonRect`), paired with the
+/// Chrome UI CSS-to-physical scale factor (`scale`; `0.0` falls back to monitor DPI).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaxButtonRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    pub scale: f64,
+}
+
+impl MaxButtonRect {
+    /// Returns a copy of this rect tagged with the Chrome CSS-to-physical scale factor.
+    #[inline]
+    pub fn with_scale(self, scale: f64) -> Self {
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        Self { scale: s, ..self }
+    }
+
+    /// Resolves the positive finite scale factor for hit-testing this rect, falling back to
+    /// `fallback_scale` (monitor DPI) when `self.scale` is unset (`<= 0.0`) or invalid.
+    #[inline]
+    pub fn effective_scale(self, fallback_scale: f64) -> f64 {
+        if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else if fallback_scale.is_finite() && fallback_scale > 0.0 {
+            fallback_scale
+        } else {
+            1.0
+        }
+    }
 }
 
 /// Parses an optional `maxButtonRect: { x, y, width, height } | null` JSON field.
@@ -56,12 +84,69 @@ pub fn parse_max_button_rect(val: Option<&Value>) -> Option<MaxButtonRect> {
     {
         return None;
     }
+    let scale = obj
+        .get("scale")
+        .and_then(Value::as_f64)
+        .filter(|&s| s.is_finite() && s > 0.0)
+        .unwrap_or(0.0);
     Some(MaxButtonRect {
         x,
         y,
         width,
         height,
+        scale,
     })
+}
+
+/// Hit-tests frameless window resize borders (at `monitor_scale`) and the optional Windows 11
+/// Snap Layouts `HTMAXBUTTON` (at `max_btn_rect.scale`, falling back to `monitor_scale`).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_frameless_client(
+    pt_x: i32,
+    pt_y: i32,
+    client_w: i32,
+    client_h: i32,
+    monitor_scale: f64,
+    is_maximized: bool,
+    is_fullscreen: bool,
+    max_btn_rect: Option<MaxButtonRect>,
+) -> Option<isize> {
+    if is_fullscreen
+        || client_w <= 0
+        || client_h <= 0
+        || pt_x < 0
+        || pt_y < 0
+        || pt_x >= client_w
+        || pt_y >= client_h
+    {
+        return None;
+    }
+    let mon_s = if monitor_scale.is_finite() && monitor_scale > 0.0 {
+        monitor_scale as f32
+    } else {
+        1.0
+    };
+    if !is_maximized {
+        if let Some(edge) =
+            aether_shell_native::hit_test_resize_border(pt_x, pt_y, client_w, client_h, mon_s)
+        {
+            return Some(edge.to_win32_ht());
+        }
+    }
+    if let Some(r) = max_btn_rect {
+        let btn_scale = r.effective_scale(mon_s as f64);
+        let shell_rect = aether_shell_native::ShellRect::new(
+            r.x as f32,
+            r.y as f32,
+            r.width as f32,
+            r.height as f32,
+        );
+        if shell_rect.contains_physical(pt_x, pt_y, btn_scale as f32) {
+            return Some(aether_shell_native::HitTestResult::MaximizeButton.to_win32_ht());
+        }
+    }
+    None
 }
 
 /// Hit-tests a client-relative physical point `(pt_x, pt_y)` against an optional logical `MaxButtonRect`
@@ -79,8 +164,9 @@ pub fn hit_test_max_button_rect(
     if !scale.is_finite() || scale <= 0.0 {
         return false;
     }
+    let eff = r.effective_scale(scale);
     aether_shell_native::ShellRect::new(r.x as f32, r.y as f32, r.width as f32, r.height as f32)
-        .contains_physical(pt_x, pt_y, scale as f32)
+        .contains_physical(pt_x, pt_y, eff as f32)
 }
 
 /// Returns `true` when `HTMAXBUTTON` (Windows 11 Snap Layouts) is permitted for the window.
