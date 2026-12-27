@@ -40,6 +40,24 @@ export function useShellEffects({
   setOmniboxDropdownOpen,
 }: UseShellEffectsOptions): void {
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+      }
+    };
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('gesturestart', onGestureStart, { passive: false });
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('gesturestart', onGestureStart);
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || ecoMode === 'ultra-eco') return;
     return preloadHotMenus({ batchSize: 2, delayMs: 150, initialDelayMs: 450, idleTimeoutMs: 1500 });
   }, [ecoMode]);

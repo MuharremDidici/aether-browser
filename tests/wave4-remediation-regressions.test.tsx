@@ -1067,7 +1067,7 @@ describe('Wave 4 Remediation Regressions (14 Wave 1-2B fixes)', () => {
 
     const header = document.querySelector('header')!;
     expect(header.className).toContain(
-      'grid-cols-[minmax(0,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
+      'grid-cols-[minmax(max-content,1fr)_minmax(140px,560px)_minmax(max-content,1fr)]'
     );
     expect(header.className).toContain('pe-0');
 

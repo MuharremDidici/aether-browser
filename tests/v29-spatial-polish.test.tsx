@@ -357,7 +357,16 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
       () => {
         expect(container.querySelector('[data-control-center-anchor="caption"]')).not.toBeNull();
         expect(container.querySelector('[data-popover-trigger="workspace"]')).not.toBeNull();
-        expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false);
+        expect(setOverlayCutouts).toHaveBeenCalledWith(
+          [],
+          false,
+          false,
+          expect.objectContaining({
+            devicePixelRatio: expect.any(Number),
+            viewportWidth: expect.any(Number),
+            viewportHeight: expect.any(Number),
+          })
+        );
       },
       { timeout: 5000 }
     );
@@ -450,6 +459,11 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
       [],
       false,
       false,
+      expect.objectContaining({
+        devicePixelRatio: expect.any(Number),
+        viewportWidth: expect.any(Number),
+        viewportHeight: expect.any(Number),
+      }),
     ]);
 
     const callsAfterClose = setOverlayCutouts.mock.calls.length;

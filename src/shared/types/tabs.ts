@@ -215,6 +215,15 @@ export interface ChromeLayoutInsets {
   maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
   sidebarStageRect?: { x: number; y: number; width: number; height: number } | null;
   glanceStageRect?: { x: number; y: number; width: number; height: number } | null;
+  devicePixelRatio?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export interface OverlayCutoutViewportMeta {
+  devicePixelRatio?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
 }
 
 export interface OverlayCutoutRect {

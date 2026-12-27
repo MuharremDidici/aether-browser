@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { OverlayCutoutRect } from '@shared/types';
+import type { OverlayCutoutViewportMeta } from '@shared/types/tabs';
 import {
   useApi,
   useCutoutVersion,
@@ -7,6 +8,28 @@ import {
 } from '../store/useBrowserStore';
 import { logIgnoredError } from '../utils/logIgnoredError';
 import { useLatestRef } from '../hooks/useLatestRef';
+
+function roundCutoutCoord(value: number): number {
+  const snapped = Number(value.toFixed(2));
+  return Object.is(snapped, -0) ? 0 : snapped;
+}
+
+function readEffectiveDpr(): number {
+  if (typeof window === 'undefined') return 1;
+  const raw = window.devicePixelRatio;
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+}
+
+function readViewportMeta(): OverlayCutoutViewportMeta {
+  if (typeof window === 'undefined') {
+    return { devicePixelRatio: 1, viewportWidth: 0, viewportHeight: 0 };
+  }
+  return {
+    devicePixelRatio: readEffectiveDpr(),
+    viewportWidth: Number.isFinite(window.innerWidth) ? window.innerWidth : 0,
+    viewportHeight: Number.isFinite(window.innerHeight) ? window.innerHeight : 0,
+  };
+}
 
 function shouldPreserveChromeFocus(hasStaticFloatingUi: boolean): boolean {
   if (hasStaticFloatingUi) return true;
@@ -205,12 +228,16 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         const hadCutouts = hadCutoutsRef.current;
         hadCutoutsRef.current = false;
         const preserveChromeFocus = shouldPreserveChromeFocus(stateRef.current.hasStaticFloatingUi);
-        const emptySig = `${prefix}#${preserveChromeFocus ? 1 : 0}`;
+        const viewportMeta = readViewportMeta();
+        const metaSig = `${viewportMeta.devicePixelRatio},${viewportMeta.viewportWidth},${viewportMeta.viewportHeight}`;
+        const emptySig = `${prefix}#${preserveChromeFocus ? 1 : 0}@${metaSig}`;
         if (!hadCutouts && lastCutoutSigRef.current === emptySig) {
           return;
         }
         lastCutoutSigRef.current = emptySig;
-        api.window.setOverlayCutouts([], false, preserveChromeFocus).catch((err) => logIgnoredError('OverlayCutoutSync.clearCutouts', err));
+        api.window
+          .setOverlayCutouts([], false, preserveChromeFocus, viewportMeta)
+          .catch((err) => logIgnoredError('OverlayCutoutSync.clearCutouts', err));
       };
 
       function syncCutouts() {
@@ -286,17 +313,17 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           }
           let radius = radiusCacheRef.current.get(el);
           if (radius === undefined) {
-            radius = Math.round(
+            radius = roundCutoutCoord(
               parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0
             );
             radiusCacheRef.current.set(el, radius);
           }
           const persistent = el.dataset.aetherCutoutPersistent === 'true';
           rects.push({
-            x: Math.round(r.left),
-            y: Math.round(r.top),
-            width: Math.round(r.width),
-            height: Math.round(r.height),
+            x: roundCutoutCoord(r.left),
+            y: roundCutoutCoord(r.top),
+            width: roundCutoutCoord(r.width),
+            height: roundCutoutCoord(r.height),
             radius,
             ...(persistent ? { persistent: true, kind: 'persistent' } : {}),
           });
@@ -307,47 +334,104 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 
         hadCutoutsRef.current = rects.length > 0;
         const preserveChromeFocus = shouldPreserveChromeFocus(current.hasStaticFloatingUi);
+        const viewportMeta = readViewportMeta();
+        const metaSig = `${viewportMeta.devicePixelRatio},${viewportMeta.viewportWidth},${viewportMeta.viewportHeight}`;
         const emptyPrefix = current.isFullScreen ? 'empty-fs' : 'empty';
         const sig =
           rects.length === 0
-            ? `${emptyPrefix}#${preserveChromeFocus ? 1 : 0}`
+            ? `${emptyPrefix}#${preserveChromeFocus ? 1 : 0}@${metaSig}`
             : `${rects
                 .map(
                   (c) =>
                     `${c.x},${c.y},${c.width},${c.height},${c.radius},${c.persistent ? 1 : 0}`
                 )
-                .join('|')}#${interactive ? 1 : 0}#${preserveChromeFocus ? 1 : 0}`;
+                .join('|')}#${interactive ? 1 : 0}#${preserveChromeFocus ? 1 : 0}@${metaSig}`;
 
         if (sig !== lastCutoutSigRef.current) {
           lastCutoutSigRef.current = sig;
-          api.window.setOverlayCutouts(rects, interactive, preserveChromeFocus).catch((err) => logIgnoredError('OverlayCutoutSync.setCutouts', err));
+          api.window
+            .setOverlayCutouts(rects, interactive, preserveChromeFocus, viewportMeta)
+            .catch((err) => logIgnoredError('OverlayCutoutSync.setCutouts', err));
         }
       }
+
+      let disposed = false;
+      let watchedDpr = readEffectiveDpr();
+      let removeDprMediaListener: (() => void) | null = null;
+
+      const handleDprShift = () => {
+        radiusCacheRef.current = new WeakMap<HTMLElement, number>();
+        lastCutoutSigRef.current = '';
+        scheduleSync();
+      };
+
+      const watchDprChange = () => {
+        removeDprMediaListener?.();
+        removeDprMediaListener = null;
+        if (disposed || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+          return;
+        }
+        watchedDpr = readEffectiveDpr();
+        const mql = window.matchMedia(`(resolution: ${watchedDpr}dppx)`);
+        if (!mql) return;
+        const onDprChange = () => {
+          if (disposed) return;
+          watchDprChange();
+          handleDprShift();
+        };
+        if (typeof mql.addEventListener === 'function') {
+          mql.addEventListener('change', onDprChange);
+          removeDprMediaListener = () => {
+            mql.removeEventListener('change', onDprChange);
+          };
+        } else if (typeof mql.addListener === 'function') {
+          mql.addListener(onDprChange);
+          removeDprMediaListener = () => {
+            mql.removeListener(onDprChange);
+          };
+        }
+      };
+
+      const onVisualViewportResize = () => {
+        if (readEffectiveDpr() !== watchedDpr) {
+          watchDprChange();
+          handleDprShift();
+          return;
+        }
+        scheduleSync();
+      };
 
       scheduleSyncRef.current = scheduleSync;
       ensureObserversRef.current = ensureObservers;
       ensureObservers();
       scheduleSync();
+      watchDprChange();
 
       const unsubDismiss = api.on.dismissOverlays(() => {
         lastCutoutSigRef.current = '';
         scheduleSync();
       });
 
+      const visualViewport = window.visualViewport;
+      visualViewport?.addEventListener('resize', onVisualViewportResize);
       window.addEventListener('resize', scheduleSync);
       window.addEventListener('aether:sync-cutouts', scheduleSync);
       window.addEventListener('aether:sync-cutouts-now', syncCutoutsNow);
       document.addEventListener('visibilitychange', scheduleSync);
       return () => {
+        disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
         scheduleSyncRef.current = () => {};
         ensureObserversRef.current = () => {};
+        removeDprMediaListener?.();
+        removeDprMediaListener = null;
         unsubDismiss();
         mo.disconnect();
         cutoutAttrMo.disconnect();
         ro?.disconnect();
         observedCutouts.clear();
         observedCutoutAttrs.clear();
+        visualViewport?.removeEventListener('resize', onVisualViewportResize);
         window.removeEventListener('resize', scheduleSync);
         window.removeEventListener('aether:sync-cutouts', scheduleSync);
         window.removeEventListener('aether:sync-cutouts-now', syncCutoutsNow);

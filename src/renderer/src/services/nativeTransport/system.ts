@@ -50,6 +50,7 @@ import type {
   WorkCanvas,
   WorkExpedition,
 } from '@shared/types';
+import type { OverlayCutoutViewportMeta } from '@shared/types/tabs';
 import type { FolderPickResult } from '@shared/security-types';
 import { logTransportDebug, normalizeOkResult, type NativeInvokeFn } from './core';
 
@@ -137,14 +138,45 @@ export function createNativeSystemDomain(
         invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_VISIBLE, visible),
       setOverlayCutouts: (
         rects: OverlayCutoutRect[],
-        interactive: boolean,
-        preserveChromeFocus?: boolean
-      ) =>
-        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, {
+        interactive = false,
+        preserveChromeFocus?: boolean,
+        viewportMeta?: OverlayCutoutViewportMeta
+      ) => {
+        const payload: {
+          rects: OverlayCutoutRect[];
+          interactive: boolean;
+          preserveChromeFocus?: boolean;
+          devicePixelRatio?: number;
+          viewportWidth?: number;
+          viewportHeight?: number;
+        } = {
           rects,
           interactive,
           preserveChromeFocus,
-        }),
+        };
+        if (
+          viewportMeta?.devicePixelRatio !== undefined &&
+          Number.isFinite(viewportMeta.devicePixelRatio) &&
+          viewportMeta.devicePixelRatio > 0
+        ) {
+          payload.devicePixelRatio = viewportMeta.devicePixelRatio;
+        }
+        if (
+          viewportMeta?.viewportWidth !== undefined &&
+          Number.isFinite(viewportMeta.viewportWidth) &&
+          viewportMeta.viewportWidth >= 0
+        ) {
+          payload.viewportWidth = viewportMeta.viewportWidth;
+        }
+        if (
+          viewportMeta?.viewportHeight !== undefined &&
+          Number.isFinite(viewportMeta.viewportHeight) &&
+          viewportMeta.viewportHeight >= 0
+        ) {
+          payload.viewportHeight = viewportMeta.viewportHeight;
+        }
+        return invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, payload);
+      },
     },
     shell: {
       showFileInFolder: (filePath: string) =>
