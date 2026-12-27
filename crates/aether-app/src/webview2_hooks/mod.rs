@@ -274,7 +274,9 @@ pub use process_info::{
 };
 pub use resource_filter::refresh_tab_shield_script_with_js;
 pub use security_cert::clear_server_certificate_error_actions;
-pub use tab_hooks::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
+pub use tab_hooks::{
+    attach_chrome_webview_hooks, attach_tab_hooks, chrome_css_to_phys_scale, cleanup_tab_hooks,
+};
 #[cfg(test)]
 pub use theme_eco::build_chromium_hardening_args;
 pub use theme_eco::{

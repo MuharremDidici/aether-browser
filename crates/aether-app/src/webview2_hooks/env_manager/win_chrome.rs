@@ -5,9 +5,10 @@ use super::win_tab::build_web_resource_response;
 use super::win_webview::{set_controller_transparent_background, AetherWebView};
 use std::sync::{mpsc, Arc};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller4, ICoreWebView2Environment,
-    ICoreWebView2Environment10, ICoreWebView2Settings5, ICoreWebView2Settings8,
-    ICoreWebView2Settings9, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller3, ICoreWebView2Controller4,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Settings5,
+    ICoreWebView2Settings8, ICoreWebView2Settings9, ICoreWebView2_22,
+    COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
 };
 use webview2_com::{
@@ -92,6 +93,15 @@ fn apply_chrome_spec_settings(
         }
         if let Ok(s9) = settings.cast::<ICoreWebView2Settings9>() {
             let _ = s9.SetIsNonClientRegionSupportEnabled(true);
+        }
+
+        // Reset any persisted zoom in the `chrome-ui` profile so Chrome chrome geometry
+        // never diverges from expected CSS layout, and keep raw physical pixel bounds with
+        // automatic monitor + Windows Accessibility TextScaleFactor detection enabled.
+        let _ = controller.SetZoomFactor(1.0);
+        if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
+            let _ = c3.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+            let _ = c3.SetShouldDetectMonitorScaleChanges(true);
         }
     }
 

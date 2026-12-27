@@ -245,10 +245,13 @@ mod imp {
                 }
                 return;
             }
-            let phys_x = (child_logical_x * scale_factor).round() as i32;
-            let phys_y = (child_logical_y * scale_factor).round() as i32;
-            let phys_w = (child_logical_w * scale_factor).round().max(1.0) as i32;
-            let phys_h = (child_logical_h * scale_factor).round().max(1.0) as i32;
+            let (phys_x, phys_y, phys_w, phys_h) = region::logical_rect_f64_to_phys_bounds(
+                child_logical_x,
+                child_logical_y,
+                child_logical_w,
+                child_logical_h,
+                scale_factor,
+            );
             apply_rgn_to_hwnd(
                 hwnd,
                 phys_x,

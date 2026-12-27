@@ -73,6 +73,22 @@ pub(super) fn effective_cutouts_for_mode(
     }
 }
 
+/// Returns the effective outer viewport GDI corner radius (in logical pixels) for cutout
+/// application: `0` when fullscreen or maximized (preserving Windows 11 Hardware MPO /
+/// Independent Flip scanout), otherwise `viewport_corner_radius.max(0)`.
+#[inline]
+pub(crate) fn effective_cutout_corner_radius(
+    is_fullscreen: bool,
+    is_maximized: bool,
+    viewport_corner_radius: i32,
+) -> i32 {
+    if is_fullscreen || is_maximized {
+        0
+    } else {
+        viewport_corner_radius.max(0)
+    }
+}
+
 /// Drops transient cutout rects (popovers, menus, centered interactive switcher) while keeping
 /// persistent banners/toasts. Returns `true` if at least one dismissible cutout was cleared.
 pub(super) fn retain_persistent_cutouts(
@@ -179,16 +195,26 @@ impl BrowserEngine {
             .unwrap_or(false)
     }
 
-    fn apply_cutout_to_tab(&self, tab_id: &str, x: f64, y: f64, w: f64, h: f64, scale: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_cutout_to_tab(
+        &self,
+        tab_id: &str,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        scale: f64,
+        is_maximized: bool,
+    ) {
         if !self.is_live_web_tab(tab_id) {
             return;
         }
         let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
-        let effective_radius = if is_fullscreen {
-            0
-        } else {
-            self.chrome.viewport_corner_radius
-        };
+        let effective_radius = effective_cutout_corner_radius(
+            is_fullscreen,
+            is_maximized,
+            self.chrome.viewport_corner_radius,
+        );
         let cutouts =
             effective_cutouts_for_mode(self.html_fullscreen, &self.chrome.overlay_cutouts);
         if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
@@ -196,23 +222,16 @@ impl BrowserEngine {
         }
     }
 
-    pub(super) fn apply_cutouts_to_visible(&self, window: &Window) {
+    pub(crate) fn apply_cutouts_to_visible(&self, window: &Window) {
         if self.overlay_visible {
             return;
         }
-        let raw_scale = window.scale_factor();
-        let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-            raw_scale
-        } else {
-            1.0
-        };
+        let phys_size = window.inner_size();
         if self.html_fullscreen || self.f11_fullscreen {
             if let Some(active_id) = self.tab_state.active_tab_id.as_deref() {
                 let (phys_w, phys_h) = crate::window_subclass::get_fullscreen_monitor_size(window)
-                    .unwrap_or_else(|| {
-                        let phys = window.inner_size();
-                        (phys.width.max(1), phys.height.max(1))
-                    });
+                    .unwrap_or((phys_size.width.max(1), phys_size.height.max(1)));
+                let scale = self.effective_chrome_scale(window, phys_w);
                 self.apply_cutout_to_tab(
                     active_id,
                     0.0,
@@ -220,18 +239,26 @@ impl BrowserEngine {
                     (phys_w.max(1) as f64) / scale,
                     (phys_h.max(1) as f64) / scale,
                     scale,
+                    true,
                 );
             }
             return;
         }
 
-        let size = window.inner_size().to_logical::<i32>(scale);
+        let phys_w = phys_size.width.max(1);
+        let phys_h = phys_size.height.max(1);
+        let scale = self.effective_chrome_scale(window, phys_w);
+        let is_maximized = window.is_maximized();
+        let effective_radius =
+            effective_cutout_corner_radius(false, is_maximized, self.chrome.viewport_corner_radius);
+        let logical_w = (phys_w as f64 / scale).round() as i32;
+        let logical_h = (phys_h as f64 / scale).round() as i32;
         let (eff_insets, sidebar_rect) =
-            self.effective_insets_and_sidebar_bounds(size.width, size.height);
+            self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
         if self.is_split_view_visible() && !self.f11_fullscreen && !self.html_fullscreen {
             let bounds_n = compute_split_bounds_n(
-                size.width,
-                size.height,
+                logical_w,
+                logical_h,
                 eff_insets,
                 self.tab_state.split_view.layout,
                 self.tab_state.split_view.ratio,
@@ -249,10 +276,11 @@ impl BrowserEngine {
                     rect.width as f64,
                     rect.height as f64,
                     scale,
+                    is_maximized,
                 );
             }
         } else if let Some(active_id) = self.tab_state.active_tab_id.as_deref() {
-            let rect = compute_single_bounds(size.width, size.height, eff_insets);
+            let rect = compute_single_bounds(logical_w, logical_h, eff_insets);
             self.apply_cutout_to_tab(
                 active_id,
                 rect.x as f64,
@@ -260,6 +288,7 @@ impl BrowserEngine {
                 rect.width as f64,
                 rect.height as f64,
                 scale,
+                is_maximized,
             );
         }
         if let Some(sb_rect) = sidebar_rect {
@@ -273,10 +302,11 @@ impl BrowserEngine {
                     sb_rect.height as f64,
                     scale,
                     cutouts,
-                    self.chrome.viewport_corner_radius,
+                    effective_radius,
                 );
             }
         }
+        self.apply_cutouts_to_glance_webview(logical_w, logical_h, scale, is_maximized);
     }
 
     pub fn on_tab_webview_focused(&mut self, tab_id: String, window: &Window) {
@@ -531,5 +561,16 @@ mod tests {
         assert!(cutouts.iter().all(|c| c.width < 400.0));
         // Second pass with only persistent cutouts reports nothing cleared.
         assert!(!retain_persistent_cutouts(&mut cutouts));
+    }
+
+    #[test]
+    fn maximized_and_fullscreen_cutout_corner_radius_is_zero_to_preserve_mpo() {
+        use super::effective_cutout_corner_radius;
+
+        assert_eq!(effective_cutout_corner_radius(false, true, 12), 0);
+        assert_eq!(effective_cutout_corner_radius(true, false, 12), 0);
+        assert_eq!(effective_cutout_corner_radius(true, true, 12), 0);
+        assert_eq!(effective_cutout_corner_radius(false, false, 12), 12);
+        assert_eq!(effective_cutout_corner_radius(false, false, -4), 0);
     }
 }

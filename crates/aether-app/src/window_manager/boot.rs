@@ -265,10 +265,13 @@ pub(super) fn build_chrome_webview_for_window(
 
     compositor::apply_webview_theme_background(&chrome_webview, bg_colorref, mica_active);
     webview2_hooks::set_preferred_color_scheme(&chrome_webview, initial_theme);
+    // Re-read live client size after controller creation (`wait_with_pump` may have drained an
+    // async `clamp_window_to_monitor` resize on laptops since `initial_phys` was captured).
+    let current_phys = window.inner_size();
     webview2_hooks::sync_webview_to_client_rect(
         &chrome_webview,
-        initial_phys.width.max(1),
-        initial_phys.height.max(1),
+        current_phys.width.max(1),
+        current_phys.height.max(1),
     );
     webview2_hooks::attach_chrome_webview_hooks(
         &chrome_webview,

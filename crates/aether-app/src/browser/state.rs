@@ -82,6 +82,11 @@ pub(super) struct WindowChromeState {
     pub last_window_state_emit: Option<Instant>,
     pub last_window_state_flags: Option<(bool, bool, bool)>,
     pub pending_window_state: Option<WindowState>,
+    pub reported_chrome_dpr: Option<f64>,
+    pub reported_chrome_viewport: Option<(f64, f64, u32, u32)>,
+    pub last_applied_chrome_scale: f64,
+    pub last_com_scale: Option<f64>,
+    pub raw_max_button_rect: Option<crate::window_subclass::MaxButtonRect>,
 }
 
 impl WindowChromeState {
@@ -98,6 +103,11 @@ impl WindowChromeState {
             last_window_state_emit: None,
             last_window_state_flags: None,
             pending_window_state: None,
+            reported_chrome_dpr: None,
+            reported_chrome_viewport: None,
+            last_applied_chrome_scale: 0.0,
+            last_com_scale: None,
+            raw_max_button_rect: None,
         }
     }
 }

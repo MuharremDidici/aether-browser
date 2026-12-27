@@ -96,19 +96,83 @@ pub(crate) fn split_visible_and_overflow_ids(
     pane_ids.split_at(pane_ids.len().min(max_panes))
 }
 
-/// Converts a logical rect to physical pixels using edge rounding so adjacent split panes
-/// and divider tracks share exact integer pixel boundaries across 100%/125%/150% DPI.
+/// Converts a logical rect to physical pixels using edge rounding so adjacent split panes,
+/// sidebars, glance surfaces, and `SetWindowRgn` cutouts share exact integer pixel boundaries
+/// across all fractional DPI and Windows Accessibility TextScaleFactor ratios.
 pub(crate) fn logical_rect_to_phys_bounds(
     rect: aether_core::layout::Rect,
     scale: f64,
 ) -> (i32, i32, i32, i32) {
-    let px = (rect.x as f64 * scale).round() as i32;
-    let py = (rect.y as f64 * scale).round() as i32;
-    let right_px = (rect.x.saturating_add(rect.width) as f64 * scale).round() as i32;
-    let bottom_px = (rect.y.saturating_add(rect.height) as f64 * scale).round() as i32;
-    let pw = right_px.saturating_sub(px).max(1);
-    let ph = bottom_px.saturating_sub(py).max(1);
-    (px, py, pw, ph)
+    webview2_hooks::cutouts::logical_rect_f64_to_phys_bounds(
+        rect.x as f64,
+        rect.y as f64,
+        rect.width as f64,
+        rect.height as f64,
+        scale,
+    )
+}
+
+/// Resolves the single-source-of-truth CSS-to-physical pixel scale factor for `chrome_webview`
+/// (combining monitor DPI, Windows Accessibility `TextScaleFactor`, and any WebView2 zoom/lag),
+/// with steady-state self-calibration from Chrome DOM viewport telemetry.
+pub(crate) fn resolve_effective_chrome_scale(
+    monitor_scale: f64,
+    com_scale: Option<f64>,
+    reported_dpr: Option<f64>,
+    reported_viewport: Option<(f64, f64, u32, u32)>,
+    current_phys_w: u32,
+) -> f64 {
+    let valid_scale = |v: f64| v.is_finite() && (0.5..=4.0).contains(&v);
+    let fallback_monitor = if monitor_scale.is_finite() && monitor_scale > 0.0 {
+        monitor_scale
+    } else {
+        1.0
+    };
+    let valid_com = com_scale.filter(|&v| valid_scale(v));
+    let valid_dpr = reported_dpr.filter(|&v| valid_scale(v));
+
+    // 1. Start with COM scale (RasterizationScale * ZoomFactor), else reported DPR, else monitor DPI.
+    let mut chosen = valid_com.or(valid_dpr).unwrap_or(fallback_monitor);
+
+    // 2. Prefer valid Chrome DOM `window.devicePixelRatio` when it differs by > 0.005 (guards
+    //    WebView2 `RasterizationScale` reporting lag / OS quirks).
+    if let Some(dpr) = valid_dpr {
+        if (dpr - chosen).abs() > 0.005 {
+            chosen = dpr;
+        }
+    }
+
+    // 3. Steady-state self-calibration: only when `ipc_phys_w == current_phys_w` (never mid-drag)
+    //    and viewport width is meaningful (`>= 200.0` CSS px).
+    if let Some((vw, _vh, ipc_phys_w, _ipc_phys_h)) = reported_viewport {
+        if vw.is_finite() && vw >= 200.0 && ipc_phys_w > 0 && ipc_phys_w == current_phys_w {
+            let implied = (ipc_phys_w as f64) / vw;
+            if valid_scale(implied) && (implied - chosen).abs() > 0.02 {
+                chosen = implied;
+            }
+        }
+    }
+
+    chosen
+}
+
+/// Parses optional Chrome DOM scale telemetry (`devicePixelRatio`, `viewportWidth`, `viewportHeight`)
+/// from `window:set-insets` or `window:set-overlay-cutouts` IPC payloads.
+pub(crate) fn parse_chrome_scale_telemetry(payload: &Value) -> (Option<f64>, Option<(f64, f64)>) {
+    let dpr = payload
+        .get("devicePixelRatio")
+        .and_then(Value::as_f64)
+        .filter(|&v| v.is_finite() && (0.5..=4.0).contains(&v));
+    let viewport = match (
+        payload.get("viewportWidth").and_then(Value::as_f64),
+        payload.get("viewportHeight").and_then(Value::as_f64),
+    ) {
+        (Some(vw), Some(vh)) if vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0 => {
+            Some((vw, vh))
+        }
+        _ => None,
+    };
+    (dpr, viewport)
 }
 
 /// Minimum interval between `event:window-state-updated` emissions during live resize drags
@@ -132,6 +196,85 @@ pub(crate) fn should_emit_window_state_now(
 }
 
 impl BrowserEngine {
+    pub(crate) fn effective_chrome_scale_with_monitor(
+        &self,
+        phys_w: u32,
+        monitor_scale: f64,
+    ) -> f64 {
+        let com_scale = self
+            .chrome
+            .chrome_webview
+            .as_deref()
+            .and_then(webview2_hooks::chrome_css_to_phys_scale);
+        resolve_effective_chrome_scale(
+            monitor_scale,
+            com_scale,
+            self.chrome.reported_chrome_dpr,
+            self.chrome.reported_chrome_viewport,
+            phys_w,
+        )
+    }
+
+    pub(crate) fn effective_chrome_scale(&self, window: &Window, phys_w: u32) -> f64 {
+        self.effective_chrome_scale_with_monitor(phys_w, window.scale_factor())
+    }
+
+    fn record_chrome_scale_telemetry(&mut self, payload: &Value, window: &Window) {
+        let (dpr, viewport) = parse_chrome_scale_telemetry(payload);
+        if let Some(d) = dpr {
+            self.chrome.reported_chrome_dpr = Some(d);
+        }
+        if let Some((vw, vh)) = viewport {
+            let phys = window.inner_size();
+            if phys.width > 0 && phys.height > 0 {
+                self.chrome.reported_chrome_viewport = Some((vw, vh, phys.width, phys.height));
+            }
+        }
+    }
+
+    pub fn on_scale_factor_changed_prepare(&mut self) {
+        reset_chrome_layout_cache(self.window_id);
+        if let Some(ref wv) = self.chrome.chrome_webview {
+            webview2_hooks::invalidate_webview_region_cache(wv);
+        }
+        // Clear DPR/viewport telemetry captured on the previous monitor so stale DOM metrics
+        // cannot override the new monitor DPI / COM RasterizationScale before JS re-emits.
+        self.chrome.reported_chrome_dpr = None;
+        self.chrome.reported_chrome_viewport = None;
+    }
+
+    pub fn on_chrome_scale_changed(&mut self, window: &Window) {
+        let live_com = self
+            .chrome
+            .chrome_webview
+            .as_deref()
+            .and_then(webview2_hooks::chrome_css_to_phys_scale);
+        let com_changed = match (live_com, self.chrome.last_com_scale) {
+            (Some(a), Some(b)) => (a - b).abs() > 1e-4,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if com_changed {
+            self.chrome.reported_chrome_dpr = None;
+            self.chrome.reported_chrome_viewport = None;
+        }
+        self.chrome.last_com_scale = live_com;
+
+        reset_chrome_layout_cache(self.window_id);
+        if let Some(ref wv) = self.chrome.chrome_webview {
+            webview2_hooks::invalidate_webview_region_cache(wv);
+        }
+        let eff_scale = self.effective_chrome_scale(window, window.inner_size().width);
+        if let Some(raw_btn) = self.chrome.raw_max_button_rect {
+            crate::window_subclass::set_window_max_button_rect(
+                window,
+                Some(raw_btn.with_scale(eff_scale)),
+            );
+        }
+        self.layout_webviews(window);
+        self.apply_cutouts_to_visible(window);
+    }
+
     pub fn window_state(&self, window: &Window) -> WindowState {
         let size = window.inner_size();
         WindowState {
@@ -142,6 +285,7 @@ impl BrowserEngine {
             is_focused: window.is_focused(),
             width: size.width,
             height: size.height,
+            scale_factor: Some(self.effective_chrome_scale(window, size.width)),
         }
     }
 
@@ -230,11 +374,6 @@ impl BrowserEngine {
         phys_size: PhysicalSize<u32>,
         scale: f64,
     ) {
-        let eff_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
         let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
         let (phys_w, phys_h) = if is_fullscreen {
             crate::window_subclass::get_fullscreen_monitor_size(window)
@@ -243,6 +382,17 @@ impl BrowserEngine {
         } else {
             (phys_size.width.max(1), phys_size.height.max(1))
         };
+        let eff_scale = self.effective_chrome_scale_with_monitor(phys_w, scale);
+        let prev_scale = self.chrome.last_applied_chrome_scale;
+        self.chrome.last_applied_chrome_scale = eff_scale;
+        if (eff_scale - prev_scale).abs() > 1e-4 {
+            if let Some(raw_btn) = self.chrome.raw_max_button_rect {
+                crate::window_subclass::set_window_max_button_rect(
+                    window,
+                    Some(raw_btn.with_scale(eff_scale)),
+                );
+            }
+        }
         let hide_chrome_for_mpo = should_hide_chrome_for_fullscreen_mpo(
             is_fullscreen,
             self.overlay_visible,
@@ -376,10 +526,7 @@ impl BrowserEngine {
 
         if let Some(sb_rect) = sidebar_rect {
             if let Some(ref swv) = self.sidebar.webview {
-                let px = (sb_rect.x as f64 * eff_scale).round() as i32;
-                let py = (sb_rect.y as f64 * eff_scale).round() as i32;
-                let pw = (sb_rect.width as f64 * eff_scale).round().max(1.0) as i32;
-                let ph = (sb_rect.height as f64 * eff_scale).round().max(1.0) as i32;
+                let (px, py, pw, ph) = logical_rect_to_phys_bounds(sb_rect, eff_scale);
                 let cutouts = super::focus_cutouts::effective_cutouts_for_mode(
                     false,
                     &self.chrome.overlay_cutouts,
@@ -402,7 +549,7 @@ impl BrowserEngine {
         } else {
             self.hide_sidebar_webview();
         }
-        self.layout_glance_webview(logical_w, logical_h, eff_scale);
+        self.layout_glance_webview(logical_w, logical_h, eff_scale, is_maximized);
     }
 
     fn hide_tab_webview(&mut self, id: &str, low_mem_bg: bool) {
@@ -537,6 +684,8 @@ impl BrowserEngine {
         }
         Some(match channel {
             "chrome:ready" => {
+                // Reconcile any async startup `clamp_window_to_monitor` resize before first reveal.
+                self.layout_webviews(window);
                 if !window.is_visible() {
                     window.set_visible(true);
                     crate::compositor::flush_initial_window_paint(window);
@@ -653,18 +802,30 @@ impl BrowserEngine {
             }
             "window:set-insets" => {
                 if let Some(arg) = args.first() {
+                    self.record_chrome_scale_telemetry(arg, window);
                     if let Ok(insets) = serde_json::from_value::<ChromeLayoutInsets>(arg.clone()) {
                         let clamped = clamp_chrome_insets(insets);
                         let next_radius = arg
                             .get("cornerRadius")
-                            .and_then(|v| v.as_i64())
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.round() as i64)
                             .unwrap_or(0)
                             .clamp(0, 24) as i32;
+                        let eff_scale =
+                            self.effective_chrome_scale(window, window.inner_size().width);
                         let max_btn_rect =
                             crate::window_subclass::parse_max_button_rect(arg.get("maxButtonRect"));
-                        crate::window_subclass::set_window_max_button_rect(window, max_btn_rect);
+                        self.chrome.raw_max_button_rect = max_btn_rect;
+                        crate::window_subclass::set_window_max_button_rect(
+                            window,
+                            max_btn_rect.map(|r| r.with_scale(eff_scale)),
+                        );
+                        let scale_changed =
+                            (eff_scale - self.chrome.last_applied_chrome_scale).abs() > 1e-4;
                         if self.insets != clamped
                             || self.chrome.viewport_corner_radius != next_radius
+                            || scale_changed
                         {
                             self.insets = clamped;
                             self.chrome.viewport_corner_radius = next_radius;
@@ -689,6 +850,7 @@ impl BrowserEngine {
             }
             "window:set-overlay-cutouts" => {
                 let payload = args.first().cloned().unwrap_or(json!({}));
+                self.record_chrome_scale_telemetry(&payload, window);
                 let (rects, interactive, preserve_chrome_focus) =
                     parse_overlay_cutouts_payload(&payload);
                 let was_interactive = self.overlay_interactive;
@@ -696,7 +858,13 @@ impl BrowserEngine {
                 let now_empty = rects.is_empty();
                 self.chrome.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
-                if (self.html_fullscreen || self.f11_fullscreen) && was_empty != now_empty {
+                let eff_scale = self.effective_chrome_scale(window, window.inner_size().width);
+                let scale_changed =
+                    (eff_scale - self.chrome.last_applied_chrome_scale).abs() > 1e-4;
+                if scale_changed {
+                    self.layout_webviews(window);
+                    self.apply_cutouts_to_visible(window);
+                } else if (self.html_fullscreen || self.f11_fullscreen) && was_empty != now_empty {
                     // Transitioning between 0 and >0 cutouts in fullscreen toggles chrome_webview
                     // visibility/memory target for Hardware MPO scanout.
                     self.layout_webviews(window);
@@ -1007,7 +1175,7 @@ mod tests {
             SPLIT_DIVIDER_WIDTH as i32,
             false,
         );
-        for scale in [1.0, 1.25, 1.5] {
+        for scale in [1.0, 1.2, 1.25, 1.5, 1.75, 2.0, 2.25] {
             let (p0x, _, p0w, _) = logical_rect_to_phys_bounds(bounds.panes[0], scale);
             let (d0x, _, d0w, _) = logical_rect_to_phys_bounds(bounds.dividers[0], scale);
             let (p1x, _, p1w, _) = logical_rect_to_phys_bounds(bounds.panes[1], scale);
@@ -1015,5 +1183,129 @@ mod tests {
             assert_eq!(d0x + d0w, p1x, "divider must meet right pane at {scale}x");
             assert!(p1w > 0 && d0w >= SPLIT_DIVIDER_WIDTH as i32);
         }
+    }
+
+    #[test]
+    fn resolve_effective_chrome_scale_covers_dpi_matrix_text_scale_and_mid_drag_guard() {
+        use super::{parse_chrome_scale_telemetry, resolve_effective_chrome_scale};
+
+        // 1. Standard DPI matrix (100%/120%/125%/150%/175%/200%/225%)
+        for s in [1.0_f64, 1.2, 1.25, 1.5, 1.75, 2.0, 2.25] {
+            let vw = (1920.0_f64 / s).floor();
+            let resolved = resolve_effective_chrome_scale(
+                s,
+                Some(s),
+                Some(s),
+                Some((vw, (1080.0_f64 / s).floor(), 1920, 1080)),
+                1920,
+            );
+            assert!(
+                (resolved - s).abs() < 1e-6,
+                "expected exact {s}x, got {resolved}"
+            );
+        }
+
+        // 2. Direct repro of friend's bug: 1920x1080 @ 100% monitor DPI + 120% Windows TextScaleFactor
+        // 2a. COM RasterizationScale reports 1.20 immediately before any DOM IPC
+        assert!(
+            (resolve_effective_chrome_scale(1.0, Some(1.20), None, None, 1920) - 1.20).abs() < 1e-6
+        );
+        // 2b. COM RasterizationScale lags at 1.00 while Chrome DOM reports devicePixelRatio = 1.20
+        assert!(
+            (resolve_effective_chrome_scale(
+                1.0,
+                Some(1.0),
+                Some(1.20),
+                Some((1600.0, 900.0, 1920, 1080)),
+                1920,
+            ) - 1.20)
+                .abs()
+                < 1e-6
+        );
+        // 2c. Self-calibration fallback: even if both COM & DPR reported 1.00, steady-state
+        //     1920 phys / 1600 CSS px detects 1.20!
+        assert!(
+            (resolve_effective_chrome_scale(
+                1.0,
+                Some(1.0),
+                Some(1.0),
+                Some((1600.0, 900.0, 1920, 1080)),
+                1920,
+            ) - 1.20)
+                .abs()
+                < 1e-6
+        );
+
+        // 3. Compound DPI + TextScaleFactor (150% monitor * 120% TextScaleFactor = 1.80)
+        assert!(
+            (resolve_effective_chrome_scale(
+                1.5,
+                Some(1.80),
+                Some(1.80),
+                Some((1067.0, 600.0, 1920, 1080)),
+                1920,
+            ) - 1.80)
+                .abs()
+                < 1e-6
+        );
+
+        // 4. Mid-drag stale viewport guard: window resized from 1920 -> 1400 before DOM IPC catches up;
+        //    ipc_phys_w (1920) != current_phys_w (1400) MUST NOT corrupt scale to 1400/1600 = 0.875!
+        let mid_drag = resolve_effective_chrome_scale(
+            1.0,
+            Some(1.20),
+            Some(1.20),
+            Some((1600.0, 900.0, 1920, 1080)),
+            1400,
+        );
+        assert!(
+            (mid_drag - 1.20).abs() < 1e-6,
+            "mid-drag must preserve 1.20, got {mid_drag}"
+        );
+
+        // 5. Integer viewport quantization at fractional DPI (1366 @ 125% -> 1092 CSS px => 1.2509)
+        //    must stay pinned to exact 1.25 (diff 0.0009 <= 0.02 threshold).
+        let laptop_125 = resolve_effective_chrome_scale(
+            1.25,
+            Some(1.25),
+            Some(1.25),
+            Some((1092.0, 614.0, 1366, 768)),
+            1366,
+        );
+        assert!((laptop_125 - 1.25).abs() < 1e-6);
+
+        // 6. Invalid / out-of-range inputs fall back cleanly to valid monitor scale or 1.0
+        assert!(
+            (resolve_effective_chrome_scale(1.5, Some(f64::NAN), Some(9.0), None, 1920) - 1.5)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (resolve_effective_chrome_scale(
+                0.0,
+                None,
+                None,
+                Some((100.0, 100.0, 1920, 1080)),
+                1920
+            ) - 1.0)
+                .abs()
+                < 1e-6
+        );
+
+        // 7. Telemetry parser handles both modern and legacy payloads cleanly
+        let (dpr, vp) = parse_chrome_scale_telemetry(&json!({
+            "top": 38,
+            "left": 244,
+            "devicePixelRatio": 1.2,
+            "viewportWidth": 1600,
+            "viewportHeight": 900
+        }));
+        assert_eq!(dpr, Some(1.2));
+        assert_eq!(vp, Some((1600.0, 900.0)));
+
+        let (legacy_dpr, legacy_vp) =
+            parse_chrome_scale_telemetry(&json!({ "rects": [], "interactive": false }));
+        assert_eq!(legacy_dpr, None);
+        assert_eq!(legacy_vp, None);
     }
 }

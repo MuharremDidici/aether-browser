@@ -93,14 +93,11 @@ impl BrowserEngine {
         window: &Window,
     ) -> Result<(), String> {
         let clean_url = validate_glance_webview_url(raw_url)?;
-        let scale = window.scale_factor();
-        let eff_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let size = window.inner_size().to_logical::<i32>(eff_scale);
-        let Some(rect) = resolve_glance_stage_bounds(self.insets, size.width, size.height) else {
+        let phys_size = window.inner_size();
+        let eff_scale = self.effective_chrome_scale(window, phys_size.width);
+        let logical_w = (phys_size.width.max(1) as f64 / eff_scale).round() as i32;
+        let logical_h = (phys_size.height.max(1) as f64 / eff_scale).round() as i32;
+        let Some(rect) = resolve_glance_stage_bounds(self.insets, logical_w, logical_h) else {
             // No valid native stage rect reported yet; keep metadata Glance state cleanly.
             self.hide_glance_webview();
             return Ok(());
@@ -142,12 +139,7 @@ impl BrowserEngine {
         spec.is_private = effective_private;
         spec.use_tunneled_env = use_tunneled_env;
         spec.proxy_port = active_port;
-        spec.bounds = (
-            (rect.x as f64 * eff_scale).round() as i32,
-            (rect.y as f64 * eff_scale).round() as i32,
-            ((rect.width as f64 * eff_scale).round() as i32).max(1),
-            ((rect.height as f64 * eff_scale).round() as i32).max(1),
-        );
+        spec.bounds = super::super::layout_chrome::logical_rect_to_phys_bounds(rect, eff_scale);
         spec.visible = false;
         spec.initial_url = None;
 
@@ -223,6 +215,7 @@ impl BrowserEngine {
         logical_w: i32,
         logical_h: i32,
         eff_scale: f64,
+        is_maximized: bool,
     ) {
         if self.glance.is_none() {
             self.hide_glance_webview();
@@ -233,13 +226,16 @@ impl BrowserEngine {
             return;
         };
         if let Some(ref gwv) = self.glance_webview {
-            let px = (rect.x as f64 * eff_scale).round() as i32;
-            let py = (rect.y as f64 * eff_scale).round() as i32;
-            let pw = (rect.width as f64 * eff_scale).round().max(1.0) as i32;
-            let ph = (rect.height as f64 * eff_scale).round().max(1.0) as i32;
+            let (px, py, pw, ph) =
+                super::super::layout_chrome::logical_rect_to_phys_bounds(rect, eff_scale);
             let cutouts = super::super::focus_cutouts::effective_cutouts_for_mode(
                 false,
                 &self.chrome.overlay_cutouts,
+            );
+            let effective_radius = super::super::focus_cutouts::effective_cutout_corner_radius(
+                false,
+                is_maximized,
+                self.chrome.viewport_corner_radius,
             );
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 gwv,
@@ -250,11 +246,47 @@ impl BrowserEngine {
                 eff_scale,
                 cutouts,
                 false,
-                self.chrome.viewport_corner_radius,
+                effective_radius,
             );
             webview2_hooks::cutouts::bring_webview_to_top(gwv);
             #[cfg(target_os = "windows")]
             let _ = gwv.set_visible(true);
+        }
+    }
+
+    pub(in crate::browser) fn apply_cutouts_to_glance_webview(
+        &self,
+        logical_w: i32,
+        logical_h: i32,
+        eff_scale: f64,
+        is_maximized: bool,
+    ) {
+        if self.glance.is_none() {
+            return;
+        }
+        let Some(rect) = resolve_glance_stage_bounds(self.insets, logical_w, logical_h) else {
+            return;
+        };
+        if let Some(ref gwv) = self.glance_webview {
+            let cutouts = super::super::focus_cutouts::effective_cutouts_for_mode(
+                false,
+                &self.chrome.overlay_cutouts,
+            );
+            let effective_radius = super::super::focus_cutouts::effective_cutout_corner_radius(
+                false,
+                is_maximized,
+                self.chrome.viewport_corner_radius,
+            );
+            webview2_hooks::apply_webview_cutouts(
+                gwv,
+                rect.x as f64,
+                rect.y as f64,
+                rect.width as f64,
+                rect.height as f64,
+                eff_scale,
+                cutouts,
+                effective_radius,
+            );
         }
     }
 }
